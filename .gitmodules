@@ -1,0 +1,3 @@
+[submodule "pyenet"]
+	path = pyenet
+	url = https://github.com/aresch/pyenet

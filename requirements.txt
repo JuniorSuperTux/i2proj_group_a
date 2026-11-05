@@ -1,0 +1,3 @@
+# XIANQI: CHAOS - Core Dependencies
+raylib>=6.2.0.0
+# enet (pyenet) installed via submodule / build
