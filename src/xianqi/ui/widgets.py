@@ -1,0 +1,271 @@
+"""Frameless overlay UI kit (CLAUDE.md Section 2.1).
+
+No cards, borders or boxes: text floats directly over the void. Buttons are
+minimal text triggers that scale to 1.10x on hover and grow an emissive glow
+line underneath (#FF2A4B / #00E5FF).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Callable, Optional
+
+import pyray as rl
+
+from .. import config
+from ..core.tween import damp
+
+
+def C(rgba, a: Optional[float] = None):
+    r, g, b = rgba[0], rgba[1], rgba[2]
+    alpha = rgba[3] if len(rgba) > 3 else 255
+    if a is not None:
+        alpha = int(max(0.0, min(1.0, a)) * 255)
+    return rl.Color(int(r), int(g), int(b), int(alpha))
+
+
+def ui_scale() -> float:
+    return max(0.6, min(rl.get_screen_height() / 900.0, rl.get_screen_width() / 1600.0 * 1.15))
+
+
+def measure(font, text: str, size: float, spacing: float = 1.0):
+    return rl.measure_text_ex(font, text, size, spacing)
+
+
+def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 1.0, shadow: bool = True,
+         align: str = "left") -> tuple[float, float]:
+    m = measure(font, s, size, spacing)
+    if align == "center":
+        x -= m.x / 2
+    elif align == "right":
+        x -= m.x
+    if shadow:
+        rl.draw_text_ex(font, s, rl.Vector2(x + 2, y + 2), size, spacing, rl.Color(0, 0, 0, int(color.a * 0.75)))
+    rl.draw_text_ex(font, s, rl.Vector2(x, y), size, spacing, color)
+    return m.x, m.y
+
+
+def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacing: float = 1.0, align="center",
+              strength: float = 1.0) -> tuple[float, float]:
+    m = measure(font, s, size, spacing)
+    if align == "center":
+        x -= m.x / 2
+    elif align == "right":
+        x -= m.x
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    for r, a in ((3.0, 0.10), (6.0, 0.06), (10.0, 0.035)):
+        for ang in range(0, 360, 45):
+            ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
+            rl.draw_text_ex(font, s, rl.Vector2(x + ox, y + oy), size, spacing,
+                            rl.Color(glow.r, glow.g, glow.b, int(255 * a * strength)))
+    rl.end_blend_mode()
+    rl.draw_text_ex(font, s, rl.Vector2(x + 2, y + 3), size, spacing, rl.Color(0, 0, 0, 170))
+    rl.draw_text_ex(font, s, rl.Vector2(x, y), size, spacing, color)
+    return m.x, m.y
+
+
+def glow_line(cx: float, y: float, width: float, color_a, color_b, alpha: float) -> None:
+    """Emissive underline that fades from the centre outwards, crimson -> cyan."""
+    if width < 1 or alpha <= 0.01:
+        return
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    half = width / 2
+    for thick, a in ((10.0, 0.08), (5.0, 0.18), (2.0, 0.9)):
+        left = rl.Rectangle(cx - half, y - thick / 2, half, thick)
+        right = rl.Rectangle(cx, y - thick / 2, half, thick)
+        ca = C(color_a, alpha * a)
+        cb = C(color_b, alpha * a)
+        clear_a = C(color_a, 0)
+        clear_b = C(color_b, 0)
+        rl.draw_rectangle_gradient_h(int(left.x), int(left.y), int(left.width), max(1, int(left.height)), clear_a, ca)
+        rl.draw_rectangle_gradient_h(int(right.x), int(right.y), int(right.width), max(1, int(right.height)), cb, clear_b)
+    rl.end_blend_mode()
+
+
+class TextButton:
+    def __init__(self, label: str, on_click: Callable[[], None], size: float = 38, accent=config.RED_ACCENT,
+                 accent2=config.CYAN_ACCENT, enabled: bool = True, hint: str = "") -> None:
+        self.label = label
+        self.on_click = on_click
+        self.size = size
+        self.accent = accent
+        self.accent2 = accent2
+        self.enabled = enabled
+        self.hint = hint
+        self.scale = 1.0
+        self.glow = 0.0
+        self.focused = False
+        self.hovered = False
+        self.rect = rl.Rectangle(0, 0, 0, 0)
+        self.cx = 0.0
+        self.cy = 0.0
+
+    def layout(self, cx: float, cy: float) -> None:
+        self.cx, self.cy = cx, cy
+
+    def update(self, font, dt: float, mouse, clicked: bool) -> bool:
+        s = self.size * ui_scale()
+        m = measure(font, self.label, s, 3)
+        pad = 14 * ui_scale()
+        self.rect = rl.Rectangle(self.cx - m.x / 2 - pad, self.cy - m.y / 2 - pad * 0.5, m.x + pad * 2, m.y + pad)
+        self.hovered = self.enabled and rl.check_collision_point_rec(mouse, self.rect)
+        active = self.hovered or (self.focused and self.enabled)
+        self.scale = damp(self.scale, 1.10 if active else 1.0, 16.0, dt)
+        self.glow = damp(self.glow, 1.0 if active else 0.0, 12.0, dt)
+        if self.hovered and clicked:
+            self.on_click()
+            return True
+        return False
+
+    def activate(self) -> None:
+        if self.enabled:
+            self.on_click()
+
+    def draw(self, font) -> None:
+        s = self.size * ui_scale() * self.scale
+        m = measure(font, self.label, s, 3)
+        x, y = self.cx - m.x / 2, self.cy - m.y / 2
+        if not self.enabled:
+            col = C(config.TEXT_FAINT)
+        else:
+            base = config.TEXT
+            col = C((base[0] + (255 - base[0]) * self.glow, base[1] + (240 - base[1]) * self.glow * 0.5,
+                     base[2] + (230 - base[2]) * self.glow * 0.5))
+        if self.glow > 0.02:
+            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+            for r, a in ((4.0, 0.10), (9.0, 0.05)):
+                for ang in range(0, 360, 60):
+                    ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
+                    rl.draw_text_ex(font, self.label, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow))
+            rl.end_blend_mode()
+        rl.draw_text_ex(font, self.label, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, 160))
+        rl.draw_text_ex(font, self.label, rl.Vector2(x, y), s, 3, col)
+        glow_line(self.cx, y + m.y + 6 * ui_scale(), (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
+                  0.25 + 0.75 * self.glow if self.enabled else 0.0)
+        if self.hint and self.glow > 0.05:
+            hs = 16 * ui_scale()
+            text(font, self.hint, self.cx, y + m.y + 16 * ui_scale(), hs, C(config.TEXT_DIM, self.glow), align="center")
+
+
+class ButtonColumn:
+    """Vertically stacked buttons with keyboard (up/down/enter) navigation."""
+
+    def __init__(self, buttons: list[TextButton], spacing: float = 74) -> None:
+        self.buttons = buttons
+        self.spacing = spacing
+        self.focus = -1
+
+    def layout(self, cx: float, top: float) -> None:
+        sp = self.spacing * ui_scale()
+        for i, b in enumerate(self.buttons):
+            b.layout(cx, top + i * sp)
+
+    def update(self, font, dt: float, mouse, clicked: bool) -> None:
+        enabled = [i for i, b in enumerate(self.buttons) if b.enabled]
+        if enabled and (rl.is_key_pressed(rl.KEY_DOWN) or rl.is_key_pressed(rl.KEY_UP)):
+            step = 1 if rl.is_key_pressed(rl.KEY_DOWN) else -1
+            if self.focus not in enabled:
+                self.focus = enabled[0] if step > 0 else enabled[-1]
+            else:
+                self.focus = enabled[(enabled.index(self.focus) + step) % len(enabled)]
+        for i, b in enumerate(self.buttons):
+            if b.hovered:
+                self.focus = i
+            b.focused = i == self.focus
+        for b in self.buttons:
+            if b.update(font, dt, mouse, clicked):
+                return
+        if self.focus >= 0 and (rl.is_key_pressed(rl.KEY_ENTER) or rl.is_key_pressed(rl.KEY_KP_ENTER)):
+            self.buttons[self.focus].activate()
+
+    def draw(self, font) -> None:
+        for b in self.buttons:
+            b.draw(font)
+
+
+class TextInput:
+    def __init__(self, label: str, value: str = "", max_len: int = 20, allowed: Optional[str] = None,
+                 placeholder: str = "") -> None:
+        self.label = label
+        self.value = value
+        self.max_len = max_len
+        self.allowed = allowed
+        self.placeholder = placeholder
+        self.active = False
+        self.rect = rl.Rectangle(0, 0, 0, 0)
+        self.blink = 0.0
+        self.glow = 0.0
+        self.on_submit: Optional[Callable[[str], None]] = None
+
+    def update(self, dt: float, mouse, clicked: bool) -> None:
+        self.blink += dt
+        if clicked:
+            self.active = rl.check_collision_point_rec(mouse, self.rect)
+        self.glow = damp(self.glow, 1.0 if self.active else 0.0, 12.0, dt)
+        if not self.active:
+            return
+        ch = rl.get_char_pressed()
+        while ch > 0:
+            c = chr(ch)
+            if len(self.value) < self.max_len and c.isprintable() and (self.allowed is None or c in self.allowed):
+                self.value += c
+            ch = rl.get_char_pressed()
+        if rl.is_key_pressed(rl.KEY_BACKSPACE) or rl.is_key_pressed_repeat(rl.KEY_BACKSPACE):
+            self.value = self.value[:-1]
+        ctrl = rl.is_key_down(rl.KEY_LEFT_CONTROL) or rl.is_key_down(rl.KEY_RIGHT_CONTROL)
+        if ctrl and rl.is_key_pressed(rl.KEY_V):
+            clip = rl.get_clipboard_text() or ""
+            for c in clip.strip():
+                if len(self.value) < self.max_len and c.isprintable() and (self.allowed is None or c in self.allowed):
+                    self.value += c
+        if rl.is_key_pressed(rl.KEY_ENTER) or rl.is_key_pressed(rl.KEY_KP_ENTER):
+            self.active = False
+            if self.on_submit:
+                self.on_submit(self.value)
+
+    def draw(self, font, x: float, y: float, width: float) -> None:
+        sc = ui_scale()
+        ls = 16 * sc
+        vs = 30 * sc
+        text(font, self.label.upper(), x, y, ls, C(config.TEXT_DIM), spacing=3)
+        vy = y + ls + 8 * sc
+        shown = self.value or self.placeholder
+        col = C(config.TEXT) if self.value else C(config.TEXT_FAINT)
+        w, h = text(font, shown, x, vy, vs, col)
+        self.rect = rl.Rectangle(x - 6, y - 4, width + 12, ls + vs + 30 * sc)
+        if self.active and int(self.blink * 2) % 2 == 0:
+            cx = x + (w if self.value else 0) + 3
+            rl.draw_rectangle(int(cx), int(vy + 2), max(2, int(2 * sc)), int(vs), C(config.CYAN_ACCENT))
+        line_y = vy + vs + 10 * sc
+        rl.draw_rectangle(int(x), int(line_y), int(width), 1, C(config.TEXT_FAINT, 0.6))
+        glow_line(x + width / 2, line_y, width * (0.3 + 0.7 * self.glow), config.RED_ACCENT, config.CYAN_ACCENT,
+                  0.2 + 0.8 * self.glow)
+
+
+class Toasts:
+    """Centre-screen event banners (CHECK, BATTLE arena, promotions ...)."""
+
+    def __init__(self) -> None:
+        self.items: list[list] = []  # [text, sub, color, age, life]
+
+    def push(self, title: str, sub: str = "", color=config.GOLD, life: float = 2.2) -> None:
+        self.items.append([title, sub, color, 0.0, life])
+        self.items = self.items[-3:]
+
+    def update(self, dt: float) -> None:
+        for it in self.items:
+            it[3] += dt
+        self.items = [it for it in self.items if it[3] < it[4]]
+
+    def draw(self, font, cx: float, cy: float) -> None:
+        sc = ui_scale()
+        for i, (title, sub, color, age, life) in enumerate(reversed(self.items)):
+            fade_in = min(1.0, age / 0.18)
+            fade_out = min(1.0, (life - age) / 0.5)
+            a = max(0.0, min(fade_in, fade_out))
+            rise = (1.0 - fade_in) * 20 * sc
+            y = cy - i * 90 * sc + rise
+            size = 52 * sc * (1.0 + 0.15 * (1.0 - fade_in))
+            glow_text(font, title, cx, y, size, C(color, a), C(color), spacing=4, strength=a)
+            if sub:
+                text(font, sub, cx, y + size + 4 * sc, 20 * sc, C(config.TEXT, a), spacing=3, align="center")

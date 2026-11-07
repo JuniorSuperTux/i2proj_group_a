@@ -1,0 +1,76 @@
+"""Main menu (CLAUDE.md Section 2.1): frameless title + glowing text triggers."""
+
+from __future__ import annotations
+
+import pyray as rl
+
+from .. import __version__, config
+from ..ui.title import draw_title
+from ..ui.widgets import ButtonColumn, C, TextButton, text, ui_scale
+from .backdrop import BackdropScene
+
+
+class MainMenuScene(BackdropScene):
+    def __init__(self, app) -> None:
+        super().__init__(app)
+        self.column = ButtonColumn([
+            TextButton("START LOBBY", self.start_lobby, hint="Host a LAN match as Red"),
+            TextButton("JOIN LOBBY", self.join_lobby, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
+                       hint="Find a lobby on your network"),
+            TextButton("LOCAL DUEL", self.local_duel, size=30, hint="Hot-seat on this machine"),
+            TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
+            TextButton("QUIT", self.quit, size=24),
+        ], spacing=72)
+        self.t = 0.0
+
+    def start_lobby(self) -> None:
+        from .host_lobby import HostLobbyScene
+
+        self.app.go(HostLobbyScene(self.app))
+
+    def join_lobby(self) -> None:
+        from .join_lobby import JoinLobbyScene
+
+        self.app.go(JoinLobbyScene(self.app))
+
+    def local_duel(self) -> None:
+        from ..game import Side
+        from ..net.link import LocalLink
+        from .game import GameScene
+
+        self.app.go(GameScene(self.app, LocalLink({Side.RED: "Red", Side.BLACK: "Black"})))
+
+    def rules(self) -> None:
+        from .rules import RulesScene
+
+        self.app.go(RulesScene(self.app))
+
+    def quit(self) -> None:
+        self.app.quit_requested = True
+
+    def update(self, dt: float) -> None:
+        super().update(dt)
+        self.t += dt
+        if self.app.scenes.transitioning:
+            return
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        self.column.layout(w / 2, h * 0.47)
+        mouse, clicked = self.mouse()
+        self.column.update(self.app.font, dt, mouse, clicked)
+        if rl.is_key_pressed(rl.KEY_ESCAPE):
+            self.quit()
+
+    def draw_ui(self) -> None:
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sc = ui_scale()
+        # soft dark vignette band behind the title for legibility (no frame)
+        rl.draw_rectangle_gradient_v(0, 0, w, int(h * 0.42), rl.Color(3, 3, 5, 170), rl.Color(3, 3, 5, 0))
+        draw_title(self.app.assets, self.app.fonts.title, w / 2, h * 0.22, self.app.time)
+        text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, h * 0.22 + 78 * sc,
+             18 * sc, C(config.TEXT_DIM), spacing=4, align="center")
+        self.column.draw(self.app.font)
+        foot = 15 * sc
+        text(self.app.font, f"v{__version__}   ·   F2 FXAA   ·   F3 FPS   ·   F11 FULLSCREEN", 24 * sc, h - 34 * sc, foot,
+             C(config.TEXT_FAINT), spacing=2)
+        text(self.app.font, f"PLAYING AS  {self.app.profile.name.upper()}", w - 24 * sc, h - 34 * sc, foot,
+             C(config.TEXT_DIM), spacing=2, align="right")

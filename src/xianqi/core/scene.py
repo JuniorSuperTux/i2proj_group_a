@@ -1,0 +1,81 @@
+"""Scene base class and a fading scene manager."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Optional
+
+import pyray as rl
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .app import App
+
+
+class Scene:
+    """Lifecycle: enter() -> [update(dt); draw_world(); draw_ui()]* -> exit()."""
+
+    def __init__(self, app: "App") -> None:
+        self.app = app
+
+    def enter(self) -> None:
+        pass
+
+    def exit(self) -> None:
+        pass
+
+    def update(self, dt: float) -> None:
+        pass
+
+    def prepare_world(self) -> None:
+        """Offscreen passes (shadow maps) that must run outside any render target."""
+
+    def draw_world(self) -> None:
+        """3D content (may be routed through the FXAA post pass)."""
+
+    def draw_ui(self) -> None:
+        """2D overlay, always drawn crisp on the back buffer."""
+
+
+class SceneManager:
+    FADE = 0.28
+
+    def __init__(self) -> None:
+        self.current: Optional[Scene] = None
+        self._next: Optional[Scene] = None
+        self._fade = 0.0       # 0 = fully visible, 1 = black
+        self._dir = 0          # +1 fading out, -1 fading in
+
+    def switch(self, scene: Scene, instant: bool = False) -> None:
+        if instant or self.current is None:
+            if self.current is not None:
+                self.current.exit()
+            self.current = scene
+            scene.enter()
+            self._fade, self._dir = (1.0, -1) if not instant else (0.0, 0)
+            return
+        self._next = scene
+        self._dir = 1
+
+    @property
+    def transitioning(self) -> bool:
+        return self._dir != 0
+
+    def update(self, dt: float) -> None:
+        if self._dir > 0:
+            self._fade = min(1.0, self._fade + dt / self.FADE)
+            if self._fade >= 1.0 and self._next is not None:
+                if self.current is not None:
+                    self.current.exit()
+                self.current, self._next = self._next, None
+                self.current.enter()
+                self._dir = -1
+        elif self._dir < 0:
+            self._fade = max(0.0, self._fade - dt / self.FADE)
+            if self._fade <= 0.0:
+                self._dir = 0
+        if self.current is not None:
+            self.current.update(dt)
+
+    def draw_fade(self) -> None:
+        if self._fade > 0.001:
+            rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(),
+                              rl.Color(3, 3, 5, int(255 * self._fade)))

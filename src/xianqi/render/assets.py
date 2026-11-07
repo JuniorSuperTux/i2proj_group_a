@@ -1,0 +1,416 @@
+"""GPU resources shared by every 3D scene: shaders, baked textures, meshes,
+materials and the spotlight shadow-mapping rig (CLAUDE.md Sections 1.2, 1.3, 5, 9).
+
+Everything is generated procedurally at start-up (wood grain, normal maps,
+glyph inlays, board markings), so the game runs without binary art assets.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+
+import pyray as rl
+from raylib import ffi
+from raylib import rl as C
+
+from .. import config
+from ..game.pieces import GLYPHS, Kind, Side
+from . import layout
+from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad, lathe, load_depth_target,
+                 render_to_texture, unload_depth_target)
+
+log = logging.getLogger("xianqi.render")
+
+SHADOW_SLOT = 14   # texture unit reserved for the spotlight depth map
+
+GL_SRC_ALPHA = 0x0302
+GL_ONE_MINUS_SRC_ALPHA = 0x0303
+GL_ONE = 1
+GL_FUNC_ADD = 0x8006
+
+# Wood palettes: (light, dark, fleck, seed, ring frequency)
+WOODS = {
+    "rosewood": ((0.66, 0.26, 0.15), (0.30, 0.08, 0.05), (0.98, 0.72, 0.32), 1.3, 16.0),
+    "ebony": ((0.24, 0.18, 0.14), (0.05, 0.035, 0.03), (0.42, 0.36, 0.30), 4.1, 22.0),
+    "plateau_red": ((0.56, 0.25, 0.15), (0.24, 0.085, 0.055), (0.90, 0.62, 0.30), 2.7, 9.0),
+    "plateau_black": ((0.27, 0.20, 0.15), (0.07, 0.05, 0.04), (0.50, 0.40, 0.28), 7.7, 11.0),
+}
+
+INLAY_GOLD = (226, 172, 86)
+GLYPH_GOLD = (255, 204, 110)
+GLYPH_CYAN = (150, 232, 255)
+
+
+def _blend_separate():
+    """Straight-alpha compositing into transparent render targets."""
+    C.rlSetBlendFactorsSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA,
+                                GL_FUNC_ADD, GL_FUNC_ADD)
+    rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+
+
+def _v3(x, y, z):
+    return rl.Vector3(x, y, z)
+
+
+# ---------------------------------------------------------------------------
+# Spotlight & shadow map (Section 1.2)
+# ---------------------------------------------------------------------------
+class Spotlight:
+    def __init__(self, cx: float, cz: float) -> None:
+        self.target = load_depth_target(config.SHADOW_MAP_SIZE)
+        self.cos_inner = math.cos(math.radians(config.SPOT_INNER_DEG))
+        self.cos_outer = math.cos(math.radians(config.SPOT_OUTER_DEG))
+        self.color = color_f(config.SUN_LIGHT)
+        self.bounce = color_f(config.AQUA_BOUNCE)
+        self.set_center(cx, cz)
+
+    def set_center(self, cx: float, cz: float, height: float = config.SPOT_HEIGHT) -> None:
+        self.pos = (cx, height, cz)
+        self.dir = (0.0, -1.0, 0.0)
+        self.view = rl.matrix_look_at(_v3(*self.pos), _v3(cx, 0.0, cz), _v3(0.0, 0.0, -1.0))
+        fov = math.radians(config.SPOT_OUTER_DEG * 2.0 + 4.0)
+        self.proj = rl.matrix_perspective(fov, 1.0, 4.0, height + 16.0)
+        self.light_vp = rl.matrix_multiply(self.view, self.proj)
+
+    def shadow_pass(self, draw_fn) -> None:
+        rl.begin_texture_mode(self.target[0])
+        rl.clear_background(rl.WHITE)
+        rl.rl_set_matrix_projection(self.proj)
+        rl.rl_set_matrix_modelview(self.view)
+        rl.rl_enable_depth_test()
+        rl.rl_set_cull_face(rl.RL_CULL_FACE_FRONT)
+        draw_fn()
+        rl.rl_draw_render_batch_active()
+        rl.rl_set_cull_face(rl.RL_CULL_FACE_BACK)
+        rl.end_texture_mode()
+
+    def bind(self) -> None:
+        rl.rl_active_texture_slot(SHADOW_SLOT)
+        rl.rl_enable_texture(self.target.depth.id)
+        rl.rl_active_texture_slot(0)
+
+    def apply(self, prog: ShaderProgram) -> None:
+        prog.set_vec("u_spotlightPos", self.pos)
+        prog.set_vec("u_spotlightDir", self.dir)
+        prog.set_float("u_cosInner", self.cos_inner)
+        prog.set_float("u_cosOuter", self.cos_outer)
+        prog.set_vec("u_lightColor", self.color)
+        prog.set_vec("u_bounceColor", self.bounce)
+        prog.set_mat("u_lightVP", self.light_vp)
+
+    def unload(self) -> None:
+        unload_depth_target(self.target)
+
+
+# ---------------------------------------------------------------------------
+# Mesh builders
+# ---------------------------------------------------------------------------
+def build_piece_mesh() -> GpuMesh:
+    """Subdivided radial disc (N >= 64) with rounded bevels R = 0.08 (Section 1.3)."""
+    R, H, b, N = config.PIECE_RADIUS, config.PIECE_HEIGHT, config.PIECE_BEVEL, config.PIECE_SEGMENTS
+    steps = 8
+    body = [(0.0, 0.0, 0.0, -1.0), (R - b, 0.0, 0.0, -1.0)]
+    for i in range(1, steps + 1):
+        a = -math.pi / 2 + (math.pi / 2) * i / steps
+        body.append((R - b + b * math.cos(a), b + b * math.sin(a), math.cos(a), math.sin(a)))
+    body.append((R, H - b, 1.0, 0.0))
+    cap = []
+    for i in range(0, steps + 1):
+        a = (math.pi / 2) * i / steps
+        cap.append((R - b + b * math.cos(a), H - b + b * math.sin(a), math.cos(a), math.sin(a)))
+    for f in (0.75, 0.5, 0.25, 0.0):
+        cap.append(((R - b) * f, H, 0.0, 1.0))
+    d = MeshData()
+    lathe(d, body, N, "wrap", R, uv_v_scale=2.0)
+    lathe(d, cap, N, "disc", R)
+    return d.upload()
+
+
+def build_box(d: MeshData, x0, x1, z0, z1, y0, y1, bevel: float, uv_rect=None) -> None:
+    """Box with a chamfered top rim. Top-face UVs map `uv_rect` (x0,x1,z0,z1) to 0..1."""
+    ux0, ux1, uz0, uz1 = uv_rect or (x0, x1, z0, z1)
+
+    def tuv(x, z):
+        return ((x - ux0) / (ux1 - ux0), (z - uz0) / (uz1 - uz0))
+
+    b = bevel
+    yt, ys = y1, y1 - b
+    # top
+    corners = [(x0 + b, yt, z0 + b), (x1 - b, yt, z0 + b), (x1 - b, yt, z1 - b), (x0 + b, yt, z1 - b)]
+    d.face(corners, (0, 1, 0), [tuv(p[0], p[2]) for p in corners])
+    s = math.sqrt(0.5)
+    # chamfers (+x, -x, +z, -z)
+    d.face([(x1 - b, yt, z0 + b), (x1, ys, z0), (x1, ys, z1), (x1 - b, yt, z1 - b)], (s, s, 0),
+           [(0, 0), (0, 0.02), (1, 0.02), (1, 0)])
+    d.face([(x0 + b, yt, z0 + b), (x0 + b, yt, z1 - b), (x0, ys, z1), (x0, ys, z0)], (-s, s, 0),
+           [(0, 0), (1, 0), (1, 0.02), (0, 0.02)])
+    d.face([(x0 + b, yt, z1 - b), (x1 - b, yt, z1 - b), (x1, ys, z1), (x0, ys, z1)], (0, s, s),
+           [(0, 0), (1, 0), (1, 0.02), (0, 0.02)])
+    d.face([(x0 + b, yt, z0 + b), (x0, ys, z0), (x1, ys, z0), (x1 - b, yt, z0 + b)], (0, s, -s),
+           [(0, 0), (0, 0.02), (1, 0.02), (1, 0)])
+    # sides
+    w, dd, hh = (x1 - x0) * 0.25, (z1 - z0) * 0.25, (ys - y0) * 0.5
+    d.face([(x1, ys, z0), (x1, y0, z0), (x1, y0, z1), (x1, ys, z1)], (1, 0, 0), [(0, 0), (0, hh), (dd, hh), (dd, 0)])
+    d.face([(x0, ys, z0), (x0, ys, z1), (x0, y0, z1), (x0, y0, z0)], (-1, 0, 0), [(0, 0), (dd, 0), (dd, hh), (0, hh)])
+    d.face([(x0, ys, z1), (x1, ys, z1), (x1, y0, z1), (x0, y0, z1)], (0, 0, 1), [(0, 0), (w, 0), (w, hh), (0, hh)])
+    d.face([(x0, ys, z0), (x0, y0, z0), (x1, y0, z0), (x1, ys, z0)], (0, 0, -1), [(0, 0), (0, hh), (w, hh), (w, 0)])
+    # bottom
+    d.face([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], (0, -1, 0), [(0, 0), (1, 0), (1, 1), (0, 1)])
+
+
+def build_plateau(rect) -> GpuMesh:
+    x0, x1, z0, z1 = rect
+    d = MeshData()
+    build_box(d, x0, x1, z0, z1, -config.PLATEAU_THICKNESS, 0.0, config.PLATEAU_BEVEL)
+    return d.upload()
+
+
+def build_quad(x0=-0.5, x1=0.5, z0=-0.5, z1=0.5, y=0.0) -> GpuMesh:
+    d = MeshData()
+    d.face([(x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)], (0, 1, 0), [(0, 0), (1, 0), (1, 1), (0, 1)])
+    return d.upload()
+
+
+def build_unit_box() -> GpuMesh:
+    d = MeshData()
+    build_box(d, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, 0.0)
+    return d.upload()
+
+
+def build_water_grid(cx: float, cz: float, size: float = 52.0, res: int = 100) -> GpuMesh:
+    d = MeshData()
+    half = size / 2
+    ids = []
+    for j in range(res + 1):
+        row = []
+        for i in range(res + 1):
+            x = cx - half + size * i / res
+            z = cz - half + size * j / res
+            row.append(d.vertex((x, 0.0, z), (0, 1, 0), (x / 36.0, z / 36.0)))
+        ids.append(row)
+    for j in range(res):
+        for i in range(res):
+            d.quad(ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i])
+    return d.upload()
+
+
+# ---------------------------------------------------------------------------
+# Asset bank
+# ---------------------------------------------------------------------------
+class RenderAssets:
+    def __init__(self, fonts) -> None:
+        self.fonts = fonts
+        self._textures = []
+        self._meshes: list[GpuMesh] = []
+
+        # -- shaders (Section 5 domain map) --------------------------------
+        self.wood = ShaderProgram("lit.vs", "wood_pbr.fs")
+        self.wood.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_albedoMap")
+        self.wood.bind_map(rl.SHADER_LOC_MAP_METALNESS, "u_overlayMap")
+        self.wood.bind_map(rl.SHADER_LOC_MAP_NORMAL, "u_normalMap")
+        self.wood.set_int("u_shadowMap", SHADOW_SLOT)
+        self.wood.set_vec("u_uvScale", (1.0, 1.0))
+        self.wood.set_vec("u_uvOffset", (0.0, 0.0))
+        self.wood.set_vec("u_tintColor", (1.0, 1.0, 1.0))
+        self.wood.set_float("u_alpha", 1.0)
+
+        self.depth = ShaderProgram("depth.vs", "depth.fs")
+        self.water = ShaderProgram("water.vs", "river_water.fs")
+        self.water.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_waterNormal")
+        self.water.set_int("u_shadowMap", SHADOW_SLOT)
+        self.marker = ShaderProgram(None, "marker.fs")
+        self.ring = ShaderProgram(None, "target_ring.fs")
+        self.decal = ShaderProgram(None, "decal.fs")
+        self.void = ShaderProgram(None, "dark_void.fs")
+        self.gradient = ShaderProgram(None, "ui_gradient.fs")
+        self.fxaa = ShaderProgram(None, "fxaa.fs")
+
+        # -- baked textures ---------------------------------------------------
+        bake = ShaderProgram(None, "bake_wood.fs")
+        self.wood_tex = {}
+        self.wood_nrm = {}
+        for key, (light, dark, fleck, seed, freq) in WOODS.items():
+            self.wood_tex[key] = self._bake(bake, 1024, light=light, dark=dark, fleck=fleck, seed=seed, freq=freq, mode=0)
+            self.wood_nrm[key] = self._bake(bake, 1024, light=light, dark=dark, fleck=fleck, seed=seed, freq=freq, mode=1)
+        bake.unload()
+        wbake = ShaderProgram(None, "bake_water_normal.fs")
+        self.water_nrm = self._bake(wbake, 512)
+        wbake.unload()
+
+        self.blank = self._keep(render_to_texture(4, 4, lambda w, h: None, mipmaps=False))
+        self.glyph_tex = {(k, s): self._keep(self._glyph_overlay(k, s)) for k in Kind for s in Side}
+        self.red_markings = self._keep(self._board_markings(layout.RED_PLATEAU, range(0, 5)))
+        self.black_markings = self._keep(self._board_markings(layout.BLACK_PLATEAU, range(5, 10)))
+        self.river_text = self._keep(self._river_calligraphy())
+
+        # -- meshes -------------------------------------------------------------
+        self.piece_mesh = self._mesh(build_piece_mesh())
+        self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
+        self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
+        self.quad = self._mesh(build_quad())
+        self.box = self._mesh(build_unit_box())
+        self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z))
+        self.river_quad = self._mesh(build_quad(-0.6, 8.6, layout.RIVER_Z0 + 0.05, layout.RIVER_Z1 - 0.05,
+                                                config.WATER_LEVEL + 0.07))
+
+        # -- materials ------------------------------------------------------------
+        self.piece_mat = {}
+        for (k, s), tex in self.glyph_tex.items():
+            wood = "rosewood" if s is Side.RED else "ebony"
+            self.piece_mat[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+        self.debris_mat = {
+            Side.RED: self._material(self.wood, self.wood_tex["rosewood"], self.blank, self.wood_nrm["rosewood"]),
+            Side.BLACK: self._material(self.wood, self.wood_tex["ebony"], self.blank, self.wood_nrm["ebony"]),
+        }
+        self.plateau_mat = {
+            Side.RED: self._material(self.wood, self.wood_tex["plateau_red"], self.red_markings, self.wood_nrm["plateau_red"]),
+            Side.BLACK: self._material(self.wood, self.wood_tex["plateau_black"], self.black_markings, self.wood_nrm["plateau_black"]),
+        }
+        self.water_mat = self._material(self.water, self.water_nrm)
+        self.marker_mat = self._material(self.marker)
+        self.ring_mat = self._material(self.ring)
+        self.decal_mat = self._material(self.decal, self.river_text)
+        self.depth_mat = self._material(self.depth)
+
+        self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
+
+    # -- helpers -----------------------------------------------------------------
+    def _keep(self, tex):
+        self._textures.append(tex)
+        return tex
+
+    def _mesh(self, m: GpuMesh) -> GpuMesh:
+        self._meshes.append(m)
+        return m
+
+    def _material(self, prog: ShaderProgram, albedo=None, overlay=None, normal=None):
+        m = rl.load_material_default()
+        m.shader = prog.shader
+        if albedo is not None:
+            m.maps[rl.MATERIAL_MAP_ALBEDO].texture = albedo
+        if overlay is not None:
+            m.maps[rl.MATERIAL_MAP_METALNESS].texture = overlay
+        if normal is not None:
+            m.maps[rl.MATERIAL_MAP_NORMAL].texture = normal
+        return m
+
+    def _bake(self, prog: ShaderProgram, size: int, light=(1, 1, 1), dark=(0, 0, 0), fleck=(1, 1, 1), seed=0.0, freq=10.0, mode=0):
+        prog.set_vec("u_light", light)
+        prog.set_vec("u_dark", dark)
+        prog.set_vec("u_fleck", fleck)
+        prog.set_float("u_seed", seed)
+        prog.set_float("u_ringFreq", freq)
+        prog.set_int("u_mode", mode)
+
+        def draw(w, h):
+            rl.begin_shader_mode(prog.shader)
+            draw_fullscreen_quad(w, h)
+            rl.end_shader_mode()
+
+        tex = render_to_texture(size, size, draw, mipmaps=True, flip=False, clear=(0, 0, 0, 255))
+        rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
+        return self._keep(tex)
+
+    def _glyph_overlay(self, kind: Kind, side: Side):
+        glyph = GLYPHS[kind][int(side)]
+        font = self.fonts.glyph
+        col = GLYPH_GOLD if side is Side.RED else GLYPH_CYAN
+        shadow = (40, 8, 4) if side is Side.RED else (0, 0, 0)
+
+        def draw(w, h):
+            _blend_separate()
+            c = rl.Vector2(w / 2, h / 2)
+            rl.draw_ring(c, w * 0.385, w * 0.405, 0, 360, 128, rl.Color(*col, 255))
+            rl.draw_ring(c, w * 0.345, w * 0.355, 0, 360, 128, rl.Color(*col, 200))
+            if kind is Kind.QUEEN:
+                for i in range(8):  # crown studs mark the promoted piece
+                    a = i * math.pi / 4
+                    rl.draw_circle_v(rl.Vector2(c.x + math.cos(a) * w * 0.375, c.y + math.sin(a) * w * 0.375), w * 0.018,
+                                     rl.Color(*col, 255))
+            size = w * 0.50
+            m = rl.measure_text_ex(font, glyph, size, 0)
+            pos = rl.Vector2(c.x - m.x / 2, c.y - m.y / 2 - size * 0.02)
+            rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + w * 0.008, pos.y + w * 0.010), size, 0, rl.Color(*shadow, 230))
+            rl.draw_text_ex(font, glyph, pos, size, 0, rl.Color(*col, 255))
+            rl.end_blend_mode()
+
+        tex = render_to_texture(512, 512, draw)
+        rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
+        return tex
+
+    def _board_markings(self, rect, rows):
+        x0, x1, z0, z1 = rect
+        ppu = 128.0
+        W, H = int((x1 - x0) * ppu), int((z1 - z0) * ppu)
+        rows = list(rows)
+        side = Side.RED if rows[0] == 0 else Side.BLACK
+
+        def P(x, y):
+            wx, wz = layout.world_xz(x, y)
+            return rl.Vector2((wx - x0) * ppu, (wz - z0) * ppu)
+
+        def PW(wx, wz):
+            return rl.Vector2((wx - x0) * ppu, (wz - z0) * ppu)
+
+        col = rl.Color(*INLAY_GOLD, 235)
+        thin = 0.032 * ppu
+
+        def draw(w, h):
+            _blend_separate()
+            for y in rows:
+                rl.draw_line_ex(P(0, y), P(8, y), thin, col)
+            for x in range(9):
+                rl.draw_line_ex(P(x, rows[0]), P(x, rows[-1]), thin, col)
+            py = (0, 2) if side is Side.RED else (7, 9)
+            rl.draw_line_ex(P(3, py[0]), P(5, py[1]), thin, col)
+            rl.draw_line_ex(P(5, py[0]), P(3, py[1]), thin, col)
+            # position marks for cannons & soldiers
+            marks = [(1, 2), (7, 2)] + [(x, 3) for x in (0, 2, 4, 6, 8)] if side is Side.RED else \
+                    [(1, 7), (7, 7)] + [(x, 6) for x in (0, 2, 4, 6, 8)]
+            g, L = 0.08, 0.20
+            for (mx, my) in marks:
+                wx, wz = layout.world_xz(mx, my)
+                for sx in (-1, 1):
+                    if not (0 <= mx + sx * 0.5 <= 8):
+                        continue
+                    for sz in (-1, 1):
+                        a = PW(wx + sx * g, wz + sz * g)
+                        rl.draw_line_ex(a, PW(wx + sx * (g + L), wz + sz * g), thin * 0.9, col)
+                        rl.draw_line_ex(a, PW(wx + sx * g, wz + sz * (g + L)), thin * 0.9, col)
+            # double border around this half
+            za, zb = layout.world_xz(0, rows[0])[1], layout.world_xz(0, rows[-1])[1]
+            zlo, zhi = min(za, zb), max(za, zb)
+            for off, th in ((0.16, 0.05), (0.26, 0.022)):
+                r = rl.Rectangle((-off - x0) * ppu, (zlo - off - z0) * ppu, (8 + 2 * off) * ppu, (zhi - zlo + 2 * off) * ppu)
+                rl.draw_rectangle_lines_ex(r, th * ppu, col)
+            rl.end_blend_mode()
+
+        tex = render_to_texture(W, H, draw)
+        rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
+        return tex
+
+    def _river_calligraphy(self):
+        font = self.fonts.glyph
+        W, H = 2048, 256
+
+        def draw(w, h):
+            _blend_separate()
+            size = h * 0.78
+            for text, cx in (("楚  河", w * 0.27), ("漢  界", w * 0.73)):
+                m = rl.measure_text_ex(font, text, size, 0)
+                rl.draw_text_ex(font, text, rl.Vector2(cx - m.x / 2, h / 2 - m.y / 2), size, 0, rl.WHITE)
+            rl.end_blend_mode()
+
+        tex = render_to_texture(W, H, draw)
+        rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
+        return tex
+
+    def unload(self) -> None:
+        self.light.unload()
+        for m in self._meshes:
+            m.unload()
+        for t in self._textures:
+            rl.unload_texture(t)
+        for p in (self.wood, self.depth, self.water, self.marker, self.ring, self.decal, self.void, self.gradient, self.fxaa):
+            p.unload()

@@ -1,0 +1,76 @@
+"""XIANQI: CHAOS — entry point.
+
+    python main.py                 # launch the game
+    python main.py --local         # jump straight into a hot-seat board
+    python main.py --rules         # open Rules & Tutorial
+    python main.py --smoke DIR     # headless-ish smoke run: visit every screen, save screenshots to DIR
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="XIANQI: CHAOS")
+    parser.add_argument("--local", action="store_true", help="start a local hot-seat duel")
+    parser.add_argument("--rules", action="store_true", help="open the rules & tutorial")
+    parser.add_argument("--host", action="store_true", help="open START LOBBY directly")
+    parser.add_argument("--join", action="store_true", help="open JOIN LOBBY directly")
+    parser.add_argument("--name", help="player name for this session")
+    parser.add_argument("--size", default="1600x900", help="window size, e.g. 1920x1080")
+    parser.add_argument("--smoke", metavar="DIR", help="run the automated screen tour and save screenshots")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s %(levelname)s: %(message)s")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+    from xianqi.core.app import App
+
+    w, _, h = args.size.lower().partition("x")
+    app = App(int(w), int(h))
+    if args.name:
+        from xianqi.net.protocol import clean_name
+
+        app.profile.name = clean_name(args.name)
+
+    if args.smoke:
+        from xianqi.tools.smoke import install
+
+        install(app, args.smoke)
+
+    first = None
+    if args.local:
+        from xianqi.game import Side
+        from xianqi.net.link import LocalLink
+        from xianqi.scenes.game import GameScene
+
+        first = GameScene(app, LocalLink({Side.RED: "Red", Side.BLACK: "Black"}))
+    elif args.rules:
+        from xianqi.scenes.rules import RulesScene
+
+        first = RulesScene(app)
+    elif args.host:
+        from xianqi.scenes.host_lobby import HostLobbyScene
+
+        first = HostLobbyScene(app)
+    elif args.join:
+        from xianqi.scenes.join_lobby import JoinLobbyScene
+
+        first = JoinLobbyScene(app)
+    app.run(first)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,164 @@
+"""Main-menu backdrop: 16-24 wooden Xianqi discs drifting in zero gravity above
+the dark water (CLAUDE.md Section 2.2).
+
+Physics run on a 2D bounding plane (x, z) with elastic disc-disc collisions,
+restitution e = 0.95, using the impulse update
+
+    v1' = v1 - (1+e)/2 * 2 m2/(m1+m2) * <v1-v2, x1-x2>/|x1-x2|^2 * (x1-x2)
+
+(the spec's formula is the e = 1 case). Height bobs sinusoidally (anti-gravity
+float); the cursor gently repels discs.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass
+
+import pyray as rl
+
+from .. import config
+from ..game.pieces import Kind, Side
+from . import layout
+
+RESTITUTION = 0.95
+
+
+@dataclass
+class Disc:
+    x: float
+    z: float
+    vx: float
+    vz: float
+    r: float
+    mass: float
+    y0: float
+    phase: float
+    omega: float
+    spin: float
+    yaw: float
+    tilt_axis: tuple
+    tilt: float
+    kind: Kind
+    side: Side
+    uv: tuple
+
+
+class MenuWorld:
+    def __init__(self, count: int = 22, seed: int = 2024) -> None:
+        rng = random.Random(seed)
+        self.cx, self.cz = layout.CENTER_X, layout.CENTER_Z
+        self.half_w, self.half_d = 10.5, 6.5
+        self.time = 0.0
+        self.discs: list[Disc] = []
+        kinds = list(Kind)
+        count = max(16, min(24, count))
+        tries = 0
+        while len(self.discs) < count and tries < 2000:
+            tries += 1
+            scale = rng.uniform(1.0, 1.7)
+            r = config.PIECE_RADIUS * scale
+            x = self.cx + rng.uniform(-self.half_w + r, self.half_w - r)
+            z = self.cz + rng.uniform(-self.half_d + r, self.half_d - r)
+            if any(math.hypot(x - d.x, z - d.z) < r + d.r + 0.1 for d in self.discs):
+                continue
+            a = rng.uniform(0, 2 * math.pi)
+            sp = rng.uniform(0.3, 0.9)
+            ta = rng.uniform(0, 2 * math.pi)
+            self.discs.append(Disc(
+                x=x, z=z, vx=math.cos(a) * sp, vz=math.sin(a) * sp, r=r, mass=scale * scale,
+                y0=rng.uniform(1.0, 3.2), phase=rng.uniform(0, 6.28), omega=rng.uniform(0.9, 1.6),
+                spin=rng.uniform(-0.5, 0.5), yaw=rng.uniform(0, 6.28),
+                tilt_axis=(math.cos(ta), 0.0, math.sin(ta)), tilt=rng.uniform(0.15, 0.6),
+                kind=rng.choice(kinds), side=rng.choice((Side.RED, Side.BLACK)), uv=(rng.random(), rng.random()),
+            ))
+        self.repel: tuple | None = None
+
+    def update(self, dt: float) -> None:
+        dt = min(dt, 1 / 30)
+        self.time += dt
+        discs = self.discs
+        for d in discs:
+            if self.repel is not None:
+                dx, dz = d.x - self.repel[0], d.z - self.repel[1]
+                dist2 = dx * dx + dz * dz
+                if dist2 < 9.0:
+                    f = 2.2 / (dist2 + 0.5)
+                    inv = 1.0 / math.sqrt(dist2 + 1e-6)
+                    d.vx += dx * inv * f * dt
+                    d.vz += dz * inv * f * dt
+            # keep the dance alive: gentle speed regulation (energy lost at e < 1)
+            sp = math.hypot(d.vx, d.vz)
+            target = 0.6
+            if sp > 1e-4:
+                k = 1.0 + (target - sp) * 0.25 * dt
+                d.vx *= k
+                d.vz *= k
+            d.x += d.vx * dt
+            d.z += d.vz * dt
+            d.yaw += d.spin * dt
+            # bounding plane walls
+            if d.x - d.r < self.cx - self.half_w and d.vx < 0:
+                d.vx = -d.vx * RESTITUTION
+            if d.x + d.r > self.cx + self.half_w and d.vx > 0:
+                d.vx = -d.vx * RESTITUTION
+            if d.z - d.r < self.cz - self.half_d and d.vz < 0:
+                d.vz = -d.vz * RESTITUTION
+            if d.z + d.r > self.cz + self.half_d and d.vz > 0:
+                d.vz = -d.vz * RESTITUTION
+        n = len(discs)
+        for i in range(n):
+            a = discs[i]
+            for j in range(i + 1, n):
+                b = discs[j]
+                dx, dz = a.x - b.x, a.z - b.z
+                dist2 = dx * dx + dz * dz
+                rr = a.r + b.r
+                if dist2 >= rr * rr or dist2 < 1e-9:
+                    continue
+                dvx, dvz = a.vx - b.vx, a.vz - b.vz
+                dot = dvx * dx + dvz * dz
+                if dot < 0:  # approaching
+                    k = (1 + RESTITUTION) / 2.0
+                    ja = k * 2 * b.mass / (a.mass + b.mass) * dot / dist2
+                    jb = k * 2 * a.mass / (a.mass + b.mass) * dot / dist2
+                    a.vx -= ja * dx
+                    a.vz -= ja * dz
+                    b.vx += jb * dx
+                    b.vz += jb * dz
+                    a.spin += 0.3 * (b.mass / (a.mass + b.mass))
+                    b.spin -= 0.3 * (a.mass / (a.mass + b.mass))
+                # positional correction
+                dist = math.sqrt(dist2)
+                push = (rr - dist) / 2.0 / dist
+                a.x += dx * push
+                a.z += dz * push
+                b.x -= dx * push
+                b.z -= dz * push
+
+    def _transform(self, d: Disc):
+        # Section 6.3 style anti-gravity float: Y = Y0 + A sin(wt)
+        y = d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase)
+        s = d.r / config.PIECE_RADIUS
+        m = rl.matrix_scale(s, s, s)
+        m = rl.matrix_multiply(m, rl.matrix_rotate_y(d.yaw))
+        tilt = d.tilt * math.sin(self.time * 0.5 + d.phase)
+        m = rl.matrix_multiply(m, rl.matrix_rotate(rl.Vector3(*d.tilt_axis), tilt))
+        return rl.matrix_multiply(m, rl.matrix_translate(d.x, y, d.z))
+
+    def draw_depth(self, assets) -> None:
+        for d in self.discs:
+            assets.piece_mesh.draw(assets.depth_mat, self._transform(d))
+
+    def draw_opaque(self, assets) -> None:
+        w = assets.wood
+        w.set_float("u_overlayEmissive", 0.7)
+        w.set_vec("u_emissive", (0.0, 0.0, 0.0))
+        for d in self.discs:
+            w.set_vec("u_uvOffset", d.uv)
+            assets.piece_mesh.draw(assets.piece_mat[(d.kind, d.side)], self._transform(d))
+        w.set_vec("u_uvOffset", (0.0, 0.0))
+
+    def draw_transparent(self, assets) -> None:
+        pass

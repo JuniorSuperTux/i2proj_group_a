@@ -1,0 +1,44 @@
+"""Shared floating-disc void backdrop for menu, lobby and rules screens."""
+
+from __future__ import annotations
+
+import math
+
+import pyray as rl
+
+from ..core.scene import Scene
+from ..render import layout
+from ..render.world import OrbitCamera, render_world, shadow_pass
+
+
+class BackdropScene(Scene):
+    camera: OrbitCamera | None = None  # shared across backdrop scenes for continuity
+
+    def __init__(self, app) -> None:
+        super().__init__(app)
+        if BackdropScene.camera is None:
+            BackdropScene.camera = OrbitCamera(target=(layout.CENTER_X, 1.0, layout.CENTER_Z), yaw=0.0, pitch=0.92,
+                                               dist=16.0, fovy=46.0)
+        self.cam = BackdropScene.camera
+        self.dim = 0.0  # extra darkening behind dense UI
+
+    def update(self, dt: float) -> None:
+        world = self.app.menu_world
+        t = self.app.time
+        self.cam.set_goal(yaw=math.sin(t * 0.05) * 0.35, pitch=0.92 + math.sin(t * 0.07) * 0.06, dist=16.0)
+        self.cam.update(dt)
+        hit = self.cam.ray_plane(rl.get_mouse_position(), 2.0)
+        world.repel = hit
+        world.update(dt)
+
+    def prepare_world(self) -> None:
+        self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
+        shadow_pass(self.app.assets, [self.app.menu_world])
+
+    def draw_world(self) -> None:
+        render_world(self.app.assets, self.cam, self.app.time, [self.app.menu_world], water_fade=(8.0, 17.0))
+        if self.dim > 0:
+            rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(), rl.Color(3, 3, 5, int(255 * self.dim)))
+
+    def mouse(self):
+        return rl.get_mouse_position(), rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)

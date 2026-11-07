@@ -1,0 +1,164 @@
+"""Loopback integration tests for ENet sessions, match links and LAN discovery."""
+
+import os
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from xianqi.game import Move, Side, Status  # noqa: E402
+from xianqi.net import ClientLink, ClientSession, HostLink, HostSession, LobbyBeacon, LobbyBrowser  # noqa: E402
+from xianqi.net import protocol as P  # noqa: E402
+
+PORT = 47900
+
+
+def pump(*endpoints, until=lambda: False, timeout=2.0, sink=None):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        for ep in endpoints:
+            evs = ep.poll()
+            if sink is not None:
+                sink.setdefault(id(ep), []).extend(evs)
+        if until():
+            return True
+        time.sleep(0.002)
+    return until()
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_roundtrip(self):
+        msg = P.move("1242", 0, "abc")
+        self.assertEqual(P.decode(P.encode(msg)), msg)
+
+    def test_rejects_garbage(self):
+        for bad in (b"\xff\xfe", b"[1,2]", b"{}", b'{"t": 5}'):
+            with self.assertRaises(P.ProtocolError):
+                P.decode(bad)
+
+    def test_square_validation(self):
+        self.assertEqual(P.square_or_none([3, 4]), (3, 4))
+        for bad in ([9, 0], [0, 10], [True, 1], "ab", None, [1]):
+            self.assertIsNone(P.square_or_none(bad))
+
+    def test_clean_name(self):
+        self.assertEqual(P.clean_name("  Bob\x00 "), "Bob")
+        self.assertEqual(P.clean_name(""), "Player")
+        self.assertEqual(len(P.clean_name("x" * 99)), P.MAX_NAME_LEN)
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.host = HostSession("Hosty", port=PORT)
+        self.client = ClientSession("Clienty", "127.0.0.1", self.host.port)
+
+    def tearDown(self):
+        self.client.close()
+        self.host.close()
+
+    def handshake(self):
+        self.assertTrue(pump(self.host, self.client, until=lambda: self.client.state == "joined" and self.host.has_guest))
+        self.assertEqual(self.host.guest_name, "Clienty")
+        self.assertEqual(self.client.host_name, "Hosty")
+
+    def test_full_match_flow(self):
+        self.handshake()
+        names = {Side.RED: "Hosty", Side.BLACK: "Clienty"}
+        hlink = HostLink(self.host, None, names)
+
+        # Client lobby waits for START, then builds its link.
+        start = []
+
+        def got_start():
+            for ev in self.client.poll():
+                if ev.kind == "message" and ev.msg["t"] == P.T.START:
+                    start.append(ev.msg)
+            return bool(start)
+
+        self.assertTrue(pump(self.host, until=got_start))
+        clink = ClientLink(self.client, names, start[0]["start_fen"], start[0]["moves"])
+
+        # Red (host) moves: cannon to centre.
+        self.assertIsNotNone(hlink.submit_move(Move(1, 2, 4, 2)))
+        self.assertFalse(hlink.can_move(Side.RED))
+        evs = []
+        pump(hlink, clink, until=lambda: clink.match.ply == 1)
+        self.assertEqual(clink.match.state_hash(), hlink.match.state_hash())
+
+        # Black (client) predicted move: horse.
+        self.assertIsNotNone(clink.submit_move(Move(7, 9, 6, 7)))
+        self.assertEqual(clink.match.ply, 2)  # applied optimistically
+        pump(hlink, clink, until=lambda: hlink.match.ply == 2 and not clink._pending)
+        self.assertEqual(clink.match.state_hash(), hlink.match.state_hash())
+
+        # A rogue out-of-turn request is rejected and the client resyncs.
+        self.client.send(P.move_req("0604", 2))
+        events = []
+        pump(hlink, until=lambda: False, timeout=0.2)
+        pump(clink, until=lambda: any(e.kind == "resync" for e in events) or bool(events.extend(clink.poll())), timeout=1.0)
+        self.assertEqual(clink.match.state_hash(), hlink.match.state_hash())
+
+        # Hover presence travels on the unreliable channel.
+        clink.send_hover((6, 7), (4, 4))
+        got = []
+        pump(clink, until=lambda: bool(got.extend(e for e in hlink.poll() if e.kind == "hover")) or bool(got), timeout=1.0)
+        self.assertEqual(got[0].data["sel"], (6, 7))
+
+        # Client resigns -> host sees Red win.
+        clink.resign(Side.BLACK)
+        pump(clink, until=lambda: hlink.poll() is not None and hlink.match.over, timeout=1.0)
+        self.assertIs(hlink.match.status, Status.RED_WIN)
+
+        # Rematch handshake: client asks, host accepts -> fresh board on both.
+        clink.request_rematch()
+        pump(clink, until=lambda: hlink.poll() is not None and hlink.rematch_offered_by_peer, timeout=1.0)
+        hlink.request_rematch()
+        pump(hlink, clink, until=lambda: clink.match.ply == 0 and not clink.match.over, timeout=1.0)
+        self.assertEqual(clink.match.state_hash(), hlink.match.state_hash())
+
+    def test_disconnect_detected(self):
+        self.handshake()
+        hlink = HostLink(self.host, None, {Side.RED: "a", Side.BLACK: "b"})
+        self.client.close()
+        evs = []
+        pump(until=lambda: bool(evs.extend(hlink.poll())) or any(e.kind == "peer_left" for e in evs), timeout=2.0)
+        self.assertTrue(any(e.kind == "peer_left" for e in evs))
+
+    def test_second_client_rejected(self):
+        self.handshake()
+        other = ClientSession("Late", "127.0.0.1", self.host.port)
+        try:
+            pump(self.host, self.client, other, until=lambda: other.state == "failed", timeout=3.0)
+            self.assertEqual(other.state, "failed")
+            self.assertIn("full", other.error)
+        finally:
+            other.close()
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_beacon_seen_on_loopback(self):
+        port = 47901
+        browser = LobbyBrowser(discovery_port=port)
+        beacon = LobbyBeacon("Lan Party", game_port=47800, discovery_port=port)
+        try:
+            self.assertEqual(browser.error, "")
+            found = []
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 2.0 and not found:
+                beacon.update(force=True)
+                time.sleep(0.05)
+                found = browser.poll()
+            self.assertTrue(found)
+            self.assertEqual(found[0].name, "Lan Party")
+            self.assertEqual(found[0].port, 47800)
+            self.assertTrue(found[0].joinable)
+            beacon.close()
+            time.sleep(0.05)
+            self.assertEqual(browser.poll(), [])
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

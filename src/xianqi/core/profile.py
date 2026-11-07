@@ -1,0 +1,53 @@
+"""Persistent player profile (name, last joined address) in ~/.xianqi_chaos.json."""
+
+from __future__ import annotations
+
+import getpass
+import json
+import logging
+import os
+from dataclasses import asdict, dataclass
+
+from .. import config
+
+log = logging.getLogger("xianqi.profile")
+
+
+def _default_name() -> str:
+    try:
+        n = getpass.getuser()
+    except Exception:
+        n = ""
+    return (n or "Player")[:20]
+
+
+@dataclass
+class Profile:
+    name: str = ""
+    last_address: str = ""
+    fxaa: bool = config.FXAA_DEFAULT
+
+    @staticmethod
+    def load(path: str = config.PROFILE_PATH) -> "Profile":
+        p = Profile(name=_default_name())
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            for k in ("name", "last_address"):
+                if isinstance(data.get(k), str):
+                    setattr(p, k, data[k][:64])
+            if isinstance(data.get("fxaa"), bool):
+                p.fxaa = data["fxaa"]
+        except (OSError, ValueError):
+            pass
+        p.name = p.name.strip()[:20] or _default_name()
+        return p
+
+    def save(self, path: str = config.PROFILE_PATH) -> None:
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(asdict(self), fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except OSError as exc:
+            log.warning("could not save profile: %s", exc)

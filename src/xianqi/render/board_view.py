@@ -1,0 +1,282 @@
+"""3D dual-plateau board: plateaus, pieces, move animation, markers & picking.
+
+BoardView is purely presentational. It mirrors a `Board` (via `sync`) and
+animates `MoveRecord`s handed to it (via `play`); it never decides legality.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+from typing import Optional
+
+import pyray as rl
+
+from .. import config
+from ..game import Board, Kind, MoveRecord, Piece, Side
+from . import layout
+from .debris import DebrisSystem
+from ..core.tween import damp, ease_in_out
+
+H = config.PIECE_HEIGHT
+MARK_Y = 0.006
+
+
+@dataclass
+class PieceVisual:
+    piece: Piece
+    sq: tuple[int, int]
+    pos: list
+    uv: tuple
+    lift: float = 0.0
+    glow: float = 0.0
+    anim_from: Optional[tuple] = None
+    anim_to: Optional[tuple] = None
+    anim_t: float = 0.0
+    anim_dur: float = 0.0
+    hop: float = 0.0
+    victim: Optional["PieceVisual"] = None
+    victim_hit: bool = False
+    promote_to: Optional[Piece] = None
+    flash: float = 0.0
+    bob_phase: float = field(default_factory=lambda: random.uniform(0, 6.28))
+
+    @property
+    def animating(self) -> bool:
+        return self.anim_to is not None
+
+
+@dataclass
+class Markers:
+    hover: Optional[tuple] = None
+    selected: Optional[tuple] = None
+    moves: list = field(default_factory=list)       # quiet targets
+    captures: list = field(default_factory=list)    # capture targets
+    last_move: Optional[tuple] = None               # (src, dst)
+    check: Optional[tuple] = None                   # general square in check
+    duel_target: Optional[tuple] = None             # Flying General target
+    peer_hover: Optional[tuple] = None
+    peer_selected: Optional[tuple] = None
+    local_color: tuple = (1.0, 0.78, 0.36)
+    peer_color: tuple = (0.0, 0.9, 1.0)
+
+
+class BoardView:
+    def __init__(self) -> None:
+        self.visuals: list[PieceVisual] = []
+        self.debris = DebrisSystem()
+        self.markers = Markers()
+        self.events: list[tuple] = []   # ("impact", record) | ("landed", record) | ("promoted", record)
+        self._pending_records: list[MoveRecord] = []
+        self._active: Optional[tuple[PieceVisual, MoveRecord]] = None
+        self.time = 0.0
+
+    # -- state mirroring ------------------------------------------------------
+    @staticmethod
+    def world_pos(sq) -> list:
+        x, z = layout.world_xz(*sq)
+        return [x, layout.BOARD_TOP, z]
+
+    def sync(self, board: Board) -> None:
+        self._pending_records.clear()
+        self._active = None
+        rng = random.Random(7)
+        self.visuals = [
+            PieceVisual(piece=p, sq=(x, y), pos=self.world_pos((x, y)), uv=(rng.random(), rng.random()))
+            for x, y, p in board.pieces()
+        ]
+
+    def visual_at(self, sq) -> Optional[PieceVisual]:
+        for v in self.visuals:
+            if v.sq == sq:
+                return v
+        return None
+
+    def play(self, record: MoveRecord) -> None:
+        """Queue a move animation (moves play strictly in order)."""
+        self._pending_records.append(record)
+
+    @property
+    def busy(self) -> bool:
+        return self._active is not None or bool(self._pending_records)
+
+    def _finish_active(self) -> None:
+        if self._active is None:
+            return
+        v, rec = self._active
+        v.anim_t = v.anim_dur
+        self._step_anim(v, rec, 0.0)
+
+    def _start(self, rec: MoveRecord) -> None:
+        mover = self.visual_at(rec.move.src)
+        if mover is None:
+            return
+        victim = self.visual_at(rec.move.dst)
+        mover.anim_from = tuple(mover.pos)
+        mover.anim_to = tuple(self.world_pos(rec.move.dst))
+        dist = math.dist(mover.anim_from, mover.anim_to)
+        mover.anim_dur = min(0.85, 0.36 + 0.06 * dist)
+        mover.anim_t = 0.0
+        mover.hop = 0.35 + min(1.1, 0.12 * dist) + (0.4 if victim else 0.0)
+        mover.victim = victim
+        mover.victim_hit = False
+        mover.promote_to = Piece(Kind.QUEEN, rec.piece.side) if rec.promoted else None
+        mover.sq = rec.move.dst
+        if victim is not None:
+            victim.sq = (-99, -99)  # no longer addressable
+        self._active = (mover, rec)
+
+    def _step_anim(self, v: PieceVisual, rec: MoveRecord, dt: float) -> None:
+        v.anim_t = min(v.anim_dur, v.anim_t + dt)
+        k = v.anim_t / v.anim_dur if v.anim_dur > 0 else 1.0
+        e = ease_in_out(k)
+        a, b = v.anim_from, v.anim_to
+        v.pos = [a[0] + (b[0] - a[0]) * e, a[1] + math.sin(k * math.pi) * v.hop, a[2] + (b[2] - a[2]) * e]
+        if v.victim is not None and not v.victim_hit and k >= 0.78:
+            v.victim_hit = True
+            dx, dz = b[0] - a[0], b[2] - a[2]
+            L = math.hypot(dx, dz) or 1.0
+            loser = v.victim if rec.captured is not None else v
+            self.debris.shatter(loser.pos, (dx / L * 3.0, 0.0, dz / L * 3.0), loser.piece.side)
+            if rec.captured is not None:
+                self.visuals.remove(v.victim)
+            self.events.append(("impact", rec))
+        if k >= 1.0:
+            v.pos = list(b)
+            v.anim_from = v.anim_to = None
+            if v.victim is not None and rec.captured is None and v in self.visuals:
+                self.visuals.remove(v)  # attacker fell in the duel; defender holds
+                v.victim.sq = rec.move.dst
+            v.victim = None
+            if v.promote_to is not None:
+                v.piece = v.promote_to
+                v.promote_to = None
+                v.flash = 1.0
+                self.events.append(("promoted", rec))
+            self.events.append(("landed", rec))
+            self._active = None
+
+    # -- per-frame --------------------------------------------------------------
+    def update(self, dt: float) -> list[tuple]:
+        self.time += dt
+        if self._active is None and self._pending_records:
+            self._start(self._pending_records.pop(0))
+        if self._active is not None:
+            # Catch up quickly if several moves are queued (e.g. after a resync burst).
+            speed = 1.0 + 1.5 * len(self._pending_records)
+            self._step_anim(*self._active, dt * speed)
+        sel = self.markers.selected
+        for v in self.visuals:
+            target_lift = 0.14 if (sel is not None and v.sq == sel) else (0.05 if v.sq == self.markers.hover else 0.0)
+            v.lift = damp(v.lift, target_lift, 14.0, dt)
+            v.glow = damp(v.glow, 1.0 if v.sq == sel else 0.0, 10.0, dt)
+            v.flash = max(0.0, v.flash - dt * 1.2)
+        self.debris.update(dt)
+        ev, self.events = self.events, []
+        return ev
+
+    # -- drawing ----------------------------------------------------------------
+    def _piece_transform(self, v: PieceVisual):
+        x, y, z = v.pos
+        bob = math.sin(self.time * 1.4 + v.bob_phase) * 0.012 * (v.lift > 0.02)
+        rot = math.pi if v.piece.side is Side.BLACK else 0.0
+        m = rl.matrix_rotate_y(rot)
+        if v.animating:
+            tilt = math.sin((v.anim_t / max(v.anim_dur, 1e-3)) * math.pi) * 0.25
+            dx = v.anim_to[0] - v.anim_from[0]
+            dz = v.anim_to[2] - v.anim_from[2]
+            L = math.hypot(dx, dz) or 1.0
+            m = rl.matrix_multiply(m, rl.matrix_rotate(rl.Vector3(dz / L, 0.0, -dx / L), -tilt))
+        return rl.matrix_multiply(m, rl.matrix_translate(x, y + v.lift + bob, z))
+
+    def draw_depth(self, assets) -> None:
+        assets.red_plateau.draw(assets.depth_mat, rl.matrix_identity())
+        assets.black_plateau.draw(assets.depth_mat, rl.matrix_identity())
+        for v in self.visuals:
+            assets.piece_mesh.draw(assets.depth_mat, self._piece_transform(v))
+        self.debris.draw_depth(assets)
+
+    def draw_opaque(self, assets) -> None:
+        w = assets.wood
+        ident = rl.matrix_identity()
+        w.set_float("u_overlayEmissive", 0.30)
+        w.set_vec("u_emissive", (0.0, 0.0, 0.0))
+        w.set_vec("u_uvScale", (1.0, 1.0))
+        w.set_vec("u_uvOffset", (0.0, 0.0))
+        assets.red_plateau.draw(assets.plateau_mat[Side.RED], ident)
+        assets.black_plateau.draw(assets.plateau_mat[Side.BLACK], ident)
+
+        w.set_float("u_overlayEmissive", 0.55)
+        lc = self.markers.local_color
+        for v in self.visuals:
+            g = v.glow * (0.55 + 0.45 * math.sin(self.time * 5.0)) * 0.18 + v.flash * 0.9
+            w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.8, lc[2] * g * 0.5))
+            w.set_vec("u_uvOffset", v.uv)
+            assets.piece_mesh.draw(assets.piece_mat[(v.piece.kind, v.piece.side)], self._piece_transform(v))
+        w.set_vec("u_emissive", (0.0, 0.0, 0.0))
+        w.set_vec("u_uvOffset", (0.0, 0.0))
+        self.debris.draw_opaque(assets)
+
+    def _mark(self, assets, sq, style: int, color, intensity: float = 1.0, scale: float = 1.0, y: float = MARK_Y) -> None:
+        x, z = layout.world_xz(*sq)
+        m = assets.marker
+        m.set_int("u_style", style)
+        m.set_vec("u_color", color)
+        m.set_float("u_intensity", intensity)
+        t = rl.matrix_multiply(rl.matrix_scale(scale, 1.0, scale), rl.matrix_translate(x, y, z))
+        assets.quad.draw(assets.marker_mat, t)
+
+    def draw_transparent(self, assets) -> None:
+        # River calligraphy floats just above the water (alpha blended).
+        rl.begin_blend_mode(rl.BLEND_ALPHA)
+        assets.decal.set_vec("u_color", (0.95, 0.80, 0.52))
+        assets.decal.set_float("u_intensity", 0.85)
+        assets.river_quad.draw(assets.decal_mat, rl.matrix_identity())
+        rl.end_blend_mode()
+
+        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+        mk = self.markers
+        lc, pc = mk.local_color, mk.peer_color
+        if mk.last_move:
+            for sq in mk.last_move:
+                self._mark(assets, sq, 3, (0.9, 0.7, 0.35), 0.55, 1.05)
+        if mk.peer_hover and mk.peer_hover != mk.hover:
+            self._mark(assets, mk.peer_hover, 4, pc, 0.7, 0.95)
+        if mk.peer_selected:
+            self._mark(assets, mk.peer_selected, 2, pc, 0.8, 1.15)
+        if mk.hover:
+            self._mark(assets, mk.hover, 4, (1.0, 0.95, 0.85), 0.6, 0.95)
+        if mk.selected:
+            self._mark(assets, mk.selected, 2, lc, 1.2, 1.25)
+        for sq in mk.moves:
+            self._mark(assets, sq, 0, lc, 1.1, 0.9)
+        for sq in mk.captures:
+            self._mark(assets, sq, 1, (1.0, 0.18, 0.26), 1.3, 1.2)
+        if mk.check:
+            self._mark(assets, mk.check, 2, (1.0, 0.1, 0.18), 1.6, 1.45)
+        rl.end_blend_mode()
+
+        if mk.duel_target:
+            # Section 8.2 / 9.6: pulsing red target ring encircling the enemy General.
+            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+            x, z = layout.world_xz(*mk.duel_target)
+            ring = assets.ring
+            ring.set_vec("u_ringColor", (1.0, 0.12, 0.2))
+            for y, s in ((MARK_Y * 2, 1.55), (H + 0.02, 1.05)):
+                t = rl.matrix_multiply(rl.matrix_scale(s, 1.0, s),
+                                       rl.matrix_multiply(rl.matrix_rotate_y(self.time * 0.6), rl.matrix_translate(x, y, z)))
+                assets.quad.draw(assets.ring_mat, t)
+            rl.end_blend_mode()
+
+    # -- picking ----------------------------------------------------------------
+    def pick(self, camera, mouse) -> Optional[tuple[int, int]]:
+        # First try the piece-top plane (what the player sees), then the board plane.
+        for plane in (H * 0.6, layout.BOARD_TOP):
+            hit = camera.ray_plane(mouse, plane)
+            if hit is None:
+                continue
+            sq = layout.nearest_square(hit[0], hit[1], 0.48)
+            if sq is not None and (plane == layout.BOARD_TOP or self.visual_at(sq) is not None):
+                return sq
+        return None

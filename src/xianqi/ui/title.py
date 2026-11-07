@@ -1,0 +1,49 @@
+"""XIANQI: CHAOS title: massive bold serif, emissive golden-red gradient fill
+with multi-drop shadows and a slow shimmer sweep (CLAUDE.md Section 2.1)."""
+
+from __future__ import annotations
+
+import math
+
+import pyray as rl
+
+from .widgets import measure, ui_scale
+
+TITLE = "XIANQI: CHAOS"
+GOLD_TOP = (1.0, 0.86, 0.45)
+RED_BOTTOM = (0.92, 0.12, 0.20)
+
+
+def draw_title(assets, font, cx: float, cy: float, t: float, size: float = 96.0, text: str = TITLE) -> float:
+    s = size * ui_scale() * 1.25  # 96pt @ 1080p-equivalent
+    spacing = s * 0.06
+    m = measure(font, text, s, spacing)
+    x, y = cx - m.x / 2, cy - m.y / 2
+
+    # Multi-drop shadows (deep crimson -> black), offset down-right.
+    for i, (off, col) in enumerate(((10, (0, 0, 0, 150)), (6, (70, 4, 14, 200)), (3, (140, 20, 30, 220)))):
+        rl.draw_text_ex(font, text, rl.Vector2(x + off * 0.6, y + off), s, spacing, rl.Color(*col))
+
+    # Emissive bloom halo.
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    pulse = 0.85 + 0.15 * math.sin(t * 1.3)
+    for r, a in ((6, 0.07), (14, 0.045), (26, 0.025)):
+        for ang in range(0, 360, 30):
+            ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
+            rl.draw_text_ex(font, text, rl.Vector2(x + ox, y + oy), s, spacing,
+                            rl.Color(255, 70 + int(60 * (ang % 90) / 90), 50, int(255 * a * pulse)))
+    rl.end_blend_mode()
+
+    # Gradient fill via shader (framebuffer-space rect so it works on HiDPI).
+    sx = rl.get_render_width() / max(1, rl.get_screen_width())
+    sy = rl.get_render_height() / max(1, rl.get_screen_height())
+    g = assets.gradient
+    g.set_vec("u_colTop", GOLD_TOP)
+    g.set_vec("u_colBottom", RED_BOTTOM)
+    g.set_vec("u_rect", (x * sx, (y + m.y * 0.12) * sy, (x + m.x) * sx, (y + m.y * 0.9) * sy))
+    g.set_float("u_screenH", float(rl.get_render_height()))
+    g.set_float("u_time", t)
+    rl.begin_shader_mode(g.shader)
+    rl.draw_text_ex(font, text, rl.Vector2(x, y), s, spacing, rl.WHITE)
+    rl.end_shader_mode()
+    return m.y
