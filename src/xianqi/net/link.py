@@ -1,11 +1,13 @@
 """Match links: the single interface the game scene uses to act on the board.
 
-  LocalLink  — hot-seat, both sides on this machine.
+  LocalLink  — both sides on this machine. Development/test harness only; the
+               game itself is multiplayer-only (CLAUDE.md 11.1).
   HostLink   — this machine is Red and the authority; validates the guest's moves.
   ClientLink — this machine is Black; predicts its own moves optimistically and
                rolls back if the host rejects them or the state hash diverges.
 
 The scene never mutates `link.match` directly: it calls `submit_move()` /
+`submit_drown()` (cast into the sea) /
 `resign()` and consumes `poll()` events to drive animation and HUD.
 """
 
@@ -20,6 +22,7 @@ from .. import config
 from ..game import IllegalMove, Match, Move, MoveRecord, Side
 from ..game.board import START_FEN
 from . import protocol as P
+from ..render.environment import Env
 from .discovery import LobbyBeacon
 from .session import ClientSession, HostSession
 
@@ -60,10 +63,17 @@ class MatchLink:
 
     @property
     def status_text(self) -> str:
-        return "LOCAL DUEL"
+        return "OFFLINE TEST"
 
     # -- actions ------------------------------------------------------------
     def submit_move(self, move: Move) -> Optional[MoveRecord]:
+        return self.submit_action(move.encode())
+
+    def submit_drown(self, sq, drop=None) -> Optional[MoveRecord]:
+        """Cast own piece at `sq` into the sea; `drop` is an optional world (x, z) hint for the animation."""
+        return self.submit_action(f"D{sq[0]}{sq[1]}", drop)
+
+    def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
         raise NotImplementedError
 
     def resign(self, side: Side) -> None:
@@ -86,12 +96,12 @@ class MatchLink:
     def _emit(self, kind: str, record: Optional[MoveRecord] = None, **data) -> None:
         self._events.append(LinkEvent(kind, record, data))
 
-    def _apply_local(self, move: Move) -> Optional[MoveRecord]:
+    def _apply_local(self, code: str, drop=None) -> Optional[MoveRecord]:
         try:
-            rec = self.match.apply(move)
-        except IllegalMove:
+            rec = self.match.apply_code(code)
+        except (IllegalMove, ValueError):
             return None
-        self._emit("move", rec)
+        self._emit("move", rec, drop=drop)
         return rec
 
     def _reset(self, start_fen: str, moves: list[str]) -> bool:
@@ -104,11 +114,12 @@ class MatchLink:
 
 
 class LocalLink(MatchLink):
-    def __init__(self, names: Optional[dict[Side, str]] = None) -> None:
+    def __init__(self, names: Optional[dict[Side, str]] = None, env: str = "sea") -> None:
         super().__init__({Side.RED, Side.BLACK}, names or {Side.RED: "Red", Side.BLACK: "Black"})
+        self.env = Env.parse(env)
 
-    def submit_move(self, move: Move) -> Optional[MoveRecord]:
-        return self._apply_local(move)
+    def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
+        return self._apply_local(code, drop)
 
     def resign(self, side: Side) -> None:
         self.match.resign(side)
@@ -190,20 +201,22 @@ class _NetLink(MatchLink):
 class HostLink(_NetLink):
     """Authoritative side. Owns the session and (optionally) the LAN beacon."""
 
-    def __init__(self, session: HostSession, beacon: Optional[LobbyBeacon], names: dict[Side, str]) -> None:
+    def __init__(self, session: HostSession, beacon: Optional[LobbyBeacon], names: dict[Side, str],
+                 env: str = "sea") -> None:
         super().__init__(session, Side.RED, names, START_FEN, [])
+        self.env = Env.parse(env)
         self.beacon = beacon
         if beacon is not None:
             beacon.players = 2
             beacon.state = "in_game"
-        session.send(P.start(self.match.start_fen, []))
+        session.send(P.start(self.match.start_fen, [], self.env.value))
 
-    def submit_move(self, move: Move) -> Optional[MoveRecord]:
+    def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
         if not self.can_move(self.local_side):
             return None
-        rec = self._apply_local(move)
+        rec = self._apply_local(code, drop)
         if rec is not None:
-            self.session.send(P.move(move.encode(), rec.ply, self.match.state_hash()))
+            self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
         return rec
 
     def request_rematch(self) -> None:
@@ -216,7 +229,7 @@ class HostLink(_NetLink):
     def _start_new_game(self) -> None:
         self.match = Match()
         self.rematch_offered_by_peer = self.rematch_requested = False
-        self.session.send(P.start(self.match.start_fen, []))
+        self.session.send(P.start(self.match.start_fen, [], self.env.value))
         self._emit("new_game")
 
     def _sync_payload(self) -> tuple[str, list[str]]:
@@ -238,10 +251,9 @@ class HostLink(_NetLink):
             return
         if t == P.T.MOVE_REQ:
             reason = ""
-            try:
-                move = Move.decode(msg.get("mv"))
-            except ValueError:
-                move, reason = None, "malformed move"
+            code = msg.get("mv")
+            if not isinstance(code, str) or len(code) > 8:
+                reason = "malformed move"
             if not reason and msg.get("ply") != self.match.ply:
                 reason = "out of turn"
             if not reason and self.match.turn is not Side.BLACK:
@@ -249,14 +261,14 @@ class HostLink(_NetLink):
             rec = None
             if not reason:
                 try:
-                    rec = self.match.apply(move)
-                except IllegalMove as exc:
+                    rec = self.match.apply_code(code)
+                except (IllegalMove, ValueError) as exc:
                     reason = str(exc)
             if rec is None:
                 self.session.send(P.move_reject(reason, *self._sync_payload()))
                 return
             self._emit("move", rec)
-            self.session.send(P.move(move.encode(), rec.ply, self.match.state_hash()))
+            self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
         elif t == P.T.SYNC_REQ:
             self.session.send(P.sync(*self._sync_payload()))
         elif t == P.T.REMATCH_REQ:
@@ -278,18 +290,20 @@ class HostLink(_NetLink):
 class ClientLink(_NetLink):
     """Black side. Applies its own moves immediately (prediction) and reconciles."""
 
-    def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str]) -> None:
+    def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str],
+                 env: str = "sea") -> None:
         super().__init__(session, Side.BLACK, names, start_fen, moves)
+        self.env = Env.parse(env)
         self._pending: dict[int, str] = {}  # ply -> move string awaiting host ack
 
-    def submit_move(self, move: Move) -> Optional[MoveRecord]:
+    def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
         if not self.can_move(self.local_side):
             return None
         ply = self.match.ply
-        rec = self._apply_local(move)
+        rec = self._apply_local(code, drop)
         if rec is not None:
-            self._pending[ply] = move.encode()
-            self.session.send(P.move_req(move.encode(), ply))
+            self._pending[ply] = rec.code
+            self.session.send(P.move_req(rec.code, ply))
         return rec
 
     def request_rematch(self) -> None:
@@ -337,7 +351,7 @@ class ClientLink(_NetLink):
                     return
             elif ply == self.match.ply:
                 try:
-                    rec = self.match.apply(Move.decode(mv))
+                    rec = self.match.apply_code(mv)
                 except (IllegalMove, ValueError):
                     self.session.send(P.simple(P.T.SYNC_REQ))
                     return

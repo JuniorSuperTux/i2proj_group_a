@@ -50,10 +50,26 @@ def _intro_page():
         "Red (帥) moves first and holds the near plateau; Black (將) holds the far one.",
         "The board is 9 files by 10 ranks. Pieces stand on the intersections. The river 楚河 · 漢界 "
         "separates the territories between ranks 4 and 5.",
+        "This is a two-player LAN game: one player hosts with START LOBBY, the other joins with JOIN LOBBY. "
         "WIN by capturing the enemy General. Generals are unbounded in CHAOS, so there is no palace to hide in "
         "- a General left exposed can simply be taken. Facing Generals are legal, but deadly.",
-        "CONTROLS: left-click a piece to select it, then click a glowing marker to move. Right-drag orbits the "
-        "camera, the wheel zooms, V flips the view, R resets it, Esc opens the match menu.",
+        "CONTROLS: click a piece to select it, then click a glowing marker to move - or drag the piece and "
+        "release it; it takes the legal move nearest to where you let go. Right-drag orbits the camera, the wheel "
+        "zooms, V flips the view, R resets it, Esc opens the match menu.",
+    ], None)
+
+
+def _sea_page():
+    return ("OVERBOARD", "Precise drops · cast off the board · battlefields", [
+        "DRAG & DROP: hold a piece and drag it. A spinning reticle shows exactly where it will land. Let go "
+        "close to a legal move and it moves; let go anywhere else on the board - or back on its own square - and "
+        "it simply returns. No turn is spent.",
+        "Release a dragged piece OUTSIDE the chessboard - or, with a piece selected, click outside it - and that "
+        "piece is cast overboard. It is gone for good and it costs your turn. The General too: lose it and you "
+        "lose the battle. The river between the plateaus counts as part of the board.",
+        "BATTLEFIELDS: the host picks SEA, SKY or LAVA in START LOBBY. Overboard pieces splash and sink in the "
+        "sea, plunge through a burst of clouds in the sky, or flare red-hot, spark and smoke in the lava.",
+        "Splinters of defeated pieces that land on the plateaus stay there for the whole round.",
     ], None)
 
 
@@ -106,7 +122,7 @@ def _lan_page():
 
 PAGES = [_intro_page()] + [_piece_page(k) for k in (Kind.GENERAL, Kind.ADVISOR, Kind.ELEPHANT, Kind.HORSE,
                                                       Kind.CHARIOT, Kind.CANNON, Kind.SOLDIER, Kind.QUEEN)] \
-        + [_duel_page(), _arena_page(), _lan_page()]
+        + [_sea_page(), _duel_page(), _arena_page(), _lan_page()]
 
 
 class RulesScene(BackdropScene):
@@ -116,20 +132,12 @@ class RulesScene(BackdropScene):
         self.page = page
         self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=24)
         self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=24)
-        self.practice_btn = TextButton("PRACTICE BOARD", self.practice, size=24, accent=config.CYAN_ACCENT,
-                                       accent2=config.RED_ACCENT)
         self.back_btn = TextButton("BACK", self.back, size=24)
         self.fade = 1.0
 
     def turn(self, d: int) -> None:
         self.page = (self.page + d) % len(PAGES)
         self.fade = 0.0
-
-    def practice(self) -> None:
-        from ..net.link import LocalLink
-        from .game import GameScene
-
-        self.app.go(GameScene(self.app, LocalLink({Side.RED: "Red", Side.BLACK: "Black"})))
 
     def back(self) -> None:
         self.app.go_menu()
@@ -140,7 +148,7 @@ class RulesScene(BackdropScene):
         if self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
-        for b in (self.prev_btn, self.next_btn, self.practice_btn, self.back_btn):
+        for b in (self.prev_btn, self.next_btn, self.back_btn):
             b.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_RIGHT):
             self.turn(1)
@@ -193,9 +201,8 @@ class RulesScene(BackdropScene):
         text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.86, 16 * sc, C(config.TEXT_DIM), spacing=3,
              align="center")
         by = h * 0.92
-        self.prev_btn.layout(w / 2 - 330 * sc, by)
-        self.next_btn.layout(w / 2 - 110 * sc, by)
-        self.practice_btn.layout(w / 2 + 130 * sc, by)
-        self.back_btn.layout(w / 2 + 360 * sc, by)
-        for b in (self.prev_btn, self.next_btn, self.practice_btn, self.back_btn):
+        self.prev_btn.layout(w / 2 - 240 * sc, by)
+        self.next_btn.layout(w / 2, by)
+        self.back_btn.layout(w / 2 + 240 * sc, by)
+        for b in (self.prev_btn, self.next_btn, self.back_btn):
             b.draw(f)

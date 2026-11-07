@@ -10,7 +10,11 @@ from .. import config
 from ..game import Side
 from ..net import HostLink, HostSession, LobbyBeacon, local_ipv4_addresses
 from ..ui.widgets import ButtonColumn, C, TextButton, TextInput, glow_text, text, ui_scale
+from ..render.environment import Env
+from ..render.environment import spec as env_spec
 from .backdrop import BackdropScene
+
+ENV_ACCENT = {Env.SEA: config.CYAN_ACCENT, Env.SKY: (190, 225, 255, 255), Env.LAVA: (255, 110, 30, 255)}
 
 log = logging.getLogger("xianqi.lobby")
 
@@ -27,6 +31,8 @@ class HostLobbyScene(BackdropScene):
         self.name_input = TextInput("Lobby / player name", app.profile.name, max_len=20)
         self.name_input.on_submit = self._rename
         self.begin_btn = TextButton("BEGIN MATCH", self.begin, enabled=False)
+        self.env_prev = TextButton("‹", lambda: self._cycle_env(-1), size=34)
+        self.env_next = TextButton("›", lambda: self._cycle_env(1), size=34)
         self.column = ButtonColumn([self.begin_btn, TextButton("BACK", self.back, size=26)], spacing=70)
         self.t = 0.0
         self.log: list[str] = []
@@ -35,6 +41,7 @@ class HostLobbyScene(BackdropScene):
         try:
             self.session = HostSession(self.app.profile.name)
             self.beacon = LobbyBeacon(self.app.profile.name, self.session.port)
+            self.beacon.env = self.app.env.value
             self.beacon.update(force=True)
             self.log.append(f"Lobby open on UDP port {self.session.port}")
         except OSError as exc:
@@ -62,13 +69,20 @@ class HostLobbyScene(BackdropScene):
             self.beacon.name = name
             self.beacon.update(force=True)
 
+    def _cycle_env(self, step: int) -> None:
+        env = self.app.env.next(step)
+        self.app.set_env(env)
+        if self.beacon is not None:
+            self.beacon.env = env.value
+            self.beacon.update(force=True)
+
     def begin(self) -> None:
         if self.session is None or not self.session.has_guest:
             return
         if self.name_input.value != self.app.profile.name:
             self._rename(self.name_input.value)
         names = {Side.RED: self.session.name, Side.BLACK: self.session.guest_name}
-        link = HostLink(self.session, self.beacon, names)
+        link = HostLink(self.session, self.beacon, names, self.app.env.value)
         self.handed_off = True
         from .game import GameScene
 
@@ -99,8 +113,13 @@ class HostLobbyScene(BackdropScene):
         self.name_input.update(dt, mouse, clicked)
         if not self.name_input.active and self.name_input.value != self.app.profile.name and clicked:
             self._rename(self.name_input.value)
-        self.column.layout(w / 2, h * 0.76)
+        self.column.layout(w / 2, h * 0.79)
         self.column.update(self.app.font, dt, mouse, clicked)
+        sc = ui_scale()
+        self.env_prev.layout(w / 2 - 170 * sc, h * 0.665)
+        self.env_next.layout(w / 2 + 170 * sc, h * 0.665)
+        self.env_prev.update(self.app.font, dt, mouse, clicked)
+        self.env_next.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_ESCAPE) and not self.name_input.active:
             self.back()
 
@@ -113,9 +132,9 @@ class HostLobbyScene(BackdropScene):
              align="center")
 
         col_x = w / 2 - 300 * sc
-        self.name_input.draw(f, col_x, h * 0.27, 600 * sc)
+        self.name_input.draw(f, col_x, h * 0.235, 600 * sc)
 
-        y = h * 0.43
+        y = h * 0.375
         if self.error:
             text(f, self.error, w / 2, y, 22 * sc, C(config.RED_ACCENT), align="center")
         elif self.session is not None:
@@ -133,7 +152,14 @@ class HostLobbyScene(BackdropScene):
                 text(f, f"Waiting for a challenger{dots}", w / 2, y2, 30 * sc, C(config.TEXT), align="center")
                 text(f, f"Broadcasting on LAN (UDP {config.DISCOVERY_PORT})", w / 2, y2 + 42 * sc, 16 * sc,
                      C(config.TEXT_FAINT), spacing=3, align="center")
-            ly = h * 0.64
-            for i, line in enumerate(self.log[-3:]):
-                text(f, line, w / 2, ly + i * 22 * sc, 16 * sc, C(config.TEXT_FAINT), align="center")
+            ly = h * 0.555
+            for i, line in enumerate(self.log[-2:]):
+                text(f, line, w / 2, ly + i * 20 * sc, 15 * sc, C(config.TEXT_FAINT), align="center")
+        # Battlefield picker (CLAUDE.md 12.1)
+        env = self.app.env
+        text(f, "BATTLEFIELD", w / 2, h * 0.615, 14 * sc, C(config.TEXT_DIM), spacing=5, align="center")
+        glow_text(f, env.title, w / 2, h * 0.645, 34 * sc, C(config.TEXT), C(ENV_ACCENT[env]), spacing=8)
+        text(f, env_spec(env).blurb, w / 2, h * 0.645 + 44 * sc, 14 * sc, C(config.TEXT_FAINT), spacing=1, align="center")
+        self.env_prev.draw(f)
+        self.env_next.draw(f)
         self.column.draw(f)

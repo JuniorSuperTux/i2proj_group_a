@@ -32,11 +32,13 @@ class BackdropScene(Scene):
         world.update(dt)
 
     def prepare_world(self) -> None:
+        if self.app.assets.env is not self.app.env:
+            self.app.assets.set_env(self.app.env)
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         shadow_pass(self.app.assets, [self.app.menu_world])
 
     def draw_world(self) -> None:
-        render_world(self.app.assets, self.cam, self.app.time, [self.app.menu_world], water_fade=(8.0, 17.0))
+        render_world(self.app.assets, self.cam, self.app.time, [self.app.menu_world])
         if self.dim > 0:
             rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(), rl.Color(3, 3, 5, int(255 * self.dim)))
 

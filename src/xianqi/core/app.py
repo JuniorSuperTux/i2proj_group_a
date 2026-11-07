@@ -34,7 +34,8 @@ class App:
 
         self.profile = Profile.load()
         self.fonts = load_fonts()
-        self.assets = RenderAssets(self.fonts)
+        self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
+        self.booted = False
         self.menu_world = MenuWorld()
         self.scenes = SceneManager()
         self.time = 0.0
@@ -50,6 +51,16 @@ class App:
     @property
     def font(self):
         return self.fonts.ui
+
+    @property
+    def env(self):
+        from ..render.environment import Env
+
+        return Env.parse(self.profile.env)
+
+    def set_env(self, env) -> None:
+        self.profile.env = env.value
+        self.profile.save()
 
     def go(self, scene: Scene, instant: bool = False) -> None:
         self.scenes.switch(scene, instant)
@@ -87,7 +98,7 @@ class App:
         rl.clear_background(rl.Color(*config.VOID_BG))
         if scene is not None:
             scene.prepare_world()
-            if self.fxaa:
+            if self.fxaa and self.assets.ready:
                 rt = self._post_target()
                 rl.begin_texture_mode(rt)
                 rl.clear_background(rl.Color(*config.VOID_BG))
@@ -115,11 +126,13 @@ class App:
             hook(self, dt)
 
     def run(self, first: Optional[Scene] = None) -> None:
+        from ..scenes.boot import BootScene
+
         if first is None:
             from ..scenes.main_menu import MainMenuScene
 
             first = MainMenuScene(self)
-        self.go(first)
+        self.go(BootScene(self, first), instant=True)
         try:
             while not rl.window_should_close() and not self.quit_requested:
                 self.frame(min(rl.get_frame_time(), 0.1))

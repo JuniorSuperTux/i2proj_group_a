@@ -13,6 +13,7 @@ from .. import config
 from ..core.tween import damp
 from . import layout
 from .assets import RenderAssets
+from .environment import spec as env_spec
 from .gl import draw_fullscreen_quad
 
 
@@ -91,21 +92,25 @@ class Layer(Protocol):
 
 
 def draw_void(assets: RenderAssets, t: float) -> None:
+    """Backdrop: dark void tinted per battlefield, or the bright sky for SKY."""
     w, h = rl.get_screen_width(), rl.get_screen_height()
-    assets.void.set_float("u_time", t)
-    assets.void.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
-    rl.begin_shader_mode(assets.void.shader)
+    prog = assets.sky_bg if env_spec(assets.env).sky_backdrop else assets.void
+    prog.set_float("u_time", t)
+    prog.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
+    rl.begin_shader_mode(prog.shader)
     draw_fullscreen_quad(w, h)
     rl.end_shader_mode()
 
 
-def draw_water(assets: RenderAssets, t: float, fade_center=(layout.CENTER_X, layout.CENTER_Z), fade=(9.0, 19.0)) -> None:
-    w = assets.water
+def draw_water(assets: RenderAssets, t: float, fade_center=(layout.CENTER_X, layout.CENTER_Z), fade=None) -> None:
+    """The battlefield surface: sea, cloud deck or lava (CLAUDE.md 12.1)."""
+    sp = env_spec(assets.env)
+    w = assets.surface_prog[assets.env]
     w.set_float("u_time", t)
     w.set_vec("u_fadeCenter", fade_center)
-    w.set_vec("u_fadeRange", fade)
+    w.set_vec("u_fadeRange", fade or sp.fade)
     rl.begin_blend_mode(rl.BLEND_ALPHA)
-    assets.water_mesh.draw(assets.water_mat, rl.matrix_translate(0.0, config.WATER_LEVEL, 0.0))
+    assets.water_mesh.draw(assets.surface_mat[assets.env], rl.matrix_translate(0.0, sp.surface_y, 0.0))
     rl.end_blend_mode()
 
 
@@ -121,7 +126,7 @@ def shadow_pass(assets: RenderAssets, layers: Iterable[Layer]) -> None:
 
 
 def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: Iterable[Layer],
-                 water_fade=(9.0, 19.0), extra_transparent: Callable[[], None] | None = None) -> None:
+                 water_fade=None, extra_transparent: Callable[[], None] | None = None) -> None:
     """Void -> opaque -> water -> transparent overlays (call shadow_pass first)."""
     layers = list(layers)
     light = assets.light
@@ -129,11 +134,14 @@ def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: It
     draw_void(assets, t)
 
     view_pos = camera.position
-    for prog in (assets.wood, assets.water):
+    assets.camera = camera.cam
+    for prog in (assets.wood, assets.water, assets.sky_clouds, assets.lava):
         light.apply(prog)
         prog.set_vec("u_viewPos", view_pos)
     for prog in (assets.marker, assets.ring, assets.decal):
         prog.set_float("u_time", t)
+    assets.droplet.set_vec("u_viewPos", view_pos)
+    assets.droplet.set_vec("u_spotlightPos", light.pos)
 
     rl.begin_mode_3d(camera.cam)
     light.bind()

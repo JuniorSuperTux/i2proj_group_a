@@ -13,9 +13,12 @@ from ..game import Kind, Move, MoveRecord, Side, Status
 from ..net.link import MatchLink
 from ..render import layout
 from ..render.board_view import BoardView
+from ..render.environment import Env
 from ..render.world import OrbitCamera, render_world, shadow_pass
 from ..ui.widgets import C, TextButton, Toasts, glow_line, glow_text, text, ui_scale
 
+DRAG_THRESHOLD_PX = 6.0
+SNAP_RADIUS = layout.SNAP_RADIUS   # CLAUDE.md 12.3
 RED_F = (1.0, 0.16, 0.29)
 CYAN_F = (0.0, 0.9, 1.0)
 GOLD_F = (1.0, 0.78, 0.36)
@@ -29,7 +32,8 @@ class GameScene(Scene):
     def __init__(self, app, link: MatchLink) -> None:
         super().__init__(app)
         self.link = link
-        self.view = BoardView()
+        self.env = getattr(link, "env", Env.SEA)
+        self.view = BoardView(self.env)
         self.toasts = Toasts()
         self.selected: Optional[tuple] = None
         self.targets: list = []
@@ -40,8 +44,13 @@ class GameScene(Scene):
         self.over_timer = 0.0
         self.notice = ""
         self.notice_t = 0.0
-        self.rmb_drag = False
-        self.auto_flip = not link.online      # hot-seat: camera follows the side to move
+        # Drag & drop (CLAUDE.md 11.2) / sea casts (11.3)
+        self.press: Optional[dict] = None      # {"sq", "mouse", "was_selected"} while LMB is held on a piece
+        self.dragging = False
+        self.cursor_world: Optional[tuple] = None
+        self.drag_point: Optional[tuple] = None   # world (x, z) under the dragged piece
+        self.scripted_drag: Optional[tuple] = None  # (square, world xz): automated tour holds a drag
+        self.oob = False
 
         local = link.local_sides
         self.view_side = Side.BLACK if local == frozenset({Side.BLACK}) else Side.RED
@@ -154,19 +163,20 @@ class GameScene(Scene):
         for ev in self.link.poll():
             k = ev.kind
             if k == "move":
-                self.view.play(ev.record)
+                self.view.play(ev.record, ev.data.get("drop"))
                 self._clear_selection() if self.selected and self.match.board.get(*self.selected) is None else None
                 if self.selected:
                     self._select(self.selected)
             elif k in ("resync", "new_game"):
-                self.view.sync(self.match.board)
+                if k == "new_game":
+                    self.view.new_round(self.match.board)   # residue lasts one round (12.4)
+                else:
+                    self.view.sync(self.match.board)
                 self._clear_selection()
                 self.over_timer = 0.0
                 if k == "new_game":
                     self.overlay = None
                     self.toasts.push("NEW BATTLE", "the board is reset", config.GOLD)
-                    if self.auto_flip:
-                        self._face(Side.RED)
             elif k == "hover":
                 self.peer_selected = ev.data.get("sel")
                 self.peer_hover = ev.data.get("cur")
@@ -203,8 +213,14 @@ class GameScene(Scene):
             elif kind == "landed":
                 if rec.gives_check and not self.match.over:
                     self.toasts.push("CHECK", f"{rec.piece.side.opponent.label} GENERAL THREATENED", config.RED_ACCENT, 1.6)
-                if self.auto_flip and not self.match.over and rec.ply == self.match.ply - 1:
-                    self._face(self.match.turn)
+            elif kind == "splash":
+                self.camera.add_shake(0.10)
+                if rec.piece.kind is Kind.GENERAL:
+                    self.toasts.push(f"GENERAL LOST TO THE {self._abyss}", f"{rec.piece.side.label} {rec.piece.glyph} {self._fate}",
+                                     config.RED_ACCENT, 2.6)
+                else:
+                    self.toasts.push(f"{rec.piece.glyph}  CAST INTO THE {self._abyss}", f"{rec.piece.side.label} {rec.piece.name.upper()} IS LOST",
+                                     config.CYAN_ACCENT, 1.8)
 
     def _face(self, side: Side) -> None:
         self.view_side = side
@@ -248,11 +264,39 @@ class GameScene(Scene):
             self.menu_btn.layout(w - 90 * sc, h - 48 * sc)
             ui_hit = self.resign_btn.update(font, dt, mouse, clicked) or self.menu_btn.update(font, dt, mouse, clicked)
             over_ui = self.resign_btn.hovered or self.menu_btn.hovered
+            hit = None if over_ui else self.camera.ray_plane(mouse, layout.BOARD_TOP)
+            self.cursor_world = hit
+            self.oob = not over_ui and (hit is None or not layout.in_bounds(*hit))
             self.hover = None if over_ui else self.view.pick(self.camera, mouse)
             if clicked and not ui_hit and not over_ui:
-                self._click(self.hover)
+                self._press(mouse, hit)
+            if self.scripted_drag is not None:
+                sq, pt = self.scripted_drag
+                if self.press is None:
+                    self._select(sq)
+                    self.press = {"sq": sq, "mouse": (mouse.x, mouse.y), "was_selected": False}
+                self.dragging = True
+                self.view.drag = (sq, pt)
+                self.drag_point = pt
+                self.oob = not layout.in_bounds(*pt)
+            elif self.press is not None:
+                if rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
+                    pm = self.press["mouse"]
+                    if not self.dragging and math.hypot(mouse.x - pm[0], mouse.y - pm[1]) > DRAG_THRESHOLD_PX:
+                        self.dragging = True
+                    if self.dragging:
+                        follow = self.camera.ray_plane(mouse, 0.55)
+                        if follow is not None:
+                            self.view.drag = (self.press["sq"], follow)
+                        self.drag_point = follow
+                        self.oob = follow is None or not layout.in_bounds(*follow)
+                        self.hover = None
+                else:
+                    self._release(self.drag_point if self.dragging else hit)
             if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_RIGHT):
-                self._clear_selection() if not self.rmb_drag else None
+                if self.dragging:
+                    self._cancel_drag()
+                self._clear_selection()
             if rl.is_mouse_button_down(rl.MOUSE_BUTTON_RIGHT):
                 d = rl.get_mouse_delta()
                 if abs(d.x) + abs(d.y) > 0:
@@ -261,41 +305,97 @@ class GameScene(Scene):
             if wheel:
                 self.camera.zoom(wheel)
             if rl.is_key_pressed(rl.KEY_V):
-                self.auto_flip = False
                 self._face(self.view_side.opponent)
             if rl.is_key_pressed(rl.KEY_R):
                 self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=1.0, dist=17.0)
             if rl.is_key_pressed(rl.KEY_ESCAPE):
-                if self.selected:
+                if self.dragging:
+                    self._cancel_drag()
+                    self._clear_selection()
+                elif self.selected:
                     self._clear_selection()
                 else:
                     self.open_menu()
         self._update_markers()
         self.link.send_hover(self.selected, self.hover)
 
-    def _click(self, sq) -> None:
-        if sq is None:
-            self._clear_selection()
-            return
+    @property
+    def _abyss(self) -> str:
+        return {Env.SEA: "SEA", Env.SKY: "CLOUDS", Env.LAVA: "LAVA"}[self.env]
+
+    @property
+    def _fate(self) -> str:
+        return {Env.SEA: "sinks beneath the waves", Env.SKY: "vanishes into the clouds",
+                Env.LAVA: "is consumed by the lava"}[self.env]
+
+    # -- board input: click-select, drag & drop, sea casts ------------------------------
+    def _own_movable(self, sq) -> bool:
+        piece = self.match.board.get(*sq) if sq else None
+        return piece is not None and self.link.can_move(piece.side)
+
+    def _snap(self, point, origin) -> tuple[Optional[tuple], bool]:
+        return layout.snap_drop(point, self.targets, origin, SNAP_RADIUS)
+
+    def _move_to(self, src, dst) -> None:
+        self._clear_selection()
+        if self.link.submit_move(Move(src[0], src[1], dst[0], dst[1])) is None:
+            self._say("That move is not allowed")
+
+    def _cast(self, sq, hit) -> None:
+        self._clear_selection()
+        if self.link.submit_drown(sq, hit) is None:
+            self._say("That piece cannot be cast now")
+
+    def _cancel_drag(self) -> None:
+        self.press = None
+        self.dragging = False
+        self.drag_point = None
+        self.view.drag = None
+
+    def _press(self, mouse, hit) -> None:
+        sq = self.hover
         if self.selected and sq in self.targets:
-            move = Move(self.selected[0], self.selected[1], sq[0], sq[1])
-            self._clear_selection()
-            if self.link.submit_move(move) is None:
-                self._say("That move is not allowed")
+            self._move_to(self.selected, sq)
             return
-        piece = self.match.board.get(*sq)
-        if piece is not None and self.link.can_move(piece.side):
-            if self.selected == sq:
-                self._clear_selection()
-            else:
-                self._select(sq)
-        else:
+        if self.selected and (hit is None or not layout.in_bounds(*hit)):
+            # Click-select: clicking outside the chessboard casts the piece into the sea.
+            self._cast(self.selected, hit)
+            return
+        if sq is not None and self._own_movable(sq):
+            was = self.selected == sq
+            self._select(sq)
+            self.press = {"sq": sq, "mouse": (mouse.x, mouse.y), "was_selected": was}
+            return
+        self._clear_selection()
+        piece = self.match.board.get(*sq) if sq else None
+        if piece is not None and not self.match.over:
+            if self.link.online and piece.side not in self.link.local_sides:
+                self._say("That piece belongs to your opponent")
+            elif piece.side is not self.match.turn:
+                self._say(f"It is {self.match.turn.label}'s turn")
+
+    def _release(self, hit) -> None:
+        press, dragged = self.press, self.dragging
+        self._cancel_drag()
+        if press is None:
+            return
+        sq = press["sq"]
+        if not dragged:
+            if press["was_selected"]:
+                self._clear_selection()   # second click on the same piece toggles it off
+            return
+        if not self._own_movable(sq):
             self._clear_selection()
-            if piece is not None and not self.match.over:
-                if self.link.online and piece.side not in self.link.local_sides:
-                    self._say("That piece belongs to your opponent")
-                elif piece.side is not self.match.turn:
-                    self._say(f"It is {self.match.turn.label}'s turn")
+            return
+        if hit is None or not layout.in_bounds(*hit):
+            self._cast(sq, hit)            # dropped beyond the board: into the sea
+            return
+        target, is_origin = self._snap(hit, sq)
+        if target is None or is_origin:
+            # Not close enough to a legal move (or dropped back home): piece returns.
+            self._clear_selection()
+            return
+        self._move_to(sq, target)
 
     def _update_markers(self) -> None:
         mk = self.view.markers
@@ -316,9 +416,14 @@ class GameScene(Scene):
                 mk.duel_target = self.match.duel_target(turn)
         mk.peer_hover = self.peer_hover
         mk.peer_selected = self.peer_selected
+        mk.landing, mk.landing_return = None, False
+        if self.dragging and self.press is not None and not self.oob:
+            mk.landing, mk.landing_return = self._snap(self.drag_point, self.press["sq"])
 
     # -- drawing ----------------------------------------------------------------
     def prepare_world(self) -> None:
+        if self.app.assets.env is not self.env:
+            self.app.assets.set_env(self.env)
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         shadow_pass(self.app.assets, [self.view])
 
@@ -392,7 +497,7 @@ class GameScene(Scene):
         # Controls hint + notice (bottom-centre)
         if self.notice_t > 0:
             text(f, self.notice, w / 2, h - 96 * sc, 20 * sc, C(config.GOLD, min(1.0, self.notice_t)), align="center")
-        text(f, "LMB select / move   ·   RMB drag orbit   ·   WHEEL zoom   ·   V flip   ·   R reset   ·   ESC menu",
+        text(f, f"LMB click or drag to move   ·   drop off-board = into the {self._abyss.lower()}   ·   RMB drag orbit   ·   WHEEL zoom   ·   V flip   ·   R reset   ·   ESC menu",
              w / 2, h - 34 * sc, 13 * sc, C(config.TEXT_FAINT), spacing=2, align="center")
 
         if self.overlay is None:
@@ -400,6 +505,17 @@ class GameScene(Scene):
             self.menu_btn.draw(f)
 
         self.toasts.draw(f, w / 2, h * 0.36)
+
+        # Out-of-bounds feedback next to the cursor (CLAUDE.md 11.3).
+        if self.overlay is None and self.oob and (self.dragging or self.selected) and not m.over:
+            mp = rl.get_mouse_position()
+            piece = m.board.get(*(self.press["sq"] if self.dragging and self.press else self.selected))
+            if piece is not None:
+                verb = "RELEASE" if self.dragging else "CLICK"
+                warn = " - YOU LOSE THE BATTLE" if piece.kind is Kind.GENERAL else ""
+                pulse = 0.75 + 0.25 * math.sin(self.app.time * 8.0)
+                text(f, f"{verb} TO CAST {piece.glyph} INTO THE {self._abyss}{warn}", mp.x + 22 * sc, mp.y + 18 * sc, 17 * sc,
+                     C(config.RED_ACCENT if warn else config.CYAN_ACCENT, pulse), spacing=2)
 
         if self.overlay is not None:
             self._draw_overlay(f, w, h, sc)

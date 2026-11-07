@@ -42,6 +42,10 @@ class ProtocolTests(unittest.TestCase):
         for bad in ([9, 0], [0, 10], [True, 1], "ab", None, [1]):
             self.assertIsNone(P.square_or_none(bad))
 
+    def test_start_carries_battlefield(self):
+        self.assertEqual(P.start("x", [], "lava")["env"], "lava")
+        self.assertEqual(P.start("x", [], "bogus")["env"], "sea")
+
     def test_clean_name(self):
         self.assertEqual(P.clean_name("  Bob\x00 "), "Bob")
         self.assertEqual(P.clean_name(""), "Player")
@@ -65,7 +69,7 @@ class SessionTests(unittest.TestCase):
     def test_full_match_flow(self):
         self.handshake()
         names = {Side.RED: "Hosty", Side.BLACK: "Clienty"}
-        hlink = HostLink(self.host, None, names)
+        hlink = HostLink(self.host, None, names, "sky")
 
         # Client lobby waits for START, then builds its link.
         start = []
@@ -77,7 +81,8 @@ class SessionTests(unittest.TestCase):
             return bool(start)
 
         self.assertTrue(pump(self.host, until=got_start))
-        clink = ClientLink(self.client, names, start[0]["start_fen"], start[0]["moves"])
+        clink = ClientLink(self.client, names, start[0]["start_fen"], start[0]["moves"], start[0]["env"])
+        self.assertEqual(clink.env.value, "sky")
 
         # Red (host) moves: cannon to centre.
         self.assertIsNotNone(hlink.submit_move(Move(1, 2, 4, 2)))
@@ -92,8 +97,16 @@ class SessionTests(unittest.TestCase):
         pump(hlink, clink, until=lambda: hlink.match.ply == 2 and not clink._pending)
         self.assertEqual(clink.match.state_hash(), hlink.match.state_hash())
 
+        # Red casts a soldier into the sea; Black replies by casting one too (predicted).
+        self.assertIsNotNone(hlink.submit_drown((0, 3)))
+        pump(hlink, clink, until=lambda: clink.match.ply == 3)
+        self.assertIsNotNone(clink.submit_drown((0, 6)))
+        pump(hlink, clink, until=lambda: hlink.match.ply == 4 and not clink._pending)
+        self.assertEqual(clink.match.state_hash(), hlink.match.state_hash())
+        self.assertTrue(hlink.match.history[-1].drowned)
+
         # A rogue out-of-turn request is rejected and the client resyncs.
-        self.client.send(P.move_req("0604", 2))
+        self.client.send(P.move_req("2625", 4))
         events = []
         pump(hlink, until=lambda: False, timeout=0.2)
         pump(clink, until=lambda: any(e.kind == "resync" for e in events) or bool(events.extend(clink.poll())), timeout=1.0)

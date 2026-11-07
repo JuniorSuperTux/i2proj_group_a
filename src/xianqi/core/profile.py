@@ -26,6 +26,7 @@ class Profile:
     name: str = ""
     last_address: str = ""
     fxaa: bool = config.FXAA_DEFAULT
+    env: str = "sea"          # preferred battlefield (CLAUDE.md 12.1)
 
     @staticmethod
     def load(path: str = config.PROFILE_PATH) -> "Profile":
@@ -33,7 +34,7 @@ class Profile:
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-            for k in ("name", "last_address"):
+            for k in ("name", "last_address", "env"):
                 if isinstance(data.get(k), str):
                     setattr(p, k, data[k][:64])
             if isinstance(data.get("fxaa"), bool):

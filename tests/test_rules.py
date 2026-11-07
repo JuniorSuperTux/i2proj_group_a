@@ -146,6 +146,71 @@ class MatchTests(unittest.TestCase):
         self.assertIsNotNone(m.board.get(4, 1))
 
 
+class SeaCastTests(unittest.TestCase):
+    def test_drown_costs_turn_and_removes_piece(self):
+        m = Match()
+        rec = m.drown(1, 2)
+        self.assertTrue(rec.drowned)
+        self.assertIsNone(m.board.get(1, 2))
+        self.assertIs(m.turn, Side.BLACK)
+        self.assertEqual(rec.code, "D12")
+        self.assertFalse(m.over)
+
+    def test_only_own_piece_on_own_turn(self):
+        m = Match()
+        with self.assertRaises(IllegalMove):
+            m.drown(1, 7)       # Black cannon on Red's turn
+        with self.assertRaises(IllegalMove):
+            m.drown(4, 4)       # empty square
+
+    def test_drowning_general_loses(self):
+        m = Match()
+        m.drown(4, 0)
+        self.assertIs(m.status, Status.BLACK_WIN)
+        self.assertIn("cast off", m.end_reason)
+
+    def test_codes_replay(self):
+        codes = ["1242", "D79", "D03"]
+        a = Match.replay(codes)
+        self.assertEqual(a.move_strings(), codes)
+        self.assertEqual(a.state_hash(), Match.replay(a.move_strings()).state_hash())
+        for bad in ("D", "D9", "Dxx", "D99"):
+            with self.assertRaises((IllegalMove, ValueError)):
+                Match().apply_code(bad)
+
+
+class DropSnapTests(unittest.TestCase):
+    """CLAUDE.md 12.3 precise drag & drop."""
+
+    def setUp(self):
+        from xianqi.render import layout
+        self.layout = layout
+
+    def test_drop_back_on_origin_returns_even_with_adjacent_target(self):
+        L = self.layout
+        origin, targets = (4, 3), [(4, 4)]
+        ox, oz = L.world_xz(*origin)
+        self.assertEqual(L.snap_drop((ox + 0.1, oz - 0.1), targets, origin), (origin, True))
+        # Slightly toward the target but still closer to home -> still returns.
+        self.assertEqual(L.snap_drop((ox, oz - 0.3), targets, origin), (origin, True))
+
+    def test_drop_near_target_moves(self):
+        L = self.layout
+        tx, tz = L.world_xz(4, 4)
+        self.assertEqual(L.snap_drop((tx + 0.2, tz + 0.15), [(4, 4)], (4, 3)), ((4, 4), False))
+
+    def test_drop_between_squares_snaps_nowhere(self):
+        L = self.layout
+        ax, az = L.world_xz(4, 4)
+        self.assertEqual(L.snap_drop((ax + 0.5, az - 0.5), [(4, 4), (5, 5)], (2, 2)), (None, False))
+        self.assertEqual(L.snap_drop(None, [(4, 4)], (4, 3)), (None, False))
+
+    def test_board_boundary_includes_river(self):
+        L = self.layout
+        self.assertTrue(L.in_bounds(4.0, (L.RIVER_Z0 + L.RIVER_Z1) / 2))
+        self.assertFalse(L.in_bounds(-2.0, -3.0))
+
+
 class ArenaTests(unittest.TestCase):
     def test_matrix(self):
         self.assertIs(select_arena(4, 1), Arena.IMPERIAL_PALACE)

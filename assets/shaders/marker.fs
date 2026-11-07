@@ -5,7 +5,7 @@ out vec4 finalColor;
 
 uniform vec3 u_color;
 uniform float u_time;
-uniform int u_style;      // 0 dot, 1 capture ring, 2 selection halo, 3 last-move frame, 4 hover ring
+uniform int u_style;      // 0 dot, 1 capture ring, 2 selection halo, 3 last-move frame, 4 hover ring, 5 drag landing reticle
 uniform float u_intensity;
 
 void main() {
@@ -27,6 +27,14 @@ void main() {
         float frame = smoothstep(0.30, 0.40, box) * (1.0 - smoothstep(0.44, 0.48, box));
         float corners = step(0.22, min(q.x, q.y));
         a = frame * (0.25 + 0.75 * corners);
+    } else if (u_style == 5) {
+        // Drag landing reticle (CLAUDE.md 12.3): spinning brackets + pulsing core.
+        float ang = atan(uv.y, uv.x) + u_time * 2.5;
+        float ring = smoothstep(0.34, 0.37, r) * (1.0 - smoothstep(0.41, 0.44, r));
+        float brackets = step(0.0, sin(ang * 4.0)) * ring;
+        float core = (1.0 - smoothstep(0.0, 0.12 + 0.04 * pulse, r)) * 0.9;
+        float cross = (step(abs(uv.x), 0.012) + step(abs(uv.y), 0.012)) * step(r, 0.3) * step(0.16, r) * 0.7;
+        a = brackets + core + cross + exp(-r * 6.0) * 0.25;
     } else {
         a = smoothstep(0.40, 0.43, r) * (1.0 - smoothstep(0.46, 0.49, r)) * 0.9 + exp(-r * 5.0) * 0.08;
     }

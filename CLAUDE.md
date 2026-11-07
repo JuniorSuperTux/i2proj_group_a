@@ -67,6 +67,7 @@
                              [ START LOBBY ]       <-- Frameless Glowing Text Trigger
                              [ JOIN LOBBY ]
                            [ RULES & TUTORIAL ]
+                                 [ QUIT ]
 
 
 ( Background: Dark Cosmic Void + Water Surface with 24 Floating 3D Wooden Xianqi Discs )
@@ -565,3 +566,85 @@ void main() {
 | **Cannon** | Mortar Shell | Air Mortar Bomb | 35 AoE | Self Launch: Recoil lifts Cannon upward $+1.5\text{u}$. | $+0.9\text{s}$ | 
 | **General** | Guan Dao Slam | Skyward Cleave | 45 dmg | Enemy Launch: Pops target $+4.0\text{u}$ higher. | $+0.6\text{s}$ | 
 | **Queen** | Flame Blade Slash | Aerial Ignited Arc | 35 + 10 burn | Traps target in floating flame vortex. | $+0.7\text{s}$ | 
+
+---
+
+## 11. Revision 2 — Board Interaction, Sea Drops, Water & Boot Screen
+
+All Revision 1 systems stay as specified above; this section adds/overrides the following.
+
+### 11.1 Multiplayer Only (No Single-Player Mode)
+
+* The game is **LAN multiplayer only**. There is no local hot-seat / practice / single-player entry point in the UI or CLI.
+* Main menu triggers: **START LOBBY**, **JOIN LOBBY**, **RULES & TUTORIAL**, **QUIT**.
+
+### 11.2 Piece Input: Drag & Drop + Click-to-Select
+
+* **Click & select** (retained): click an own piece to select it, then click a highlighted target to move.
+* **Drag & drop**: press on an own piece and drag (> 6 px) — the piece lifts and follows the cursor above the board while its legal targets stay highlighted.
+  * On release **inside the chessboard boundary**, the player is assumed to want to move: the **nearest legal target** to the release point (world-space distance) is executed. If the piece has no legal target it glides back to its square.
+* **Chessboard boundary**: the outer rectangle enclosing both plateaus **including the river gap** between them.
+
+### 11.3 Cast Into the Sea (Out-of-Bounds Drops)
+
+* **Click & select**: with a piece selected, clicking **outside** the chessboard boundary (open sea or empty sky) casts that piece into the sea.
+* **Drag & drop**: releasing a dragged piece **outside** the boundary casts it into the sea.
+* Casting a piece into the sea is a **full turn action**: the piece is removed permanently and the turn passes. It applies to every piece **including the General** — a General cast into the sea loses the game immediately.
+* Only the side to move may cast, and only its own pieces. In multiplayer the action is validated by the host like any move (wire code `D<x><y>`, e.g. `D40`).
+* **Drop animation**: the piece arcs to the release point (or past the nearest board edge for remote/click casts), falls with gravity and tumble, and **splashes**:
+  * 24–36 **water droplets** burst up and outward and fall back under gravity.
+  * Expanding **ripple rings** spread across the water surface at the impact point.
+  * Droplets that land on a plateau leave short-lived glossy **puddles** that fade out.
+  * The piece sinks slowly beneath the surface and disappears.
+
+### 11.4 Brighter, Less Uniform Sea
+
+* The sea is brighter (deep `≈ (0.035, 0.17, 0.27)`, shallow `≈ (0.09, 0.40, 0.50)`, sky reflection via Fresnel) and must not read as a tiled texture.
+* **Vertex waves**: a sum of 8 Gerstner waves with distinct directions, wavelengths (0.9–9.5 u), amplitudes and phases, with amplitude modulated by low-frequency noise so choppiness varies across the surface.
+* **Fragment detail**: three normal-map samples at different scales and rotations scrolling in different directions, crest foam and crest subsurface glow driven by wave height, Fresnel sky reflection, spotlight glints and received shadows; radial fade into the void.
+
+### 11.5 Startup Boot Screen (Shader Precompile)
+
+* On launch, a **boot screen** (void background, title, progress line, current step label) is shown before the main menu.
+* It loads/compiles every shader, bakes all procedural textures, builds meshes/materials, then **warms up** each pipeline by rendering the board and menu scenes once offscreen so the driver compiles state before gameplay.
+* Steps run incrementally (time-budgeted per frame) so the window stays responsive and the progress line animates.
+
+---
+
+## 12. Revision 3 — Battlefields, Precise Drops & Lasting Residue
+
+All Revision 1–2 systems stay as specified; this section adds/overrides the following.
+
+### 12.1 Selectable Battlefield Backgrounds
+
+The plateaus can float over one of three environments. The **host chooses** in START LOBBY (`‹ SEA / SKY / LAVA ›`); the choice is shown to joiners in the lobby list, sent in the match `START` message and applied on both machines. The main-menu backdrop uses the player's last choice (also selectable from the main menu).
+
+| Battlefield | Surface (`y`) | Backdrop | Bounce light | Surface shader |
+| ----- | ----- | ----- | ----- | ----- |
+| **SEA** (default) | water, `-0.20` | dark cosmic void | aquatic `(10, 40, 60)` | `river_water.fs` (Section 11.4) |
+| **SKY** | cloud deck, `-4.5` | bright sky gradient + sun glow | pale sky blue | `sky_clouds.fs` — billowing volumetric-looking cloud sea |
+| **LAVA** | molten lava, `-0.35` | ember-red void | molten orange | `lava.fs` — slow churning crust with glowing cracks |
+
+All surfaces share the Gerstner displacement of `water.vs` with a per-environment amplitude/speed scale.
+
+### 12.2 Per-Battlefield Fall Animations
+
+Pieces cast off the board (Section 11.3) animate according to the battlefield:
+
+* **SEA** — splash: droplets, ripple rings, puddles on plateaus, slow sink (Section 11.3).
+* **SKY** — the piece tumbles a long way down to the cloud deck, bursts through it in a ring of expanding cloud puffs, then fades into the clouds below.
+* **LAVA** — the piece drops into the lava, flares red-hot (emissive glow ramp), throws glowing ember sparks and rising smoke puffs, spreads orange molten ripples, and sinks while charring; sparks landing on a plateau leave short-lived glowing scorch marks.
+
+### 12.3 Precise Drag & Drop (overrides 11.2 release rule)
+
+* On release **inside** the chessboard boundary, a move is executed **only if** the release point is within the snap radius (`0.42` u, less than half a grid step) of a legal target.
+* The piece's **own origin square is also a snap candidate**: releasing nearest to (or on) the origin always returns the piece — it never registers as a move to an adjacent legal square.
+* Releasing anywhere else on the board returns the piece to its origin (no move, no turn spent).
+* **Landing indicator**: while dragging over the board, a pulsing landing reticle marks the exact square the piece will occupy if released now (a legal target), or a dim return marker on the origin when the drop would return it; nothing is marked when the drop would not snap.
+* Outside the boundary the Section 11.3 rule still applies: the piece is cast off the board.
+
+### 12.4 Lasting Shatter Residue
+
+* Splinters from defeated pieces (Section 8.3) that come to rest **on a plateau stay there for the rest of the round** (until a new match/rematch resets the board).
+* Splinters that fly **off the board** fall into the battlefield and disappear (sink in sea/lava, fall into the clouds).
+* Resting residue is merged into one static batched mesh per wood type, so lingering debris does not cost per-splinter draw calls.

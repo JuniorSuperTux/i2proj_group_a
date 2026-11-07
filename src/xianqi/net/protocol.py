@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2  # v2: sea-cast action codes 'D<x><y>'
 GAME_ID = "XQCHAOS"
 
 CH_RELIABLE = 0
@@ -31,7 +31,7 @@ class T:
     HELLO = "hello"              # c->h {ver, name}
     WELCOME = "welcome"          # h->c {side, host_name}
     REJECT = "reject"            # h->c {reason}
-    START = "start"              # h->c {start_fen, moves}
+    START = "start"              # h->c {start_fen, moves, env}
     MOVE_REQ = "move_req"        # c->h {mv, ply}
     MOVE = "move"                # h->c {mv, ply, hash}
     MOVE_REJECT = "move_reject"  # h->c {reason, start_fen, moves}
@@ -103,8 +103,16 @@ def reject(reason: str) -> dict:
     return {"t": T.REJECT, "reason": reason}
 
 
-def start(start_fen: str, moves: list[str]) -> dict:
-    return {"t": T.START, "start_fen": start_fen, "moves": list(moves)}
+BATTLEFIELDS = ("sea", "sky", "lava")
+
+
+def clean_env(v) -> str:
+    v = str(v).lower() if isinstance(v, str) else ""
+    return v if v in BATTLEFIELDS else "sea"
+
+
+def start(start_fen: str, moves: list[str], env: str = "sea") -> dict:
+    return {"t": T.START, "start_fen": start_fen, "moves": list(moves), "env": clean_env(env)}
 
 
 def move_req(mv: str, ply: int) -> dict:

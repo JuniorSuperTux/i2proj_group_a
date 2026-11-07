@@ -17,6 +17,8 @@ from .. import config
 from ..game import Board, Kind, MoveRecord, Piece, Side
 from . import layout
 from .debris import DebrisSystem
+from .splash import SplashSystem
+from .environment import Env
 from ..core.tween import damp, ease_in_out
 
 H = config.PIECE_HEIGHT
@@ -58,17 +60,22 @@ class Markers:
     duel_target: Optional[tuple] = None             # Flying General target
     peer_hover: Optional[tuple] = None
     peer_selected: Optional[tuple] = None
+    landing: Optional[tuple] = None                 # drag drop would land here (CLAUDE.md 12.3)
+    landing_return: bool = False                    # ...and it is the origin (piece returns)
     local_color: tuple = (1.0, 0.78, 0.36)
     peer_color: tuple = (0.0, 0.9, 1.0)
 
 
 class BoardView:
-    def __init__(self) -> None:
+    def __init__(self, env: Env = Env.SEA) -> None:
+        self.env = env
         self.visuals: list[PieceVisual] = []
-        self.debris = DebrisSystem()
+        self.debris = DebrisSystem(env)
+        self.splash = SplashSystem(env)
         self.markers = Markers()
-        self.events: list[tuple] = []   # ("impact", record) | ("landed", record) | ("promoted", record)
-        self._pending_records: list[MoveRecord] = []
+        self.drag: Optional[tuple] = None   # (square, (world x, world z)) while a piece is being dragged
+        self.events: list[tuple] = []   # ("impact"|"landed"|"promoted"|"splash", record)
+        self._pending_records: list[tuple] = []   # (record, drop hint)
         self._active: Optional[tuple[PieceVisual, MoveRecord]] = None
         self.time = 0.0
 
@@ -77,6 +84,15 @@ class BoardView:
     def world_pos(sq) -> list:
         x, z = layout.world_xz(*sq)
         return [x, layout.BOARD_TOP, z]
+
+    def set_env(self, env: Env) -> None:
+        self.env = self.debris.env = self.splash.env = env
+
+    def new_round(self, board: Board) -> None:
+        """Fresh match: residue and lingering effects are swept away (12.4)."""
+        self.debris.clear_residue()
+        self.splash.clear()
+        self.sync(board)
 
     def sync(self, board: Board) -> None:
         self._pending_records.clear()
@@ -93,13 +109,14 @@ class BoardView:
                 return v
         return None
 
-    def play(self, record: MoveRecord) -> None:
-        """Queue a move animation (moves play strictly in order)."""
-        self._pending_records.append(record)
+    def play(self, record: MoveRecord, drop=None) -> None:
+        """Queue a move animation (moves play strictly in order). `drop` is the
+        world (x, z) where a sea-cast piece was released, if known."""
+        self._pending_records.append((record, drop))
 
     @property
     def busy(self) -> bool:
-        return self._active is not None or bool(self._pending_records)
+        return self._active is not None or bool(self._pending_records) or bool(self.splash.fallers)
 
     def _finish_active(self) -> None:
         if self._active is None:
@@ -108,9 +125,24 @@ class BoardView:
         v.anim_t = v.anim_dur
         self._step_anim(v, rec, 0.0)
 
-    def _start(self, rec: MoveRecord) -> None:
+    def _start(self, rec: MoveRecord, drop=None) -> None:
         mover = self.visual_at(rec.move.src)
         if mover is None:
+            return
+        if rec.drowned:
+            if self.drag is not None and self.drag[0] == rec.move.src:
+                self.drag = None
+            tx, tz = layout.sea_point(*(drop if drop is not None else (mover.pos[0], mover.pos[2])))
+            mover.anim_from = tuple(mover.pos)
+            mover.anim_to = (tx, 0.45, tz)
+            dist = math.dist((mover.pos[0], mover.pos[2]), (tx, tz))
+            mover.anim_dur = 0.22 if dist < 0.6 else min(0.7, 0.3 + 0.05 * dist)
+            mover.anim_t = 0.0
+            mover.hop = 0.15 if dist < 0.6 else 0.5 + min(0.8, 0.08 * dist)
+            mover.victim = None
+            mover.promote_to = None
+            mover.sq = (-50, -50)
+            self._active = (mover, rec)
             return
         victim = self.visual_at(rec.move.dst)
         mover.anim_from = tuple(mover.pos)
@@ -142,6 +174,15 @@ class BoardView:
             if rec.captured is not None:
                 self.visuals.remove(v.victim)
             self.events.append(("impact", rec))
+        if k >= 1.0 and rec.drowned:
+            dx, dz = b[0] - a[0], b[2] - a[2]
+            L = math.hypot(dx, dz) or 1.0
+            self.splash.drop(v.piece, b, (dx / L * 1.6, 1.2, dz / L * 1.6), v.uv)
+            if v in self.visuals:
+                self.visuals.remove(v)
+            self.events.append(("splash", rec))
+            self._active = None
+            return
         if k >= 1.0:
             v.pos = list(b)
             v.anim_from = v.anim_to = None
@@ -161,18 +202,29 @@ class BoardView:
     def update(self, dt: float) -> list[tuple]:
         self.time += dt
         if self._active is None and self._pending_records:
-            self._start(self._pending_records.pop(0))
+            self._start(*self._pending_records.pop(0))
         if self._active is not None:
             # Catch up quickly if several moves are queued (e.g. after a resync burst).
             speed = 1.0 + 1.5 * len(self._pending_records)
             self._step_anim(*self._active, dt * speed)
         sel = self.markers.selected
+        dragged = self.drag[0] if self.drag else None
         for v in self.visuals:
-            target_lift = 0.14 if (sel is not None and v.sq == sel) else (0.05 if v.sq == self.markers.hover else 0.0)
+            if not v.animating and v.sq[0] >= 0:   # negative squares = doomed victims
+                if v.sq == dragged:
+                    gx, gz = self.drag[1]
+                    goal = (gx, 0.55, gz)
+                    rate = 22.0
+                else:
+                    goal = self.world_pos(v.sq)
+                    rate = 12.0
+                v.pos = [damp(v.pos[i], goal[i], rate, dt) for i in range(3)]
+            target_lift = 0.0 if v.sq == dragged else 0.14 if (sel is not None and v.sq == sel) else (0.05 if v.sq == self.markers.hover else 0.0)
             v.lift = damp(v.lift, target_lift, 14.0, dt)
             v.glow = damp(v.glow, 1.0 if v.sq == sel else 0.0, 10.0, dt)
             v.flash = max(0.0, v.flash - dt * 1.2)
         self.debris.update(dt)
+        self.splash.update(dt)
         ev, self.events = self.events, []
         return ev
 
@@ -196,6 +248,7 @@ class BoardView:
         for v in self.visuals:
             assets.piece_mesh.draw(assets.depth_mat, self._piece_transform(v))
         self.debris.draw_depth(assets)
+        self.splash.draw_depth(assets)
 
     def draw_opaque(self, assets) -> None:
         w = assets.wood
@@ -217,6 +270,10 @@ class BoardView:
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))
         self.debris.draw_opaque(assets)
+        self.splash.draw_opaque(assets)
+        rl.rl_disable_depth_mask()
+        self.splash.draw_under_water(assets)
+        rl.rl_enable_depth_mask()
 
     def _mark(self, assets, sq, style: int, color, intensity: float = 1.0, scale: float = 1.0, y: float = MARK_Y) -> None:
         x, z = layout.world_xz(*sq)
@@ -249,6 +306,11 @@ class BoardView:
             self._mark(assets, mk.hover, 4, (1.0, 0.95, 0.85), 0.6, 0.95)
         if mk.selected:
             self._mark(assets, mk.selected, 2, lc, 1.2, 1.25)
+        if mk.landing is not None:
+            if mk.landing_return:
+                self._mark(assets, mk.landing, 3, (0.85, 0.85, 0.9), 0.7, 1.05, y=MARK_Y * 3)
+            else:
+                self._mark(assets, mk.landing, 5, lc, 1.8, 1.3, y=MARK_Y * 3)
         for sq in mk.moves:
             self._mark(assets, sq, 0, lc, 1.1, 0.9)
         for sq in mk.captures:
@@ -268,6 +330,7 @@ class BoardView:
                                        rl.matrix_multiply(rl.matrix_rotate_y(self.time * 0.6), rl.matrix_translate(x, y, z)))
                 assets.quad.draw(assets.ring_mat, t)
             rl.end_blend_mode()
+        self.splash.draw_transparent(assets)
 
     # -- picking ----------------------------------------------------------------
     def pick(self, camera, mouse) -> Optional[tuple[int, int]]:

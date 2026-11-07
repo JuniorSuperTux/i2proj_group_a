@@ -17,10 +17,9 @@ class MainMenuScene(BackdropScene):
             TextButton("START LOBBY", self.start_lobby, hint="Host a LAN match as Red"),
             TextButton("JOIN LOBBY", self.join_lobby, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
                        hint="Find a lobby on your network"),
-            TextButton("LOCAL DUEL", self.local_duel, size=30, hint="Hot-seat on this machine"),
             TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
             TextButton("QUIT", self.quit, size=24),
-        ], spacing=72)
+        ], spacing=78)
         self.t = 0.0
 
     def start_lobby(self) -> None:
@@ -32,13 +31,6 @@ class MainMenuScene(BackdropScene):
         from .join_lobby import JoinLobbyScene
 
         self.app.go(JoinLobbyScene(self.app))
-
-    def local_duel(self) -> None:
-        from ..game import Side
-        from ..net.link import LocalLink
-        from .game import GameScene
-
-        self.app.go(GameScene(self.app, LocalLink({Side.RED: "Red", Side.BLACK: "Black"})))
 
     def rules(self) -> None:
         from .rules import RulesScene
@@ -59,6 +51,10 @@ class MainMenuScene(BackdropScene):
         self.column.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_ESCAPE):
             self.quit()
+        sc = ui_scale()
+        env_rect = rl.Rectangle(w / 2 - 160 * sc, h - 44 * sc, 320 * sc, 34 * sc)
+        if rl.is_key_pressed(rl.KEY_B) or (clicked and rl.check_collision_point_rec(mouse, env_rect)):
+            self.app.set_env(self.app.env.next())   # also the default battlefield when hosting
 
     def draw_ui(self) -> None:
         w, h = rl.get_screen_width(), rl.get_screen_height()
@@ -72,5 +68,7 @@ class MainMenuScene(BackdropScene):
         foot = 15 * sc
         text(self.app.font, f"v{__version__}   ·   F2 FXAA   ·   F3 FPS   ·   F11 FULLSCREEN", 24 * sc, h - 34 * sc, foot,
              C(config.TEXT_FAINT), spacing=2)
+        env_label = f"BACKDROP  ‹ {self.app.env.title} ›   (B)"
+        text(self.app.font, env_label, w / 2, h - 34 * sc, foot, C(config.TEXT_DIM), spacing=2, align="center")
         text(self.app.font, f"PLAYING AS  {self.app.profile.name.upper()}", w - 24 * sc, h - 34 * sc, foot,
              C(config.TEXT_DIM), spacing=2, align="right")

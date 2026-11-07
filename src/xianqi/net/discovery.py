@@ -59,6 +59,7 @@ class LobbyInfo:
     state: str          # "open" | "full" | "in_game"
     version: int
     last_seen: float
+    env: str = "sea"
 
     @property
     def joinable(self) -> bool:
@@ -73,6 +74,7 @@ class LobbyBeacon:
         self.discovery_port = discovery_port
         self.players = 1
         self.state = "open"
+        self.env = "sea"
         self._targets = broadcast_targets()
         self._next = 0.0
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -89,6 +91,7 @@ class LobbyBeacon:
                 "port": self.game_port,
                 "players": self.players,
                 "state": self.state,
+                "env": self.env,
             },
             separators=(",", ":"),
             ensure_ascii=False,
@@ -171,6 +174,7 @@ class LobbyBrowser:
             state=str(msg.get("state", "open"))[:16],
             version=int(msg.get("v", 0)) if str(msg.get("v", 0)).isdigit() else 0,
             last_seen=now,
+            env=P.clean_env(msg.get("env")),
         )
 
     def close(self) -> None:

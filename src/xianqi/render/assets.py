@@ -17,8 +17,10 @@ from raylib import rl as C
 from .. import config
 from ..game.pieces import GLYPHS, Kind, Side
 from . import layout
+from .environment import Env
+from .environment import spec as env_spec
 from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad, lathe, load_depth_target,
-                 render_to_texture, unload_depth_target)
+                 render_to_texture, unload_depth_target, wrap_mesh)
 
 log = logging.getLogger("xianqi.render")
 
@@ -198,82 +200,171 @@ def build_water_grid(cx: float, cz: float, size: float = 52.0, res: int = 100) -
 # ---------------------------------------------------------------------------
 # Asset bank
 # ---------------------------------------------------------------------------
+def _draw_puff(w, h):
+    """Soft round cloud/smoke puff sprite."""
+    _blend_separate()
+    c = rl.Vector2(w / 2, h / 2)
+    for i in range(24, 0, -1):
+        a = int(255 * (1 - i / 24) ** 1.6 * 0.5)
+        rl.draw_circle_v(c, w * 0.5 * i / 24, rl.Color(255, 255, 255, a))
+    rl.end_blend_mode()
+
+
 class RenderAssets:
-    def __init__(self, fonts) -> None:
+    """Built incrementally: `steps()` yields (label, fn) pairs that the boot
+    screen runs under a per-frame time budget (CLAUDE.md 11.5)."""
+
+    def __init__(self, fonts, deferred: bool = False) -> None:
         self.fonts = fonts
         self._textures = []
         self._meshes: list[GpuMesh] = []
+        self._programs: list[ShaderProgram] = []
+        self.ready = False
+        self.env = Env.SEA
+        self.camera = None   # the camera of the frame being drawn (for billboards)
+        if not deferred:
+            for _label, fn in self.steps():
+                fn()
 
-        # -- shaders (Section 5 domain map) --------------------------------
-        self.wood = ShaderProgram("lit.vs", "wood_pbr.fs")
-        self.wood.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_albedoMap")
-        self.wood.bind_map(rl.SHADER_LOC_MAP_METALNESS, "u_overlayMap")
-        self.wood.bind_map(rl.SHADER_LOC_MAP_NORMAL, "u_normalMap")
-        self.wood.set_int("u_shadowMap", SHADOW_SLOT)
-        self.wood.set_vec("u_uvScale", (1.0, 1.0))
-        self.wood.set_vec("u_uvOffset", (0.0, 0.0))
-        self.wood.set_vec("u_tintColor", (1.0, 1.0, 1.0))
-        self.wood.set_float("u_alpha", 1.0)
+    def _prog(self, vs, fs) -> ShaderProgram:
+        p = ShaderProgram(vs, fs)
+        self._programs.append(p)
+        return p
 
-        self.depth = ShaderProgram("depth.vs", "depth.fs")
-        self.water = ShaderProgram("water.vs", "river_water.fs")
-        self.water.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_waterNormal")
-        self.water.set_int("u_shadowMap", SHADOW_SLOT)
-        self.marker = ShaderProgram(None, "marker.fs")
-        self.ring = ShaderProgram(None, "target_ring.fs")
-        self.decal = ShaderProgram(None, "decal.fs")
-        self.void = ShaderProgram(None, "dark_void.fs")
-        self.gradient = ShaderProgram(None, "ui_gradient.fs")
-        self.fxaa = ShaderProgram(None, "fxaa.fs")
+    def steps(self):
+        """Ordered build steps; each is small enough to run inside one frame."""
+        out = []
 
-        # -- baked textures ---------------------------------------------------
-        bake = ShaderProgram(None, "bake_wood.fs")
+        def shaders_wood():
+            self.wood = self._prog("lit.vs", "wood_pbr.fs")
+            self.wood.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_albedoMap")
+            self.wood.bind_map(rl.SHADER_LOC_MAP_METALNESS, "u_overlayMap")
+            self.wood.bind_map(rl.SHADER_LOC_MAP_NORMAL, "u_normalMap")
+            self.wood.set_int("u_shadowMap", SHADOW_SLOT)
+            self.wood.set_vec("u_uvScale", (1.0, 1.0))
+            self.wood.set_vec("u_uvOffset", (0.0, 0.0))
+            self.wood.set_vec("u_tintColor", (1.0, 1.0, 1.0))
+            self.wood.set_float("u_alpha", 1.0)
+            self.depth = self._prog("depth.vs", "depth.fs")
+
+        def shaders_water():
+            self.water = self._prog("water.vs", "river_water.fs")
+            self.water.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_waterNormal")
+            self.water.set_int("u_shadowMap", SHADOW_SLOT)
+            self.sky_clouds = self._prog("water.vs", "sky_clouds.fs")
+            self.sky_clouds.set_int("u_shadowMap", SHADOW_SLOT)
+            self.lava = self._prog("water.vs", "lava.fs")
+            self.lava.set_int("u_shadowMap", SHADOW_SLOT)
+            self.sky_bg = self._prog(None, "sky_bg.fs")
+            self.droplet = self._prog("lit.vs", "droplet.fs")
+            self.ripple = self._prog(None, "ripple.fs")
+
+        def shaders_fx():
+            self.marker = self._prog(None, "marker.fs")
+            self.ring = self._prog(None, "target_ring.fs")
+            self.decal = self._prog(None, "decal.fs")
+            self.void = self._prog(None, "dark_void.fs")
+            self.gradient = self._prog(None, "ui_gradient.fs")
+            self.fxaa = self._prog(None, "fxaa.fs")
+
+        out += [("Compiling wood PBR + shadow shaders", shaders_wood),
+                ("Compiling sea, sky, lava, droplet & ripple shaders", shaders_water),
+                ("Compiling markers, void, title & FXAA shaders", shaders_fx)]
+
         self.wood_tex = {}
         self.wood_nrm = {}
+        bake_holder = {}
+
+        def bake_open():
+            bake_holder["wood"] = ShaderProgram(None, "bake_wood.fs")
+
+        out.append(("Compiling texture bakers", bake_open))
         for key, (light, dark, fleck, seed, freq) in WOODS.items():
-            self.wood_tex[key] = self._bake(bake, 1024, light=light, dark=dark, fleck=fleck, seed=seed, freq=freq, mode=0)
-            self.wood_nrm[key] = self._bake(bake, 1024, light=light, dark=dark, fleck=fleck, seed=seed, freq=freq, mode=1)
-        bake.unload()
-        wbake = ShaderProgram(None, "bake_water_normal.fs")
-        self.water_nrm = self._bake(wbake, 512)
-        wbake.unload()
+            def bake(key=key, light=light, dark=dark, fleck=fleck, seed=seed, freq=freq):
+                b = bake_holder["wood"]
+                self.wood_tex[key] = self._bake(b, 1024, light=light, dark=dark, fleck=fleck, seed=seed, freq=freq, mode=0)
+                self.wood_nrm[key] = self._bake(b, 1024, light=light, dark=dark, fleck=fleck, seed=seed, freq=freq, mode=1)
+            out.append((f"Baking {key.replace('_', ' ')} grain", bake))
 
-        self.blank = self._keep(render_to_texture(4, 4, lambda w, h: None, mipmaps=False))
-        self.glyph_tex = {(k, s): self._keep(self._glyph_overlay(k, s)) for k in Kind for s in Side}
-        self.red_markings = self._keep(self._board_markings(layout.RED_PLATEAU, range(0, 5)))
-        self.black_markings = self._keep(self._board_markings(layout.BLACK_PLATEAU, range(5, 10)))
-        self.river_text = self._keep(self._river_calligraphy())
+        def bake_water():
+            bake_holder["wood"].unload()
+            wbake = ShaderProgram(None, "bake_water_normal.fs")
+            self.water_nrm = self._bake(wbake, 512)
+            wbake.unload()
 
-        # -- meshes -------------------------------------------------------------
-        self.piece_mesh = self._mesh(build_piece_mesh())
-        self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
-        self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
-        self.quad = self._mesh(build_quad())
-        self.box = self._mesh(build_unit_box())
-        self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z))
-        self.river_quad = self._mesh(build_quad(-0.6, 8.6, layout.RIVER_Z0 + 0.05, layout.RIVER_Z1 - 0.05,
-                                                config.WATER_LEVEL + 0.07))
+        def glyphs():
+            self.blank = self._keep(render_to_texture(4, 4, lambda w, h: None, mipmaps=False))
+            self.glyph_tex = {(k, s): self._keep(self._glyph_overlay(k, s)) for k in Kind for s in Side}
 
-        # -- materials ------------------------------------------------------------
-        self.piece_mat = {}
-        for (k, s), tex in self.glyph_tex.items():
-            wood = "rosewood" if s is Side.RED else "ebony"
-            self.piece_mat[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
-        self.debris_mat = {
-            Side.RED: self._material(self.wood, self.wood_tex["rosewood"], self.blank, self.wood_nrm["rosewood"]),
-            Side.BLACK: self._material(self.wood, self.wood_tex["ebony"], self.blank, self.wood_nrm["ebony"]),
-        }
-        self.plateau_mat = {
-            Side.RED: self._material(self.wood, self.wood_tex["plateau_red"], self.red_markings, self.wood_nrm["plateau_red"]),
-            Side.BLACK: self._material(self.wood, self.wood_tex["plateau_black"], self.black_markings, self.wood_nrm["plateau_black"]),
-        }
-        self.water_mat = self._material(self.water, self.water_nrm)
-        self.marker_mat = self._material(self.marker)
-        self.ring_mat = self._material(self.ring)
-        self.decal_mat = self._material(self.decal, self.river_text)
-        self.depth_mat = self._material(self.depth)
+        def markings():
+            self.red_markings = self._keep(self._board_markings(layout.RED_PLATEAU, range(0, 5)))
+            self.black_markings = self._keep(self._board_markings(layout.BLACK_PLATEAU, range(5, 10)))
+            self.river_text = self._keep(self._river_calligraphy())
 
-        self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
+        def meshes():
+            self.piece_mesh = self._mesh(build_piece_mesh())
+            self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
+            self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
+            self.quad = self._mesh(build_quad())
+            self.box = self._mesh(build_unit_box())
+            self.sphere = self._mesh(wrap_mesh(rl.gen_mesh_sphere(1.0, 10, 14)))
+            self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=76.0, res=120))
+            self.puff_tex = self._keep(render_to_texture(128, 128, _draw_puff))
+            self.river_quad = self._mesh(build_quad(-0.6, 8.6, layout.RIVER_Z0 + 0.05, layout.RIVER_Z1 - 0.05,
+                                                    config.WATER_LEVEL + 0.10))
+
+        def materials():
+            self.piece_mat = {}
+            for (k, s), tex in self.glyph_tex.items():
+                wood = "rosewood" if s is Side.RED else "ebony"
+                self.piece_mat[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+            self.debris_mat = {
+                Side.RED: self._material(self.wood, self.wood_tex["rosewood"], self.blank, self.wood_nrm["rosewood"]),
+                Side.BLACK: self._material(self.wood, self.wood_tex["ebony"], self.blank, self.wood_nrm["ebony"]),
+            }
+            self.plateau_mat = {
+                Side.RED: self._material(self.wood, self.wood_tex["plateau_red"], self.red_markings, self.wood_nrm["plateau_red"]),
+                Side.BLACK: self._material(self.wood, self.wood_tex["plateau_black"], self.black_markings, self.wood_nrm["plateau_black"]),
+            }
+            self.water_mat = self._material(self.water, self.water_nrm)
+            self.surface_mat = {Env.SEA: self.water_mat, Env.SKY: self._material(self.sky_clouds),
+                                Env.LAVA: self._material(self.lava)}
+            self.surface_prog = {Env.SEA: self.water, Env.SKY: self.sky_clouds, Env.LAVA: self.lava}
+            self.marker_mat = self._material(self.marker)
+            self.ring_mat = self._material(self.ring)
+            self.decal_mat = self._material(self.decal, self.river_text)
+            self.depth_mat = self._material(self.depth)
+            self.droplet_mat = self._material(self.droplet)
+            self.ripple_mat = self._material(self.ripple)
+            self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
+            self.ready = True
+            self.set_env(self.env)
+
+        out += [("Baking tileable sea normals", bake_water),
+                ("Engraving piece glyphs", glyphs),
+                ("Inlaying board lines & river calligraphy", markings),
+                ("Building meshes (64-segment discs, plateaus, sea grid)", meshes),
+                ("Linking materials & spotlight shadow map", materials)]
+        return out
+
+    # -- battlefield ------------------------------------------------------------------
+    def set_env(self, env: Env) -> None:
+        """Switch the battlefield the plateaus float over (CLAUDE.md 12.1)."""
+        self.env = env
+        if not self.ready:
+            return
+        sp = env_spec(env)
+        self.light.bounce = color_f(sp.bounce)
+        for e, prog in self.surface_prog.items():
+            s2 = env_spec(e)
+            prog.set_float("u_waveScale", s2.wave_scale)
+            prog.set_float("u_waveSpeed", s2.wave_speed)
+        self.void.set_vec("u_glow", sp.void_glow)
+        self.void.set_vec("u_base", sp.void_base)
+
+    @property
+    def surface_y(self) -> float:
+        return env_spec(self.env).surface_y
 
     # -- helpers -----------------------------------------------------------------
     def _keep(self, tex):
@@ -407,10 +498,11 @@ class RenderAssets:
         return tex
 
     def unload(self) -> None:
-        self.light.unload()
+        if hasattr(self, "light"):
+            self.light.unload()
         for m in self._meshes:
             m.unload()
         for t in self._textures:
             rl.unload_texture(t)
-        for p in (self.wood, self.depth, self.water, self.marker, self.ring, self.decal, self.void, self.gradient, self.fxaa):
+        for p in self._programs:
             p.unload()

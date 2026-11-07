@@ -19,6 +19,6 @@ void main() {
     float c = h(fragTexCoord);
     float dx = h(fragTexCoord + vec2(e, 0.0)) - c;
     float dy = h(fragTexCoord + vec2(0.0, e)) - c;
-    vec3 n = normalize(vec3(-dx * 14.0, -dy * 14.0, 1.0));
+    vec3 n = normalize(vec3(-dx * 22.0, -dy * 22.0, 1.0));
     finalColor = vec4(n * 0.5 + 0.5, 1.0);
 }

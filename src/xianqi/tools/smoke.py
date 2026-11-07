@@ -42,6 +42,29 @@ def install(app, out_dir: str) -> None:
             state["game"].hover = sq
         return f
 
+    def hold(sq, xz):
+        def f():
+            state["game"].scripted_drag = (sq, xz)
+        return f
+
+    def let_go():
+        def f():
+            g = state["game"]
+            sq, pt = g.scripted_drag
+            g.scripted_drag = None
+            g._release(pt)
+        return f
+
+    def battlefield(env):
+        def f():
+            g = GameScene(app, LocalLink({Side.RED: "Red", Side.BLACK: "Black"}, env=env))
+            state["game"] = g
+            app.go(g, instant=True)
+        return f
+
+    def drown(sq, xz):
+        return lambda: state["game"].link.submit_drown(sq, xz)
+
     def shot(name):
         def f():
             app.screenshot_request = os.path.join(out_dir, name)
@@ -55,7 +78,7 @@ def install(app, out_dir: str) -> None:
         (2.5, shot("01_menu.png")),
         (2.6, go(lambda: RulesScene(app, page=6))),
         (3.4, shot("02_rules_cannon.png")),
-        (3.5, go(lambda: RulesScene(app, page=10))),
+        (3.5, go(lambda: RulesScene(app, page=11))),
         (4.2, shot("03_rules_arenas.png")),
         (4.3, go(lambda: HostLobbyScene(app))),
         (5.3, shot("04_host_lobby.png")),
@@ -67,16 +90,36 @@ def install(app, out_dir: str) -> None:
         (10.5, move("1219")),
         (11.1, shot("07_capture_debris.png")),
         (12.5, move("0919")),
-        (13.6, move("7276")),
-        (15.0, shot("08_board_after.png")),
-        (15.2, lambda: setattr(state["game"].camera, "goal_pitch", 0.55)),
-        (16.4, shot("09_board_low_angle.png")),
-        (16.6, lambda: app.__setattr__("fxaa", True)),
-        (17.4, shot("10_board_fxaa.png")),
-        (17.6, lambda: setattr(app, "quit_requested", True)),
+        (13.6, hold((7, 2), (7.25, -2.85))),          # hovering near h3: landing reticle
+        (14.2, shot("08_drag_landing_indicator.png")),
+        (14.3, hold((7, 2), (7.05, -2.2))),           # back over the origin: return marker
+        (14.8, shot("08b_drag_return_marker.png")),
+        (14.9, let_go()),                             # dropped on origin -> no move
+        (15.3, hold((7, 2), (7.6, -3.5))),            # between squares: no snap
+        (15.7, let_go()),
+        (16.0, hold((7, 2), (7.1, -5.9))),            # near h5 -> moves
+        (16.4, let_go()),
+        (17.6, drown((2, 6), (-3.2, -7.2))),
+        (18.15, shot("09_sea_cast_splash.png")),
+        (19.4, shot("10_residue_kept.png")),
+        (19.6, battlefield("sky")),
+        (21.5, drown((0, 3), (-3.0, -2.0))),
+        (22.6, shot("11_sky_fall.png")),
+        (23.3, shot("12_sky_cloud_burst.png")),
+        (23.5, battlefield("lava")),
+        (25.4, drown((8, 3), (11.0, -2.5))),
+        (26.1, shot("13_lava_flare.png")),
+        (27.0, shot("14_lava_smoke.png")),
+        (27.2, lambda: setattr(app, "quit_requested", True)),
     ]
 
     def hook(app_, dt):
+        if not app_.booted:
+            state["boot"] = state.get("boot", 0.0) + dt
+            if state["boot"] > 0.25 and not state.get("boot_shot"):
+                state["boot_shot"] = True
+                shot("00_boot.png")()
+            return
         state["t"] += dt
         while state["i"] < len(timeline) and state["t"] >= timeline[state["i"]][0]:
             try:

@@ -1,7 +1,6 @@
 """XIANQI: CHAOS — entry point.
 
     python main.py                 # launch the game
-    python main.py --local         # jump straight into a hot-seat board
     python main.py --rules         # open Rules & Tutorial
     python main.py --smoke DIR     # headless-ish smoke run: visit every screen, save screenshots to DIR
 """
@@ -18,7 +17,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="XIANQI: CHAOS")
-    parser.add_argument("--local", action="store_true", help="start a local hot-seat duel")
     parser.add_argument("--rules", action="store_true", help="open the rules & tutorial")
     parser.add_argument("--host", action="store_true", help="open START LOBBY directly")
     parser.add_argument("--join", action="store_true", help="open JOIN LOBBY directly")
@@ -50,13 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         install(app, args.smoke)
 
     first = None
-    if args.local:
-        from xianqi.game import Side
-        from xianqi.net.link import LocalLink
-        from xianqi.scenes.game import GameScene
-
-        first = GameScene(app, LocalLink({Side.RED: "Red", Side.BLACK: "Black"}))
-    elif args.rules:
+    if args.rules:
         from xianqi.scenes.rules import RulesScene
 
         first = RulesScene(app)

@@ -41,9 +41,17 @@ class MoveRecord:
     arena: Optional[Arena]       # set when the move was a capture (battle site)
     flying_general: bool         # General captured General down an open column
     gives_check: bool
+    drowned: bool = False        # piece was cast into the sea (Section 11.3)
+
+    @property
+    def code(self) -> str:
+        """Wire/history encoding: 'fxfytxty' for moves, 'D<x><y>' for sea casts."""
+        return f"D{self.move.fx}{self.move.fy}" if self.drowned else self.move.encode()
 
     @property
     def notation(self) -> str:
+        if self.drowned:
+            return f"{self.piece.glyph} {square_name(self.move.fx, self.move.fy)}↓off"
         sep = "x" if self.captured else "-"
         s = f"{self.piece.glyph} {square_name(self.move.fx, self.move.fy)}{sep}{square_name(self.move.tx, self.move.ty)}"
         if self.promoted:
@@ -120,7 +128,7 @@ class Match:
         return f"{self.ply}:{self.status.value}:{self.board.state_hash()}"
 
     def move_strings(self) -> list[str]:
-        return [r.move.encode() for r in self.history]
+        return [r.code for r in self.history]
 
     # -- mutation ---------------------------------------------------------
     def apply(self, move: Move, resolver: CombatResolver = instant_capture) -> MoveRecord:
@@ -164,6 +172,36 @@ class Match:
         self._update_status(mover)
         return rec
 
+    def can_drown(self, x: int, y: int) -> bool:
+        p = self.board.get(x, y) if 0 <= x < 9 and 0 <= y < 10 else None
+        return not self.over and p is not None and p.side is self.turn
+
+    def drown(self, x: int, y: int) -> MoveRecord:
+        """Cast the side-to-move's own piece into the sea. Costs the turn."""
+        if not self.can_drown(x, y):
+            raise IllegalMove(f"cannot cast ({x},{y}) into the sea")
+        b = self.board
+        piece = b.get(x, y)
+        b.set(x, y, None)
+        b.turn = b.turn.opponent
+        self.plies_since_capture = 0
+        rec = MoveRecord(ply=self.ply, move=Move(x, y, x, y), piece=piece, captured=None, promoted=False,
+                         arena=None, flying_general=False, gives_check=rules.in_check(b, piece.side.opponent),
+                         drowned=True)
+        self.history.append(rec)
+        if piece.kind is Kind.GENERAL:
+            self.status = win_for(piece.side.opponent)
+            self.end_reason = f"{piece.side.label} General cast off the board"
+        else:
+            self._update_status(piece.side)
+        return rec
+
+    def apply_code(self, code: str) -> MoveRecord:
+        """Apply a wire/history action code (move or sea cast)."""
+        if isinstance(code, str) and len(code) == 3 and code[0] == "D" and code[1:].isdigit():
+            return self.drown(int(code[1]), int(code[2]))
+        return self.apply(Move.decode(code))
+
     def resign(self, side: Side) -> None:
         if not self.over:
             self.status = win_for(side.opponent)
@@ -188,5 +226,5 @@ class Match:
     def replay(moves: list[str], start_fen: str = START_FEN, strict: bool = False) -> "Match":
         m = Match(start_fen=start_fen, strict=strict)
         for s in moves:
-            m.apply(Move.decode(s))
+            m.apply_code(s)
         return m
