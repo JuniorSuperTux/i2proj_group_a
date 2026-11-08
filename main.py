@@ -3,6 +3,7 @@
     python main.py                 # launch the game
     python main.py --rules         # open Rules & Tutorial
     python main.py --smoke DIR     # headless-ish smoke run: visit every screen, save screenshots to DIR
+    python main.py --battle-sandbox general:queen   # developer arena-combat sandbox (CLAUDE.md 13-14)
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", help="player name for this session")
     parser.add_argument("--size", default="1600x900", help="window size, e.g. 1920x1080")
     parser.add_argument("--smoke", metavar="DIR", help="run the automated screen tour and save screenshots")
+    parser.add_argument("--battle-sandbox", nargs="?", const="soldier:advisor", metavar="YOU:ENEMY",
+                        help="developer tool: 3D arena combat sandbox, e.g. general:queen")
+    parser.add_argument("--battlefield", choices=["sea", "sky", "lava"], help="battlefield for --battle-sandbox")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -60,6 +64,14 @@ def main(argv: list[str] | None = None) -> int:
         from xianqi.scenes.join_lobby import JoinLobbyScene
 
         first = JoinLobbyScene(app)
+    elif args.battle_sandbox:
+        from xianqi.battle.scene import BattleConfig, BattleSandboxScene
+        from xianqi.render.environment import Env
+
+        cfg = BattleConfig.parse(args.battle_sandbox)
+        if args.battlefield:
+            cfg.env = Env.parse(args.battlefield)
+        first = BattleSandboxScene(app, cfg)
     app.run(first)
     return 0
 

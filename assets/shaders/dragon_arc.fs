@@ -1,5 +1,5 @@
-#version 330 core
-// General — Dragon Wind Arc (Combat Physics Spec §4.2.1): emissive fresnel-style edge
+#version 330
+// General — Dragon Wind Arc (CLAUDE.md 14.7): emissive fresnel-style edge
 // glow with scrolling dragon-scale noise inside a golden-crimson crescent.
 in vec2 fragTexCoord;   // x along the arc (0..1), y across (0 = inner, 1 = outer edge)
 out vec4 finalColor;

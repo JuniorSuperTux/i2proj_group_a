@@ -1,12 +1,15 @@
-"""
-Runtime character rig (Combat Physics Spec §1–§2).
+"""Skinned 3D combat personifications (CLAUDE.md Section 14).
 
-Loads a piece's skinned glTF, plays the shared animation clips of its weapon
-family (crossfaded with UpdateModelAnimationEx), attaches the rigid weapon parts to
-their socket bones, and drives the Verlet secondary chains (tassels, capes, sashes…).
+`CombatAssets` loads the asset-pipeline manifest, the shared animation clips of
+both weapon families and the combat shaders once. `CharacterRig` is one fighter:
+its skinned glTF model, crossfaded clip playback, rigid weapon parts attached to
+socket bones, and the Verlet secondary chains (tassels, capes, sashes...).
 
-Socket math: D_bone = Bind⁻¹ · Pose (model space), so a part authored in the bind
-frame is placed with  M_part = R(steps) · T(head + offset) · D_bone · M_world.
+Everything renders through the board's lighting rig: the spotlight cone, its
+PCF shadow map and the battlefield bounce light (Sections 1.2, 12.1).
+
+Socket maths: D_bone = Bind^-1 * Pose (model space), so a part authored in the
+bind frame is placed with  M_part = R(steps) * T(head + offset) * D_bone * M_world.
 """
 
 from __future__ import annotations
@@ -14,75 +17,44 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 from dataclasses import dataclass, field
 
-import pyray as pr
-import raylib as rl
+import pyray as rl
 from raylib import ffi
+from raylib import rl as C
 
-from src.combat.mathx import (
-    add, compose, invert, mul, rot_axis, rot_y, scale, sub, transform_to_matrix, translate,
-    xform_dir, xform_point,
-)
-from src.combat.obb import OBB
-from src.combat.verlet import VerletChain
+from .. import config
+from ..combat.mathx import (add, compose, invert, mul, norm, rot_axis, rot_y, scale, sub, transform_to_matrix,
+                            translate, xform_dir, xform_point)
+from ..combat.obb import OBB
+from ..combat.verlet import VerletChain
+from ..game.pieces import Kind, Side
+from .assets import SHADOW_SLOT
+from .gl import ShaderProgram
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-ASSETS = os.path.join(_ROOT, "assets")
-SHADERS = os.path.join(ASSETS, "shaders")
-MANIFEST_PATH = os.path.join(ASSETS, "models", "manifest.json")
-
+MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
 CROSSFADE_SEC = 0.12
-TEAM_RGB = {"red": (1.0, 0.16, 0.29), "black": (0.0, 0.9, 1.0)}
+TEAM_RGB = {Side.RED: (1.0, 0.16, 0.29), Side.BLACK: (0.0, 0.9, 1.0)}
 
 
 def _p(path: str) -> bytes:
-    return os.path.join(ASSETS, path).encode()
-
-
-# ── Shaders with cached uniform locations ────────────────────────────────────
-class ShaderBox:
-    def __init__(self, vs: str, fs: str) -> None:
-        self.shader = rl.LoadShader(os.path.join(SHADERS, vs).encode(), os.path.join(SHADERS, fs).encode())
-        self._locs: dict[str, int] = {}
-        self._f1 = ffi.new("float *")
-        self._f3 = ffi.new("float[3]")
-
-    def loc(self, name: str) -> int:
-        if name not in self._locs:
-            self._locs[name] = rl.GetShaderLocation(self.shader, name.encode())
-        return self._locs[name]
-
-    def f(self, name: str, v: float) -> None:
-        loc = self.loc(name)
-        if loc >= 0:
-            self._f1[0] = v
-            rl.SetShaderValue(self.shader, loc, self._f1, rl.SHADER_UNIFORM_FLOAT)
-
-    def v3(self, name: str, v) -> None:
-        loc = self.loc(name)
-        if loc >= 0:
-            self._f3[0], self._f3[1], self._f3[2] = v
-            rl.SetShaderValue(self.shader, loc, self._f3, rl.SHADER_UNIFORM_VEC3)
-
-    def unload(self) -> None:
-        rl.UnloadShader(self.shader)
+    return os.path.join(config.ASSET_DIR, path).encode()
 
 
 @dataclass
-class SceneLighting:
-    """Per-frame globals shared by all character / weapon shaders."""
-    view_pos: tuple = (0.0, 3.0, 8.0)
-    time: float = 0.0
-    point_pos: tuple = (0.0, 0.0, 0.0)
-    point_color: tuple = (1.0, 0.6, 0.2)
-    point_intensity: float = 0.0
+class FlashLight:
+    """The single dynamic flash light (clash sparks / muzzle flash, CLAUDE.md 14.7)."""
+    pos: tuple = (0.0, 0.0, 0.0)
+    color: tuple = (1.0, 0.6, 0.2)
+    intensity: float = 0.0
 
 
-class CharacterAssets:
-    """Shared, load-once data: manifest, animation clips, shaders. Create after InitWindow."""
+class CombatAssets:
+    """Shared, load-once combat resources. Create after the boot screen has run."""
 
-    def __init__(self) -> None:
+    def __init__(self, assets) -> None:
+        self.render = assets                 # the board's RenderAssets (spotlight, glyph inlays)
         with open(MANIFEST_PATH, encoding="utf-8") as f:
             self.manifest = json.load(f)
         self.clips: dict[str, dict[str, object]] = {}
@@ -91,60 +63,71 @@ class CharacterAssets:
             self.clips[family] = {}
             for name, meta in table.items():
                 cnt = ffi.new("int *")
-                arr = rl.LoadModelAnimations(_p(meta["file"]), cnt)
+                arr = C.LoadModelAnimations(_p(meta["file"]), cnt)
                 if cnt[0] > 0:
                     self._clip_arrays.append((arr, cnt[0]))
                     self.clips[family][name] = arr[0]
-        self.gel = ShaderBox("skinned.vs", "gel_character.fs")
-        self.armor = ShaderBox("skinned.vs", "metal_aniso.fs")
-        self.metal = ShaderBox("base.vs", "metal_aniso.fs")
+        self.gel = ShaderProgram("skinned.vs", "gel_character.fs")
+        self.armor = ShaderProgram("skinned.vs", "metal_aniso.fs")
+        self.metal = ShaderProgram("lit.vs", "metal_aniso.fs")
+        self.depth_skinned = ShaderProgram("skinned_depth.vs", "depth.fs")
+        for p in (self.gel, self.armor, self.metal):
+            p.set_int("u_shadowMap", SHADOW_SLOT)
+        self.gel.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_emblemTex")
         self._weapon_models: dict[str, object] = {}
+
+    @property
+    def lit_programs(self):
+        return (self.gel, self.armor, self.metal)
 
     def clip_meta(self, family: str, name: str) -> dict:
         return self.manifest["clips"][family][name]
 
     def weapon_model(self, file: str):
         if file not in self._weapon_models:
-            self._weapon_models[file] = rl.LoadModel(_p(file))
+            self._weapon_models[file] = C.LoadModel(_p(file))
         return self._weapon_models[file]
 
-    def apply_lighting(self, L: SceneLighting) -> None:
-        for box in (self.gel, self.armor, self.metal):
-            box.v3("u_viewPos", L.view_pos)
-            box.f("u_time", L.time)
-            box.v3("u_pointPos", L.point_pos)
-            box.v3("u_pointColor", L.point_color)
-            box.f("u_pointIntensity", L.point_intensity)
+    def apply_frame(self, view_pos, t: float, flash: FlashLight) -> None:
+        """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light."""
+        light = self.render.light
+        for prog in self.lit_programs:
+            light.apply(prog)
+            prog.set_vec("u_viewPos", view_pos)
+            prog.set_float("u_time", t)
+            prog.set_vec("u_flashPos", flash.pos)
+            prog.set_vec("u_flashColor", flash.color)
+            prog.set_float("u_flashIntensity", flash.intensity)
 
     def unload(self) -> None:
         for arr, n in self._clip_arrays:
-            rl.UnloadModelAnimations(arr, n)
+            C.UnloadModelAnimations(arr, n)
         for m in self._weapon_models.values():
-            rl.UnloadModel(m)
-        for box in (self.gel, self.armor, self.metal):
-            box.unload()
+            C.UnloadModel(m)
+        for p in (self.gel, self.armor, self.metal, self.depth_skinned):
+            p.unload()
 
 
-# ── Weapon parts & chains ───────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Weapon parts & chains
+# ---------------------------------------------------------------------------
 @dataclass
 class WeaponPart:
     key: str
     meta: dict
     model: object
-    local: object                 # R(steps) · T(head + offset), bind frame
+    local: object                 # R(steps) * T(head + offset), bind frame
     bone_index: int
     matrix: object = None
-    prev_tip: tuple | None = None
     tip: tuple = (0.0, 0.0, 0.0)
     base: tuple = (0.0, 0.0, 0.0)
-    chains: list = field(default_factory=list)   # [(meta, VerletChain)]
+    chains: list = field(default_factory=list)    # [(meta, VerletChain)]
     emissive: list = field(default_factory=list)  # per material index
-    dropped: list | None = None    # [pos, vel, axis, angle, spin, base_rot] after death
-
+    dropped: list | None = None                   # rigid tumble state after death
 
     @property
-    def obb_local(self) -> dict:
-        return self.meta["obb"]
+    def on_socket(self) -> bool:
+        return self.meta["attach_bone"].startswith("WeaponSocket")
 
 
 @dataclass
@@ -155,14 +138,15 @@ class BodyChain:
 
 
 class CharacterRig:
-    def __init__(self, assets: CharacterAssets, piece: str, team: str) -> None:
+    def __init__(self, assets: CombatAssets, kind: Kind, side: Side, piece_key: str) -> None:
         self.assets = assets
-        self.piece = piece
-        self.team = team
-        info = assets.manifest["pieces"][piece]
+        self.kind = kind
+        self.side = side
+        info = assets.manifest["pieces"][piece_key]
+        self.piece_key = piece_key
         self.family = info["family"]
         self.scale = float(info["model_scale"])
-        self.model = rl.LoadModel(_p(info["model"]))
+        self.model = C.LoadModel(_p(info["model"]))
         sk = self.model.skeleton
         self.bone_names = [ffi.string(sk.bones[i].name).decode() for i in range(sk.boneCount)]
         self.bone_index = {n: i for i, n in enumerate(self.bone_names)}
@@ -175,7 +159,6 @@ class CharacterRig:
         self.world = compose(scale(self.scale), rot_y(0.0), translate(self.position))
         self._deltas: dict[int, object] = {}
 
-        # Animation player state
         self.clip = "Anim_Idle"
         self.clip_time = 0.0
         self.prev_clip: str | None = None
@@ -184,7 +167,6 @@ class CharacterRig:
         self.speed = 1.0
         self.frozen = False
 
-        # Render params
         self.hp_ratio = 1.0
         self.hit_flash = 0.0
         self.shatter = 0.0
@@ -195,8 +177,8 @@ class CharacterRig:
             meta = assets.manifest["weapons"][key]
             model = assets.weapon_model(meta["file"])
             head = self.rest[meta["attach_bone"]]["head"]
-            steps = [rot_axis(ax, deg) for ax, deg in meta["rot_steps"]]
-            local = compose(*(steps or [rl.MatrixIdentity()]), translate(add(tuple(head), tuple(meta["offset"]))))
+            steps = [rot_axis(ax, deg) for ax, deg in meta["rot_steps"]] or [rl.matrix_identity()]
+            local = compose(*steps, translate(add(tuple(head), tuple(meta["offset"]))))
             part = WeaponPart(key, meta, model, local, self.bone_index[meta["attach_bone"]])
             for i in range(model.materialCount):
                 c = model.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].color
@@ -206,19 +188,26 @@ class CharacterRig:
         self._chains_ready = False
         self.update_pose(0.0)
 
-    # ── Setup ───────────────────────────────────────────────────────────────
+    # -- setup -------------------------------------------------------------------
     def _assign_materials(self) -> None:
+        emblem = self.assets.render.glyph_tex[(self.kind, self.side)]
+        # ShaderPrograms per material (not raw Shader structs: a cffi struct field is a
+        # live view into the material, so it would follow the depth-pass swap).
+        self._mat_progs = []
         for i in range(self.model.materialCount):
             mat = self.model.materials[i]
             c = mat.maps[rl.MATERIAL_MAP_ALBEDO].color
             is_gel = c.r > 200 and c.g > 200 and c.b > 200
-            mat.shader = self.assets.gel.shader if is_gel else self.assets.armor.shader
-        self._mesh_is_gel = []
-        for m in range(self.model.meshCount):
-            mi = self.model.meshMaterial[m]
-            self._mesh_is_gel.append(self.model.materials[mi].shader.id == self.assets.gel.shader.id)
+            if is_gel:
+                prog = self.assets.gel
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem     # glyph inlay -> chest emblem
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.WHITE
+            else:
+                prog = self.assets.armor
+            mat.shader = prog.shader
+            self._mat_progs.append(prog)
 
-    # ── Animation ───────────────────────────────────────────────────────────
+    # -- animation -----------------------------------------------------------------
     def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
         if clip == self.clip and not restart:
             return
@@ -255,13 +244,13 @@ class CharacterRig:
         cur = clips[self.clip]
         if self.prev_clip and self.fade < 1.0:
             prev = clips[self.prev_clip]
-            rl.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),
-                                      cur, self._frame_of(self.clip, self.clip_time), self.fade)
+            C.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),
+                                     cur, self._frame_of(self.clip, self.clip_time), self.fade)
         else:
-            rl.UpdateModelAnimation(self.model, cur, self._frame_of(self.clip, self.clip_time))
+            C.UpdateModelAnimation(self.model, cur, self._frame_of(self.clip, self.clip_time))
         self._deltas.clear()
 
-    # ── Transforms ──────────────────────────────────────────────────────────
+    # -- transforms ----------------------------------------------------------------
     def set_transform(self, position, yaw: float) -> None:
         self.position = tuple(position)
         self.yaw = yaw
@@ -275,18 +264,14 @@ class CharacterRig:
         return d
 
     def bone_world(self, name: str):
-        """World position of a bone's head."""
-        idx = self.bone_index[name]
-        t = self.model.currentPose[idx].translation
+        t = self.model.currentPose[self.bone_index[name]].translation
         return xform_point(self.world, (t.x, t.y, t.z))
 
     def forward(self):
         return (math.sin(self.yaw), 0.0, math.cos(self.yaw))
 
     def drop_weapons(self) -> None:
-        """Death: weapons detach and clatter onto the arena floor (rigid tumble)."""
-        import random
-        from src.combat.mathx import IDENTITY
+        """Death: weapons detach and clatter onto the arena floor."""
         for part in self.weapons:
             if part.dropped is not None or part.matrix is None:
                 continue
@@ -297,7 +282,6 @@ class CharacterRig:
             part.dropped = [pos, vel, axis, 0.0, random.uniform(6, 12), rot_only]
 
     def _update_dropped(self, part: WeaponPart, dt: float) -> None:
-        from src.combat.mathx import norm as _norm
         pos, vel, axis, ang, spin, base = part.dropped
         vel = (vel[0] * (1 - dt), vel[1] - 9.81 * dt, vel[2] * (1 - dt))
         pos = add(pos, mul(vel, dt))
@@ -306,9 +290,8 @@ class CharacterRig:
             vel = (vel[0] * 0.4, abs(vel[1]) * 0.25 if abs(vel[1]) > 0.8 else 0.0, vel[2] * 0.4)
             spin *= 0.5
         ang += spin * dt
-        a = _norm(axis)
         part.dropped = [pos, vel, axis, ang, spin, base]
-        part.matrix = compose(base, rl.MatrixRotate(a, ang), translate(pos))
+        part.matrix = compose(base, C.MatrixRotate(norm(axis), ang), translate(pos))
 
     def update_attachments(self, dt: float) -> None:
         for part in self.weapons:
@@ -316,7 +299,6 @@ class CharacterRig:
                 self._update_dropped(part, dt)
                 continue
             part.matrix = compose(part.local, self.bone_delta(part.bone_index), self.world)
-            part.prev_tip = part.tip
             part.tip = xform_point(part.matrix, part.meta["blade_tip"])
             part.base = xform_point(part.matrix, part.meta["blade_base"])
         if not self._chains_ready:
@@ -324,7 +306,7 @@ class CharacterRig:
         for part in self.weapons:
             for meta, sim in part.chains:
                 rest = [xform_point(part.matrix, n) for n in meta["nodes"]]
-                vel = sub(rest[0], sim.pos[0]) if dt > 0 else (0, 0, 0)
+                vel = sub(rest[0], sim.pos[0])
                 sim.step(dt, rest, mul(vel, 1.0 / max(dt, 1e-4)))
         for ch in self.body_chains:
             m = compose(self.bone_delta(ch.bone_index), self.world)
@@ -337,8 +319,7 @@ class CharacterRig:
             for meta in part.meta["chains"]:
                 rest = [xform_point(part.matrix, n) for n in meta["nodes"]]
                 part.chains.append((meta, VerletChain(rest, meta["behavior"])))
-        info = self.assets.manifest["pieces"][self.piece]
-        for meta in info["chains"]:
+        for meta in self.assets.manifest["pieces"][self.piece_key]["chains"]:
             idx = self.bone_index[meta["parent_bone"]]
             m = compose(self.bone_delta(idx), self.world)
             rest = [xform_point(m, n) for n in meta["nodes"]]
@@ -348,52 +329,67 @@ class CharacterRig:
     def weapon_obbs(self) -> list[tuple[WeaponPart, OBB]]:
         out = []
         for part in self.weapons:
-            if part.meta["attach_bone"].startswith("WeaponSocket"):
-                o = part.obb_local
+            if part.on_socket and part.dropped is None:
+                o = part.meta["obb"]
                 out.append((part, OBB.from_local(part.matrix, o["center"], o["axis"], o["half_extents"], self.scale)))
         return out
 
     def hurt_spheres(self):
-        """Body hurt volume: spheres along hips → chest → head."""
+        """Body hurt volume: spheres along hips -> chest -> head."""
         r = 0.24 * self.scale
         hips, chest, head = self.bone_world("Hips"), self.bone_world("Chest"), self.bone_world("Head")
-        mid = lambda a, b: mul(add(a, b), 0.5)
-        return [(hips, r * 1.1), (mid(hips, chest), r * 1.1), (chest, r * 1.15), (add(head, (0, 0.08 * self.scale, 0)), r * 0.7)]
+        mid = mul(add(hips, chest), 0.5)
+        return [(hips, r * 1.1), (mid, r * 1.1), (chest, r * 1.15), (add(head, (0, 0.08 * self.scale, 0)), r * 0.7)]
 
-    # ── Drawing ─────────────────────────────────────────────────────────────
-    def draw(self, light: SceneLighting, alpha_ghost: float = 0.0) -> None:
+    # -- drawing -------------------------------------------------------------------
+    def draw_depth(self) -> None:
+        """Spotlight shadow pass: characters and weapons cast shadows on the arena."""
+        if not self.visible or self.shatter > 0.5:
+            return
+        for i in range(self.model.materialCount):
+            self.model.materials[i].shader = self.assets.depth_skinned.shader
+        self.model.transform = self.world
+        C.DrawModel(self.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
+        self.model.transform = rl.matrix_identity()
+        for i, prog in enumerate(self._mat_progs):
+            self.model.materials[i].shader = prog.shader
+        depth_mat = self.assets.render.depth_mat
+        for part in self.weapons:
+            m = part.model
+            for i in range(m.meshCount):
+                C.DrawMesh(m.meshes[i], depth_mat, part.matrix)
+
+    def draw(self) -> None:
         if not self.visible:
             return
         a = self.assets
-        team = TEAM_RGB[self.team]
-        for box in (a.gel, a.armor):
-            box.v3("u_teamColor", team)
-            box.f("u_hpRatio", self.hp_ratio)
-            box.f("u_hitFlash", self.hit_flash)
-            box.f("u_shatter", self.shatter)
-            box.f("u_metallic", 0.9)
-            box.f("u_emissive", 0.0)
+        for prog in (a.gel, a.armor):
+            prog.set_vec("u_teamColor", TEAM_RGB[self.side])
+            prog.set_float("u_hpRatio", self.hp_ratio)
+            prog.set_float("u_hitFlash", self.hit_flash)
+            prog.set_float("u_shatter", self.shatter)
+            prog.set_float("u_metallic", 0.9)
+            prog.set_float("u_emissive", 0.0)
         self.model.transform = self.world
-        rl.DrawModel(self.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
-        self.model.transform = rl.MatrixIdentity()
+        C.DrawModel(self.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
+        self.model.transform = rl.matrix_identity()
         self.draw_weapons()
         self.draw_chains()
 
     def draw_weapons(self) -> None:
-        box = self.assets.metal
-        box.f("u_hitFlash", self.hit_flash)
+        prog = self.assets.metal
+        prog.set_float("u_hitFlash", self.hit_flash)
+        prog.set_vec("u_emissiveColor", (1.0, 0.45, 0.08))
         for part in self.weapons:
             m = part.model
             for i in range(m.meshCount):
                 mi = m.meshMaterial[i]
                 mat = m.materials[mi]
-                mat.shader = box.shader
-                metal = mat.maps[rl.MATERIAL_MAP_METALNESS].value
-                box.f("u_metallic", float(metal))
+                mat.shader = prog.shader
+                prog.set_float("u_metallic", float(mat.maps[rl.MATERIAL_MAP_METALNESS].value))
                 emissive = mi < len(part.emissive) and part.emissive[mi]
-                box.f("u_emissive", 2.5 if emissive else 0.0)
-                box.v3("u_emissiveColor", (1.0, 0.45, 0.08))
-                rl.DrawMesh(m.meshes[i], mat, part.matrix)
+                prog.set_float("u_emissive", 2.5 if emissive else 0.0)
+                C.DrawMesh(m.meshes[i], mat, part.matrix)
 
     def draw_chains(self) -> None:
         mats = self.assets.manifest["materials"]
@@ -409,59 +405,57 @@ class CharacterRig:
             _draw_ribbon(ch.sim.pos, ch.meta["width"] * self.scale, col(ch.meta["color"]), self.forward())
 
     def unload(self) -> None:
-        rl.UnloadModel(self.model)
+        C.UnloadModel(self.model)
 
 
-# ── Chain rendering ──────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Chain rendering
+# ---------------------------------------------------------------------------
 def _draw_ribbon(nodes, width: float, color, facing) -> None:
     """Two-sided ribbon strip (capes, sashes, banners, sleeves)."""
     side = (facing[2], 0.0, -facing[0])
     half = mul(side, width * 0.5)
-    rl.rlDisableBackfaceCulling()
+    rl.rl_disable_backface_culling()
     for i in range(len(nodes) - 1):
         a, b = nodes[i], nodes[i + 1]
-        taper0 = 1.0 - 0.15 * i
-        taper1 = 1.0 - 0.15 * (i + 1)
-        a0, a1 = sub(a, mul(half, taper0)), add(a, mul(half, taper0))
-        b0, b1 = sub(b, mul(half, taper1)), add(b, mul(half, taper1))
-        rl.DrawTriangle3D(a0, b0, b1, color)
-        rl.DrawTriangle3D(a0, b1, a1, color)
-    rl.rlEnableBackfaceCulling()
+        t0, t1 = 1.0 - 0.15 * i, 1.0 - 0.15 * (i + 1)
+        a0, a1 = sub(a, mul(half, t0)), add(a, mul(half, t0))
+        b0, b1 = sub(b, mul(half, t1)), add(b, mul(half, t1))
+        C.DrawTriangle3D(a0, b0, b1, color)
+        C.DrawTriangle3D(a0, b1, a1, color)
+    rl.rl_enable_backface_culling()
 
 
 def _draw_chain(sim: VerletChain, meta: dict, color, part: WeaponPart) -> None:
     b = meta["behavior"]
     pts = sim.pos
     if b in ("cloth_trail", "wind_sway"):
-        fwd = xform_dir(part.matrix, (0.0, 0.0, 1.0))
-        _draw_ribbon(pts, 0.07 if b == "cloth_trail" else 0.16, color, fwd)
+        _draw_ribbon(pts, 0.07 if b == "cloth_trail" else 0.16, color, xform_dir(part.matrix, (0.0, 0.0, 1.0)))
         return
     if b == "flame":
         t = sim.time
-        rl.BeginBlendMode(rl.BLEND_ADDITIVE)
+        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         for i, p in enumerate(pts[1:], start=1):
             flick = 0.6 + 0.4 * math.sin(t * 23.0 + i * 1.7)
-            rl.DrawSphere(p, 0.045 * flick, (255, 120, 20, 140))
-            rl.DrawSphere(add(p, (0, 0.04, 0)), 0.028 * flick, (255, 220, 120, 160))
-        rl.EndBlendMode()
+            C.DrawSphere(p, 0.045 * flick, (255, 120, 20, 140))
+            C.DrawSphere(add(p, (0, 0.04, 0)), 0.028 * flick, (255, 220, 120, 160))
+        rl.end_blend_mode()
         return
     for i in range(len(pts) - 1):
         if b == "ring_clatter":
-            rl.DrawCircle3D(pts[i + 1], 0.028, (0.0, 1.0, 0.0), 90.0, color)
-            rl.DrawSphere(pts[i + 1], 0.012, color)
+            C.DrawCircle3D(pts[i + 1], 0.028, (0.0, 1.0, 0.0), 90.0, color)
+            C.DrawSphere(pts[i + 1], 0.012, color)
         elif b == "hinge_chain":
-            rl.DrawSphere(pts[i + 1], 0.012, color)
-            rl.DrawLine3D(pts[i], pts[i + 1], color)
+            C.DrawSphere(pts[i + 1], 0.012, color)
+            C.DrawLine3D(pts[i], pts[i + 1], color)
         else:
-            rl.DrawCylinderEx(pts[i], pts[i + 1], 0.010, 0.008, 6, color)
+            C.DrawCylinderEx(pts[i], pts[i + 1], 0.010, 0.008, 6, color)
     tip = pts[-1]
-    if b == "spring_damper":
-        rl.DrawSphere(tip, 0.035, color)                      # silk tassel tuft
-    elif b == "pendulum":
-        rl.DrawSphere(tip, 0.028, color)
+    if b in ("spring_damper", "pendulum"):
+        C.DrawSphere(tip, 0.035 if b == "spring_damper" else 0.028, color)
     elif b == "fuse_wiggle":
-        rl.BeginBlendMode(rl.BLEND_ADDITIVE)
+        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         flick = 0.5 + 0.5 * math.sin(sim.time * 40.0)
-        rl.DrawSphere(tip, 0.02 + 0.015 * flick, (255, 200, 80, 255))
-        rl.DrawSphere(tip, 0.05, (255, 120, 20, 60))
-        rl.EndBlendMode()
+        C.DrawSphere(tip, 0.02 + 0.015 * flick, (255, 200, 80, 255))
+        C.DrawSphere(tip, 0.05, (255, 120, 20, 60))
+        rl.end_blend_mode()

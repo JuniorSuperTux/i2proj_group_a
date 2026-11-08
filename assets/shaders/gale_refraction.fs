@@ -1,5 +1,5 @@
-#version 330 core
-// Gale Wind Refraction Distortion Shader (Combat Physics Spec §6.3).
+#version 330
+// Gale Wind Refraction Distortion Shader (CLAUDE.md 14.7).
 // Drawn as screen-space quads along the Horse's scimitar trajectory; fragTexCoord is
 // the quad's own UV, u_screenUV* maps it onto the scene render texture.
 in vec2 fragTexCoord;

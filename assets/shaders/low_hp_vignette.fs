@@ -1,5 +1,5 @@
-#version 330 core
-// Dynamic Low-HP Screen Vignette (CLAUDE.md §11.4).
+#version 330
+// Dynamic Low-HP Screen Vignette (CLAUDE.md 13.2).
 // Drawn as a full-screen alpha-blended rectangle on top of the 3D arena.
 // u_intensity: 0.0 = off (HP >= 30%), 1.0 = near death.
 in vec2 fragTexCoord;

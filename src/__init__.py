@@ -1,1 +1,0 @@
-"""XIANQI: CHAOS game package."""

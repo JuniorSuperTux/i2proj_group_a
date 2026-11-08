@@ -1,6 +1,5 @@
-#version 330 core
-// Persistent Ground Burn Decal Shader (Combat Physics Spec §6.1).
-in vec3 fragPosition;
+#version 330
+// Persistent Ground Burn Decal Shader (CLAUDE.md 14.7).
 in vec2 fragTexCoord;
 
 out vec4 finalColor;

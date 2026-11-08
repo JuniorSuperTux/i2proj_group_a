@@ -653,17 +653,22 @@ Pieces cast off the board (Section 11.3) animate according to the battlefield:
 
 ## 13. Arena Battle UI, Round Rules & Test Arena
 
-When two pieces engage on the board, the game switches to the 3D arena battle scene (`src/battle/`). Launch it standalone with:
+The 3D arena duel lives in `src/xianqi/battle/` (round state, HUD, test arena, sandbox scene) and `src/xianqi/combat/` (fighters, clash engine). It is **not wired into the board's capture flow yet**: `Match.apply()` still uses the instant-capture resolver (Section 4 hook in `game/match.py`). Networked real-time duels are the next step.
+
+Until then, the duel runs in a **developer sandbox**. The sandbox is not reachable from the menus, which keeps Section 11.1 (multiplayer only) intact:
 
 ```
-python battle_test.py [--player soldier] [--enemy advisor] [--team red|black] [--defender] [--x 4] [--y 4] [--no-ai]
+python main.py --battle-sandbox general:queen [--battlefield sea|sky|lava]
 ```
 
-`--x/--y` is the engagement board coordinate and selects the arena via the Section 4 matrix (`select_arena_kind()`). The two 3D fighters, the weapon-clash engine and the VFX are live (Section 14). The HUD reads its HP, cooldown and ult values from `BattleState`, and the combat engine writes into that state.
+* Piece names follow the asset pipeline (`general`, `advisor`, `elephant`, `horse`, `chariot`, `cannon`, `soldier`, `queen`).
+* The battlefield defaults to the player's preferred one (Section 12.1).
+* The smoke tour (`main.py --smoke DIR`) ends with sandbox shots `15`–`21`.
+* Stats come from `game/kits.py` (single source of truth) via `battle/data.py`, and arena selection from `game/arena.py`.
 
-### 13.1 Battle HUD Layout (`battle_hud.py`)
+### 13.1 Battle HUD Layout (`battle/hud.py`)
 
-The top and bottom rows have **no bar backgrounds**. Wherever there is no HUD element, the 3D arena shows through.
+The HUD follows the board HUD's frameless house style (Section 2.1, `ui/widgets.py`): text floats over the scene, the serif title face is used for numbers, labels are spaced capitals in `TEXT` / `TEXT_DIM` / `TEXT_FAINT`, glow lines run crimson → cyan, and gold inlay rings are borrowed from the pieces. The top and bottom rows have **no bar backgrounds**. Wherever there is no HUD element, the 3D arena shows through.
 
 ```
 +---------------------------------------------------------------------------------+
@@ -678,22 +683,23 @@ The top and bottom rows have **no bar backgrounds**. Wherever there is no HUD el
 +---------------------------------------------------------------------------------+
 ```
 
-* **HP Gel Bars:** The player bar uses Red Gel, anchored left. The enemy bar uses Black Gel with a cyan rim, anchored right and draining toward the right edge. Each bar has a glossy highlight band, drifting suspended bubbles, a bright meniscus at the fill edge and a centered `HP/MAX` readout. Taking damage flashes the bar white and leaves a white "ghost" trail that holds for 0.45s, then drains. Below 30% HP the bar rim pulses.
+* **HP Gel Bars:** The player bar uses Red Gel, anchored left. The enemy bar uses Black Gel, anchored right and draining toward the right edge. Both have a gold inlay rim and a team-colored glow. Each bar has a glossy highlight band, drifting suspended bubbles, a bright meniscus at the fill edge and a centered `HP/MAX` readout. Taking damage flashes the bar white and leaves a white "ghost" trail that holds for 0.45s, then drains. Below 30% HP the bar rim pulses.
 * **Fighter Header:** Above each bar: piece glyph (兵/卒…), piece name and role (`ATTACKER` / `DEFENDER`).
-* **Round Timer (center):** `MM:SS` countdown from `03:00`. It turns gold at ≤ 30s and pulses red at ≤ 10s. A red→cyan emissive underline sits beneath it, followed by the active arena name.
-* **Ultimate (bottom-left):** A circular icon with a charge ring (`points / ult_cost`) and the `(pts/cost)` readout. When full, the icon turns gold, glows and pulses. Keybind `[R]`.
-* **Abilities (bottom-right):** `BASIC [LMB]`, `SPECIAL [RMB]`, `BLOCK/DASH [SHIFT]`.
+* **Round Timer (center):** `MM:SS` countdown from `03:00` in the serif title face. Its glow is cyan, turns gold at ≤ 30s, and turns red and pulses at ≤ 10s. A crimson→cyan glow line sits beneath it, followed by the arena title (e.g. `RIVERSIDE ARENA`).
+* **Ultimate (bottom-left):** A gold-ringed medallion (styled like a piece) with a charge arc (`points / ult_cost`) and a `pts / cost` readout. When full, the arc turns gold and the medallion glows and pulses. Keybind `[R]`.
+* **Abilities (bottom-right):** `BASIC [LMB]`, `SPECIAL [RMB]`, `BLOCK / DASH [SHIFT]`, each a gold-ringed medallion with a line-art icon.
   * The keybind keycap is **overlaid on top of the icon**.
-  * During cooldown the keycap is **replaced by the remaining time `X.X`** (seconds, 1 decimal). A dark curtain shrinks downward as the cooldown elapses.
-  * A ready ability has a team-colored border plus an emissive underline. Pressing it flashes the icon white. Pressing it while still on cooldown flashes a red border.
-* **Scaling:** All HUD metrics are scaled by `min(width/1280, height/720)`.
+  * During cooldown the keycap is **replaced by the remaining time `X.X`** (seconds, 1 decimal). A dark radial sweep unwinds clockwise as the cooldown elapses.
+  * A ready ability has a glow line underneath. Pressing it flashes the medallion white. Pressing it while still on cooldown flashes a red ring.
+* **Toasts and result:** the board's `Toasts` widget (`CLASH`, `JADE ORB`, `+35 HP`). The result overlay matches the board's game-over overlay (`VICTORY` / `DEFEAT` glow text, reason, glow line).
+* **Scaling:** `ui_scale()` (1600×900 reference), like the rest of the UI.
 
 ### 13.2 Dynamic Low-HP Screen Vignette (`low_hp_vignette.fs`)
 
 * As player HP drops **below 30%**, a full-screen GLSL pass darkens the screen edges with an organic, fbm-noise "dark stain" and pulses red with a heartbeat rhythm.
 * Intensity ramps from `0.45` (just below 30%) to `1.0` (near 0 HP) and eases in and out (no popping). The stain creeps inward and the heartbeat speeds up (3.0 → 7.5 rad/s) as HP falls.
 
-### 13.3 Defensive Win Condition & Field Spawns (`battle_state.py`)
+### 13.3 Defensive Win Condition & Field Spawns (`battle/state.py`)
 
 * **Defender Win Rule:** If the defending piece survives for **180 seconds (3 minutes)** without dying, the defender wins the combat round. The attacking piece on the board is destroyed and shattered (`BattleResult.DEFENDER_SURVIVED`).
 * KO resolution: defender HP 0 → `ATTACKER_WINS`; attacker HP 0 → `DEFENDER_WINS`.
@@ -710,11 +716,22 @@ Damaged pieces show progressive structural damage on the character gel. It is dr
 
 On death the gel dissolves (`u_shatter` 0→1 discards cells with a glowing edge), team-colored gel fragments burst out, and the weapons drop and clatter onto the floor.
 
-### 13.5 General Empty Test Arena (`arena.py`)
+### 13.5 General Test Arena (`battle/arena_view.py`)
 
-* Until the three Section 4 arenas are built, every `ArenaKind` renders the **general empty arena**: a 32m × 32m floating plateau over the Dark Cosmic Void backdrop (`dark_void.fs`, screen-space variant).
-* The arena contains a 2m floor grid (major line every 8m), a glowing gold boundary, a center ring and midline, four corner pylons with emissive caps, team-colored spawn markers at $x = \mp 2.2\text{m}$ (close-quarters start), Jade Orbs and soft blob shadows under the fighters.
-* Camera: a side-on fighting camera perpendicular to the fighter axis. It frames both fighters (distance $5.2 + 0.75 \cdot$ separation), eases toward its target, and adds the clash shake offset (Section 14.6).
+Until the three Section 4 arenas are built, every `Arena` renders the **general test arena**, built from the board's own materials so the duel reads as the same world:
+
+* **Slab:** a 32m × 32m wooden plateau (1.2m thick, bevelled), split like the board into a **rosewood half** (the player's side) and an **ebony half**. It uses the Wood PBR shader with the baked `plateau_red` / `plateau_black` grain (tiled 4×).
+* **Gold inlay** (same gold as the board lines):
+  * a double border and a seam between the halves;
+  * a double duel circle at the centre;
+  * the board's position marks every 4m;
+  * crimson / cyan spawn rings at $x = \mp 2.2\text{m}$ (close-quarters start);
+  * each fighter's piece glyph inlaid in its half;
+  * the arena title near the front edge.
+* **Battlefield:** the slab floats over the selected battlefield (SEA / SKY / LAVA surface + backdrop, Section 12.1), fading out radially from the arena centre.
+* **Light:** the board spotlight is re-centred on the arena and raised to 22m so its cone covers the slab. Fighters, armor and weapons render into its shadow map, so they cast real spotlight shadows; the spotlight is restored when leaving the sandbox.
+* **Camera:** the board's `OrbitCamera`, kept side-on (perpendicular to the fighter axis), framing both fighters (distance $7 + 0.75 \cdot$ separation), plus the clash shake offset (Section 14.6).
+* **Jade Orbs:** glowing jade spheres with a ground ring.
 
 ### 13.6 Placeholder Tuning & Debug Keys
 
@@ -725,9 +742,9 @@ On death the gel dissolves (`u_shatter` 0→1 discards cells with a glowing edge
 
 ### 13.7 Implementation Notes
 
-* raylib's font loader cannot read `.ttc` collections, so CJK glyph fonts must be `.ttf`/`.otf` (e.g. `NotoSerifSC-VF.ttf`, or bundled under `assets/fonts/`).
-* pyray's `load_font_ex` wrapper rejects cffi arrays, so use raw `raylib.LoadFontEx` when passing codepoints.
-* When capturing a screenshot mid-frame, call `raylib.rlDrawRenderBatchActive()` before `take_screenshot()`. Otherwise unflushed 2D draws are missing from the capture.
+* **Shader swaps on cffi structs:** a cffi struct field such as `material.shader` is a **live view** into the material, not a copy. When temporarily swapping material shaders (e.g. for the skinned depth pass), keep the `ShaderProgram` objects and restore from them. Storing `material.shader` and writing it back restores nothing.
+* **`RL_*` macros:** `raylib.rl` does not expose the `RL_*` rlgl macros (e.g. `RL_QUADS`); take them from `pyray`.
+* **Glyph font coverage:** `fonts.glyph` only contains the piece and river characters. Any other CJK text drawn with it falls back to garbage glyphs.
 
 ---
 
@@ -893,20 +910,26 @@ $$
 ### 14.8 Runtime Shaders (Domain map, Section 5)
 
 * **`skinned.vs`:** GPU skinning. raylib 6 uploads `boneMatrices[]` automatically; the shader reads the `vertexBoneIndices`/`vertexBoneWeights` attributes and outputs the bind-pose `fragLocalPos` for stable crack mapping.
-* **`gel_character.fs`:** Section 9.2 gel + wrap lighting + cracking progression (13.4) + hit flash + shatter dissolve + ghost mode. The emblem texture from Section 9.2 is not sampled yet: glTF materials have no emblem map, and the default white texture would wash out the glow.
-* **`metal_aniso.fs`:** weapons and armor. Kajiya-Kay-style anisotropic highlight + isotropic spec + environment tint; `u_metallic` comes from the glTF metalness; emissive flicker on lava materials.
-* **`weapon_trail.fs`, `clash_spark.fs`, `burn_decal.fs`, `gale_refraction.fs`:** taken from the specs (the gale shader is masked to soft circular screen ripples).
-* **`dragon_arc.fs`, `soft_particle.fs`:** additional VFX shaders.
+* **`skinned_depth.vs`:** the skinned variant of `depth.vs` for the spotlight shadow pass.
+* **Shared lighting:** `gel_character.fs` and `metal_aniso.fs` use the **board's lighting model** from `wood_pbr.fs`, so characters and weapons sit in the same light as the wood. That means the warm spotlight cone, 3×3 PCF shadow map and battlefield bounce light, set through `Spotlight.apply()`, plus a soft spot fill so vertical surfaces read under the overhead light.
+* **`gel_character.fs`:**
+  * Section 9.2 gel + cracking progression (13.4) + hit flash + shatter dissolve + ghost mode + clash flash light.
+  * **Emblem:** the piece's own glyph inlay texture (`RenderAssets.glyph_tex`) is projected onto the chest in bind-pose space and glows in the team color.
+* **`metal_aniso.fs`:** weapons and armor. Kajiya-Kay-style anisotropic highlight + lacquer clear-coat glint; `u_metallic` comes from the glTF metalness; emissive flicker on lava materials.
+* **`weapon_trail.fs` (Section 9.3), `clash_spark.fs`, `burn_decal.fs`, `gale_refraction.fs`:** taken from the specs (the gale shader is masked to soft circular screen ripples).
+* **`dragon_arc.fs`, `soft_particle.fs`, `low_hp_vignette.fs`:** additional shaders.
+* **House conventions:** all of these use `#version 330`, raylib's default vertex stage for VFX quads, and `render.gl.ShaderProgram`.
 
 ### 14.9 Runtime Modules
 
-* **`src/characters/character.py`:**
-  * `CharacterAssets`: manifest, shared clips per family, shaders, cached weapon models.
-  * `CharacterRig`: per-fighter model, crossfaded playback (`UpdateModelAnimationEx`, 0.12s), bone deltas, weapon matrices, Verlet chains, OBBs, hurt spheres, weapon drop on death.
-* **`src/combat/fighter.py`:** `Fighter` state machine (`IDLE/RUN → LIGHT_1 → LIGHT_2`, `HEAVY`, `LAUNCH → AIR_ATTACK`, `AIRBORNE`, `BLOCK`, `RECOIL`, `DEATH`), attack specs (active windows, damage, launches), and launch/hover physics. Fighters auto-face their opponent.
-* **`src/combat/engine.py`:** clash and hit resolution, piece VFX hooks, projectiles, burns, death shatter, `CameraShake`.
-* **`src/combat/vfx.py`, `verlet.py`, `obb.py`, `mathx.py`, `audio.py`.**
-* **`src/battle/battle_scene.py`:** wires the fighters, engine, VFX, HUD, sparring AI (approaches to weapon reach and attacks or blocks on timers) and the follow camera.
+* **`src/xianqi/render/characters.py`:**
+  * `CombatAssets`: manifest, shared clips per family, combat shaders, cached weapon models.
+  * `CharacterRig`: per-fighter model, crossfaded playback (`UpdateModelAnimationEx`, 0.12s), bone deltas, weapon matrices, Verlet chains, OBBs, hurt spheres, the shadow depth pass, weapon drop on death.
+* **`src/xianqi/render/combat_vfx.py`:** `VFXSystem` (trails, sparks, decals, arcs, smoke, shockwaves, projectiles, ghosts, gale).
+* **`src/xianqi/combat/fighter.py`:** `Fighter` state machine (`IDLE/RUN → LIGHT_1 → LIGHT_2`, `HEAVY`, `LAUNCH → AIR_ATTACK`, `AIRBORNE`, `BLOCK`, `RECOIL`, `DEATH`), attack specs (active windows, damage, launches), and launch/hover physics. Fighters auto-face their opponent.
+* **`src/xianqi/combat/engine.py`:** clash and hit resolution, piece VFX hooks, projectiles, burns, death shatter, `CameraShake`.
+* **`src/xianqi/combat/verlet.py`, `obb.py`, `mathx.py`, `audio.py`:** pure helpers.
+* **`src/xianqi/battle/scene.py`:** `BattleSandboxScene`, a regular `core.scene.Scene`. It runs the board's shadow pass (`prepare_world`), mirrors `render_world`'s pass order, and offers the sparring AI. When gale ripples are alive it renders the world offscreen in `prepare_world`, so refraction also works with FXAA on.
 * **Performance:** about 2.5–3.5ms per frame for two fighters with VFX at 1280×720 (median, Windows desktop).
 
 ### 14.10 Verification Checklist

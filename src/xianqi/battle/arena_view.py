@@ -1,0 +1,145 @@
+"""General test arena (CLAUDE.md 13.5).
+
+A 32 m x 32 m floating wooden plateau, split into a rosewood half and an ebony
+half like the board, inlaid with gold markings and floating over the selected
+battlefield (sea / sky / lava, Section 12.1). It is lit by the board spotlight,
+re-centred and raised over the arena so the fighters cast real shadows.
+
+Implements the `render.world.Layer` protocol (draw_depth / draw_opaque /
+draw_transparent). Used for every Arena until the three Section 4 arenas exist.
+"""
+
+from __future__ import annotations
+
+import math
+
+import pyray as rl
+from raylib import rl as C
+
+from .. import config
+from ..game.pieces import Side
+from ..render.assets import INLAY_GOLD, _blend_separate, build_box
+from ..render.gl import MeshData, render_to_texture
+from .state import BattleState
+
+ARENA_SIZE = 32.0
+HALF = ARENA_SIZE / 2.0
+THICKNESS = 1.2
+SPAWN_OFFSET = 2.2          # fighters start at x = -/+ 2.2 m (close-quarters duel)
+SPOT_HEIGHT = 22.0          # spotlight raised so its cone covers the arena
+WOOD_TILING = 4.0           # wood grain repeats across the 32 m slab
+PPU = 64.0                  # inlay texture pixels per metre
+
+TEAM_RING = {Side.RED: (255, 42, 75), Side.BLACK: (0, 229, 255)}
+JADE = (32, 220, 130)
+
+
+class ArenaView:
+    def __init__(self, assets, fonts, title: str, player_side: Side, glyphs: tuple[str, str] = ("", "")) -> None:
+        self.assets = assets
+        rect = (-HALF, HALF, -HALF, HALF)
+        self.meshes = []
+        left_side, right_side = player_side, player_side.opponent
+        for (x0, x1), side in (((-HALF, 0.0), left_side), ((0.0, HALF), right_side)):
+            d = MeshData()
+            build_box(d, x0, x1, -HALF, HALF, -THICKNESS, 0.0, config.PLATEAU_BEVEL, uv_rect=rect)
+            self.meshes.append((d.upload(), side))
+        self.inlay = self._markings(fonts, title, left_side, glyphs)
+        self.materials = {}
+        for _mesh, side in self.meshes:
+            wood = "plateau_red" if side is Side.RED else "plateau_black"
+            m = rl.load_material_default()
+            m.shader = assets.wood.shader
+            m.maps[rl.MATERIAL_MAP_ALBEDO].texture = assets.wood_tex[wood]
+            m.maps[rl.MATERIAL_MAP_METALNESS].texture = self.inlay
+            m.maps[rl.MATERIAL_MAP_NORMAL].texture = assets.wood_nrm[wood]
+            self.materials[side] = m
+
+    # -- inlay ---------------------------------------------------------------------
+    def _markings(self, fonts, title: str, left_side: Side, glyphs: tuple[str, str]):
+        size = int(ARENA_SIZE * PPU)
+        gold = rl.Color(*INLAY_GOLD, 235)
+
+        def P(x, z):
+            return rl.Vector2((x + HALF) * PPU, (z + HALF) * PPU)
+
+        def draw(w, h):
+            _blend_separate()
+            thin = 0.045 * PPU
+            # Double border (as on the board halves).
+            for off, th in ((0.9, 0.07), (1.2, 0.03)):
+                r = rl.Rectangle(off * PPU, off * PPU, (ARENA_SIZE - 2 * off) * PPU, (ARENA_SIZE - 2 * off) * PPU)
+                rl.draw_rectangle_lines_ex(r, th * PPU, gold)
+            # Seam between the rosewood and ebony halves.
+            rl.draw_line_ex(P(0, -HALF + 1.2), P(0, -4.6), thin, gold)
+            rl.draw_line_ex(P(0, 4.6), P(0, HALF - 1.2), thin, gold)
+            # Duel circle.
+            c = P(0, 0)
+            rl.draw_ring(c, 4.0 * PPU, 4.0 * PPU + thin * 1.6, 0, 360, 160, gold)
+            rl.draw_ring(c, 4.6 * PPU, 4.6 * PPU + thin * 0.8, 0, 360, 160, gold)
+            # Position marks every 4 m (the board's cannon/soldier marks).
+            g, L = 0.14, 0.38
+            for gx in range(-12, 13, 4):
+                for gz in range(-12, 13, 4):
+                    if gx * gx + gz * gz < 30:
+                        continue
+                    for sx in (-1, 1):
+                        for sz in (-1, 1):
+                            a = P(gx + sx * g, gz + sz * g)
+                            rl.draw_line_ex(a, P(gx + sx * (g + L), gz + sz * g), thin * 0.9, gold)
+                            rl.draw_line_ex(a, P(gx + sx * g, gz + sz * (g + L)), thin * 0.9, gold)
+            # Team spawn rings.
+            for x, side in ((-SPAWN_OFFSET, left_side), (SPAWN_OFFSET, left_side.opponent)):
+                col = rl.Color(*TEAM_RING[side], 200)
+                rl.draw_ring(P(x, 0), 0.95 * PPU, 0.95 * PPU + thin, 0, 360, 96, col)
+                rl.draw_ring(P(x, 0), 1.15 * PPU, 1.15 * PPU + thin * 0.6, 0, 360, 96, rl.Color(*TEAM_RING[side], 120))
+            # Calligraphy: each fighter's piece glyph inlaid in its own half (the glyph
+            # font only carries the piece / river characters), arena name near the edge.
+            font = fonts.glyph
+            gs = 4.2 * PPU
+            for glyph, gx in zip(glyphs, (-5.6, 5.6)):
+                if glyph:
+                    m = rl.measure_text_ex(font, glyph, gs, 0)
+                    p = P(gx, 0)
+                    rl.draw_text_ex(font, glyph, rl.Vector2(p.x - m.x / 2, p.y - m.y / 2), gs, 0, rl.Color(*INLAY_GOLD, 110))
+            ts = 0.62 * PPU
+            m = rl.measure_text_ex(fonts.title, title, ts, ts * 0.35)
+            rl.draw_text_ex(fonts.title, title, rl.Vector2(c.x - m.x / 2, (HALF + 13.9) * PPU - m.y / 2), ts, ts * 0.35,
+                            rl.Color(*INLAY_GOLD, 200))
+            rl.end_blend_mode()
+
+        tex = render_to_texture(size, size, draw)
+        rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
+        return tex
+
+    # -- Layer protocol ------------------------------------------------------------
+    def draw_depth(self, assets) -> None:
+        for mesh, _side in self.meshes:
+            mesh.draw(assets.depth_mat, rl.matrix_identity())
+
+    def draw_opaque(self, assets) -> None:
+        assets.wood.set_vec("u_uvScale", (WOOD_TILING, WOOD_TILING))
+        for mesh, side in self.meshes:
+            mesh.draw(self.materials[side], rl.matrix_identity())
+        assets.wood.set_vec("u_uvScale", (1.0, 1.0))
+
+    def draw_transparent(self, assets, state: BattleState | None = None) -> None:
+        if state is None:
+            return
+        t = state.elapsed
+        for orb in state.orbs:
+            grow = min(1.0, (t - orb.spawned_at) / 0.6)
+            y = 1.0 + 0.25 * math.sin(t * 2.2 + orb.x)
+            p = (orb.x, y, orb.z)
+            C.DrawSphere(p, 0.36 * grow, (*JADE, 255))
+            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+            C.DrawSphere(p, 0.62 * grow, (*JADE, 60))
+            C.DrawSphere(p, 0.95 * grow, (*JADE, 22))
+            rl.end_blend_mode()
+            C.DrawCircle3D((orb.x, 0.02, orb.z), 0.9 * grow, (1.0, 0.0, 0.0), 90.0, (*JADE, 170))
+
+    def unload(self) -> None:
+        for mesh, _side in self.meshes:
+            mesh.unload()
+        rl.unload_texture(self.inlay)
+        # Materials only reference RenderAssets textures, so they are not unloaded here.

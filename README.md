@@ -6,9 +6,10 @@ The full design spec is in [CLAUDE.md](CLAUDE.md).
 ## Run
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # pyenet: pip install ./pyenet if no wheel
+py -3.12 -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # Python 3.12: pyenet ships wheels for it
 .venv/Scripts/python main.py            # main menu
 .venv/Scripts/python main.py --smoke shots/   # automated screen tour + screenshots
+.venv/Scripts/python main.py --battle-sandbox general:queen --battlefield lava   # dev: 3D arena duel sandbox
 .venv/Scripts/python -m unittest discover -s tests -t .
 ```
 
@@ -23,16 +24,25 @@ each has its own fall animation. Shatter residue stays on the plateaus for the w
 LAN: **START LOBBY** hosts as Red on UDP 47800 and broadcasts beacons on UDP 47777;
 **JOIN LOBBY** lists lobbies found on the network (or type `ip[:port]`). Allow both ports through the firewall.
 
+Arena duel sandbox (developer tool, not in the menus): WASD move · Space jump · LMB light combo · RMB launcher ·
+Shift block (dash while moving) · R ultimate · C clash test · B sparring AI · G hitboxes · F1 help · Esc menu.
+
 ## Layout
 
 ```
 main.py                     entry point / CLI flags
 assets/shaders/             GLSL 330 shaders (Section 9) + procedural texture bakers
+assets/models, assets/anims rigged characters, weapons, animation-only clips + manifest.json (generated)
+assets/blender/             generated Blender source scene
+tools/blender/              Blender MCP pipeline that generates the character assets (CLAUDE.md 14.1)
 src/xianqi/
   config.py                 spec constants: palette, board layout, light, ports
   game/                     pure rules engine (no raylib/network): pieces, board/FEN, rules, match, arena matrix, kits
+  battle/                   arena duel: round state, HUD, test arena, sandbox scene (CLAUDE.md 13)
+  combat/                   fighters, clash engine (SAT OBBs, hit-stop), Verlet chains (CLAUDE.md 14)
   net/                      protocol (JSON over ENet), Host/Client sessions, LAN discovery, match links
-  render/                   GL helpers, baked assets + spotlight shadow map, board view, debris, menu disc physics
+  render/                   GL helpers, baked assets + spotlight shadow map, board view, debris, menu disc physics,
+                            skinned characters + combat VFX
   ui/                       fonts (TTC-aware loader), frameless widgets, title, rules mini-board
   scenes/                   boot (shader precompile), main menu, host/join lobby, rules & tutorial, game board
   core/                     app loop (MSAA + optional FXAA), scene manager, profile
@@ -49,4 +59,5 @@ presence travels on an unreliable channel so it never delays board actions.
 Unbounded General/Advisor, river-crossing Elephant, sea casts (Section 11.3, wire code `D<x><y>`), Soldier → Queen promotion (Queen slides in 8 directions),
 Flying General capture down an open file with the red target-ring hint, win by capturing the General.
 Captures announce the battle arena from the Section 4 matrix; `Match.apply(resolver=...)` is the hook for
-the 3D arena duel, which currently resolves instantly in the attacker's favour.
+the 3D arena duel, which currently resolves instantly in the attacker's favour (the real-time duel runs in the
+`--battle-sandbox` developer scene until it is networked).

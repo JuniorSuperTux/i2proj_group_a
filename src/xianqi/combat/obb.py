@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from src.combat.mathx import add, cross, dot, length, mul, norm, sub, xform_dir, xform_point
+from .mathx import add, cross, dot, length, mul, norm, sub, xform_dir, xform_point
 
 
 @dataclass

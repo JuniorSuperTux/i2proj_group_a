@@ -74,6 +74,25 @@ def install(app, out_dir: str) -> None:
     def go(scene_factory):
         return lambda: app.go(scene_factory(), instant=True)
 
+    def sandbox(spec, env):
+        def f():
+            from ..battle.scene import BattleConfig, BattleSandboxScene
+            from ..render.environment import Env
+
+            cfg = BattleConfig.parse(spec)
+            cfg.env, cfg.seed, cfg.sparring_ai = Env.parse(env), 7, False
+            state["battle"] = BattleSandboxScene(app, cfg)
+            app.go(state["battle"], instant=True)
+            state["battle"].show_help = False
+        return f
+
+    def act(**kw):
+        def f():
+            from ..combat.fighter import Intent
+
+            state["battle"].scripted_intent = Intent(**kw)
+        return f
+
     timeline = [
         (2.5, shot("01_menu.png")),
         (2.6, go(lambda: RulesScene(app, page=6))),
@@ -110,7 +129,25 @@ def install(app, out_dir: str) -> None:
         (25.4, drown((8, 3), (11.0, -2.5))),
         (26.1, shot("13_lava_flare.png")),
         (27.0, shot("14_lava_smoke.png")),
-        (27.2, lambda: setattr(app, "quit_requested", True)),
+        # Arena combat sandbox (CLAUDE.md 13-14)
+        (27.2, sandbox("general:queen", "sea")),
+        (29.2, shot("15_battle_arena.png")),
+        (29.3, lambda: state["battle"].clash_test()),
+        (29.43, shot("16_battle_clash.png")),
+        (30.6, act(heavy=True)),
+        (31.0, shot("17_battle_dragon_arc.png")),
+        (31.4, sandbox("queen:horse", "lava")),
+        (33.0, act(light=True)),
+        (33.2, act(light=True)),
+        (33.55, shot("18_battle_lava_burns.png")),
+        (33.7, sandbox("elephant:soldier", "sky")),
+        (35.4, act(heavy=True)),
+        (35.85, shot("19_battle_sky_shockwave.png")),
+        (36.0, lambda: state["battle"].state.player.apply_damage(state["battle"].state.player.max_hp * 0.82)),
+        (36.6, shot("20_battle_low_hp.png")),
+        (36.7, lambda: state["battle"].state.enemy.apply_damage(9999)),
+        (38.0, shot("21_battle_shatter_victory.png")),
+        (38.2, lambda: setattr(app, "quit_requested", True)),
     ]
 
     def hook(app_, dt):

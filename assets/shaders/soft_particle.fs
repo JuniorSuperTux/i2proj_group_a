@@ -1,4 +1,4 @@
-#version 330 core
+#version 330
 // Soft round billboard particle (smoke puffs, embers, ghost glints). Colour/alpha from
 // the vertex colour; radial falloff from the quad UV.
 in vec2 fragTexCoord;

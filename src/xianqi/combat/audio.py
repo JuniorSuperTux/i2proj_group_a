@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-import raylib as rl
+from raylib import rl as C
 from raylib import ffi
 
 SAMPLE_RATE = 44100
@@ -19,7 +19,7 @@ SAMPLE_RATE = 44100
 
 class ClashSound:
     def __init__(self) -> None:
-        self.ok = bool(rl.IsAudioDeviceReady())
+        self.ok = bool(C.IsAudioDeviceReady())
         self._sounds = []
         if not self.ok:
             return
@@ -42,16 +42,16 @@ class ClashSound:
         wave.sampleSize = 16
         wave.channels = 1
         wave.data = data
-        snd = rl.LoadSoundFromWave(wave[0])
+        snd = C.LoadSoundFromWave(wave[0])
         return snd
 
     def clang(self) -> None:
         if self.ok and self._sounds:
             snd = random.choice(self._sounds)
-            rl.SetSoundPitch(snd, random.uniform(0.92, 1.08))
-            rl.PlaySound(snd)
+            C.SetSoundPitch(snd, random.uniform(0.92, 1.08))
+            C.PlaySound(snd)
 
     def unload(self) -> None:
         for s in self._sounds:
-            rl.UnloadSound(s)
+            C.UnloadSound(s)
         self._sounds.clear()

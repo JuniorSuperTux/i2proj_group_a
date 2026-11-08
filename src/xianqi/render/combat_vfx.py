@@ -1,5 +1,5 @@
 """
-Weapon VFX & persistent element effects (Combat Physics Spec §4, §6; CLAUDE.md §7).
+Weapon VFX & persistent element effects (CLAUDE.md 14.7, Section 7).
 
     WeaponTrail      ribbon quad strip from sampled tip/base vertices (weapon_trail.fs)
     clash            camera-facing spark flash (clash_spark.fs) + spark streaks + flash light
@@ -19,12 +19,12 @@ import random
 from collections import deque
 from dataclasses import dataclass, field
 
-import pyray as pr
-import raylib as rl
+import pyray as rl
 from raylib import ffi
+from raylib import rl as C
 
-from src.characters.character import ShaderBox
-from src.combat.mathx import add, cross, length, lerp3, mul, norm, rand_unit, sub
+from ..combat.mathx import add, cross, length, mul, norm, rand_unit, sub
+from .gl import ShaderProgram
 
 TRAIL_SEGMENTS = 18
 BURN_RADIUS = 1.2
@@ -95,18 +95,18 @@ class WeaponTrail:
 
 class VFXSystem:
     def __init__(self) -> None:
-        self.trail_sh = ShaderBox("base.vs", "weapon_trail.fs")
-        self.spark_sh = ShaderBox("base.vs", "clash_spark.fs")
-        self.burn_sh = ShaderBox("base.vs", "burn_decal.fs")
-        self.gale_sh = ShaderBox("base.vs", "gale_refraction.fs")
-        self.arc_sh = ShaderBox("base.vs", "dragon_arc.fs")
-        self.soft_sh = ShaderBox("base.vs", "soft_particle.fs")
-        img = rl.GenImagePerlinNoise(128, 128, 0, 0, 6.0)
-        self.noise_tex = rl.LoadTextureFromImage(img)
-        rl.SetTextureWrap(self.noise_tex, rl.TEXTURE_WRAP_REPEAT)
-        rl.SetTextureFilter(self.noise_tex, rl.TEXTURE_FILTER_BILINEAR)
+        self.trail_sh = ShaderProgram(None, "weapon_trail.fs")
+        self.spark_sh = ShaderProgram(None, "clash_spark.fs")
+        self.burn_sh = ShaderProgram(None, "burn_decal.fs")
+        self.gale_sh = ShaderProgram(None, "gale_refraction.fs")
+        self.arc_sh = ShaderProgram(None, "dragon_arc.fs")
+        self.soft_sh = ShaderProgram(None, "soft_particle.fs")
+        img = C.GenImagePerlinNoise(128, 128, 0, 0, 6.0)
+        self.noise_tex = C.LoadTextureFromImage(img)
+        C.SetTextureWrap(self.noise_tex, C.TEXTURE_WRAP_REPEAT)
+        C.SetTextureFilter(self.noise_tex, C.TEXTURE_FILTER_BILINEAR)
         self.normal_tex = self._normal_from_height(img)
-        rl.UnloadImage(img)
+        C.UnloadImage(img)
 
         self.trails: dict[tuple, WeaponTrail] = {}
         self.particles: list[Particle] = []
@@ -125,29 +125,29 @@ class VFXSystem:
     def _normal_from_height(img):
         """Flow normal map for the gale shader, computed once from the noise image."""
         w, h = img.width, img.height
-        cols = rl.LoadImageColors(img)
+        cols = C.LoadImageColors(img)
         hgt = [[cols[y * w + x].r / 255.0 for x in range(w)] for y in range(h)]
-        rl.UnloadImageColors(cols)
-        out = rl.GenImageColor(w, h, (128, 128, 255, 255))
+        C.UnloadImageColors(cols)
+        out = C.GenImageColor(w, h, (128, 128, 255, 255))
         for y in range(h):
             for x in range(w):
                 dx = hgt[y][(x + 1) % w] - hgt[y][(x - 1) % w]
                 dy = hgt[(y + 1) % h][x] - hgt[(y - 1) % h][x]
                 n = norm((-dx * 4.0, -dy * 4.0, 1.0))
-                rl.ImageDrawPixel(ffi.addressof(out), x, y,
+                C.ImageDrawPixel(ffi.addressof(out), x, y,
                                   (int((n[0] * 0.5 + 0.5) * 255), int((n[1] * 0.5 + 0.5) * 255),
                                    int((n[2] * 0.5 + 0.5) * 255), 255))
-        tex = rl.LoadTextureFromImage(out)
-        rl.UnloadImage(out)
-        rl.SetTextureWrap(tex, rl.TEXTURE_WRAP_REPEAT)
-        rl.SetTextureFilter(tex, rl.TEXTURE_FILTER_BILINEAR)
+        tex = C.LoadTextureFromImage(out)
+        C.UnloadImage(out)
+        C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+        C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
         return tex
 
     def unload(self) -> None:
         for s in (self.trail_sh, self.spark_sh, self.burn_sh, self.gale_sh, self.arc_sh, self.soft_sh):
             s.unload()
-        rl.UnloadTexture(self.noise_tex)
-        rl.UnloadTexture(self.normal_tex)
+        C.UnloadTexture(self.noise_tex)
+        C.UnloadTexture(self.normal_tex)
 
     def clear(self) -> None:
         for lst in (self.particles, self.sparks, self.burns, self.arcs, self.shockwaves, self.projectiles,
@@ -287,28 +287,28 @@ class VFXSystem:
         fwd = norm(sub((camera.target.x, camera.target.y, camera.target.z), cam_pos))
         right = norm(cross(fwd, (0.0, 1.0, 0.0)))
         up = cross(right, fwd)
-        rl.rlDisableBackfaceCulling()
-        rl.rlDisableDepthMask()
+        C.rlDisableBackfaceCulling()
+        C.rlDisableDepthMask()
 
         self._draw_burns()
         self._draw_shockwaves()
         self._draw_cones()
-        rl.BeginBlendMode(rl.BLEND_ADDITIVE)
+        C.BeginBlendMode(C.BLEND_ADDITIVE)
         self._draw_trails()
         self._draw_arcs()
         self._draw_projectiles()
         self._draw_particles(right, up, additive=True)
         self._draw_sparks(right, up)
-        rl.EndBlendMode()
+        C.EndBlendMode()
         self._draw_particles(right, up, additive=False)
-        rl.rlEnableDepthMask()
-        rl.rlEnableBackfaceCulling()
+        C.rlEnableDepthMask()
+        C.rlEnableBackfaceCulling()
 
     def _quad(self, a, b, c, d, uv=((0, 0), (1, 0), (1, 1), (0, 1)), color=(255, 255, 255, 255)) -> None:
-        rl.rlColor4ub(*color)
+        C.rlColor4ub(*color)
         for p, t in zip((a, b, c, d), uv):
-            rl.rlTexCoord2f(*t)
-            rl.rlVertex3f(*p)
+            C.rlTexCoord2f(*t)
+            C.rlVertex3f(*p)
 
     def _draw_trails(self) -> None:
         for key, tr in self.trails.items():
@@ -316,17 +316,17 @@ class VFXSystem:
             if len(s) < 2:
                 continue
             color = key[2] if len(key) > 2 else (1.0, 0.8, 0.5)
-            self.trail_sh.v3("u_trailColor", color)
-            self.trail_sh.f("u_intensity", 1.0)
-            rl.BeginShaderMode(self.trail_sh.shader)
-            rl.rlBegin(rl.RL_QUADS)
+            self.trail_sh.set_vec("u_trailColor", color)
+            self.trail_sh.set_float("u_intensity", 1.0)
+            C.BeginShaderMode(self.trail_sh.shader)
+            C.rlBegin(rl.RL_QUADS)
             n = len(s) - 1
             for i in range(n):
                 (t0, b0), (t1, b1) = s[i], s[i + 1]
                 x0, x1 = i / n, (i + 1) / n
                 self._quad(t0, t1, b1, b0, ((x0, 0), (x1, 0), (x1, 1), (x0, 1)))
-            rl.rlEnd()
-            rl.EndShaderMode()
+            C.rlEnd()
+            C.EndShaderMode()
 
     def _billboard(self, center, right, up, size, color=(255, 255, 255, 255)) -> None:
         r, u = mul(right, size), mul(up, size)
@@ -335,59 +335,59 @@ class VFXSystem:
 
     def _draw_sparks(self, right, up) -> None:
         for pos, age in self.sparks:
-            self.spark_sh.f("u_flashAge", age)
-            self.spark_sh.v3("u_sparkColor", (1.5, 1.3, 0.8))
-            rl.BeginShaderMode(self.spark_sh.shader)
-            rl.rlBegin(rl.RL_QUADS)
+            self.spark_sh.set_float("u_flashAge", age)
+            self.spark_sh.set_vec("u_sparkColor", (1.5, 1.3, 0.8))
+            C.BeginShaderMode(self.spark_sh.shader)
+            C.rlBegin(rl.RL_QUADS)
             self._billboard(pos, right, up, 0.9)
-            rl.rlEnd()
-            rl.EndShaderMode()
+            C.rlEnd()
+            C.EndShaderMode()
 
     def _draw_particles(self, right, up, additive: bool) -> None:
-        rl.BeginShaderMode(self.soft_sh.shader)
-        rl.rlBegin(rl.RL_QUADS)
+        C.BeginShaderMode(self.soft_sh.shader)
+        C.rlBegin(rl.RL_QUADS)
         for p in self.particles:
             t = p.life / p.max_life
             if p.kind in ("ember",) and additive:
                 self._billboard(p.pos, right, up, p.size, _c(p.color, 255 * t))
             elif p.kind == "smoke" and not additive:
                 self._billboard(p.pos, right, up, p.size, _c(p.color, 150 * t))
-        rl.rlEnd()
-        rl.EndShaderMode()
+        C.rlEnd()
+        C.EndShaderMode()
         if additive:
             for p in self.particles:
                 if p.kind == "spark":
                     tail = sub(p.pos, mul(p.vel, 0.025))
-                    rl.DrawLine3D(p.pos, tail, _c(p.color, 255 * p.life / p.max_life))
+                    C.DrawLine3D(p.pos, tail, _c(p.color, 255 * p.life / p.max_life))
         else:
             for p in self.particles:
                 if p.kind == "chunk":
-                    rl.DrawCube(p.pos, p.size, p.size, p.size, _c(p.color))
+                    C.DrawCube(p.pos, p.size, p.size, p.size, _c(p.color))
 
     def _draw_burns(self) -> None:
-        self.burn_sh.f("u_time", self.time)
-        rl.rlSetTexture(self.noise_tex.id)
+        self.burn_sh.set_float("u_time", self.time)
+        C.rlSetTexture(self.noise_tex.id)
         for b in self.burns:
-            self.burn_sh.f("u_lifeTime", b.life)
-            rl.BeginShaderMode(self.burn_sh.shader)
-            rl.rlSetTexture(self.noise_tex.id)
-            rl.rlBegin(rl.RL_QUADS)
+            self.burn_sh.set_float("u_lifeTime", b.life)
+            C.BeginShaderMode(self.burn_sh.shader)
+            C.rlSetTexture(self.noise_tex.id)
+            C.rlBegin(rl.RL_QUADS)
             x, y, z = b.pos
             R = BURN_RADIUS
             self._quad((x - R, y, z - R), (x - R, y, z + R), (x + R, y, z + R), (x + R, y, z - R))
-            rl.rlEnd()
-            rl.EndShaderMode()
-        rl.rlSetTexture(0)
+            C.rlEnd()
+            C.EndShaderMode()
+        C.rlSetTexture(0)
 
     def _draw_arcs(self) -> None:
-        self.arc_sh.f("u_time", self.time)
+        self.arc_sh.set_float("u_time", self.time)
         for origin, f, age, life in self.arcs:
             center = add(origin, mul(f, ARC_SPEED * age))
             r_out = 1.0 + 2.2 * (age / life)
             side = (f[2], 0.0, -f[0])
-            self.arc_sh.f("u_life", 1.0 - age / life)
-            rl.BeginShaderMode(self.arc_sh.shader)
-            rl.rlBegin(rl.RL_QUADS)
+            self.arc_sh.set_float("u_life", 1.0 - age / life)
+            C.BeginShaderMode(self.arc_sh.shader)
+            C.rlBegin(rl.RL_QUADS)
             n = 18
             for j in range(n):
                 a0 = math.radians(-65 + 130 * j / n)
@@ -398,8 +398,8 @@ class VFXSystem:
                 o0, o1 = add(center, mul(d0, r_out * 0.35)), add(center, mul(d1, r_out * 0.35))
                 i0, i1 = sub(o0, mul(f, 0.35)), sub(o1, mul(f, 0.35))
                 self._quad(i0, i1, o1, o0, ((j / n, 0), ((j + 1) / n, 0), ((j + 1) / n, 1), (j / n, 1)))
-            rl.rlEnd()
-            rl.EndShaderMode()
+            C.rlEnd()
+            C.EndShaderMode()
 
     def _draw_shockwaves(self) -> None:
         for pos, age in self.shockwaves:
@@ -407,7 +407,7 @@ class VFXSystem:
             R = 0.4 + 4.0 * t
             w = 0.5 * (1.0 - t) + 0.1
             col = _c((200, 170, 130), 200 * (1.0 - t))
-            rl.rlBegin(rl.RL_QUADS)
+            C.rlBegin(rl.RL_QUADS)
             n = 40
             for j in range(n):
                 a0, a1 = 2 * math.pi * j / n, 2 * math.pi * (j + 1) / n
@@ -417,33 +417,33 @@ class VFXSystem:
                            (pos[0] + c1 * (R - w), 0.03, pos[2] + s1 * (R - w)),
                            (pos[0] + c1 * R, 0.03 + lift, pos[2] + s1 * R),
                            (pos[0] + c0 * R, 0.03 + lift, pos[2] + s0 * R), color=col)
-            rl.rlEnd()
+            C.rlEnd()
 
     def _draw_cones(self) -> None:
-        rl.BeginBlendMode(rl.BLEND_ADDITIVE)
+        C.BeginBlendMode(C.BLEND_ADDITIVE)
         for start, end, age in self.cones:
             t = age / 0.6
             a = 120 * (1.0 - t)
-            rl.DrawCylinderEx(start, end, 0.02, 0.45, 20, _c((255, 240, 200), a * 0.5))
-            rl.DrawCylinderEx(start, end, 0.01, 0.18, 12, _c((255, 255, 230), a))
+            C.DrawCylinderEx(start, end, 0.02, 0.45, 20, _c((255, 240, 200), a * 0.5))
+            C.DrawCylinderEx(start, end, 0.01, 0.18, 12, _c((255, 255, 230), a))
             pulse = 0.25 + 0.08 * math.sin(age * 30)
-            rl.DrawCircle3D(end, pulse, norm(sub(start, end)), 0.0, _c((255, 230, 120), 255 * (1 - t)))
-            rl.DrawSphere(end, 0.05, _c((255, 255, 220), 255 * (1 - t)))
-        rl.EndBlendMode()
+            C.DrawCircle3D(end, pulse, norm(sub(start, end)), 0.0, _c((255, 230, 120), 255 * (1 - t)))
+            C.DrawSphere(end, 0.05, _c((255, 255, 220), 255 * (1 - t)))
+        C.EndBlendMode()
 
     def _draw_projectiles(self) -> None:
         for p in self.projectiles:
             pts = list(p.trail)
             for i in range(len(pts) - 1):
                 a = 255 * (1.0 - i / len(pts))
-                rl.DrawLine3D(pts[i], pts[i + 1], _c(p.color, a))
+                C.DrawLine3D(pts[i], pts[i + 1], _c(p.color, a))
             if p.kind == "bolt":
                 tail = sub(p.pos, mul(norm(p.vel), 0.35))
-                rl.DrawCylinderEx(tail, p.pos, 0.012, 0.02, 6, _c(p.color))
-                rl.DrawSphere(p.pos, 0.05, _c((200, 255, 255)))
+                C.DrawCylinderEx(tail, p.pos, 0.012, 0.02, 6, _c(p.color))
+                C.DrawSphere(p.pos, 0.05, _c((200, 255, 255)))
             else:
-                rl.DrawSphere(p.pos, 0.09, _c((255, 200, 120)))
-                rl.DrawSphere(p.pos, 0.18, _c(p.color, 90))
+                C.DrawSphere(p.pos, 0.09, _c((255, 200, 120)))
+                C.DrawSphere(p.pos, 0.18, _c(p.color, 90))
 
     # ── Gale refraction post pass (screen space) ────────────────────────────
     def has_gale(self) -> bool:
@@ -452,34 +452,32 @@ class VFXSystem:
     def draw_gale(self, scene_tex, camera, sw: int, sh: int) -> None:
         if not self.gales:
             return
-        self.gale_sh.f("u_time", self.time)
-        self.gale_sh.f("u_distortionStrength", 0.035)
-        loc_res = self.gale_sh.loc("u_resolution")
-        buf = ffi.new("float[2]", [float(pr.get_render_width()), float(pr.get_render_height())])
-        rl.SetShaderValue(self.gale_sh.shader, loc_res, buf, rl.SHADER_UNIFORM_VEC2)
+        self.gale_sh.set_float("u_time", self.time)
+        self.gale_sh.set_float("u_distortionStrength", 0.035)
+        self.gale_sh.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
         for pos, age in self.gales:
-            sp = rl.GetWorldToScreen(pos, camera)
+            sp = C.GetWorldToScreen(pos, camera)
             size = 110.0 * (1.0 - age / 0.4 * 0.4)
-            self.gale_sh.f("u_fade", 1.0 - age / 0.4)
-            rl.BeginShaderMode(self.gale_sh.shader)
-            rl.SetShaderValueTexture(self.gale_sh.shader, self.gale_sh.loc("u_normalDistort"), self.normal_tex)
-            rl.rlSetTexture(scene_tex.id)
-            rl.rlBegin(rl.RL_QUADS)
-            rl.rlColor4ub(255, 255, 255, 255)
+            self.gale_sh.set_float("u_fade", 1.0 - age / 0.4)
+            C.BeginShaderMode(self.gale_sh.shader)
+            C.SetShaderValueTexture(self.gale_sh.shader, self.gale_sh.loc("u_normalDistort"), self.normal_tex)
+            C.rlSetTexture(scene_tex.id)
+            C.rlBegin(rl.RL_QUADS)
+            C.rlColor4ub(255, 255, 255, 255)
             x0, y0, x1, y1 = sp.x - size, sp.y - size * 0.6, sp.x + size, sp.y + size * 0.6
             for (x, y), (u, v) in (((x0, y0), (0, 0)), ((x0, y1), (0, 1)), ((x1, y1), (1, 1)), ((x1, y0), (1, 0))):
-                rl.rlTexCoord2f(u, v)
-                rl.rlVertex2f(x, y)
-            rl.rlEnd()
-            rl.rlSetTexture(0)
-            rl.EndShaderMode()
+                C.rlTexCoord2f(u, v)
+                C.rlVertex2f(x, y)
+            C.rlEnd()
+            C.rlSetTexture(0)
+            C.EndShaderMode()
 
-    def draw_ghosts(self, light) -> None:
+    def draw_ghosts(self) -> None:
         """Advisor shadow-blur after-images: redraw the rig at recent transforms."""
         for rig, pos, yaw, age in self.ghosts:
             cur_pos, cur_yaw = rig.position, rig.yaw
             rig.set_transform(pos, yaw)
-            rig.assets.gel.f("u_ghost", 1.0 - age / 0.3 * 0.5)
-            rig.draw(light)
+            rig.assets.gel.set_float("u_ghost", 1.0 - age / 0.3 * 0.5)
+            rig.draw()
             rig.set_transform(cur_pos, cur_yaw)
-            rig.assets.gel.f("u_ghost", 0.0)
+            rig.assets.gel.set_float("u_ghost", 0.0)

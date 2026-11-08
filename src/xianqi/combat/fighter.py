@@ -1,6 +1,6 @@
 """
-Fighter: animation state machine (Combat Physics Spec §3) + air/launch physics
-(CLAUDE.md §6) on top of a CharacterRig.
+Fighter: animation state machine (CLAUDE.md 14.4) + air / launch physics
+(Section 6) on top of a CharacterRig.
 
     IDLE / RUN ──attack──► LIGHT_1 ──(buffered)──► LIGHT_2
          │                    │
@@ -16,10 +16,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from typing import TYPE_CHECKING
 
-from src.battle.combat_data import PIECE_STATS, PieceType
-from src.characters.character import CharacterRig
-from src.combat.mathx import add, length, mul, norm, sub
+from ..battle import data
+from ..game.pieces import Kind
+from .mathx import add, length, mul, norm, sub
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..render.characters import CharacterRig
 
 G = 9.81
 G_AIR = 2.45                 # 25% gravity during hover
@@ -82,10 +86,6 @@ ATTACKS = {
     },
 }
 
-# CLAUDE.md §10.2 air hover extensions (Δτ) and launch flavours per piece.
-HOVER_EXT = {PieceType.SOLDIER: 0.4, PieceType.ADVISOR: 0.8, PieceType.ELEPHANT: 0.2, PieceType.HORSE: 0.5,
-             PieceType.CHARIOT: 0.3, PieceType.CANNON: 0.9, PieceType.GENERAL: 0.6, PieceType.QUEEN: 0.7}
-
 
 @dataclass
 class Intent:
@@ -99,8 +99,8 @@ class Intent:
 
 @dataclass
 class Fighter:
-    rig: CharacterRig
-    piece: PieceType
+    rig: "CharacterRig"
+    piece: Kind
     position: tuple = (0.0, 0.0, 0.0)
     yaw: float = 0.0
     velocity: tuple = (0.0, 0.0, 0.0)
@@ -120,7 +120,7 @@ class Fighter:
 
     @property
     def stats(self):
-        return PIECE_STATS[self.piece]
+        return data.stats(self.piece)
 
     @property
     def family(self) -> str:
@@ -252,7 +252,7 @@ class Fighter:
                     self.windows_seen.add(key)
                     self.hit_targets.clear()          # each flurry window may hit again
                     self.events.append(("active_start", st))
-                    self.hover_left += HOVER_EXT[self.piece] * 0.5
+                    self.hover_left += self.stats.hover_ext * 0.5
             if not self.airborne:
                 self.enter(State.IDLE)
             return
@@ -266,7 +266,7 @@ class Fighter:
         if not grounded:
             if it.light or it.special:
                 self.enter(State.AIR_ATTACK)
-            elif it.jump and self.piece == PieceType.HORSE and self.air_jumps < 3:
+            elif it.jump and self.piece == Kind.HORSE and self.air_jumps < 3:
                 self.air_jumps += 1           # Horse: Triple Air Jump
                 self.self_launch(6.0)
             elif st != State.AIRBORNE:
@@ -309,7 +309,7 @@ class Fighter:
         if self.airborne:
             hovering = self.hover_left > 0.0 and vy < 2.0
             g = G_AIR if hovering else G
-            if self.state == State.AIR_ATTACK and self.piece == PieceType.ADVISOR:
+            if self.state == State.AIR_ATTACK and self.piece == Kind.ADVISOR:
                 g = 0.0 if vy <= 0 else g    # Feather Float: crossbow pauses gravity
             vy -= g * dt
             if hovering:

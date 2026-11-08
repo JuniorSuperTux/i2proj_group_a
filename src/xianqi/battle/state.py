@@ -1,9 +1,8 @@
-"""
-Battle round state: fighter HP, round timer, defender-win rule, ability cooldowns,
-ultimate gauge and Jade Healing Orb spawns (CLAUDE.md §11).
+"""Arena duel round state (CLAUDE.md 13.3): fighter HP, round timer, the defender
+win rule, ability cooldowns, the ultimate gauge and Jade Healing Orb spawns.
 
-This module owns *numbers only*. There is no character/player simulation yet —
-callers (the test harness) mutate HP and trigger abilities directly.
+Numbers only — the 3D fighters (combat/fighter.py) and the combat engine
+(combat/engine.py) read and write this state; the HUD only displays it.
 """
 
 from __future__ import annotations
@@ -12,12 +11,10 @@ import random
 from dataclasses import dataclass, field
 from enum import Enum
 
-from src.battle.combat_data import (
-    DEFAULT_COOLDOWN_BASIC, DEFAULT_COOLDOWN_BLOCK_DASH, DEFAULT_COOLDOWN_SPECIAL,
-    JADE_ORB_HEAL, JADE_ORB_MAX_ACTIVE, JADE_ORB_SPAWN_INTERVAL_SEC,
-    LOW_HP_VIGNETTE_THRESHOLD, PIECE_STATS, ROUND_DURATION_SEC,
-    ArenaKind, PieceStats, PieceType, Team, select_arena_kind,
-)
+from ..game.arena import Arena, select_arena
+from ..game.pieces import Kind, Side
+from . import data
+from .data import FighterStats
 
 
 class Role(Enum):
@@ -28,14 +25,14 @@ class Role(Enum):
 class BattleResult(Enum):
     ONGOING = "ongoing"
     ATTACKER_WINS = "attacker_wins"
-    DEFENDER_WINS = "defender_wins"       # defender KO'd the attacker
-    DEFENDER_SURVIVED = "defender_survived"  # timer expired (§11.3 Defender Win Rule)
+    DEFENDER_WINS = "defender_wins"          # defender KO'd the attacker
+    DEFENDER_SURVIVED = "defender_survived"  # timer expired: attacker shattered
 
 
 @dataclass
 class FighterStatus:
-    piece: PieceType
-    team: Team
+    kind: Kind
+    side: Side
     role: Role
     hp: float = 0.0
 
@@ -44,8 +41,8 @@ class FighterStatus:
             self.hp = float(self.stats.max_hp)
 
     @property
-    def stats(self) -> PieceStats:
-        return PIECE_STATS[self.piece]
+    def stats(self) -> FighterStats:
+        return data.stats(self.kind)
 
     @property
     def max_hp(self) -> int:
@@ -61,7 +58,7 @@ class FighterStatus:
 
     @property
     def is_low_hp(self) -> bool:
-        return self.alive and self.hp_ratio < LOW_HP_VIGNETTE_THRESHOLD
+        return self.alive and self.hp_ratio < data.LOW_HP_VIGNETTE_THRESHOLD
 
     def apply_damage(self, amount: float) -> None:
         self.hp = max(0.0, self.hp - amount)
@@ -73,9 +70,9 @@ class FighterStatus:
 
 @dataclass
 class AbilitySlot:
-    label: str          # e.g. "BASIC"
-    keybind: str        # e.g. "LMB"
-    cooldown: float     # seconds
+    label: str
+    keybind: str
+    cooldown: float
     remaining: float = 0.0
 
     @property
@@ -84,10 +81,7 @@ class AbilitySlot:
 
     @property
     def cooldown_fraction(self) -> float:
-        """1.0 = just used, 0.0 = ready."""
-        if self.cooldown <= 0.0:
-            return 0.0
-        return max(0.0, min(1.0, self.remaining / self.cooldown))
+        return 0.0 if self.cooldown <= 0 else max(0.0, min(1.0, self.remaining / self.cooldown))
 
     def try_trigger(self) -> bool:
         if not self.ready:
@@ -128,55 +122,47 @@ class UltGauge:
 class JadeOrb:
     x: float
     z: float
-    spawned_at: float  # battle elapsed time when spawned
+    spawned_at: float
 
 
 @dataclass
 class BattleState:
-    """One arena engagement between the local player and the opposing piece."""
-
     player: FighterStatus
     enemy: FighterStatus
     board_xy: tuple[int, int]
     arena_half_extent: float = 16.0
     rng: random.Random = field(default_factory=random.Random)
 
-    time_remaining: float = ROUND_DURATION_SEC
+    time_remaining: float = data.ROUND_DURATION_SEC
     elapsed: float = 0.0
     result: BattleResult = BattleResult.ONGOING
     orbs: list[JadeOrb] = field(default_factory=list)
-    next_orb_in: float = JADE_ORB_SPAWN_INTERVAL_SEC
+    next_orb_in: float = data.JADE_ORB_SPAWN_INTERVAL_SEC
     abilities: list[AbilitySlot] = field(default_factory=list)
     ult: UltGauge = field(init=False)
 
     def __post_init__(self) -> None:
         if not self.abilities:
             self.abilities = [
-                AbilitySlot("BASIC", "LMB", DEFAULT_COOLDOWN_BASIC),
-                AbilitySlot("SPECIAL", "RMB", DEFAULT_COOLDOWN_SPECIAL),
-                AbilitySlot("BLOCK/DASH", "SHIFT", DEFAULT_COOLDOWN_BLOCK_DASH),
+                AbilitySlot("BASIC", "LMB", data.COOLDOWN_BASIC),
+                AbilitySlot("SPECIAL", "RMB", data.COOLDOWN_SPECIAL),
+                AbilitySlot("BLOCK / DASH", "SHIFT", data.COOLDOWN_BLOCK_DASH),
             ]
         self.ult = UltGauge(cost=self.player.stats.ult_cost)
 
-    # ── Construction helper ─────────────────────────────────────────────────
     @classmethod
-    def create(cls, player_piece: PieceType, enemy_piece: PieceType, *,
-               player_team: Team = Team.RED, player_is_attacker: bool = True,
-               board_xy: tuple[int, int] = (4, 4), seed: int | None = None) -> "BattleState":
-        enemy_team = Team.BLACK if player_team is Team.RED else Team.RED
+    def create(cls, player_kind: Kind, enemy_kind: Kind, *, player_side: Side = Side.RED,
+               player_is_attacker: bool = True, board_xy: tuple[int, int] = (4, 4),
+               seed: int | None = None) -> "BattleState":
         p_role = Role.ATTACKER if player_is_attacker else Role.DEFENDER
         e_role = Role.DEFENDER if player_is_attacker else Role.ATTACKER
-        return cls(
-            player=FighterStatus(player_piece, player_team, p_role),
-            enemy=FighterStatus(enemy_piece, enemy_team, e_role),
-            board_xy=board_xy,
-            rng=random.Random(seed),
-        )
+        return cls(player=FighterStatus(player_kind, player_side, p_role),
+                   enemy=FighterStatus(enemy_kind, player_side.opponent, e_role),
+                   board_xy=board_xy, rng=random.Random(seed))
 
-    # ── Derived properties ──────────────────────────────────────────────────
     @property
-    def arena_kind(self) -> ArenaKind:
-        return select_arena_kind(*self.board_xy)
+    def arena(self) -> Arena:
+        return select_arena(*self.board_xy)
 
     @property
     def attacker(self) -> FighterStatus:
@@ -198,42 +184,36 @@ class BattleState:
             return self.defender
         return None
 
-    # ── Simulation ──────────────────────────────────────────────────────────
     def update(self, dt: float) -> list[JadeOrb]:
         """Advance timers. Returns orbs spawned this frame."""
         if self.finished:
             return []
-
         self.elapsed += dt
         self.time_remaining = max(0.0, self.time_remaining - dt)
         for slot in self.abilities:
             slot.update(dt)
-
         spawned: list[JadeOrb] = []
         self.next_orb_in -= dt
         if self.next_orb_in <= 0.0:
-            self.next_orb_in += JADE_ORB_SPAWN_INTERVAL_SEC
+            self.next_orb_in += data.JADE_ORB_SPAWN_INTERVAL_SEC
             orb = self.spawn_orb()
             if orb is not None:
                 spawned.append(orb)
-
         self._resolve()
         return spawned
 
     def spawn_orb(self) -> JadeOrb | None:
-        if len(self.orbs) >= JADE_ORB_MAX_ACTIVE:
+        if len(self.orbs) >= data.JADE_ORB_MAX_ACTIVE:
             return None
-        margin = 3.0
-        lim = self.arena_half_extent - margin
+        lim = self.arena_half_extent - 3.0
         orb = JadeOrb(self.rng.uniform(-lim, lim), self.rng.uniform(-lim, lim), self.elapsed)
         self.orbs.append(orb)
         return orb
 
     def collect_orb(self, orb: JadeOrb, fighter: FighterStatus) -> None:
-        """Hook for future character logic: call on contact."""
         if orb in self.orbs:
             self.orbs.remove(orb)
-            fighter.heal(JADE_ORB_HEAL)
+            fighter.heal(data.JADE_ORB_HEAL)
 
     def skip_time(self, seconds: float) -> None:
         self.time_remaining = max(0.0, self.time_remaining - seconds)
@@ -247,6 +227,5 @@ class BattleState:
         elif not self.attacker.alive:
             self.result = BattleResult.DEFENDER_WINS
         elif self.time_remaining <= 0.0:
-            # §11.3: defender survived the full round → attacker is shattered.
             self.attacker.hp = 0.0
             self.result = BattleResult.DEFENDER_SURVIVED

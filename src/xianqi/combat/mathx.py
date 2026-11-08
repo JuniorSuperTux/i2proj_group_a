@@ -10,13 +10,14 @@ from __future__ import annotations
 import math
 import random
 
-import raylib as rl
+from raylib import ffi
+from raylib import rl as C
 
 Vec3 = tuple  # (x, y, z)
 
 
 def v3(x: float, y: float, z: float):
-    return rl.ffi.new("Vector3 *", (x, y, z))[0]
+    return ffi.new("Vector3 *", (x, y, z))[0]
 
 
 def tup(v) -> tuple[float, float, float]:
@@ -66,46 +67,46 @@ def rand_unit(rng: random.Random | None = None):
 
 
 # ── Matrices ────────────────────────────────────────────────────────────────
-IDENTITY = rl.MatrixIdentity()
+IDENTITY = C.MatrixIdentity()
 
 
 def compose(*ms):
     out = ms[0]
     for m in ms[1:]:
-        out = rl.MatrixMultiply(out, m)
+        out = C.MatrixMultiply(out, m)
     return out
 
 
 def translate(p):
-    return rl.MatrixTranslate(p[0], p[1], p[2])
+    return C.MatrixTranslate(p[0], p[1], p[2])
 
 
 def scale(s):
-    return rl.MatrixScale(s, s, s) if isinstance(s, (int, float)) else rl.MatrixScale(*s)
+    return C.MatrixScale(s, s, s) if isinstance(s, (int, float)) else C.MatrixScale(*s)
 
 
 def rot_y(rad: float):
-    return rl.MatrixRotateY(rad)
+    return C.MatrixRotateY(rad)
 
 
 def rot_axis(axis: str, deg: float):
     r = math.radians(deg)
-    return {"X": rl.MatrixRotateX, "Y": rl.MatrixRotateY, "Z": rl.MatrixRotateZ}[axis](r)
+    return {"X": C.MatrixRotateX, "Y": C.MatrixRotateY, "Z": C.MatrixRotateZ}[axis](r)
 
 
 def transform_to_matrix(t):
     """raylib Transform (translation, quaternion rotation, scale) → Matrix (S, R, T)."""
-    return compose(rl.MatrixScale(t.scale.x, t.scale.y, t.scale.z),
-                   rl.QuaternionToMatrix(t.rotation),
-                   rl.MatrixTranslate(t.translation.x, t.translation.y, t.translation.z))
+    return compose(C.MatrixScale(t.scale.x, t.scale.y, t.scale.z),
+                   C.QuaternionToMatrix(t.rotation),
+                   C.MatrixTranslate(t.translation.x, t.translation.y, t.translation.z))
 
 
 def invert(m):
-    return rl.MatrixInvert(m)
+    return C.MatrixInvert(m)
 
 
 def xform_point(m, p):
-    r = rl.Vector3Transform(v3(*p), m)
+    r = C.Vector3Transform(v3(*p), m)
     return (r.x, r.y, r.z)
 
 

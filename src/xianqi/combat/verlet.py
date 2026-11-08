@@ -15,7 +15,7 @@ import math
 import random
 from dataclasses import dataclass
 
-from src.combat.mathx import add, length, mul, sub
+from .mathx import add, length, mul, sub
 
 GRAVITY = (0.0, -9.81, 0.0)
 

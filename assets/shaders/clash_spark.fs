@@ -1,5 +1,5 @@
-#version 330 core
-// Weapon Clash Flash & Spark Shader (Combat Physics Spec §6.2).
+#version 330
+// Weapon Clash Flash & Spark Shader (CLAUDE.md 14.7).
 in vec2 fragTexCoord;
 out vec4 finalColor;
 
