@@ -1,0 +1,18 @@
+#version 330 core
+// Weapon Trajectory Ribbon Shader (CLAUDE.md §9.3). x = head(0)→tail(1), y = tip↔base.
+in vec2 fragTexCoord;
+out vec4 finalColor;
+
+uniform vec3 u_trailColor;
+uniform float u_intensity;
+
+void main() {
+    float headToTailFade = 1.0 - fragTexCoord.x;
+    float edgeFade = sin(fragTexCoord.y * 3.14159);
+
+    float alpha = pow(headToTailFade, 1.5) * edgeFade;
+    vec3 coreGlow = mix(u_trailColor, vec3(1.0), pow(headToTailFade, 4.0));
+
+    if (alpha < 0.01) discard;
+    finalColor = vec4(coreGlow * u_intensity * 2.0, alpha);
+}

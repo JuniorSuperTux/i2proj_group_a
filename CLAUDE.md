@@ -573,10 +573,10 @@ void main() {
 When two pieces engage on the board, the game switches to the 3D arena battle scene (`src/battle/`). Launch it standalone with:
 
 ```
-python battle_test.py [--player soldier] [--enemy advisor] [--team red|black] [--defender] [--x 4] [--y 4]
+python battle_test.py [--player soldier] [--enemy advisor] [--team red|black] [--defender] [--x 4] [--y 4] [--no-ai]
 ```
 
-`--x/--y` is the engagement board coordinate and selects the arena via the Section 4 matrix (`select_arena_kind()`). **Player/character logic (movement, attacks, hit detection) is not implemented yet**; the HUD is driven by `BattleState` placeholder values.
+`--x/--y` is the engagement board coordinate and selects the arena via the Section 4 matrix (`select_arena_kind()`). The two 3D fighters, the weapon-clash engine and the VFX are live (Section 12). The HUD reads its HP, cooldown and ult values from `BattleState`, and the combat engine writes into that state.
 
 ### 11.1 Battle HUD Layout (`battle_hud.py`)
 
@@ -614,32 +614,230 @@ The top and bottom rows have **no bar backgrounds**. Wherever there is no HUD el
 
 * **Defender Win Rule:** If the defending piece survives for **180 seconds (3 minutes)** without dying, the defender wins the combat round. The attacking piece on the board is destroyed and shattered (`BattleResult.DEFENDER_SURVIVED`).
 * KO resolution: defender HP 0 → `ATTACKER_WINS`; attacker HP 0 → `DEFENDER_WINS`.
-* **Jade Healing Orbs:** One orb spawns every **45.0s** at random arena coordinates $(x, z)$, at least 3m inside the boundary, with at most 3 active at once. Contact restores **+35 HP** instantly (`BattleState.collect_orb()` is the hook for future character collision).
+* **Jade Healing Orbs:** One orb spawns every **45.0s** at random arena coordinates $(x, z)$, at least 3m inside the boundary, with at most 3 active at once. Contact restores **+35 HP** instantly. A fighter within 0.9m of an orb (planar distance) collects it via `BattleState.collect_orb()`.
 * A result overlay shows VICTORY or DEFEAT with the reason. `[ENTER]` restarts the round and `[ESC]` exits.
 
-### 11.4 Cracking Material Progression (planned — Gel SSS shader extension)
+### 11.4 Cracking Material Progression (`gel_character.fs`)
 
-Defeated and damaged pieces show progressive structural damage via dynamic texture blending on the character gel:
+Damaged pieces show progressive structural damage on the character gel. It is driven by the `u_hpRatio` uniform and a 3D Voronoi crack network sampled in bind-pose object space, so the cracks stick to the body while it animates:
 
 * $\text{HP} > 75\%$: Clean translucent gel surface.
 * $25\% \le \text{HP} \le 75\%$: Procedural hairline fractures applied via fragment shader mask.
 * $\text{HP} < 25\%$: Deep glowing magma/energy fissures running through character core.
 
-*(Not implemented yet: it requires the character meshes.)*
+On death the gel dissolves (`u_shatter` 0→1 discards cells with a glowing edge), team-colored gel fragments burst out, and the weapons drop and clatter onto the floor.
 
 ### 11.5 General Empty Test Arena (`arena.py`)
 
 * Until the three Section 4 arenas are built, every `ArenaKind` renders the **general empty arena**: a 32m × 32m floating plateau over the Dark Cosmic Void backdrop (`dark_void.fs`, screen-space variant).
-* The arena contains a 2m floor grid (major line every 8m), a glowing gold boundary, a center ring and midline, four corner pylons with emissive caps, team-colored spawn markers at $x = \mp 6\text{m}$ and Jade Orbs.
-* Camera: fixed cinematic view at $(0, 12, 22)$ targeting $(0, 1, 0)$ with a slow sway. No player camera control yet.
+* The arena contains a 2m floor grid (major line every 8m), a glowing gold boundary, a center ring and midline, four corner pylons with emissive caps, team-colored spawn markers at $x = \mp 2.2\text{m}$ (close-quarters start), Jade Orbs and soft blob shadows under the fighters.
+* Camera: a side-on fighting camera perpendicular to the fighter axis. It frames both fighters (distance $5.2 + 0.75 \cdot$ separation), eases toward its target, and adds the clash shake offset (Section 12.6).
 
 ### 11.6 Placeholder Tuning & Debug Keys
 
 * Placeholder cooldowns until the per-piece kits exist: BASIC 0.6s, SPECIAL 6.0s, BLOCK/DASH 2.0s. In the test harness the ultimate starts fully charged.
-* Debug keys: `1/2` damage player/enemy (−15), `3/4` heal (+15), `U` +25 ult, `O` spawn orb, `T` skip 30s, `F1` toggle the help line.
+* Ult gain: +12 per hit dealt, +6 per hit taken (player gauge only).
+* Player controls: `WASD` move (camera-relative), `SPACE` jump, `LMB` light combo (`BASIC`, a second press chains Light 2), `RMB` launcher (`SPECIAL`), `SHIFT` hold = block, `SHIFT` while moving = dash at 9 m/s (`BLOCK/DASH` cooldown), `R` ultimate heavy slam (1.5× damage, needs a full gauge).
+* Debug keys: `1/2` damage player/enemy (−15), `3/4` heal (+15), `U` +25 ult, `O` spawn orb, `T` skip 30s, `B` toggle the sparring AI, `E` enemy light attack, `C` synced clash test (both fighters start Light 1 on the same frame, 1.5m apart), `G` show weapon OBBs and hurt spheres, `F1` toggle the help line.
 
 ### 11.7 Implementation Notes
 
 * raylib's font loader cannot read `.ttc` collections, so CJK glyph fonts must be `.ttf`/`.otf` (e.g. `NotoSerifSC-VF.ttf`, or bundled under `assets/fonts/`).
 * pyray's `load_font_ex` wrapper rejects cffi arrays, so use raw `raylib.LoadFontEx` when passing codepoints.
 * When capturing a screenshot mid-frame, call `raylib.rlDrawRenderBatchActive()` before `take_screenshot()`. Otherwise unflushed 2D draws are missing from the capture.
+
+---
+
+## 12. 3D Character Pipeline, Weapon Physics & Combat VFX
+
+*Merged from `Combat Physics Specs.md`. Everything here is implemented. "Impl." notes record where the implementation differs from or extends the original spec.*
+
+### 12.1 Blender MCP Automated Pipeline (`tools/blender/`)
+
+```
++-----------------------------------------------------------------------------------+
+|                        BLENDER MCP UNIFIED PIPELINE                               |
++-----------------------------------------------------------------------------------+
+| 1. Base Metarig        --> Standard 54-Bone Humanoid Skeleton (glTF 2.0 layout)   |
+| 2. Animation Library   --> Clean Animation-only `.glb` files (No mesh data)       |
+| 3. Shared Base Mesh    --> Neutral Human Topology with Vertex Weight Skinned Rig  |
+| 4. Piece-Specific Mesh --> Custom Geometry Scale + Accessory Attachments          |
+| 5. Socket Rigs         --> Weapon Sockets + Secondary Physics Chains              |
++-----------------------------------------------------------------------------------+
+```
+
+All assets are generated by scripts, so they can be regenerated at any time:
+
+* **Through the Blender MCP addon** (`addon.py`, socket `localhost:9876`): exec `tools/blender/run_step.py` via the `execute_code` command with `XQ_STEP` set. All work happens in a dedicated `XQ_Pipeline` scene; the user's own scene is never touched.
+* **Headless:** `blender -b --python tools/blender/run_step.py -- all`
+* **Steps:** `rig` → `bodies` → `anims` → `export` (`all` runs every step).
+* **Modules:** `xq_rig.py` (armature), `xq_body.py` (meshes and morphs), `xq_anims.py` (clip authoring and baking), `xq_weapons.py` (weapons and metadata), `xq_export.py` (glTF and manifest).
+* **Output:** `assets/blender/xianqi_characters.blend` keeps a saved copy of the generated source scene.
+
+**Blender-side convention:** Z up, characters face −Y, character LEFT = +X, rest pose = T-pose, height ≈ 1.80m. The glTF exporter converts to raylib's +Y up, and **characters face +Z in raylib** (glTF asset convention; the runtime yaws them as needed).
+
+### 12.2 Unified 54-Bone Armature (`xq_rig.py`)
+
+The armature is identical on every piece, so every clip plays on every model (raylib `IsModelAnimationValid` passes for all 8 × 20 combinations).
+
+* `Root → Hips → Spine_01 → Spine_02 → Chest → Neck → Head (→ Jaw)`
+* `Chest → Clavicle_L/R → UpperArm_L/R → LowerArm_L/R → Hand_L/R → WeaponSocket_L/R`
+* `Hips → Thigh_L/R → Calf_L/R → Foot_L/R → Toes_L/R`
+* Fingers per hand: `Thumb_01-03`, `Index_01-03`, `Middle_01-03`, `Ring_01-03`, `Pinky_01-02`
+* **Bone budget:** 25 core + 1 Jaw + 2 × 14 finger bones = **54**.
+* **Non-deforming bones:** `Root` and the `WeaponSocket` bones.
+* **Socket frame:** `WeaponSocket` bones point forward out of the closed fist. A weapon authored with its grip at the origin and its blade along Blender −Y sits correctly in the hand at rest.
+
+### 12.3 Base Mesh & Piece Morphs (`xq_body.py`)
+
+* **Base mesh:** a Skin-modifier body over a joint graph matching the rig, subdivided and decimated to **≈8.5–9.4k faces**, smooth shaded.
+* **Skinning:** bone-heat automatic weights, with a deterministic distance-to-bone-segment fallback when bone heat fails (it does on the Elephant's bulky mesh). **4 influences max** per vertex, normalized.
+* **Two skinned meshes per character:** `<Piece>_Body` (material `XQ_Gel` → Gel SSS shader) and `<Piece>_Armor` (rigid accessories, each part weighted 100% to one bone, material `XQ_Armor` → metallic shader).
+* **Proportions:** set by mesh girth only, so the skeleton never changes. Height differences are a uniform draw-time `model_scale` (`manifest.json`).
+
+| Piece | Girth / torso / limbs | `model_scale` | Accessories | Body chains |
+| --- | --- | --- | --- | --- |
+| General | torso 1.15× | 1.0 | ornate pauldrons, helm with crest, chest plate | `Bone_Cape_01..04` (Chest) |
+| Elephant | 1.11× (1.5/1.35), torso and limbs 1.08× | **1.35** | heavy pauldrons, chest plate, belt plates | — |
+| Horse | 0.95× | 1.0 | greaves, bracers | `Bone_Sash_01..03` (Hips) |
+| Advisor | 0.88× slender | 1.0 | silk sleeves, scholar cap | `Bone_Sleeve_L/R_01..03` (LowerArm) |
+| Queen | 0.95× athletic | 1.0 | pauldrons, crown halo (Head) | `Bone_Sash_L/R_01..03` (Hips) |
+| Chariot | 1.06×, torso 1.05× | 1.0 | pauldrons, chest plate | — |
+| Cannon / Soldier | base | 1.0 | bandolier + helmet / conical helmet | — |
+
+### 12.4 Animation Library (`xq_anims.py`, Spec §3)
+
+* **Authoring:** clips are authored on an IK control rig and baked (`nla.bake`, visual keying) to plain FK keys. That rig has hand targets (wrist position + blade direction + palm normal), foot targets with poles, and FK hips/spine/chest/head plus a finger-grip curl.
+  * Hand targets are authored chest-relative but are **not parented to the Chest bone**. That parenting creates an armature↔empty dependency cycle, and the bake would read stale targets.
+* **Export:** one **animation-only GLB per clip**: armature + skin, no mesh, no materials, 60 Hz forced sampling.
+  * Paths: `assets/anims/<family>/Anim_*.glb`.
+  * raylib 6.2 loads these with `LoadModelAnimations` (54 bones, valid against every character).
+* **Two weapon families** share the 10 clip names (Impl.: the spec asks for bespoke clips per weapon; families are the first step toward that):
+  * `dual`: one-handed or dual weapons (Soldier, Advisor, Elephant, Horse, Queen).
+  * `polearm`: two-handed; `WeaponSocket_R` holds the weapon and the left hand rides the shaft 0.38m behind (General, Chariot, Cannon).
+
+| Clip | Frames (dual / polearm) | Loop | Active hit frames (dual / polearm) |
+| --- | --- | --- | --- |
+| `Anim_Idle` | 120 | ✓ | — |
+| `Anim_Run` | 40 | ✓ | — |
+| `Anim_Attack_Light_01` (horizontal slash) | 30 / 32 | | 7–15 / 8–17 |
+| `Anim_Attack_Light_02` (diagonal slash / polearm thrust) | 30 | | 8–17 / 9–18 |
+| `Anim_Attack_Heavy` (overhead slam) | 54 / 56 | | 18–28 / 20–30 |
+| `Anim_Special_Launch` (crouch → upcut, self airborne) | 48 | | 14–22 |
+| `Anim_Air_Hover_Attack` (legs tucked flurry) | 40 | ✓ | 3–11, 23–31 / 5–13, 25–33 |
+| `Anim_Block_Hold` | 30 | ✓ | — |
+| `Anim_HitStop_Recoil` | 16 | | — |
+| `Anim_Shatter_Death` | 72 | | — |
+
+### 12.5 Weapons, Sockets & Secondary Physics (`xq_weapons.py`, `character.py`, `verlet.py`)
+
+* **Authoring:** each weapon **part** is a rigid GLB (`assets/models/weapons/W_<piece>_<part>.glb`) authored in its socket's bind frame: grip at the origin, blade along −Y (Blender), and the cutting edge toward −X (right hand). Left-hand parts are X-mirrored.
+* **Materials:** procedural PBR stand-ins named after the Poly Haven assets (`PH_metal_plate_02`, …).
+  * Impl.: the addon's Poly Haven integration is switched off. Enable it in the *MCP for Blender* panel to swap in real textures.
+* **Placement:** at runtime, $M_{\text{part}} = R(\text{steps}) \cdot T(\text{head}+\text{offset}) \cdot (\text{Bind}^{-1}_{\text{bone}} \cdot \text{Pose}_{\text{bone}}) \cdot M_{\text{world}}$.
+* **Off-socket parts:** the Advisor's wrist crossbow rides `LowerArm_L` and the Horse's lance is slung on `Chest`.
+
+| Piece | Parts (socket) | Material stand-ins | Secondary chain | Behaviour |
+| --- | --- | --- | --- | --- |
+| 帥/將 | Guan Dao (R) | `metal_plate_02`, `wood_lacquer`, `engraved_gold` | `GuanDao_Tassel_01..03` | spring-damper silk tassel |
+| 仕/士 | Daggers (R, L) + wrist crossbow (`LowerArm_L`) | `jade_ornament`, `steel_black` | `Dagger_Chain_01..02` | hinge chain |
+| 相/象 | Warhammers (R, L) | `rock_boulder_01`, `rough_iron`, `leather_straps` | `Hammer_Ribbon_01..04` | soft trailing cloth |
+| 傌/馬 | Scimitars (R, L) + lance (`Chest`) | `damascus_steel`, `leather_straps` | `Lance_Banner_01..03` | wind sway |
+| 俥/車 | Glaive (R) | `dark_metal_scratched`, `bronze` | `Glaive_Ring_01..05` | ring clatter along blade spine |
+| 炮/包 | Hand Mortar (R) | `cast_iron`, `brass_ornate`, `wood_lacquer` | `Cannon_Fuse_01..03` | burning fuse wiggle + spark |
+| 兵/卒 | Dao sabre (R) + short spear (L) | `worn_steel`, `bamboo_wood` | `Spear_Pendant_01..02` | pendulum |
+| 王/后 | Broadswords (R, L) | `emissive_lava`, `engraved_gold` | `Blade_Flame_Nodes_01..06` | flame particle nodes |
+
+* **Secondary "bones" as Verlet chains:** these are exported as node chains in `manifest.json` (weapon-local, or bind-pose model space for body chains) and simulated at runtime. The rigid weapon meshes need no skinning:
+
+$$
+\mathbf{x}_{i}(t + \Delta t) = 2\mathbf{x}_{i}(t) - \mathbf{x}_{i}(t - \Delta t) + \mathbf{a} \cdot \Delta t^2, \qquad \mathbf{C}(\mathbf{x}_i, \mathbf{x}_j) = \|\mathbf{x}_i - \mathbf{x}_j\| - L_0 = 0
+$$
+
+  * Node 0 is pinned to the animated anchor each frame.
+  * Each behaviour tunes gravity, damping, stiffness toward the rest shape, wind sway (driven by anchor velocity) and jitter.
+  * Chains are rendered as ribbons (cape, sash, sleeve, banner, hammer ribbon), segments with a tuft or pendant, rings, a fuse spark, or flame billboards.
+* **`assets/models/manifest.json`** (the runtime contract) holds: the bone list and rest heads/tails, the clip table (file, frames, fps, loop), per-piece model, family, `model_scale`, weapon parts and body chains, and per-part attach bone, offset, blade base/tip, OBB, chains and muzzle.
+
+### 12.6 Weapon Clash Engine, Hit-Stop & Hits (`engine.py`, `obb.py`, Spec §5)
+
+```
+                   [ ATTACK ANIMATION FRAME ]
+                               |
+            [ WEAPON A OBB  ∩  WEAPON B OBB ]  (both inside active hit frames)
+               +---------------+---------------+
+               | YES                           | NO
+    [ WEAPON CLASH TRIGGERED ]        [ NORMAL HIT / BLOCK ]
+    - Hit-Stop Freeze: 0.08s          - OBB vs hurt spheres (Hips→Chest→Head)
+    - Recoil Impulse after freeze     - block: x (1 - block reduction) when facing
+    - Spark flash + flash light       - hit-stop 0.045s, spark streaks, small shake
+    - Camera shake + synthesized clang
+```
+
+* **OBBs:** each weapon OBB $\{\mathbf{C}, \mathbf{u}_0, \mathbf{u}_1, \mathbf{u}_2, e_0, e_1, e_2\}$ is rebuilt every frame from the part matrix. $\mathbf{u}_0$ is the blade axis, $\mathbf{u}_1$ the edge and $\mathbf{u}_2$ the flat. The extents come from the blade segment + 3cm, scaled by `model_scale`.
+* **Clash test:** the Separating Axis Theorem over 15 axes. The contact point is the midpoint of the mutual closest points.
+* **Clash response:**
+  * Hit-stop $\tau_{\text{freeze}} = 0.08\text{s}$ on both fighters (animation and motion frozen).
+  * Camera shake $\mathbf{p}_{\text{cam\_offset}} = \mathbf{n}_{\text{random}} \cdot A \cdot e^{-kt}$ with $A = 0.12\text{m}$ and $k = 25$.
+  * When the freeze ends: $\mathbf{v}_{\text{recoil}} = -\hat{\mathbf{d}}_{\text{attack}} \cdot 3.5 + \mathbf{n}_{\text{up}} \cdot 1.0$, then a **0.15s stun** (the `Anim_HitStop_Recoil` clip).
+  * Only one clash is allowed per attack pair.
+* **Clang:** synthesized at startup (inharmonic decaying partials, `audio.py`) because there are no audio assets yet. It is silent when the audio device is unavailable.
+* **Launches:**
+  * The launcher applies enemy $+14$ m/s and self $+12$ m/s ($\vec{J}_{\text{self}} = (-v_x \cdot 0.5, +12, -v_z \cdot 0.5)$).
+  * General and Elephant heavies also launch.
+  * Chariot and Elephant air hits spike airborne targets down ($v_y = -12$).
+  * Queen air hits extend the target's hover (flame vortex).
+  * Advisor bolts suspend the target for 1.0s.
+* **Air physics (Section 6):** hover uses $g_{\text{air}} = 2.45$ for the piece's $\tau_{\text{hover}}$, with a sinusoidal float ($A = 0.15$, $\omega = 4.5$) and horizontal inertia decay. Air-attack windows extend the hover by $\Delta\tau/2$ per window. The Horse gets three air jumps; the Advisor's air attacks pause gravity.
+
+### 12.7 Weapon VFX & Persistent Element Shaders (`vfx.py`, Spec §4 / §6)
+
+| Effect | Trigger | Implementation |
+| --- | --- | --- |
+| Weapon trail ribbons | all socket weapons while attacking | 18-sample tip/base quad strip, `weapon_trail.fs` (§9.3), per-piece color, additive |
+| **Queen** blazing swords + ground burn | attacks; vertical tip raycast, $\text{tip}_y < 0.3\text{m}$ | burn decal $R = 1.2\text{m}$, $\tau = 3.0\text{s}$, **10 DPS** to enemies inside (planar, $y < 0.5$), burning aura embers, `burn_decal.fs` with a Perlin noise texture; emissive lava blades + flame nodes |
+| **General** dragon wind arc | Light 1/2, Heavy first active frame | crescent quad strip expanding forward at $v = 18\text{ m/s}$ for 0.45s, `dragon_arc.fs` (edge glow + scrolling scale noise) |
+| **Cannon** muzzle flash & smoke | each attack's first active frame | flash light $I = 25$, RGB $(1.0, 0.6, 0.2)$, 0.08s; smoke burst; explosive shell projectile (20 m/s, AoE explosion; air bomb 35 dmg) |
+| **Horse** gale refraction | while scimitars are in active frames | screen-space ripple quads sampling the scene render texture, `gale_refraction.fs` with a flow normal map generated from noise |
+| **Elephant** tectonic shockwave | Heavy / Launch impact | expanding raised ground ring, stone splinters, dust; 3m ground hit radius; camera shake |
+| **Advisor** shadow blur & tracers | dagger lunges / air + launch | translucent after-image redraws (`u_ghost`); cyan crossbow bolts (32 m/s, 22 dmg) |
+| **Soldier** piercing focus light | Light 2 / Launch | additive cone beam from the spear tip to the target chest + weak-point ring |
+| Clash spark | weapon clash | camera-facing quad, `clash_spark.fs` (§6.2), 28 spark streaks |
+
+* **Flash point light:** one dynamic light (the strongest active flash, $R = 4\text{m}$) is fed to the gel and metal shaders as `u_pointPos/u_pointColor/u_pointIntensity`.
+* **Render texture only when needed:** the scene renders into a render texture only while gale ripples are alive (refraction needs the scene as a texture). Otherwise it draws straight to the MSAA backbuffer.
+
+### 12.8 Runtime Shaders (Domain map, Section 5)
+
+* **`skinned.vs`:** GPU skinning. raylib 6 uploads `boneMatrices[]` automatically; the shader reads the `vertexBoneIndices`/`vertexBoneWeights` attributes and outputs the bind-pose `fragLocalPos` for stable crack mapping.
+* **`gel_character.fs`:** Section 9.2 gel + wrap lighting + cracking progression (11.4) + hit flash + shatter dissolve + ghost mode. The emblem texture from Section 9.2 is not sampled yet: glTF materials have no emblem map, and the default white texture would wash out the glow.
+* **`metal_aniso.fs`:** weapons and armor. Kajiya-Kay-style anisotropic highlight + isotropic spec + environment tint; `u_metallic` comes from the glTF metalness; emissive flicker on lava materials.
+* **`weapon_trail.fs`, `clash_spark.fs`, `burn_decal.fs`, `gale_refraction.fs`:** taken from the specs (the gale shader is masked to soft circular screen ripples).
+* **`dragon_arc.fs`, `soft_particle.fs`:** additional VFX shaders.
+
+### 12.9 Runtime Modules
+
+* **`src/characters/character.py`:**
+  * `CharacterAssets`: manifest, shared clips per family, shaders, cached weapon models.
+  * `CharacterRig`: per-fighter model, crossfaded playback (`UpdateModelAnimationEx`, 0.12s), bone deltas, weapon matrices, Verlet chains, OBBs, hurt spheres, weapon drop on death.
+* **`src/combat/fighter.py`:** `Fighter` state machine (`IDLE/RUN → LIGHT_1 → LIGHT_2`, `HEAVY`, `LAUNCH → AIR_ATTACK`, `AIRBORNE`, `BLOCK`, `RECOIL`, `DEATH`), attack specs (active windows, damage, launches), and launch/hover physics. Fighters auto-face their opponent.
+* **`src/combat/engine.py`:** clash and hit resolution, piece VFX hooks, projectiles, burns, death shatter, `CameraShake`.
+* **`src/combat/vfx.py`, `verlet.py`, `obb.py`, `mathx.py`, `audio.py`.**
+* **`src/battle/battle_scene.py`:** wires the fighters, engine, VFX, HUD, sparring AI (approaches to weapon reach and attacks or blocks on timers) and the follow camera.
+* **Performance:** about 2.5–3.5ms per frame for two fighters with VFX at 1280×720 (median, Windows desktop).
+
+### 12.10 Verification Checklist
+
+```
++-----------------------------------------------------------------------------------+
+|                        VERIFICATION & TESTING PROTOCOL                            |
++-----------------------------------------------------------------------------------+
+| [x] Rig Uniformity      : All 8 piece models load & animate via the 54-bone rig   |
+|                           (16 board pieces = 8 models x 2 team gel colors)        |
+| [x] Animation Export    : .glb clips load without mesh data (IsModelAnimationValid)|
+| [x] Secondary Physics   : Verlet chains drive tassels / capes / rings / fuses     |
+| [x] Weapon Clash Event  : SAT OBB test -> 0.08s hit-stop, sparks, shake, recoil   |
+| [x] Queen Fire Trail    : Flame trails spawn ground decals dealing 10 DPS AoE     |
+| [x] Arena Shaders       : Decals, spark flashes, gale refraction well within 60fps|
++-----------------------------------------------------------------------------------+
+```

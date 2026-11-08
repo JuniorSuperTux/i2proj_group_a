@@ -23,7 +23,7 @@ SHADER_DIR = os.path.join(_ROOT, "assets", "shaders")
 
 ARENA_SIZE = 32.0
 HALF = ARENA_SIZE / 2.0
-SPAWN_OFFSET = 6.0   # fighters spawn at x = -/+ 6m
+SPAWN_OFFSET = 2.2   # fighters spawn at x = -/+ 2.2 m (close-quarters duel)
 
 COLOR_FLOOR = (22, 23, 30, 255)
 COLOR_FLOOR_EDGE = (12, 12, 17, 255)
@@ -61,10 +61,33 @@ class EmptyArena:
 
     # ── Camera ──────────────────────────────────────────────────────────────
     def update_camera(self, t: float) -> None:
-        # Slow cinematic sway so the empty arena reads as 3D. No player input.
+        # Slow cinematic sway (used when no fighters are present).
         sway = math.sin(t * 0.25) * 2.5
         self.camera.position = pr.Vector3(sway, 12.0 + math.sin(t * 0.4) * 0.4, 22.0)
         self.camera.target = pr.Vector3(sway * 0.2, 1.0, 0.0)
+
+    def follow(self, a, b, dt: float, shake=(0.0, 0.0, 0.0)) -> None:
+        """Side-on fighting camera framing both fighters, plus clash shake offset."""
+        mx, mz = (a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5
+        my = max(a[1], b[1]) * 0.5
+        sep = math.hypot(a[0] - b[0], a[2] - b[2])
+        # Camera sits perpendicular to the fighter axis on the +Z side.
+        ax, az = (b[0] - a[0]), (b[2] - a[2])
+        L = math.hypot(ax, az) or 1.0
+        px, pz = -az / L, ax / L
+        if pz < 0:
+            px, pz = -px, -pz
+        dist = 5.2 + sep * 0.75
+        want_pos = (mx + px * dist, 2.3 + my + sep * 0.12, mz + pz * dist)
+        want_tgt = (mx, 1.05 + my, mz)
+        k = min(1.0, dt * 5.0)
+        cp, ct = self.camera.position, self.camera.target
+        self._cam = getattr(self, "_cam", (want_pos, want_tgt))
+        pos = tuple(self._cam[0][i] + (want_pos[i] - self._cam[0][i]) * k for i in range(3))
+        tgt = tuple(self._cam[1][i] + (want_tgt[i] - self._cam[1][i]) * k for i in range(3))
+        self._cam = (pos, tgt)
+        self.camera.position = pr.Vector3(pos[0] + shake[0], pos[1] + shake[1], pos[2] + shake[2])
+        self.camera.target = pr.Vector3(tgt[0] + shake[0], tgt[1] + shake[1], tgt[2] + shake[2])
 
     # ── Drawing ─────────────────────────────────────────────────────────────
     def draw_backdrop(self, t: float) -> None:
@@ -80,7 +103,7 @@ class EmptyArena:
         pr.draw_rectangle(0, 0, pr.get_screen_width(), pr.get_screen_height(), pr.WHITE)
         pr.end_shader_mode()
 
-    def draw_world(self, state: BattleState, t: float) -> None:
+    def draw_world(self, state: BattleState, t: float, end_mode: bool = True) -> None:
         pr.begin_mode_3d(self.camera)
         self._draw_floor()
         self._draw_grid()
@@ -90,7 +113,17 @@ class EmptyArena:
         self._draw_spawn_marker(+SPAWN_OFFSET, TEAM_COLORS[state.enemy.team], t)
         for orb in state.orbs:
             self._draw_orb(orb, state.elapsed)
-        pr.end_mode_3d()
+        if end_mode:
+            pr.end_mode_3d()
+
+    @staticmethod
+    def draw_blob_shadow(pos, radius: float) -> None:
+        """Soft contact shadow under a fighter (fades as it rises)."""
+        h = max(0.0, pos[1])
+        a = int(150 / (1.0 + h * 1.5))
+        r = radius * (1.0 + h * 0.15)
+        for i, (rr, aa) in enumerate(((r, a * 0.45), (r * 0.7, a * 0.6), (r * 0.45, a * 0.8))):
+            pr.draw_cylinder(pr.Vector3(pos[0], 0.004 + i * 0.001, pos[2]), rr, rr, 0.001, 28, (0, 0, 0, int(aa)))
 
     def _draw_floor(self) -> None:
         # Thick slab so the plateau edge is visible against the void.

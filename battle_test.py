@@ -5,7 +5,7 @@ Standalone launcher for the battle HUD + empty test arena.
     python battle_test.py
     python battle_test.py --player general --enemy chariot --defender --x 4 --y 8
 
-No character logic yet; use the on-screen debug keys to drive HP/cooldowns.
+Fighters, weapons, clash engine and VFX are live; see src/battle/battle_scene.py for keys.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--x", type=int, default=4, help="engagement board column 0-8")
     ap.add_argument("--y", type=int, default=4, help="engagement board row 0-9")
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--no-ai", action="store_true", help="disable the sparring AI opponent")
     ap.add_argument("--frames", type=int, default=0, help="auto-exit after N frames (0 = run forever)")
     ap.add_argument("--screenshot", default="", help="save a screenshot on the last --frames frame")
     return ap.parse_args(argv)
@@ -47,12 +48,14 @@ def main(argv: list[str] | None = None) -> None:
         player_is_attacker=not args.defender,
         board_xy=(max(0, min(8, args.x)), max(0, min(9, args.y))),
         seed=args.seed,
+        sparring_ai=not args.no_ai,
     )
 
     pr.set_config_flags(pr.ConfigFlags.FLAG_WINDOW_RESIZABLE | pr.ConfigFlags.FLAG_MSAA_4X_HINT)
     pr.init_window(1280, 720, "XIANQI: CHAOS - Battle Test")
     pr.set_target_fps(60)
     pr.set_exit_key(0)
+    pr.init_audio_device()          # weapon-clash clang; scene degrades gracefully without it
 
     scene = BattleScene(config)
     frame = 0
@@ -70,6 +73,8 @@ def main(argv: list[str] | None = None) -> None:
             break
 
     scene.unload()
+    if pr.is_audio_device_ready():
+        pr.close_audio_device()
     pr.close_window()
 
 

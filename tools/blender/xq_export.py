@@ -1,0 +1,165 @@
+"""
+glTF export + runtime manifest (Combat Physics Spec §1.2).
+
+Outputs (all +Y up, character faces +Z in raylib):
+    assets/models/characters/character_<piece>.glb   skinned mesh(es) + 54-bone skin, no animation
+    assets/anims/<family>/Anim_*.glb                 animation-only clips (armature, no mesh/material)
+    assets/models/weapons/W_<piece>_<part>.glb       rigid weapon parts, grip at origin
+    assets/models/manifest.json                      sockets, chains, OBBs, clip table, piece scales
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import bpy
+from mathutils import Vector
+
+from xq_common import ANIM_DIR, ASSETS, CHAR_DIR, FPS, WEAPON_DIR, b2r, deselect_all
+from xq_rig import ARMATURE_NAME, BONE_NAMES
+import xq_anims
+import xq_body
+import xq_weapons
+
+COMMON = dict(export_format="GLB", use_selection=True, export_yup=True, export_apply=False,
+              export_skins=True, export_influence_nb=4, export_def_bones=False,
+              export_morph=False, export_cameras=False, export_lights=False)
+
+# Character secondary-physics chains (Spec §1.3): Verlet ribbons anchored to body bones.
+# anchor in Blender rest coordinates; dir is the rest hang direction.
+CHAR_CHAINS = {
+    "general": [dict(name="Bone_Cape", parent="Chest", anchor=(0, 0.13, 1.44), dir=(0, 0.15, -1), count=4,
+                     seg=0.17, width=0.40, color="silk_red", behavior="cloth")],
+    "horse":   [dict(name="Bone_Sash", parent="Hips", anchor=(0.15, 0.03, 0.98), dir=(0.1, 0.1, -1), count=3,
+                     seg=0.13, width=0.07, color="silk_red", behavior="sash")],
+    "advisor": [dict(name="Bone_Sleeve_L", parent="LowerArm_L", anchor=(0.64, 0.0, 1.40), dir=(0.2, 0, -1),
+                     count=3, seg=0.07, width=0.12, color="silk_red", behavior="cloth"),
+                dict(name="Bone_Sleeve_R", parent="LowerArm_R", anchor=(-0.64, 0.0, 1.40), dir=(-0.2, 0, -1),
+                     count=3, seg=0.07, width=0.12, color="silk_red", behavior="cloth")],
+    "queen":   [dict(name="Bone_Sash_L", parent="Hips", anchor=(0.12, 0.10, 1.00), dir=(0.1, 0.3, -1), count=3,
+                     seg=0.15, width=0.08, color="engraved_gold", behavior="sash"),
+                dict(name="Bone_Sash_R", parent="Hips", anchor=(-0.12, 0.10, 1.00), dir=(-0.1, 0.3, -1), count=3,
+                     seg=0.15, width=0.08, color="engraved_gold", behavior="sash")],
+}
+
+
+def _rel(path: str, base: str) -> str:
+    return os.path.relpath(path, base).replace("\\", "/")
+
+
+def _export(path, objs, **kw):
+    deselect_all()
+    for o in objs:
+        o.hide_viewport = False
+        o.hide_set(False)
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    opts = dict(COMMON)
+    opts.update(kw)
+    bpy.ops.export_scene.gltf(filepath=path, **opts)
+
+
+def _show_all_char_collections():
+    for col in bpy.data.collections:
+        lc = bpy.context.view_layer.layer_collection.children.get(col.name)
+        if lc is not None:
+            lc.hide_viewport = False
+            lc.exclude = False
+
+
+def export_characters(arm):
+    _show_all_char_collections()
+    arm.data.pose_position = "REST"
+    if arm.animation_data:
+        arm.animation_data.action = None
+    out = {}
+    for piece in xq_body.PIECE_MORPHS:
+        col = bpy.data.collections[f"XQ_Char_{piece}"]
+        meshes = [o for o in col.objects if o.type == "MESH"]
+        path = os.path.join(CHAR_DIR, f"character_{piece}.glb")
+        _export(path, [arm, *meshes], export_animations=False, export_materials="EXPORT")
+        out[piece] = _rel(path, ASSETS)
+    arm.data.pose_position = "POSE"
+    return out
+
+
+def export_anims(arm):
+    arm.data.pose_position = "POSE"
+    xq_anims.set_constraints_enabled(arm, False)
+    if arm.animation_data is None:
+        arm.animation_data_create()
+    table = {}
+    for family in xq_anims.FAMILIES:
+        d = os.path.join(ANIM_DIR, family)
+        os.makedirs(d, exist_ok=True)
+        for clip in xq_anims.CLIP_NAMES:
+            act = bpy.data.actions[f"{family}|{clip}"]
+            arm.animation_data.action = act
+            xq_anims._assign_slot(arm)
+            path = os.path.join(d, f"{clip}.glb")
+            _export(path, [arm], export_animations=True, export_animation_mode="ACTIVE_ACTIONS",
+                    export_force_sampling=True, export_frame_step=1, export_frame_range=False,
+                    export_anim_slide_to_zero=True, export_optimize_animation_size=False,
+                    export_materials="NONE")
+            table.setdefault(family, {})[clip] = dict(
+                file=_rel(path, ASSETS), frames=int(act.frame_end - act.frame_start) + 1,
+                fps=FPS, loop=clip in xq_anims.LOOPING)
+    arm.animation_data.action = None
+    for pb in arm.pose.bones:
+        pb.rotation_quaternion = (1, 0, 0, 0)
+        pb.location = (0, 0, 0)
+    return table
+
+
+def export_weapons(parts):
+    col = bpy.data.collections["XQ_Weapons"]
+    for meta in parts.values():
+        src = bpy.data.objects[meta["object"]]
+        tmp = bpy.data.objects.new(src.name + "_export", src.data)   # unparented, identity
+        col.objects.link(tmp)
+        try:
+            _export(os.path.join(WEAPON_DIR, f"{src.name}.glb"), [tmp], export_animations=False,
+                    export_materials="EXPORT", export_skins=False)
+        finally:
+            bpy.data.objects.remove(tmp, do_unlink=True)
+
+
+def build_manifest(arm, char_files, clips, parts):
+    rest = {b.name: dict(head=b2r(b.head_local), tail=b2r(b.tail_local)) for b in arm.data.bones}
+    pieces = {}
+    for piece, morph in xq_body.PIECE_MORPHS.items():
+        chains = []
+        for ch in CHAR_CHAINS.get(piece, []):
+            a, d = Vector(ch["anchor"]), Vector(ch["dir"]).normalized()
+            nodes = [a + d * ch["seg"] * i for i in range(ch["count"] + 1)]
+            chains.append(dict(name=ch["name"], parent_bone=ch["parent"], behavior=ch["behavior"],
+                               bones=[f"{ch['name']}_{i + 1:02d}" for i in range(ch["count"])],
+                               segment=ch["seg"], width=ch["width"], color=ch["color"],
+                               nodes=[b2r(n) for n in nodes]))
+        pieces[piece] = dict(
+            model=char_files[piece], family=xq_weapons.PIECE_FAMILY[piece], model_scale=morph.model_scale,
+            weapons=[k for k in parts if parts[k]["piece"] == piece], chains=chains)
+    for meta in parts.values():
+        meta["file"] = "models/" + meta["file"]
+    manifest = dict(
+        version=1, up="+Y", forward="+Z", fps=FPS, bones=BONE_NAMES, bone_rest=rest,
+        clips=clips, pieces=pieces,
+        weapons={k: {kk: vv for kk, vv in v.items() if kk != "object"} for k, v in parts.items()},
+        materials={k: dict(color=list(v["color"]), metallic=v.get("metallic", 0.0),
+                           roughness=v.get("roughness", 0.5), emissive=v.get("emission_strength", 0.0) > 0)
+                   for k, v in xq_weapons.MATS.items()},
+    )
+    path = os.path.join(ASSETS, "models", "manifest.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=1)
+    print("manifest:", path)
+
+
+def export_all():
+    arm = bpy.data.objects[ARMATURE_NAME]
+    parts = xq_weapons.build_all()
+    char_files = export_characters(arm)
+    clips = export_anims(arm)
+    export_weapons(parts)
+    build_manifest(arm, char_files, clips, parts)
