@@ -565,3 +565,81 @@ void main() {
 | **Cannon** | Mortar Shell | Air Mortar Bomb | 35 AoE | Self Launch: Recoil lifts Cannon upward $+1.5\text{u}$. | $+0.9\text{s}$ | 
 | **General** | Guan Dao Slam | Skyward Cleave | 45 dmg | Enemy Launch: Pops target $+4.0\text{u}$ higher. | $+0.6\text{s}$ | 
 | **Queen** | Flame Blade Slash | Aerial Ignited Arc | 35 + 10 burn | Traps target in floating flame vortex. | $+0.7\text{s}$ | 
+
+---
+
+## 11. Arena Battle UI, Round Rules & Test Arena
+
+When two pieces engage on the board, the game switches to the 3D arena battle scene (`src/battle/`). Launch it standalone with:
+
+```
+python battle_test.py [--player soldier] [--enemy advisor] [--team red|black] [--defender] [--x 4] [--y 4]
+```
+
+`--x/--y` is the engagement board coordinate and selects the arena via the Section 4 matrix (`select_arena_kind()`). **Player/character logic (movement, attacks, hit detection) is not implemented yet**; the HUD is driven by `BattleState` placeholder values.
+
+### 11.1 Battle HUD Layout (`battle_hud.py`)
+
+The top and bottom rows have **no bar backgrounds**. Wherever there is no HUD element, the 3D arena shows through.
+
+```
++---------------------------------------------------------------------------------+
+| [GLYPH NAME ROLE]                                            [ROLE NAME GLYPH]  |
+| [HP BAR PLAYER] (Red Gel)            02:45            [HP BAR ENEMY] (Black Gel)|
+| [========== 100/100 ==========]   ARENA NAME    [========== 140/140 ==========] |
+|                                                                                 |
+|                         3D ARENA (transparent HUD regions)                      |
+|                                                                                 |
+| [ULT ICON]  ULTIMATE                          BASIC    SPECIAL   BLOCK/DASH     |
+|   ( R )     (100/100)                         [LMB]     [RMB]     [SHIFT]       |
++---------------------------------------------------------------------------------+
+```
+
+* **HP Gel Bars:** The player bar uses Red Gel, anchored left. The enemy bar uses Black Gel with a cyan rim, anchored right and draining toward the right edge. Each bar has a glossy highlight band, drifting suspended bubbles, a bright meniscus at the fill edge and a centered `HP/MAX` readout. Taking damage flashes the bar white and leaves a white "ghost" trail that holds for 0.45s, then drains. Below 30% HP the bar rim pulses.
+* **Fighter Header:** Above each bar: piece glyph (兵/卒…), piece name and role (`ATTACKER` / `DEFENDER`).
+* **Round Timer (center):** `MM:SS` countdown from `03:00`. It turns gold at ≤ 30s and pulses red at ≤ 10s. A red→cyan emissive underline sits beneath it, followed by the active arena name.
+* **Ultimate (bottom-left):** A circular icon with a charge ring (`points / ult_cost`) and the `(pts/cost)` readout. When full, the icon turns gold, glows and pulses. Keybind `[R]`.
+* **Abilities (bottom-right):** `BASIC [LMB]`, `SPECIAL [RMB]`, `BLOCK/DASH [SHIFT]`.
+  * The keybind keycap is **overlaid on top of the icon**.
+  * During cooldown the keycap is **replaced by the remaining time `X.X`** (seconds, 1 decimal). A dark curtain shrinks downward as the cooldown elapses.
+  * A ready ability has a team-colored border plus an emissive underline. Pressing it flashes the icon white. Pressing it while still on cooldown flashes a red border.
+* **Scaling:** All HUD metrics are scaled by `min(width/1280, height/720)`.
+
+### 11.2 Dynamic Low-HP Screen Vignette (`low_hp_vignette.fs`)
+
+* As player HP drops **below 30%**, a full-screen GLSL pass darkens the screen edges with an organic, fbm-noise "dark stain" and pulses red with a heartbeat rhythm.
+* Intensity ramps from `0.45` (just below 30%) to `1.0` (near 0 HP) and eases in and out (no popping). The stain creeps inward and the heartbeat speeds up (3.0 → 7.5 rad/s) as HP falls.
+
+### 11.3 Defensive Win Condition & Field Spawns (`battle_state.py`)
+
+* **Defender Win Rule:** If the defending piece survives for **180 seconds (3 minutes)** without dying, the defender wins the combat round. The attacking piece on the board is destroyed and shattered (`BattleResult.DEFENDER_SURVIVED`).
+* KO resolution: defender HP 0 → `ATTACKER_WINS`; attacker HP 0 → `DEFENDER_WINS`.
+* **Jade Healing Orbs:** One orb spawns every **45.0s** at random arena coordinates $(x, z)$, at least 3m inside the boundary, with at most 3 active at once. Contact restores **+35 HP** instantly (`BattleState.collect_orb()` is the hook for future character collision).
+* A result overlay shows VICTORY or DEFEAT with the reason. `[ENTER]` restarts the round and `[ESC]` exits.
+
+### 11.4 Cracking Material Progression (planned — Gel SSS shader extension)
+
+Defeated and damaged pieces show progressive structural damage via dynamic texture blending on the character gel:
+
+* $\text{HP} > 75\%$: Clean translucent gel surface.
+* $25\% \le \text{HP} \le 75\%$: Procedural hairline fractures applied via fragment shader mask.
+* $\text{HP} < 25\%$: Deep glowing magma/energy fissures running through character core.
+
+*(Not implemented yet: it requires the character meshes.)*
+
+### 11.5 General Empty Test Arena (`arena.py`)
+
+* Until the three Section 4 arenas are built, every `ArenaKind` renders the **general empty arena**: a 32m × 32m floating plateau over the Dark Cosmic Void backdrop (`dark_void.fs`, screen-space variant).
+* The arena contains a 2m floor grid (major line every 8m), a glowing gold boundary, a center ring and midline, four corner pylons with emissive caps, team-colored spawn markers at $x = \mp 6\text{m}$ and Jade Orbs.
+* Camera: fixed cinematic view at $(0, 12, 22)$ targeting $(0, 1, 0)$ with a slow sway. No player camera control yet.
+
+### 11.6 Placeholder Tuning & Debug Keys
+
+* Placeholder cooldowns until the per-piece kits exist: BASIC 0.6s, SPECIAL 6.0s, BLOCK/DASH 2.0s. In the test harness the ultimate starts fully charged.
+* Debug keys: `1/2` damage player/enemy (−15), `3/4` heal (+15), `U` +25 ult, `O` spawn orb, `T` skip 30s, `F1` toggle the help line.
+
+### 11.7 Implementation Notes
+
+* raylib's font loader cannot read `.ttc` collections, so CJK glyph fonts must be `.ttf`/`.otf` (e.g. `NotoSerifSC-VF.ttf`, or bundled under `assets/fonts/`).
+* pyray's `load_font_ex` wrapper rejects cffi arrays, so use raw `raylib.LoadFontEx` when passing codepoints.
+* When capturing a screenshot mid-frame, call `raylib.rlDrawRenderBatchActive()` before `take_screenshot()`. Otherwise unflushed 2D draws are missing from the capture.
