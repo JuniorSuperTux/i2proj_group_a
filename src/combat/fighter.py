@@ -1,0 +1,334 @@
+"""
+Fighter: animation state machine (Combat Physics Spec §3) + air/launch physics
+(CLAUDE.md §6) on top of a CharacterRig.
+
+    IDLE / RUN ──attack──► LIGHT_1 ──(buffered)──► LIGHT_2
+         │                    │
+         │                    └─special──► LAUNCH (self + target airborne) ──► AIR_ATTACK
+         ├─jump──► AIRBORNE ──attack──► AIR_ATTACK (hover, g_air = 2.45)
+         ├─ult───► HEAVY
+         ├─block─► BLOCK
+         └─(clash)► RECOIL (hit-stop 0.08 s + 0.15 s stun)          DEATH (shatter)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from enum import Enum, auto
+
+from src.battle.combat_data import PIECE_STATS, PieceType
+from src.characters.character import CharacterRig
+from src.combat.mathx import add, length, mul, norm, sub
+
+G = 9.81
+G_AIR = 2.45                 # 25% gravity during hover
+FLOAT_A, FLOAT_W = 0.15, 4.5  # Y_float = A sin(ωt)
+ENEMY_LAUNCH_VY = 14.0
+SELF_LAUNCH_VY = 12.0
+RUN_SPEED = 5.2
+ARENA_HALF = 15.4
+
+
+class State(Enum):
+    IDLE = auto()
+    RUN = auto()
+    LIGHT_1 = auto()
+    LIGHT_2 = auto()
+    HEAVY = auto()
+    LAUNCH = auto()
+    AIRBORNE = auto()
+    AIR_ATTACK = auto()
+    BLOCK = auto()
+    RECOIL = auto()
+    DEATH = auto()
+
+
+CLIP = {
+    State.IDLE: "Anim_Idle", State.RUN: "Anim_Run", State.LIGHT_1: "Anim_Attack_Light_01",
+    State.LIGHT_2: "Anim_Attack_Light_02", State.HEAVY: "Anim_Attack_Heavy",
+    State.LAUNCH: "Anim_Special_Launch", State.AIRBORNE: "Anim_Air_Hover_Attack",
+    State.AIR_ATTACK: "Anim_Air_Hover_Attack", State.BLOCK: "Anim_Block_Hold",
+    State.RECOIL: "Anim_HitStop_Recoil", State.DEATH: "Anim_Shatter_Death",
+}
+ATTACK_STATES = {State.LIGHT_1, State.LIGHT_2, State.HEAVY, State.LAUNCH, State.AIR_ATTACK}
+
+
+@dataclass(frozen=True)
+class AttackSpec:
+    windows: tuple            # ((frame_start, frame_end), ...) active hit frames
+    damage: float
+    launch_target: float = 0.0   # +Y impulse applied to target on hit
+    self_vy: float = 0.0         # +Y impulse applied to self at first active frame
+    self_forward: float = 0.0    # forward impulse at first active frame
+    combo_from: int = 10         # frame after which the next light attack may chain
+
+
+# Frame windows match the authored key poses in tools/blender/xq_anims.py.
+ATTACKS = {
+    "dual": {
+        State.LIGHT_1: AttackSpec(((7, 15),), 10, combo_from=11),
+        State.LIGHT_2: AttackSpec(((8, 17),), 12, combo_from=14),
+        State.HEAVY: AttackSpec(((18, 28),), 26),
+        State.LAUNCH: AttackSpec(((14, 22),), 14, launch_target=ENEMY_LAUNCH_VY, self_vy=SELF_LAUNCH_VY),
+        State.AIR_ATTACK: AttackSpec(((3, 11), (23, 31)), 9),
+    },
+    "polearm": {
+        State.LIGHT_1: AttackSpec(((8, 17),), 12, combo_from=12),
+        State.LIGHT_2: AttackSpec(((9, 18),), 14, self_forward=3.0, combo_from=14),
+        State.HEAVY: AttackSpec(((20, 30),), 30),
+        State.LAUNCH: AttackSpec(((14, 22),), 15, launch_target=ENEMY_LAUNCH_VY, self_vy=SELF_LAUNCH_VY),
+        State.AIR_ATTACK: AttackSpec(((5, 13), (25, 33)), 10),
+    },
+}
+
+# CLAUDE.md §10.2 air hover extensions (Δτ) and launch flavours per piece.
+HOVER_EXT = {PieceType.SOLDIER: 0.4, PieceType.ADVISOR: 0.8, PieceType.ELEPHANT: 0.2, PieceType.HORSE: 0.5,
+             PieceType.CHARIOT: 0.3, PieceType.CANNON: 0.9, PieceType.GENERAL: 0.6, PieceType.QUEEN: 0.7}
+
+
+@dataclass
+class Intent:
+    move: tuple = (0.0, 0.0)   # desired planar direction (world x, z)
+    light: bool = False
+    special: bool = False
+    heavy: bool = False         # ultimate / heavy slam
+    block: bool = False
+    jump: bool = False
+
+
+@dataclass
+class Fighter:
+    rig: CharacterRig
+    piece: PieceType
+    position: tuple = (0.0, 0.0, 0.0)
+    yaw: float = 0.0
+    velocity: tuple = (0.0, 0.0, 0.0)
+    state: State = State.IDLE
+    state_time: float = 0.0
+    hover_left: float = 0.0
+    hitstop: float = 0.0
+    stun: float = 0.0
+    hit_flash: float = 0.0
+    hit_targets: set = field(default_factory=set)
+    buffered_light: bool = False
+    self_impulse_done: bool = False
+    events: list = field(default_factory=list)   # ("active_start", state) etc. for VFX
+    air_jumps: int = 0
+    windows_seen: set = field(default_factory=set)
+    pending_recoil: tuple | None = None   # applied when the clash hit-stop ends
+
+    @property
+    def stats(self):
+        return PIECE_STATS[self.piece]
+
+    @property
+    def family(self) -> str:
+        return self.rig.family
+
+    @property
+    def airborne(self) -> bool:
+        return self.position[1] > 0.001 or self.velocity[1] > 0.0
+
+    @property
+    def frame(self) -> float:
+        return self.rig.clip_frame()
+
+    def attack_spec(self) -> AttackSpec | None:
+        return ATTACKS[self.family].get(self.state)
+
+    def active_window(self) -> bool:
+        spec = self.attack_spec()
+        if spec is None or self.hitstop > 0:
+            return False
+        f = self.frame
+        if self.state == State.AIR_ATTACK:
+            n = self.rig.assets.clip_meta(self.family, CLIP[self.state])["frames"] - 1
+            f = f % n
+        return any(a <= f <= b for a, b in spec.windows)
+
+    # ── State control ───────────────────────────────────────────────────────
+    def enter(self, st: State, restart: bool = True) -> None:
+        if st == self.state and not restart:
+            return
+        self.state = st
+        self.state_time = 0.0
+        self.hit_targets.clear()
+        self.windows_seen.clear()
+        self.buffered_light = False
+        self.self_impulse_done = False
+        self.rig.play(CLIP[st], restart=True, speed=1.0)
+        self.events.append(("enter", st))
+
+    def can_act(self) -> bool:
+        return self.state not in (State.DEATH,) and self.stun <= 0 and self.hitstop <= 0
+
+    # ── Impulses ────────────────────────────────────────────────────────────
+    def launch(self, vy: float, push=(0.0, 0.0, 0.0)) -> None:
+        """Enemy juggle launch: J = (vx, +vy, vz)."""
+        self.velocity = (push[0], vy, push[2])
+        self.position = (self.position[0], max(self.position[1], 0.02), self.position[2])
+        self.hover_left = self.stats.hover_time
+        if self.state not in (State.DEATH,):
+            self.enter(State.AIRBORNE)
+
+    def self_launch(self, vy: float) -> None:
+        """Self recoil launch: J = (-vx·0.5, +vy, -vz·0.5)."""
+        vx, _, vz = self.velocity
+        self.velocity = (-vx * 0.5, vy, -vz * 0.5)
+        self.position = (self.position[0], max(self.position[1], 0.02), self.position[2])
+        self.hover_left = self.stats.hover_time
+
+    def recoil(self, attack_dir, speed: float = 3.5, up: float = 1.0) -> None:
+        """Clash knockback: v = -d_attack · 3.5 + n_up · 1.0, then 0.15 s stun."""
+        d = norm((attack_dir[0], 0.0, attack_dir[2]))
+        self.velocity = (-d[0] * speed, up, -d[2] * speed)
+        self.stun = 0.15
+        if self.state != State.DEATH:
+            self.enter(State.RECOIL)
+
+    def die(self) -> None:
+        if self.state != State.DEATH:
+            self.enter(State.DEATH)
+
+    # ── Update ──────────────────────────────────────────────────────────────
+    def update(self, dt: float, intent: Intent, opponent: "Fighter | None") -> None:
+        self.events.clear()
+        self.hit_flash = max(0.0, self.hit_flash - dt * 5.0)
+        frozen = self.hitstop > 0.0
+        self.rig.frozen = frozen
+        if frozen:
+            self.hitstop = max(0.0, self.hitstop - dt)
+            if self.hitstop <= 0.0 and self.pending_recoil is not None:
+                self.recoil(self.pending_recoil)
+                self.pending_recoil = None
+            self._sync_rig(0.0)
+            return
+        self.stun = max(0.0, self.stun - dt)
+        self.state_time += dt
+
+        if opponent is not None and self.state not in (State.DEATH,):
+            to = sub(opponent.position, self.position)
+            if abs(to[0]) + abs(to[2]) > 1e-3:
+                target_yaw = math.atan2(to[0], to[2])
+                dyaw = (target_yaw - self.yaw + math.pi) % (2 * math.pi) - math.pi
+                self.yaw += dyaw * min(1.0, dt * (14.0 if self.state not in ATTACK_STATES else 4.0))
+
+        self._think(intent)
+        self._physics(dt, intent)
+        self._sync_rig(dt)
+
+    def _think(self, it: Intent) -> None:
+        st = self.state
+        if st == State.DEATH:
+            return
+        ready = self.can_act()
+        grounded = not self.airborne
+
+        if st in (State.LIGHT_1, State.LIGHT_2, State.HEAVY, State.LAUNCH):
+            spec = self.attack_spec()
+            if it.light and st == State.LIGHT_1:
+                self.buffered_light = True
+            if st == State.LIGHT_1 and self.buffered_light and self.frame >= spec.combo_from:
+                self.enter(State.LIGHT_2)
+                return
+            if self.active_window() and not self.self_impulse_done:
+                self.self_impulse_done = True
+                self.events.append(("active_start", st))
+                if spec.self_vy:
+                    self.self_launch(spec.self_vy)
+                if spec.self_forward:
+                    f = self.rig.forward()
+                    self.velocity = add(self.velocity, mul(f, spec.self_forward))
+            if self.rig.clip_done():
+                self.enter(State.AIRBORNE if self.airborne else State.IDLE)
+            return
+        if st == State.AIR_ATTACK:
+            n = self.rig.assets.clip_meta(self.family, CLIP[st])["frames"] - 1
+            cycle, f = divmod(self.frame, n)
+            for i, (a, b) in enumerate(self.attack_spec().windows):
+                key = (int(cycle), i)
+                if a <= f <= b and key not in self.windows_seen:
+                    self.windows_seen.add(key)
+                    self.hit_targets.clear()          # each flurry window may hit again
+                    self.events.append(("active_start", st))
+                    self.hover_left += HOVER_EXT[self.piece] * 0.5
+            if not self.airborne:
+                self.enter(State.IDLE)
+            return
+        if st == State.RECOIL:
+            if self.stun <= 0 and self.state_time > 0.2:
+                self.enter(State.AIRBORNE if self.airborne else State.IDLE)
+            return
+        if not ready:
+            return
+
+        if not grounded:
+            if it.light or it.special:
+                self.enter(State.AIR_ATTACK)
+            elif it.jump and self.piece == PieceType.HORSE and self.air_jumps < 3:
+                self.air_jumps += 1           # Horse: Triple Air Jump
+                self.self_launch(6.0)
+            elif st != State.AIRBORNE:
+                self.enter(State.AIRBORNE)
+            return
+
+        self.air_jumps = 0
+        if it.block:
+            if st != State.BLOCK:
+                self.enter(State.BLOCK)
+            return
+        if it.heavy:
+            self.enter(State.HEAVY)
+        elif it.special:
+            self.enter(State.LAUNCH)
+        elif it.light:
+            self.enter(State.LIGHT_1)
+        elif it.jump:
+            self.self_launch(7.0)
+            self.enter(State.AIRBORNE)
+        elif length((it.move[0], 0, it.move[1])) > 0.1:
+            if st != State.RUN:
+                self.enter(State.RUN)
+        elif st != State.IDLE:
+            self.enter(State.IDLE)
+
+    def _physics(self, dt: float, it: Intent) -> None:
+        x, y, z = self.position
+        vx, vy, vz = self.velocity
+        if self.state == State.RUN:
+            m = norm((it.move[0], 0.0, it.move[1]))
+            vx, vz = m[0] * RUN_SPEED, m[2] * RUN_SPEED
+        elif not self.airborne:
+            decay = math.exp(-dt * 8.0)
+            vx, vz = vx * decay, vz * decay
+        else:
+            decay = math.exp(-dt * 1.2)      # horizontal inertia decay in the air
+            vx, vz = vx * decay, vz * decay
+
+        if self.airborne:
+            hovering = self.hover_left > 0.0 and vy < 2.0
+            g = G_AIR if hovering else G
+            if self.state == State.AIR_ATTACK and self.piece == PieceType.ADVISOR:
+                g = 0.0 if vy <= 0 else g    # Feather Float: crossbow pauses gravity
+            vy -= g * dt
+            if hovering:
+                self.hover_left -= dt
+                vy = max(vy, -1.5)
+        x, y, z = x + vx * dt, y + vy * dt, z + vz * dt
+        if y <= 0.0:
+            y, vy = 0.0, 0.0
+            self.hover_left = 0.0
+        x = max(-ARENA_HALF, min(ARENA_HALF, x))
+        z = max(-ARENA_HALF, min(ARENA_HALF, z))
+        self.position = (x, y, z)
+        self.velocity = (vx, vy, vz)
+
+    def _sync_rig(self, dt: float) -> None:
+        y = self.position[1]
+        if self.airborne and self.hover_left > 0.0:
+            y += FLOAT_A * math.sin(FLOAT_W * self.state_time)   # anti-gravity bob
+        self.rig.set_transform((self.position[0], y, self.position[2]), self.yaw)
+        self.rig.hit_flash = self.hit_flash
+        self.rig.update_pose(dt)
+        self.rig.update_attachments(dt)

@@ -1,0 +1,2362 @@
+{
+ "version": 1,
+ "up": "+Y",
+ "forward": "+Z",
+ "fps": 60,
+ "bones": [
+  "Root",
+  "Hips",
+  "Spine_01",
+  "Spine_02",
+  "Chest",
+  "Neck",
+  "Head",
+  "Jaw",
+  "Clavicle_L",
+  "UpperArm_L",
+  "LowerArm_L",
+  "Hand_L",
+  "WeaponSocket_L",
+  "Thigh_L",
+  "Calf_L",
+  "Foot_L",
+  "Toes_L",
+  "Thumb_01_L",
+  "Thumb_02_L",
+  "Thumb_03_L",
+  "Index_01_L",
+  "Index_02_L",
+  "Index_03_L",
+  "Middle_01_L",
+  "Middle_02_L",
+  "Middle_03_L",
+  "Ring_01_L",
+  "Ring_02_L",
+  "Ring_03_L",
+  "Pinky_01_L",
+  "Pinky_02_L",
+  "Clavicle_R",
+  "UpperArm_R",
+  "LowerArm_R",
+  "Hand_R",
+  "WeaponSocket_R",
+  "Thigh_R",
+  "Calf_R",
+  "Foot_R",
+  "Toes_R",
+  "Thumb_01_R",
+  "Thumb_02_R",
+  "Thumb_03_R",
+  "Index_01_R",
+  "Index_02_R",
+  "Index_03_R",
+  "Middle_01_R",
+  "Middle_02_R",
+  "Middle_03_R",
+  "Ring_01_R",
+  "Ring_02_R",
+  "Ring_03_R",
+  "Pinky_01_R",
+  "Pinky_02_R"
+ ],
+ "bone_rest": {
+  "Root": {
+   "head": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "tail": [
+    0.0,
+    0.2,
+    -0.0
+   ]
+  },
+  "Hips": {
+   "head": [
+    0.0,
+    0.97,
+    -0.0
+   ],
+   "tail": [
+    0.0,
+    1.08,
+    -0.0
+   ]
+  },
+  "Spine_01": {
+   "head": [
+    0.0,
+    1.08,
+    -0.0
+   ],
+   "tail": [
+    0.0,
+    1.2,
+    -0.0
+   ]
+  },
+  "Spine_02": {
+   "head": [
+    0.0,
+    1.2,
+    -0.0
+   ],
+   "tail": [
+    0.0,
+    1.32,
+    -0.0
+   ]
+  },
+  "Chest": {
+   "head": [
+    0.0,
+    1.32,
+    -0.0
+   ],
+   "tail": [
+    0.0,
+    1.47,
+    -0.0
+   ]
+  },
+  "Neck": {
+   "head": [
+    0.0,
+    1.47,
+    -0.0
+   ],
+   "tail": [
+    0.0,
+    1.58,
+    0.01
+   ]
+  },
+  "Head": {
+   "head": [
+    0.0,
+    1.58,
+    0.01
+   ],
+   "tail": [
+    0.0,
+    1.8,
+    -0.0
+   ]
+  },
+  "Jaw": {
+   "head": [
+    0.0,
+    1.63,
+    0.02
+   ],
+   "tail": [
+    0.0,
+    1.6,
+    0.09
+   ]
+  },
+  "Clavicle_L": {
+   "head": [
+    0.03,
+    1.43,
+    -0.0
+   ],
+   "tail": [
+    0.17,
+    1.44,
+    -0.0
+   ]
+  },
+  "UpperArm_L": {
+   "head": [
+    0.17,
+    1.44,
+    -0.0
+   ],
+   "tail": [
+    0.44,
+    1.44,
+    -0.0
+   ]
+  },
+  "LowerArm_L": {
+   "head": [
+    0.44,
+    1.44,
+    -0.0
+   ],
+   "tail": [
+    0.69,
+    1.44,
+    -0.0
+   ]
+  },
+  "Hand_L": {
+   "head": [
+    0.69,
+    1.44,
+    -0.0
+   ],
+   "tail": [
+    0.78,
+    1.44,
+    -0.0
+   ]
+  },
+  "WeaponSocket_L": {
+   "head": [
+    0.765,
+    1.43,
+    -0.0
+   ],
+   "tail": [
+    0.765,
+    1.43,
+    0.12
+   ]
+  },
+  "Thumb_01_L": {
+   "head": [
+    0.715,
+    1.43,
+    0.03
+   ],
+   "tail": [
+    0.73085,
+    1.42119,
+    0.05994
+   ]
+  },
+  "Thumb_02_L": {
+   "head": [
+    0.73085,
+    1.42119,
+    0.05994
+   ],
+   "tail": [
+    0.74443,
+    1.41365,
+    0.0856
+   ]
+  },
+  "Thumb_03_L": {
+   "head": [
+    0.74443,
+    1.41365,
+    0.0856
+   ],
+   "tail": [
+    0.75576,
+    1.40736,
+    0.10698
+   ]
+  },
+  "Index_01_L": {
+   "head": [
+    0.78,
+    1.44,
+    0.03
+   ],
+   "tail": [
+    0.815,
+    1.4372,
+    0.03
+   ]
+  },
+  "Index_02_L": {
+   "head": [
+    0.815,
+    1.4372,
+    0.03
+   ],
+   "tail": [
+    0.84,
+    1.4352,
+    0.03
+   ]
+  },
+  "Index_03_L": {
+   "head": [
+    0.84,
+    1.4352,
+    0.03
+   ],
+   "tail": [
+    0.86,
+    1.4336,
+    0.03
+   ]
+  },
+  "Middle_01_L": {
+   "head": [
+    0.78,
+    1.44,
+    0.01
+   ],
+   "tail": [
+    0.818,
+    1.43696,
+    0.01
+   ]
+  },
+  "Middle_02_L": {
+   "head": [
+    0.818,
+    1.43696,
+    0.01
+   ],
+   "tail": [
+    0.845,
+    1.4348,
+    0.01
+   ]
+  },
+  "Middle_03_L": {
+   "head": [
+    0.845,
+    1.4348,
+    0.01
+   ],
+   "tail": [
+    0.866,
+    1.43312,
+    0.01
+   ]
+  },
+  "Ring_01_L": {
+   "head": [
+    0.78,
+    1.44,
+    -0.01
+   ],
+   "tail": [
+    0.815,
+    1.4372,
+    -0.01
+   ]
+  },
+  "Ring_02_L": {
+   "head": [
+    0.815,
+    1.4372,
+    -0.01
+   ],
+   "tail": [
+    0.84,
+    1.4352,
+    -0.01
+   ]
+  },
+  "Ring_03_L": {
+   "head": [
+    0.84,
+    1.4352,
+    -0.01
+   ],
+   "tail": [
+    0.86,
+    1.4336,
+    -0.01
+   ]
+  },
+  "Pinky_01_L": {
+   "head": [
+    0.78,
+    1.44,
+    -0.03
+   ],
+   "tail": [
+    0.81,
+    1.4376,
+    -0.03
+   ]
+  },
+  "Pinky_02_L": {
+   "head": [
+    0.81,
+    1.4376,
+    -0.03
+   ],
+   "tail": [
+    0.832,
+    1.43584,
+    -0.03
+   ]
+  },
+  "Clavicle_R": {
+   "head": [
+    -0.03,
+    1.43,
+    -0.0
+   ],
+   "tail": [
+    -0.17,
+    1.44,
+    -0.0
+   ]
+  },
+  "UpperArm_R": {
+   "head": [
+    -0.17,
+    1.44,
+    -0.0
+   ],
+   "tail": [
+    -0.44,
+    1.44,
+    -0.0
+   ]
+  },
+  "LowerArm_R": {
+   "head": [
+    -0.44,
+    1.44,
+    -0.0
+   ],
+   "tail": [
+    -0.69,
+    1.44,
+    -0.0
+   ]
+  },
+  "Hand_R": {
+   "head": [
+    -0.69,
+    1.44,
+    -0.0
+   ],
+   "tail": [
+    -0.78,
+    1.44,
+    -0.0
+   ]
+  },
+  "WeaponSocket_R": {
+   "head": [
+    -0.765,
+    1.43,
+    -0.0
+   ],
+   "tail": [
+    -0.765,
+    1.43,
+    0.12
+   ]
+  },
+  "Thumb_01_R": {
+   "head": [
+    -0.715,
+    1.43,
+    0.03
+   ],
+   "tail": [
+    -0.73085,
+    1.42119,
+    0.05994
+   ]
+  },
+  "Thumb_02_R": {
+   "head": [
+    -0.73085,
+    1.42119,
+    0.05994
+   ],
+   "tail": [
+    -0.74443,
+    1.41365,
+    0.0856
+   ]
+  },
+  "Thumb_03_R": {
+   "head": [
+    -0.74443,
+    1.41365,
+    0.0856
+   ],
+   "tail": [
+    -0.75576,
+    1.40736,
+    0.10698
+   ]
+  },
+  "Index_01_R": {
+   "head": [
+    -0.78,
+    1.44,
+    0.03
+   ],
+   "tail": [
+    -0.815,
+    1.4372,
+    0.03
+   ]
+  },
+  "Index_02_R": {
+   "head": [
+    -0.815,
+    1.4372,
+    0.03
+   ],
+   "tail": [
+    -0.84,
+    1.4352,
+    0.03
+   ]
+  },
+  "Index_03_R": {
+   "head": [
+    -0.84,
+    1.4352,
+    0.03
+   ],
+   "tail": [
+    -0.86,
+    1.4336,
+    0.03
+   ]
+  },
+  "Middle_01_R": {
+   "head": [
+    -0.78,
+    1.44,
+    0.01
+   ],
+   "tail": [
+    -0.818,
+    1.43696,
+    0.01
+   ]
+  },
+  "Middle_02_R": {
+   "head": [
+    -0.818,
+    1.43696,
+    0.01
+   ],
+   "tail": [
+    -0.845,
+    1.4348,
+    0.01
+   ]
+  },
+  "Middle_03_R": {
+   "head": [
+    -0.845,
+    1.4348,
+    0.01
+   ],
+   "tail": [
+    -0.866,
+    1.43312,
+    0.01
+   ]
+  },
+  "Ring_01_R": {
+   "head": [
+    -0.78,
+    1.44,
+    -0.01
+   ],
+   "tail": [
+    -0.815,
+    1.4372,
+    -0.01
+   ]
+  },
+  "Ring_02_R": {
+   "head": [
+    -0.815,
+    1.4372,
+    -0.01
+   ],
+   "tail": [
+    -0.84,
+    1.4352,
+    -0.01
+   ]
+  },
+  "Ring_03_R": {
+   "head": [
+    -0.84,
+    1.4352,
+    -0.01
+   ],
+   "tail": [
+    -0.86,
+    1.4336,
+    -0.01
+   ]
+  },
+  "Pinky_01_R": {
+   "head": [
+    -0.78,
+    1.44,
+    -0.03
+   ],
+   "tail": [
+    -0.81,
+    1.4376,
+    -0.03
+   ]
+  },
+  "Pinky_02_R": {
+   "head": [
+    -0.81,
+    1.4376,
+    -0.03
+   ],
+   "tail": [
+    -0.832,
+    1.43584,
+    -0.03
+   ]
+  },
+  "Thigh_L": {
+   "head": [
+    0.1,
+    0.95,
+    -0.0
+   ],
+   "tail": [
+    0.1,
+    0.52,
+    -0.0
+   ]
+  },
+  "Calf_L": {
+   "head": [
+    0.1,
+    0.52,
+    -0.0
+   ],
+   "tail": [
+    0.1,
+    0.09,
+    -0.02
+   ]
+  },
+  "Foot_L": {
+   "head": [
+    0.1,
+    0.09,
+    -0.02
+   ],
+   "tail": [
+    0.1,
+    0.03,
+    0.1
+   ]
+  },
+  "Toes_L": {
+   "head": [
+    0.1,
+    0.03,
+    0.1
+   ],
+   "tail": [
+    0.1,
+    0.03,
+    0.18
+   ]
+  },
+  "Thigh_R": {
+   "head": [
+    -0.1,
+    0.95,
+    -0.0
+   ],
+   "tail": [
+    -0.1,
+    0.52,
+    -0.0
+   ]
+  },
+  "Calf_R": {
+   "head": [
+    -0.1,
+    0.52,
+    -0.0
+   ],
+   "tail": [
+    -0.1,
+    0.09,
+    -0.02
+   ]
+  },
+  "Foot_R": {
+   "head": [
+    -0.1,
+    0.09,
+    -0.02
+   ],
+   "tail": [
+    -0.1,
+    0.03,
+    0.1
+   ]
+  },
+  "Toes_R": {
+   "head": [
+    -0.1,
+    0.03,
+    0.1
+   ],
+   "tail": [
+    -0.1,
+    0.03,
+    0.18
+   ]
+  }
+ },
+ "clips": {
+  "dual": {
+   "Anim_Idle": {
+    "file": "anims/dual/Anim_Idle.glb",
+    "frames": 121,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Run": {
+    "file": "anims/dual/Anim_Run.glb",
+    "frames": 41,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Attack_Light_01": {
+    "file": "anims/dual/Anim_Attack_Light_01.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Attack_Light_02": {
+    "file": "anims/dual/Anim_Attack_Light_02.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Attack_Heavy": {
+    "file": "anims/dual/Anim_Attack_Heavy.glb",
+    "frames": 55,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Special_Launch": {
+    "file": "anims/dual/Anim_Special_Launch.glb",
+    "frames": 49,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Air_Hover_Attack": {
+    "file": "anims/dual/Anim_Air_Hover_Attack.glb",
+    "frames": 41,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Block_Hold": {
+    "file": "anims/dual/Anim_Block_Hold.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_HitStop_Recoil": {
+    "file": "anims/dual/Anim_HitStop_Recoil.glb",
+    "frames": 17,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Shatter_Death": {
+    "file": "anims/dual/Anim_Shatter_Death.glb",
+    "frames": 73,
+    "fps": 60,
+    "loop": false
+   }
+  },
+  "polearm": {
+   "Anim_Idle": {
+    "file": "anims/polearm/Anim_Idle.glb",
+    "frames": 121,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Run": {
+    "file": "anims/polearm/Anim_Run.glb",
+    "frames": 41,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Attack_Light_01": {
+    "file": "anims/polearm/Anim_Attack_Light_01.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Attack_Light_02": {
+    "file": "anims/polearm/Anim_Attack_Light_02.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Attack_Heavy": {
+    "file": "anims/polearm/Anim_Attack_Heavy.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Special_Launch": {
+    "file": "anims/polearm/Anim_Special_Launch.glb",
+    "frames": 49,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Air_Hover_Attack": {
+    "file": "anims/polearm/Anim_Air_Hover_Attack.glb",
+    "frames": 41,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Block_Hold": {
+    "file": "anims/polearm/Anim_Block_Hold.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_HitStop_Recoil": {
+    "file": "anims/polearm/Anim_HitStop_Recoil.glb",
+    "frames": 17,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Shatter_Death": {
+    "file": "anims/polearm/Anim_Shatter_Death.glb",
+    "frames": 73,
+    "fps": 60,
+    "loop": false
+   }
+  }
+ },
+ "pieces": {
+  "soldier": {
+   "model": "models/characters/character_soldier.glb",
+   "family": "dual",
+   "model_scale": 1.0,
+   "weapons": [
+    "soldier/sabre",
+    "soldier/spear"
+   ],
+   "chains": []
+  },
+  "advisor": {
+   "model": "models/characters/character_advisor.glb",
+   "family": "dual",
+   "model_scale": 1.0,
+   "weapons": [
+    "advisor/dagger_R",
+    "advisor/dagger_L",
+    "advisor/crossbow"
+   ],
+   "chains": [
+    {
+     "name": "Bone_Sleeve_L",
+     "parent_bone": "LowerArm_L",
+     "behavior": "cloth",
+     "bones": [
+      "Bone_Sleeve_L_01",
+      "Bone_Sleeve_L_02",
+      "Bone_Sleeve_L_03"
+     ],
+     "segment": 0.07,
+     "width": 0.12,
+     "color": "silk_red",
+     "nodes": [
+      [
+       0.64,
+       1.4,
+       -0.0
+      ],
+      [
+       0.65373,
+       1.33136,
+       -0.0
+      ],
+      [
+       0.66746,
+       1.26272,
+       -0.0
+      ],
+      [
+       0.68118,
+       1.19408,
+       -0.0
+      ]
+     ]
+    },
+    {
+     "name": "Bone_Sleeve_R",
+     "parent_bone": "LowerArm_R",
+     "behavior": "cloth",
+     "bones": [
+      "Bone_Sleeve_R_01",
+      "Bone_Sleeve_R_02",
+      "Bone_Sleeve_R_03"
+     ],
+     "segment": 0.07,
+     "width": 0.12,
+     "color": "silk_red",
+     "nodes": [
+      [
+       -0.64,
+       1.4,
+       -0.0
+      ],
+      [
+       -0.65373,
+       1.33136,
+       -0.0
+      ],
+      [
+       -0.66746,
+       1.26272,
+       -0.0
+      ],
+      [
+       -0.68118,
+       1.19408,
+       -0.0
+      ]
+     ]
+    }
+   ]
+  },
+  "elephant": {
+   "model": "models/characters/character_elephant.glb",
+   "family": "dual",
+   "model_scale": 1.35,
+   "weapons": [
+    "elephant/hammer_R",
+    "elephant/hammer_L"
+   ],
+   "chains": []
+  },
+  "horse": {
+   "model": "models/characters/character_horse.glb",
+   "family": "dual",
+   "model_scale": 1.0,
+   "weapons": [
+    "horse/scimitar_R",
+    "horse/scimitar_L",
+    "horse/lance"
+   ],
+   "chains": [
+    {
+     "name": "Bone_Sash",
+     "parent_bone": "Hips",
+     "behavior": "sash",
+     "bones": [
+      "Bone_Sash_01",
+      "Bone_Sash_02",
+      "Bone_Sash_03"
+     ],
+     "segment": 0.13,
+     "width": 0.07,
+     "color": "silk_red",
+     "nodes": [
+      [
+       0.15,
+       0.98,
+       -0.03
+      ],
+      [
+       0.16287,
+       0.85128,
+       -0.04287
+      ],
+      [
+       0.17574,
+       0.72256,
+       -0.05574
+      ],
+      [
+       0.18862,
+       0.59384,
+       -0.06862
+      ]
+     ]
+    }
+   ]
+  },
+  "chariot": {
+   "model": "models/characters/character_chariot.glb",
+   "family": "polearm",
+   "model_scale": 1.0,
+   "weapons": [
+    "chariot/glaive"
+   ],
+   "chains": []
+  },
+  "cannon": {
+   "model": "models/characters/character_cannon.glb",
+   "family": "polearm",
+   "model_scale": 1.0,
+   "weapons": [
+    "cannon/mortar"
+   ],
+   "chains": []
+  },
+  "general": {
+   "model": "models/characters/character_general.glb",
+   "family": "polearm",
+   "model_scale": 1.0,
+   "weapons": [
+    "general/guandao"
+   ],
+   "chains": [
+    {
+     "name": "Bone_Cape",
+     "parent_bone": "Chest",
+     "behavior": "cloth",
+     "bones": [
+      "Bone_Cape_01",
+      "Bone_Cape_02",
+      "Bone_Cape_03",
+      "Bone_Cape_04"
+     ],
+     "segment": 0.17,
+     "width": 0.4,
+     "color": "silk_red",
+     "nodes": [
+      [
+       0.0,
+       1.44,
+       -0.13
+      ],
+      [
+       0.0,
+       1.27188,
+       -0.15522
+      ],
+      [
+       0.0,
+       1.10376,
+       -0.18044
+      ],
+      [
+       0.0,
+       0.93564,
+       -0.20565
+      ],
+      [
+       0.0,
+       0.76752,
+       -0.23087
+      ]
+     ]
+    }
+   ]
+  },
+  "queen": {
+   "model": "models/characters/character_queen.glb",
+   "family": "dual",
+   "model_scale": 1.0,
+   "weapons": [
+    "queen/sword_R",
+    "queen/sword_L"
+   ],
+   "chains": [
+    {
+     "name": "Bone_Sash_L",
+     "parent_bone": "Hips",
+     "behavior": "sash",
+     "bones": [
+      "Bone_Sash_L_01",
+      "Bone_Sash_L_02",
+      "Bone_Sash_L_03"
+     ],
+     "segment": 0.15,
+     "width": 0.08,
+     "color": "engraved_gold",
+     "nodes": [
+      [
+       0.12,
+       1.0,
+       -0.1
+      ],
+      [
+       0.1343,
+       0.85698,
+       -0.14291
+      ],
+      [
+       0.1486,
+       0.71396,
+       -0.18581
+      ],
+      [
+       0.16291,
+       0.57094,
+       -0.22872
+      ]
+     ]
+    },
+    {
+     "name": "Bone_Sash_R",
+     "parent_bone": "Hips",
+     "behavior": "sash",
+     "bones": [
+      "Bone_Sash_R_01",
+      "Bone_Sash_R_02",
+      "Bone_Sash_R_03"
+     ],
+     "segment": 0.15,
+     "width": 0.08,
+     "color": "engraved_gold",
+     "nodes": [
+      [
+       -0.12,
+       1.0,
+       -0.1
+      ],
+      [
+       -0.1343,
+       0.85698,
+       -0.14291
+      ],
+      [
+       -0.1486,
+       0.71396,
+       -0.18581
+      ],
+      [
+       -0.16291,
+       0.57094,
+       -0.22872
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ "weapons": {
+  "general/guandao": {
+   "piece": "general",
+   "part": "guandao",
+   "file": "models/weapons/W_general_guandao.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.62
+   ],
+   "blade_tip": [
+    0.02,
+    0.0,
+    1.1
+   ],
+   "obb": {
+    "center": [
+     0.01,
+     0.0,
+     0.86
+    ],
+    "axis": [
+     0.04163,
+     0.0,
+     0.99913
+    ],
+    "half_extents": [
+     0.2702,
+     0.085,
+     0.035
+    ]
+   },
+   "chains": [
+    {
+     "name": "GuanDao_Tassel",
+     "bones": [
+      "GuanDao_Tassel_01",
+      "GuanDao_Tassel_02",
+      "GuanDao_Tassel_03"
+     ],
+     "behavior": "spring_damper",
+     "color": "silk_red",
+     "segment": 0.07,
+     "nodes": [
+      [
+       0.0,
+       -0.04,
+       0.58
+      ],
+      [
+       0.0,
+       -0.11,
+       0.58
+      ],
+      [
+       0.0,
+       -0.18,
+       0.58
+      ],
+      [
+       0.0,
+       -0.25,
+       0.58
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "advisor/dagger_R": {
+   "piece": "advisor",
+   "part": "dagger_R",
+   "file": "models/weapons/W_advisor_dagger_R.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.04
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.26
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.15
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.14,
+     0.04,
+     0.03
+    ]
+   },
+   "chains": [
+    {
+     "name": "Dagger_Chain",
+     "bones": [
+      "Dagger_Chain_01",
+      "Dagger_Chain_02"
+     ],
+     "behavior": "hinge_chain",
+     "color": "jade_ornament",
+     "segment": 0.05,
+     "nodes": [
+      [
+       0.0,
+       0.0,
+       -0.13
+      ],
+      [
+       0.0,
+       -0.05,
+       -0.13
+      ],
+      [
+       0.0,
+       -0.1,
+       -0.13
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "advisor/dagger_L": {
+   "piece": "advisor",
+   "part": "dagger_L",
+   "file": "models/weapons/W_advisor_dagger_L.glb",
+   "attach_bone": "WeaponSocket_L",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.04
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.26
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.15
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.14,
+     0.04,
+     0.03
+    ]
+   },
+   "chains": [
+    {
+     "name": "Dagger_Chain",
+     "bones": [
+      "Dagger_Chain_01",
+      "Dagger_Chain_02"
+     ],
+     "behavior": "hinge_chain",
+     "color": "jade_ornament",
+     "segment": 0.05,
+     "nodes": [
+      [
+       0.0,
+       0.0,
+       -0.13
+      ],
+      [
+       0.0,
+       -0.05,
+       -0.13
+      ],
+      [
+       0.0,
+       -0.1,
+       -0.13
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "advisor/crossbow": {
+   "piece": "advisor",
+   "part": "crossbow",
+   "file": "models/weapons/W_advisor_crossbow.glb",
+   "attach_bone": "LowerArm_L",
+   "offset": [
+    0.1,
+    0.0,
+    0.0
+   ],
+   "rot_steps": [
+    [
+     "Y",
+     90
+    ]
+   ],
+   "blade_base": [
+    0.0,
+    0.05,
+    -0.04
+   ],
+   "blade_tip": [
+    0.0,
+    0.05,
+    0.18
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.05,
+     0.07
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.14,
+     0.12,
+     0.04
+    ]
+   },
+   "chains": [],
+   "muzzle": null
+  },
+  "elephant/hammer_R": {
+   "piece": "elephant",
+   "part": "hammer_R",
+   "file": "models/weapons/W_elephant_hammer_R.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.42
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.6
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.51
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.12,
+     0.18,
+     0.11
+    ]
+   },
+   "chains": [
+    {
+     "name": "Hammer_Ribbon",
+     "bones": [
+      "Hammer_Ribbon_01",
+      "Hammer_Ribbon_02",
+      "Hammer_Ribbon_03",
+      "Hammer_Ribbon_04"
+     ],
+     "behavior": "cloth_trail",
+     "color": "silk_red",
+     "segment": 0.06,
+     "nodes": [
+      [
+       0.0,
+       0.0,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.06,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.12,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.18,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.24,
+       -0.16
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "elephant/hammer_L": {
+   "piece": "elephant",
+   "part": "hammer_L",
+   "file": "models/weapons/W_elephant_hammer_L.glb",
+   "attach_bone": "WeaponSocket_L",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.42
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.6
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.51
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.12,
+     0.18,
+     0.11
+    ]
+   },
+   "chains": [
+    {
+     "name": "Hammer_Ribbon",
+     "bones": [
+      "Hammer_Ribbon_01",
+      "Hammer_Ribbon_02",
+      "Hammer_Ribbon_03",
+      "Hammer_Ribbon_04"
+     ],
+     "behavior": "cloth_trail",
+     "color": "silk_red",
+     "segment": 0.06,
+     "nodes": [
+      [
+       0.0,
+       0.0,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.06,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.12,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.18,
+       -0.16
+      ],
+      [
+       0.0,
+       -0.24,
+       -0.16
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "horse/scimitar_R": {
+   "piece": "horse",
+   "part": "scimitar_R",
+   "file": "models/weapons/W_horse_scimitar_R.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.05
+   ],
+   "blade_tip": [
+    0.09,
+    0.0,
+    0.67
+   ],
+   "obb": {
+    "center": [
+     0.045,
+     0.0,
+     0.36
+    ],
+    "axis": [
+     0.14366,
+     0.0,
+     0.98963
+    ],
+    "half_extents": [
+     0.3432,
+     0.055,
+     0.03
+    ]
+   },
+   "chains": [],
+   "muzzle": null
+  },
+  "horse/scimitar_L": {
+   "piece": "horse",
+   "part": "scimitar_L",
+   "file": "models/weapons/W_horse_scimitar_L.glb",
+   "attach_bone": "WeaponSocket_L",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.05
+   ],
+   "blade_tip": [
+    -0.09,
+    0.0,
+    0.67
+   ],
+   "obb": {
+    "center": [
+     -0.045,
+     0.0,
+     0.36
+    ],
+    "axis": [
+     -0.14366,
+     0.0,
+     0.98963
+    ],
+    "half_extents": [
+     0.3432,
+     0.055,
+     0.03
+    ]
+   },
+   "chains": [],
+   "muzzle": null
+  },
+  "horse/lance": {
+   "piece": "horse",
+   "part": "lance",
+   "file": "models/weapons/W_horse_lance.glb",
+   "attach_bone": "Chest",
+   "offset": [
+    0.0,
+    0.0,
+    -0.16
+   ],
+   "rot_steps": [
+    [
+     "X",
+     -90
+    ],
+    [
+     "Z",
+     35
+    ]
+   ],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.9
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    1.15
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     1.025
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.155,
+     0.05,
+     0.05
+    ]
+   },
+   "chains": [
+    {
+     "name": "Lance_Banner",
+     "bones": [
+      "Lance_Banner_01",
+      "Lance_Banner_02",
+      "Lance_Banner_03"
+     ],
+     "behavior": "wind_sway",
+     "color": "silk_red",
+     "segment": 0.09,
+     "nodes": [
+      [
+       0.0,
+       0.0,
+       0.85
+      ],
+      [
+       0.0,
+       -0.09,
+       0.85
+      ],
+      [
+       0.0,
+       -0.18,
+       0.85
+      ],
+      [
+       0.0,
+       -0.27,
+       0.85
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "chariot/glaive": {
+   "piece": "chariot",
+   "part": "glaive",
+   "file": "models/weapons/W_chariot_glaive.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.46
+   ],
+   "blade_tip": [
+    -0.04,
+    0.0,
+    1.08
+   ],
+   "obb": {
+    "center": [
+     -0.02,
+     0.0,
+     0.77
+    ],
+    "axis": [
+     -0.06438,
+     0.0,
+     0.99793
+    ],
+    "half_extents": [
+     0.3406,
+     0.11,
+     0.035
+    ]
+   },
+   "chains": [
+    {
+     "name": "Glaive_Ring",
+     "bones": [
+      "Glaive_Ring_01",
+      "Glaive_Ring_02",
+      "Glaive_Ring_03",
+      "Glaive_Ring_04",
+      "Glaive_Ring_05"
+     ],
+     "behavior": "ring_clatter",
+     "color": "bronze",
+     "segment": 0.09,
+     "nodes": [
+      [
+       0.045,
+       0.0,
+       0.55
+      ],
+      [
+       0.045,
+       0.0,
+       0.64
+      ],
+      [
+       0.045,
+       0.0,
+       0.73
+      ],
+      [
+       0.045,
+       0.0,
+       0.82
+      ],
+      [
+       0.045,
+       0.0,
+       0.91
+      ],
+      [
+       0.045,
+       0.0,
+       1.0
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "cannon/mortar": {
+   "piece": "cannon",
+   "part": "mortar",
+   "file": "models/weapons/W_cannon_mortar.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.64
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.32
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.35,
+     0.12,
+     0.12
+    ]
+   },
+   "chains": [
+    {
+     "name": "Cannon_Fuse",
+     "bones": [
+      "Cannon_Fuse_01",
+      "Cannon_Fuse_02",
+      "Cannon_Fuse_03"
+     ],
+     "behavior": "fuse_wiggle",
+     "color": "brass_ornate",
+     "segment": 0.03,
+     "nodes": [
+      [
+       0.0,
+       0.07,
+       -0.22
+      ],
+      [
+       0.0,
+       0.04,
+       -0.22
+      ],
+      [
+       0.0,
+       0.01,
+       -0.22
+      ],
+      [
+       0.0,
+       -0.02,
+       -0.22
+      ]
+     ]
+    }
+   ],
+   "muzzle": [
+    0,
+    0,
+    0.66
+   ]
+  },
+  "soldier/sabre": {
+   "piece": "soldier",
+   "part": "sabre",
+   "file": "models/weapons/W_soldier_sabre.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.05
+   ],
+   "blade_tip": [
+    0.07,
+    0.0,
+    0.65
+   ],
+   "obb": {
+    "center": [
+     0.035,
+     0.0,
+     0.35
+    ],
+    "axis": [
+     0.11588,
+     0.0,
+     0.99326
+    ],
+    "half_extents": [
+     0.332,
+     0.055,
+     0.03
+    ]
+   },
+   "chains": [],
+   "muzzle": null
+  },
+  "soldier/spear": {
+   "piece": "soldier",
+   "part": "spear",
+   "file": "models/weapons/W_soldier_spear.glb",
+   "attach_bone": "WeaponSocket_L",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.6
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.82
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.71
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.14,
+     0.045,
+     0.045
+    ]
+   },
+   "chains": [
+    {
+     "name": "Spear_Pendant",
+     "bones": [
+      "Spear_Pendant_01",
+      "Spear_Pendant_02"
+     ],
+     "behavior": "pendulum",
+     "color": "silk_red",
+     "segment": 0.06,
+     "nodes": [
+      [
+       0.0,
+       -0.02,
+       0.58
+      ],
+      [
+       0.0,
+       -0.08,
+       0.58
+      ],
+      [
+       0.0,
+       -0.14,
+       0.58
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "queen/sword_R": {
+   "piece": "queen",
+   "part": "sword_R",
+   "file": "models/weapons/W_queen_sword_R.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.06
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.86
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.46
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.43,
+     0.065,
+     0.03
+    ]
+   },
+   "chains": [
+    {
+     "name": "Blade_Flame_Nodes",
+     "bones": [
+      "Blade_Flame_Nodes_01",
+      "Blade_Flame_Nodes_02",
+      "Blade_Flame_Nodes_03",
+      "Blade_Flame_Nodes_04",
+      "Blade_Flame_Nodes_05",
+      "Blade_Flame_Nodes_06"
+     ],
+     "behavior": "flame",
+     "color": "emissive_lava",
+     "segment": 0.12,
+     "nodes": [
+      [
+       0.0,
+       0.0,
+       0.12
+      ],
+      [
+       0.0,
+       0.0,
+       0.24
+      ],
+      [
+       0.0,
+       0.0,
+       0.36
+      ],
+      [
+       0.0,
+       0.0,
+       0.48
+      ],
+      [
+       0.0,
+       0.0,
+       0.6
+      ],
+      [
+       0.0,
+       0.0,
+       0.72
+      ],
+      [
+       0.0,
+       0.0,
+       0.84
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  },
+  "queen/sword_L": {
+   "piece": "queen",
+   "part": "sword_L",
+   "file": "models/weapons/W_queen_sword_L.glb",
+   "attach_bone": "WeaponSocket_L",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    0.06
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.86
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.46
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.43,
+     0.065,
+     0.03
+    ]
+   },
+   "chains": [
+    {
+     "name": "Blade_Flame_Nodes",
+     "bones": [
+      "Blade_Flame_Nodes_01",
+      "Blade_Flame_Nodes_02",
+      "Blade_Flame_Nodes_03",
+      "Blade_Flame_Nodes_04",
+      "Blade_Flame_Nodes_05",
+      "Blade_Flame_Nodes_06"
+     ],
+     "behavior": "flame",
+     "color": "emissive_lava",
+     "segment": 0.12,
+     "nodes": [
+      [
+       0.0,
+       0.0,
+       0.12
+      ],
+      [
+       0.0,
+       0.0,
+       0.24
+      ],
+      [
+       0.0,
+       0.0,
+       0.36
+      ],
+      [
+       0.0,
+       0.0,
+       0.48
+      ],
+      [
+       0.0,
+       0.0,
+       0.6
+      ],
+      [
+       0.0,
+       0.0,
+       0.72
+      ],
+      [
+       0.0,
+       0.0,
+       0.84
+      ]
+     ]
+    }
+   ],
+   "muzzle": null
+  }
+ },
+ "materials": {
+  "metal_plate_02": {
+   "color": [
+    0.62,
+    0.62,
+    0.66
+   ],
+   "metallic": 1.0,
+   "roughness": 0.32,
+   "emissive": false
+  },
+  "wood_lacquer": {
+   "color": [
+    0.45,
+    0.04,
+    0.03
+   ],
+   "metallic": 0.0,
+   "roughness": 0.25,
+   "emissive": false
+  },
+  "jade_ornament": {
+   "color": [
+    0.2,
+    0.75,
+    0.5
+   ],
+   "metallic": 0.0,
+   "roughness": 0.15,
+   "emissive": false
+  },
+  "steel_black": {
+   "color": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "metallic": 1.0,
+   "roughness": 0.35,
+   "emissive": false
+  },
+  "rock_boulder_01": {
+   "color": [
+    0.1,
+    0.09,
+    0.11
+   ],
+   "metallic": 0.0,
+   "roughness": 0.85,
+   "emissive": false
+  },
+  "rough_iron": {
+   "color": [
+    0.3,
+    0.29,
+    0.28
+   ],
+   "metallic": 0.9,
+   "roughness": 0.7,
+   "emissive": false
+  },
+  "damascus_steel": {
+   "color": [
+    0.7,
+    0.71,
+    0.74
+   ],
+   "metallic": 1.0,
+   "roughness": 0.22,
+   "emissive": false
+  },
+  "leather_straps": {
+   "color": [
+    0.24,
+    0.13,
+    0.06
+   ],
+   "metallic": 0.0,
+   "roughness": 0.75,
+   "emissive": false
+  },
+  "dark_metal_scratched": {
+   "color": [
+    0.18,
+    0.18,
+    0.2
+   ],
+   "metallic": 1.0,
+   "roughness": 0.5,
+   "emissive": false
+  },
+  "bronze": {
+   "color": [
+    0.7,
+    0.45,
+    0.2
+   ],
+   "metallic": 1.0,
+   "roughness": 0.35,
+   "emissive": false
+  },
+  "cast_iron": {
+   "color": [
+    0.14,
+    0.13,
+    0.13
+   ],
+   "metallic": 0.9,
+   "roughness": 0.6,
+   "emissive": false
+  },
+  "brass_ornate": {
+   "color": [
+    0.85,
+    0.65,
+    0.25
+   ],
+   "metallic": 1.0,
+   "roughness": 0.25,
+   "emissive": false
+  },
+  "worn_steel": {
+   "color": [
+    0.55,
+    0.55,
+    0.57
+   ],
+   "metallic": 1.0,
+   "roughness": 0.45,
+   "emissive": false
+  },
+  "bamboo_wood": {
+   "color": [
+    0.68,
+    0.55,
+    0.3
+   ],
+   "metallic": 0.0,
+   "roughness": 0.55,
+   "emissive": false
+  },
+  "emissive_lava": {
+   "color": [
+    1.0,
+    0.35,
+    0.05
+   ],
+   "metallic": 0.0,
+   "roughness": 0.4,
+   "emissive": true
+  },
+  "engraved_gold": {
+   "color": [
+    1.0,
+    0.76,
+    0.3
+   ],
+   "metallic": 1.0,
+   "roughness": 0.2,
+   "emissive": false
+  },
+  "silk_red": {
+   "color": [
+    0.8,
+    0.05,
+    0.08
+   ],
+   "metallic": 0.0,
+   "roughness": 0.6,
+   "emissive": false
+  }
+ }
+}
