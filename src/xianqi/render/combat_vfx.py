@@ -55,6 +55,9 @@ class BurnDecal:
     pos: tuple
     life: float = BURN_LIFE
     owner: int = 0
+    dps: float = BURN_DPS
+    max_life: float = BURN_LIFE
+    radius: float = BURN_RADIUS
 
 
 @dataclass
@@ -64,11 +67,17 @@ class Projectile:
     owner: int
     damage: float
     color: tuple
-    kind: str                     # "bolt" | "shell"
+    kind: str                     # "bolt" | "shell" | "wave"
     life: float = 1.6
     trail: deque = field(default_factory=lambda: deque(maxlen=10))
     gravity: float = 0.0
     radius: float = 0.18
+    # shells (CLAUDE.md 17.5): two damage rings around the blast; may hurt the shooter
+    blast: tuple = (0.0, 0.0, 0.0, 0.0)   # (inner r, outer r, inner dmg, outer dmg)
+    self_hit: bool = False
+    done: bool = False                    # reached the floor / end of life: detonate
+    big: float = 1.0                      # visual size multiplier
+    hit: set = field(default_factory=set)  # waves: fighters already hit
 
 
 @dataclass
@@ -181,22 +190,25 @@ class VFXSystem:
             self.particles.append(Particle(pos, add(mul(forward, 6.0), mul(rand_unit(), 2.5)), 0.25, 0.25, 0.05,
                                            (255, 170, 60), "ember"))
 
-    def explosion(self, pos) -> None:
-        self.flash(pos, (1.0, 0.55, 0.15), 30.0, 0.15)
-        for _ in range(22):
-            v = mul(rand_unit(), random.uniform(1.0, 4.0))
+    def explosion(self, pos, size: float = 1.0) -> None:
+        """Shell blast; `size` ~ the blast radius in metres / 1.5 (17.5)."""
+        self.flash(pos, (1.0, 0.55, 0.15), 30.0 * min(size, 2.5), 0.15 + 0.05 * size)
+        self.shockwaves.append([(pos[0], 0.02, pos[2]), 0.0, size, (255, 150, 60)])
+        for _ in range(int(22 * size)):
+            v = mul(rand_unit(), random.uniform(1.0, 4.0) * size)
             g = random.randint(50, 90)
-            self.particles.append(Particle(pos, add(v, (0, 1.0, 0)), 1.2, 1.2, 0.3, (g, g, g), "smoke", grow=1.2))
-        for _ in range(18):
-            self.particles.append(Particle(pos, mul(rand_unit(), random.uniform(3, 8)), 0.4, 0.4, 0.06,
+            self.particles.append(Particle(pos, add(v, (0, 1.0, 0)), 1.2, 1.2, 0.3 * size, (g, g, g), "smoke",
+                                           grow=1.2 * size))
+        for _ in range(int(18 * size)):
+            self.particles.append(Particle(pos, mul(rand_unit(), random.uniform(3, 8) * size), 0.4, 0.4, 0.06,
                                            (255, 150, 40), "ember", gravity=4.0))
 
-    def dragon_arc(self, origin, forward) -> None:
+    def dragon_arc(self, origin, forward, size: float = 1.0, life: float = 0.45, speed: float = ARC_SPEED) -> None:
         f = norm((forward[0], 0.0, forward[2]))
-        self.arcs.append([origin, f, 0.0, 0.45])
+        self.arcs.append([origin, f, 0.0, life, size, speed])
 
     def shockwave(self, pos) -> None:
-        self.shockwaves.append([(pos[0], 0.02, pos[2]), 0.0])
+        self.shockwaves.append([(pos[0], 0.02, pos[2]), 0.0, 1.0, (200, 170, 130)])
         for _ in range(26):
             d = norm((random.uniform(-1, 1), 0.0, random.uniform(-1, 1)))
             v = add(mul(d, random.uniform(2.0, 5.0)), (0, random.uniform(2.5, 6.0), 0))
@@ -208,19 +220,25 @@ class VFXSystem:
             self.particles.append(Particle((pos[0], 0.1, pos[2]), add(mul(d, 2.5), (0, 0.6, 0)), 1.3, 1.3, 0.35,
                                            (110, 95, 80), "smoke", grow=1.0))
 
-    def burn(self, pos, owner: int) -> None:
+    def burn(self, pos, owner: int, life: float = BURN_LIFE, dps: float = BURN_DPS) -> None:
         if any(length(sub(b.pos, pos)) < 0.7 for b in self.burns):
             return
-        self.burns.append(BurnDecal((pos[0], 0.015, pos[2]), BURN_LIFE, owner))
+        self.burns.append(BurnDecal((pos[0], 0.015, pos[2]), life, owner, dps, life))
 
-    def projectile(self, pos, direction, owner: int, damage: float, kind: str) -> None:
+    def projectile(self, pos, direction, owner: int, damage: float, kind: str, blast=None,
+                   self_hit: bool = False, big: float = 1.0, speed: float = 24.0, life: float = 1.6) -> None:
         if kind == "bolt":
             self.projectiles.append(Projectile(pos, mul(norm(direction), 32.0), owner, damage, (0, 229, 255), "bolt",
                                                life=0.9, radius=0.15))
+        elif kind == "wave":
+            d = norm((direction[0], 0.0, direction[2]))
+            self.projectiles.append(Projectile(pos, mul(d, speed), owner, damage, (255, 190, 70), "wave",
+                                               life=life, radius=0.0, big=big))
         else:
             # Flat trajectory: shells land exactly under the crosshair (16.5).
-            self.projectiles.append(Projectile(pos, mul(norm(direction), 24.0), owner, damage, (255, 150, 40), "shell",
-                                               life=1.6, gravity=0.0, radius=0.25))
+            self.projectiles.append(Projectile(pos, mul(norm(direction), speed), owner, damage, (255, 150, 40),
+                                               "shell", life=life, gravity=0.0, radius=0.25 * big,
+                                               blast=blast or (0.0, 0.0, 0.0, 0.0), self_hit=self_hit, big=big))
 
     def focus_cone(self, start, end) -> None:
         self.cones.append([start, end, 0.0])
@@ -246,11 +264,13 @@ class VFXSystem:
                 p.vel = (p.vel[0] * 0.5, -p.vel[1] * 0.3, p.vel[2] * 0.5)
             p.size += p.grow * dt
         self.particles = [p for p in self.particles if p.life > 0]
-        for lst, limit in ((self.sparks, 0.15), (self.shockwaves, 0.6), (self.cones, 0.6),
-                           (self.ghosts, 0.3), (self.gales, 0.4)):
+        for lst, limit in ((self.sparks, 0.15), (self.cones, 0.6), (self.ghosts, 0.3), (self.gales, 0.4)):
             for e in lst:
                 e[-1] += dt
             lst[:] = [e for e in lst if e[-1] < limit]
+        for e in self.shockwaves:
+            e[1] += dt
+        self.shockwaves = [e for e in self.shockwaves if e[1] < 0.6]
         for a in self.arcs:
             a[2] += dt
         self.arcs = [a for a in self.arcs if a[2] < a[3]]
@@ -265,15 +285,26 @@ class VFXSystem:
             f.life -= dt
         self.flashes = [f for f in self.flashes if f.life > 0]
         for pr_ in self.projectiles:
+            if pr_.done:
+                continue
             pr_.trail.appendleft(pr_.pos)
             pr_.vel = (pr_.vel[0], pr_.vel[1] - pr_.gravity * dt, pr_.vel[2])
             pr_.pos = add(pr_.pos, mul(pr_.vel, dt))
             pr_.life -= dt
-            if pr_.kind == "shell" and random.random() < 0.6:
-                self.particles.append(Particle(pr_.pos, (0, 0.3, 0), 0.5, 0.5, 0.08, (90, 90, 95), "smoke", grow=0.4))
-        for pr_ in [p for p in self.projectiles if p.pos[1] <= 0.02 and p.kind == "shell"]:
-            self.explosion(pr_.pos)
-        self.projectiles = [p for p in self.projectiles if p.life > 0 and p.pos[1] > 0.02]
+            if pr_.kind == "shell":
+                if random.random() < 0.6:
+                    self.particles.append(Particle(pr_.pos, (0, 0.3, 0), 0.5, 0.5, 0.08 * pr_.big, (90, 90, 95),
+                                                   "smoke", grow=0.4))
+                if pr_.pos[1] <= 0.02 or pr_.life <= 0.0 or max(abs(pr_.pos[0]), abs(pr_.pos[2])) > 16.0:
+                    pr_.pos = (pr_.pos[0], max(0.02, pr_.pos[1]), pr_.pos[2])
+                    pr_.done = True               # the combat engine detonates it (17.5)
+            elif pr_.kind == "wave" and random.random() < 0.8:
+                side = (pr_.vel[2], 0.0, -pr_.vel[0])
+                off = mul(norm(side), random.uniform(-1.6, 1.6) * pr_.big)
+                self.particles.append(Particle(add(pr_.pos, off), (0, 0.8, 0), 0.35, 0.35, 0.07,
+                                               (255, random.randint(140, 220), 60), "ember"))
+        self.projectiles = [p for p in self.projectiles
+                            if p.kind == "shell" or (p.life > 0 and p.pos[1] > 0.02)]
 
     def active_light(self):
         """Strongest current flash → (pos, color, intensity) for the scene shaders."""
@@ -369,45 +400,48 @@ class VFXSystem:
         self.burn_sh.set_float("u_time", self.time)
         C.rlSetTexture(self.noise_tex.id)
         for b in self.burns:
-            self.burn_sh.set_float("u_lifeTime", b.life)
+            self.burn_sh.set_float("u_lifeTime", 3.0 * b.life / max(b.max_life, 1e-3))   # shader fades over 3 s
             C.BeginShaderMode(self.burn_sh.shader)
             C.rlSetTexture(self.noise_tex.id)
             C.rlBegin(rl.RL_QUADS)
             x, y, z = b.pos
-            R = BURN_RADIUS
+            R = b.radius
             self._quad((x - R, y, z - R), (x - R, y, z + R), (x + R, y, z + R), (x + R, y, z - R))
             C.rlEnd()
             C.EndShaderMode()
         C.rlSetTexture(0)
 
+    def _crescent(self, center, f, r_out: float, depth: float, life: float) -> None:
+        side = (f[2], 0.0, -f[0])
+        self.arc_sh.set_float("u_life", life)
+        C.BeginShaderMode(self.arc_sh.shader)
+        C.rlBegin(rl.RL_QUADS)
+        n = 18
+        for j in range(n):
+            a0 = math.radians(-65 + 130 * j / n)
+            a1 = math.radians(-65 + 130 * (j + 1) / n)
+            d0 = add(mul(f, math.cos(a0)), mul(side, math.sin(a0)))
+            d1 = add(mul(f, math.cos(a1)), mul(side, math.sin(a1)))
+            # crescent: outer edge bows forward around the moving centre
+            o0, o1 = add(center, mul(d0, r_out)), add(center, mul(d1, r_out))
+            i0, i1 = sub(o0, mul(f, depth)), sub(o1, mul(f, depth))
+            self._quad(i0, i1, o1, o0, ((j / n, 0), ((j + 1) / n, 0), ((j + 1) / n, 1), (j / n, 1)))
+        C.rlEnd()
+        C.EndShaderMode()
+
     def _draw_arcs(self) -> None:
         self.arc_sh.set_float("u_time", self.time)
-        for origin, f, age, life in self.arcs:
-            center = add(origin, mul(f, ARC_SPEED * age))
-            r_out = 1.0 + 2.2 * (age / life)
-            side = (f[2], 0.0, -f[0])
-            self.arc_sh.set_float("u_life", 1.0 - age / life)
-            C.BeginShaderMode(self.arc_sh.shader)
-            C.rlBegin(rl.RL_QUADS)
-            n = 18
-            for j in range(n):
-                a0 = math.radians(-65 + 130 * j / n)
-                a1 = math.radians(-65 + 130 * (j + 1) / n)
-                d0 = add(mul(f, math.cos(a0)), mul(side, math.sin(a0)))
-                d1 = add(mul(f, math.cos(a1)), mul(side, math.sin(a1)))
-                # crescent: outer edge bows forward around the moving centre
-                o0, o1 = add(center, mul(d0, r_out * 0.35)), add(center, mul(d1, r_out * 0.35))
-                i0, i1 = sub(o0, mul(f, 0.35)), sub(o1, mul(f, 0.35))
-                self._quad(i0, i1, o1, o0, ((j / n, 0), ((j + 1) / n, 0), ((j + 1) / n, 1), (j / n, 1)))
-            C.rlEnd()
-            C.EndShaderMode()
+        for origin, f, age, life, size, speed in self.arcs:
+            center = add(origin, mul(f, speed * age))
+            r_out = (1.0 + 2.2 * (age / life)) * size
+            self._crescent(center, f, r_out * 0.35, 0.35 * size, 1.0 - age / life)
 
     def _draw_shockwaves(self) -> None:
-        for pos, age in self.shockwaves:
+        for pos, age, size, rgb in self.shockwaves:
             t = age / 0.6
-            R = 0.4 + 4.0 * t
-            w = 0.5 * (1.0 - t) + 0.1
-            col = _c((200, 170, 130), 200 * (1.0 - t))
+            R = (0.4 + 4.0 * t) * size
+            w = (0.5 * (1.0 - t) + 0.1) * size
+            col = _c(rgb, 200 * (1.0 - t))
             C.rlBegin(rl.RL_QUADS)
             n = 40
             for j in range(n):
@@ -442,9 +476,15 @@ class VFXSystem:
                 tail = sub(p.pos, mul(norm(p.vel), 0.35))
                 C.DrawCylinderEx(tail, p.pos, 0.012, 0.02, 6, _c(p.color))
                 C.DrawSphere(p.pos, 0.05, _c((200, 255, 255)))
-            else:
-                C.DrawSphere(p.pos, 0.09, _c((255, 200, 120)))
-                C.DrawSphere(p.pos, 0.18, _c(p.color, 90))
+            elif p.kind == "wave":
+                f = norm(p.vel)
+                fade = min(1.0, p.life / 0.3)
+                self.arc_sh.set_float("u_time", self.time)
+                for h, k in ((0.0, 1.0), (0.55, 0.8), (-0.55, 0.8)):      # stacked crescents = a wall of wind
+                    self._crescent(add(p.pos, (0.0, h * p.big, 0.0)), f, 2.0 * p.big * k, 0.7 * p.big, fade)
+            elif not p.done:
+                C.DrawSphere(p.pos, 0.09 * p.big, _c((255, 200, 120)))
+                C.DrawSphere(p.pos, 0.18 * p.big, _c(p.color, 90))
 
     # ── Gale refraction post pass (screen space) ────────────────────────────
     def has_gale(self) -> bool:

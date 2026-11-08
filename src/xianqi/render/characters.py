@@ -25,6 +25,7 @@ from raylib import ffi
 from raylib import rl as C
 
 from .. import config
+from ..battle.data import WEAPON_GIRTH, WEAPON_REACH
 from ..combat.mathx import (add, compose, invert, mul, norm, rot_axis, rot_y, scale, sub, transform_to_matrix,
                             translate, xform_dir, xform_point)
 from ..combat.obb import OBB
@@ -35,6 +36,7 @@ from .gl import ShaderProgram
 
 MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
 CROSSFADE_SEC = 0.12
+GRIP_CLEAR = 0.08            # melee hit boxes start this far past the grip (weapon-local m)
 TEAM_RGB = {Side.RED: (1.0, 0.16, 0.29), Side.BLACK: (0.0, 0.9, 1.0)}
 
 
@@ -124,6 +126,7 @@ class WeaponPart:
     chains: list = field(default_factory=list)    # [(meta, VerletChain)]
     emissive: list = field(default_factory=list)  # per material index
     dropped: list | None = None                   # rigid tumble state after death
+    reach: tuple = (1.0, 1.0, 1.0)                # local (x, y, z) stretch of the blade
 
     @property
     def on_socket(self) -> bool:
@@ -178,8 +181,14 @@ class CharacterRig:
             model = assets.weapon_model(meta["file"])
             head = self.rest[meta["attach_bone"]]["head"]
             steps = [rot_axis(ax, deg) for ax, deg in meta["rot_steps"]] or [rl.matrix_identity()]
+            # Melee reach x2.2 (CLAUDE.md 17.2): stretch socket blades along their
+            # length (weapon-local +Z, grip at the origin) and thicken them a little.
+            melee = meta["attach_bone"].startswith("WeaponSocket") and not meta.get("muzzle")
+            reach = (WEAPON_GIRTH, WEAPON_GIRTH, WEAPON_REACH) if melee else (1.0, 1.0, 1.0)
+            if melee:
+                steps = [scale(reach)] + steps
             local = compose(*steps, translate(add(tuple(head), tuple(meta["offset"]))))
-            part = WeaponPart(key, meta, model, local, self.bone_index[meta["attach_bone"]])
+            part = WeaponPart(key, meta, model, local, self.bone_index[meta["attach_bone"]], reach=reach)
             for i in range(model.materialCount):
                 c = model.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].color
                 part.emissive.append(c.r > 240 and 60 < c.g < 120 and c.b < 40)
@@ -326,12 +335,30 @@ class CharacterRig:
             self.body_chains.append(BodyChain(meta, idx, VerletChain(rest, meta["behavior"])))
         self._chains_ready = True
 
-    def weapon_obbs(self) -> list[tuple[WeaponPart, OBB]]:
+    def weapon_obbs(self, hit_scale: float = 1.0) -> list[tuple[WeaponPart, OBB]]:
+        """Weapon hit boxes. The part matrix already carries the blade stretch, so
+        the box centre follows it; the extents are stretched to match. `hit_scale`
+        grows the box outward for big special slashes.
+
+        Melee boxes run from just past the grip to the tip: with 2.2x blades the
+        authored blade-only box would sail over an opponent standing close."""
         out = []
         for part in self.weapons:
             if part.on_socket and part.dropped is None:
                 o = part.meta["obb"]
-                out.append((part, OBB.from_local(part.matrix, o["center"], o["axis"], o["half_extents"], self.scale)))
+                axis, c = tuple(o["axis"]), tuple(o["center"])
+                e0, e1, e2 = o["half_extents"]
+                gx, _gy, gz = part.reach
+                if gz != 1.0:
+                    t = sum(c[i] * axis[i] for i in range(3))          # box centre along the blade
+                    lo, hi = min(t - e0, GRIP_CLEAR), (t + e0) * hit_scale
+                    c = add(c, mul(axis, (lo + hi) * 0.5 - t))
+                    e0 = (hi - lo) * 0.5
+                    ext = (e0 * gz, e1 * gx * hit_scale, e2 * gx * hit_scale)
+                else:
+                    c = tuple(v * hit_scale for v in c)
+                    ext = (e0 * hit_scale, e1 * hit_scale, e2 * hit_scale)
+                out.append((part, OBB.from_local(part.matrix, c, axis, ext, self.scale)))
         return out
 
     def hurt_spheres(self):
@@ -339,7 +366,12 @@ class CharacterRig:
         r = 0.24 * self.scale
         hips, chest, head = self.bone_world("Hips"), self.bone_world("Chest"), self.bone_world("Head")
         mid = mul(add(hips, chest), 0.5)
-        return [(hips, r * 1.1), (mid, r * 1.1), (chest, r * 1.15), (add(head, (0, 0.08 * self.scale, 0)), r * 0.7)]
+        # Legs too (knees + shins): low slashes and ground slams must connect (17.2).
+        legs = []
+        for side in ("L", "R"):
+            knee, foot = self.bone_world("Calf_" + side), self.bone_world("Foot_" + side)
+            legs += [(knee, r * 0.7), (mul(add(knee, foot), 0.5), r * 0.6)]
+        return [(hips, r * 1.1), (mid, r * 1.1), (chest, r * 1.15), (add(head, (0, 0.08 * self.scale, 0)), r * 0.7)] + legs
 
     # -- drawing -------------------------------------------------------------------
     def draw_depth(self) -> None:

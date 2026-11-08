@@ -205,22 +205,36 @@ class RemoteInput:
 
 
 def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent, dict]:
-    """Apply cooldowns / ult cost for `side` (authoritative). Returns (intent, accepted flags)."""
-    basic, special, _block, _dash = state.side_abilities[side]
+    """Apply cooldowns / ult cost for `side` (authoritative). Returns (intent, accepted flags).
+
+    A press the fighter could not act on right now (mid-attack, stunned) is refused
+    without spending the cooldown. Sword-kit ult halves the cooldowns it starts, and
+    a special resets the basic cooldown (CLAUDE.md 17.2 / 17.4)."""
+    basic, special, _block, dash = state.side_abilities[side]
     acc = {}
+    haste = 0.5 if (f.kit.kit == "sword" and f.ult_left > 0.0) else 1.0
     if it.light:
-        it.light = f.state == State.LIGHT_1 or basic.try_trigger()     # combo chain is free
+        if f.kit.kit == "sword" and f.state == State.LIGHT_1:
+            it.light = True                                         # combo chain is free
+        else:
+            it.light = f.free() and basic.try_trigger()
+            if it.light:
+                basic.remaining *= haste
         acc["BASIC"] = it.light
     if it.special:
-        it.special = special.try_trigger()
+        it.special = f.free() and special.try_trigger()
+        if it.special:
+            special.remaining *= haste
+            basic.remaining = 0.0                                   # special resets basic
         acc["SPECIAL"] = it.special
     if it.heavy:
-        it.heavy = state.ults[side].try_fire()
+        it.heavy = f.state != State.DEATH and f.ult_left <= 0.0 and state.ults[side].try_fire()
         acc["ULT"] = it.heavy
     if it.block:
         acc["BLOCK"] = False          # reserved (15.5)
     if it.dash:
-        acc["DASH"] = False           # reserved (15.5)
+        it.dash = f.can_dash() and dash.try_trigger()
+        acc["DASH"] = it.dash
     return it, acc
 
 
@@ -265,8 +279,8 @@ class DuelDriver:
             self.verdict, self.verdict_reason = "attacker", "the attacker eliminated the defender"
         elif st.result is BattleResult.DEFENDER_WINS:
             self.verdict, self.verdict_reason = "defender", "the defender eliminated the attacker"
-        elif st.result is BattleResult.DEFENDER_SURVIVED:
-            self.verdict, self.verdict_reason = "defender", "the defender held for 3:00"
+        elif st.result is BattleResult.ATTACKER_TIMEOUT:
+            self.verdict, self.verdict_reason = "attacker", "time up - the attacker takes the square"
 
 
 class LocalDriver(DuelDriver):
@@ -574,6 +588,7 @@ class ClientDriver(DuelDriver):
             me.position, me.velocity = mine["pos"], mine["vel"]
             self._correction = (0.0, 0.0, 0.0)
         me.hitstop = max(me.hitstop, mine["hitstop"])
+        me.ult_left = mine.get("ult", me.ult_left)
         me.hit_flash = max(me.hit_flash, mine["flash"])
         # Positional reconciliation against the prediction made for the acked input.
         ack = snap.get("a")

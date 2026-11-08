@@ -244,7 +244,10 @@ class BattleHUD:
         tx = ucx + ur + 18 * sc
         text(self.fonts.ui, "ULTIMATE", tx, ucy - 24 * sc, 13 * sc, C(config.TEXT_FAINT), spacing=4)
         pts = f"{int(state.ult.points)} / {state.ult.cost}"
-        if state.ult.full:
+        if state.ult.active > 0.0:                           # buff running (17.4)
+            glow_text(self.fonts.title, f"ACTIVE {state.ult.active:0.1f}", tx, ucy - 4 * sc, 28 * sc, C(config.TEXT),
+                      C(config.GOLD), align="left", spacing=2, strength=0.8)
+        elif state.ult.full:
             glow_text(self.fonts.title, pts, tx, ucy - 4 * sc, 28 * sc, C(config.TEXT), C(config.GOLD), align="left",
                       spacing=2, strength=0.6)
         else:
@@ -395,7 +398,7 @@ class BattleHUD:
         reason = (ov.get("reason") or "").upper() or {
             BattleResult.ATTACKER_WINS: "THE ATTACKER ELIMINATED THE DEFENDER",
             BattleResult.DEFENDER_WINS: "THE DEFENDER ELIMINATED THE ATTACKER",
-            BattleResult.DEFENDER_SURVIVED: "THE DEFENDER HELD FOR 3:00   ·   THE ATTACKER SHATTERS",
+            BattleResult.ATTACKER_TIMEOUT: "TIME UP   ·   THE ATTACKER TAKES THE SQUARE",
         }.get(state.result, "")
         text(self.fonts.ui, reason, w / 2, h * 0.30 + 120 * sc, 20 * sc, C(config.TEXT_DIM), spacing=4, align="center")
         a = 0.55 + 0.45 * math.sin(t * 3.0)

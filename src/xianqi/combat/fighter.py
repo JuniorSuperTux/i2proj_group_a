@@ -2,13 +2,16 @@
 Fighter: animation state machine (CLAUDE.md 14.4) + air / launch physics
 (Section 6) on top of a CharacterRig.
 
-    IDLE / RUN ──attack──► LIGHT_1 ──(buffered)──► LIGHT_2
-         │                    │
-         │                    └─special──► LAUNCH (self + target airborne) ──► AIR_ATTACK
-         ├─jump──► AIRBORNE ──attack──► AIR_ATTACK (hover, g_air = 2.45)
-         ├─ult───► HEAVY
-         ├─block─► BLOCK
-         └─(clash)► RECOIL (hit-stop 0.08 s + 0.15 s stun)          DEATH (shatter)
+Duel kits (CLAUDE.md 17):
+
+    IDLE / RUN ──basic──► LIGHT_1 ──(sword: 2nd press)──► LIGHT_2
+         │                    └─(general / queen: automatic)──► LIGHT_2 ──► LIGHT_3
+         ├─special─► SPECIAL   (big slash / big shell / slash + wave)
+         ├─jump────► AIRBORNE ──basic──► AIR_ATTACK (sword kit) / LIGHT_1 (others)
+         ├─dash────► DASH      (any time you are not stunned; no invulnerability)
+         ├─ult─────► timed buff, the fighter keeps acting
+         ├─block───► BLOCK     (reserved)
+         └─(clash)─► RECOIL (hit-stop 0.08 s + 0.15 s stun)          DEATH (shatter)
 """
 
 from __future__ import annotations
@@ -31,10 +34,7 @@ G = 24.0
 G_AIR = G * 0.25             # 25% gravity during hover
 HOVER_MAX_FALL = 3.0         # m/s: hover never falls faster than this
 FLOAT_A, FLOAT_W = 0.15, 4.5  # Y_float = A sin(ωt)
-ENEMY_LAUNCH_VY = 14.0
-SELF_LAUNCH_VY = 12.0
 JUMP_VY = 11.5               # ~2.75 m apex at G = 24
-HORSE_AIR_JUMP_VY = 9.0
 RUN_SPEED = 5.2
 ATTACK_MOVE_FACTOR = 0.55    # ground speed while attacking (16.3)
 AIR_SPEED = 4.6              # air-control top speed
@@ -48,10 +48,11 @@ class State(Enum):
     RUN = auto()
     LIGHT_1 = auto()
     LIGHT_2 = auto()
-    HEAVY = auto()
-    LAUNCH = auto()
+    LIGHT_3 = auto()          # third slice of the General / Queen combo
+    SPECIAL = auto()
     AIRBORNE = auto()
     AIR_ATTACK = auto()
+    DASH = auto()
     BLOCK = auto()
     RECOIL = auto()
     DEATH = auto()
@@ -59,39 +60,42 @@ class State(Enum):
 
 CLIP = {
     State.IDLE: "Anim_Idle", State.RUN: "Anim_Run", State.LIGHT_1: "Anim_Attack_Light_01",
-    State.LIGHT_2: "Anim_Attack_Light_02", State.HEAVY: "Anim_Attack_Heavy",
-    State.LAUNCH: "Anim_Special_Launch", State.AIRBORNE: "Anim_Air_Idle",
-    State.AIR_ATTACK: "Anim_Air_Hover_Attack", State.BLOCK: "Anim_Block_Hold",
+    State.LIGHT_2: "Anim_Attack_Light_02", State.LIGHT_3: "Anim_Attack_Light_01",
+    State.SPECIAL: "Anim_Attack_Light_01", State.AIRBORNE: "Anim_Air_Idle",
+    State.AIR_ATTACK: "Anim_Air_Hover_Attack", State.DASH: "Anim_Run", State.BLOCK: "Anim_Block_Hold",
     State.RECOIL: "Anim_HitStop_Recoil", State.DEATH: "Anim_Shatter_Death",
 }
-ATTACK_STATES = {State.LIGHT_1, State.LIGHT_2, State.HEAVY, State.LAUNCH, State.AIR_ATTACK}
+SHOT_CLIP = "Anim_Attack_Light_02"     # cannon / queen special: a shot, not a slash
+ATTACK_STATES = {State.LIGHT_1, State.LIGHT_2, State.LIGHT_3, State.SPECIAL, State.AIR_ATTACK}
+FREE_STATES = {State.IDLE, State.RUN, State.AIRBORNE}      # may start an attack
+TRIPLE_SLICE_SPEED = 1.3       # General / Queen combo plays a little faster
+SPECIAL_SLASH_SPEED = 0.8      # the big special slash is a heavier, slower swing
 
 
 @dataclass(frozen=True)
 class AttackSpec:
     windows: tuple            # ((frame_start, frame_end), ...) active hit frames
-    damage: float
-    launch_target: float = 0.0   # +Y impulse applied to target on hit
-    self_vy: float = 0.0         # +Y impulse applied to self at first active frame
     self_forward: float = 0.0    # forward impulse at first active frame
-    combo_from: int = 10         # frame after which the next light attack may chain
+    combo_from: int = 10         # frame after which the next slice may chain
 
 
 # Frame windows match the authored key poses in tools/blender/xq_anims.py.
 ATTACKS = {
     "dual": {
-        State.LIGHT_1: AttackSpec(((7, 15),), 10, combo_from=11),
-        State.LIGHT_2: AttackSpec(((8, 17),), 12, combo_from=14),
-        State.HEAVY: AttackSpec(((18, 28),), 26),
-        State.LAUNCH: AttackSpec(((14, 22),), 14, launch_target=ENEMY_LAUNCH_VY, self_vy=SELF_LAUNCH_VY),
-        State.AIR_ATTACK: AttackSpec(((3, 11), (23, 31)), 9),
+        State.LIGHT_1: AttackSpec(((7, 15),), combo_from=11),
+        State.LIGHT_2: AttackSpec(((8, 17),), combo_from=14),
+        State.LIGHT_3: AttackSpec(((7, 15),), combo_from=99),
+        State.SPECIAL: AttackSpec(((7, 15),)),        # big horizontal slash (17.2)
+        "shot": AttackSpec(((8, 17),)),
+        State.AIR_ATTACK: AttackSpec(((3, 11), (23, 31))),
     },
     "polearm": {
-        State.LIGHT_1: AttackSpec(((8, 17),), 12, combo_from=12),
-        State.LIGHT_2: AttackSpec(((9, 18),), 14, self_forward=3.0, combo_from=14),
-        State.HEAVY: AttackSpec(((20, 30),), 30),
-        State.LAUNCH: AttackSpec(((14, 22),), 15, launch_target=ENEMY_LAUNCH_VY, self_vy=SELF_LAUNCH_VY),
-        State.AIR_ATTACK: AttackSpec(((5, 13), (25, 33)), 10),
+        State.LIGHT_1: AttackSpec(((8, 17),), combo_from=12),
+        State.LIGHT_2: AttackSpec(((9, 18),), self_forward=3.0, combo_from=14),
+        State.LIGHT_3: AttackSpec(((8, 17),), combo_from=99),
+        State.SPECIAL: AttackSpec(((8, 17),)),
+        "shot": AttackSpec(((9, 18),)),
+        State.AIR_ATTACK: AttackSpec(((5, 13), (25, 33))),
     },
 }
 
@@ -109,9 +113,9 @@ class Intent:
     aim: tuple | None = None        # world point under the crosshair (projectiles fly there)
 
 
-# RMB block and SHIFT dash are bound and transmitted but not implemented yet
-# (CLAUDE.md 15.5); flip this once their mechanics are designed.
-BLOCK_DASH_ENABLED = False
+# RMB block is bound and transmitted but not implemented yet (CLAUDE.md 15.5);
+# flip this once its mechanics are designed. SHIFT dash is live (17.3).
+BLOCK_ENABLED = False
 
 # Fighter state <-> wire index (DUEL_SNAP)
 STATE_LIST = list(State)
@@ -138,10 +142,28 @@ class Fighter:
     windows_seen: set = field(default_factory=set)
     pending_recoil: tuple | None = None   # applied when the clash hit-stop ends
     aim_point: tuple | None = None        # last crosshair target (None = AI: aim at the opponent)
+    ult_left: float = 0.0                 # seconds of the ultimate buff remaining (17.4)
+    dash_left: float = 0.0
+    dash_dir: tuple = (0.0, 0.0, 1.0)
 
     @property
     def stats(self):
         return data.stats(self.piece)
+
+    @property
+    def kit(self) -> data.DuelKit:
+        return data.kit(self.piece)
+
+    @property
+    def invulnerable(self) -> bool:
+        return self.kit.kit == "general" and self.ult_left > 0.0      # General ult (17.6)
+
+    def free(self) -> bool:
+        """May start an attack right now."""
+        return self.state in FREE_STATES and self.can_act()
+
+    def can_dash(self) -> bool:
+        return self.state not in (State.DEATH, State.RECOIL, State.DASH) and self.stun <= 0 and self.hitstop <= 0
 
     @property
     def family(self) -> str:
@@ -156,7 +178,38 @@ class Fighter:
         return self.rig.clip_frame()
 
     def attack_spec(self) -> AttackSpec | None:
-        return ATTACKS[self.family].get(self.state)
+        fam = ATTACKS[self.family]
+        if self.state == State.SPECIAL and self.shoots_special:
+            return fam["shot"]
+        return fam.get(self.state)
+
+    @property
+    def shoots_special(self) -> bool:
+        return self.kit.kit in ("cannon", "queen")
+
+    def melee(self) -> bool:
+        """Does the current attack hit with the weapon itself (vs a shell / wave)?"""
+        if self.kit.ranged:
+            return False
+        return not (self.state == State.SPECIAL and self.shoots_special)
+
+    def hit_scale(self) -> float:
+        """Sword-kit and General specials swing a bigger slash (17.2)."""
+        return data.SPECIAL_HIT_SCALE if self.state == State.SPECIAL else 1.0
+
+    def hit_damage(self) -> float:
+        k = self.kit
+        if k.ranged:
+            return 0.0
+        dmg = data.QUEEN_ULT_DAMAGE if (k.kit == "queen" and self.ult_left > 0.0) else k.damage
+        if self.state == State.SPECIAL and k.kit == "sword":
+            dmg *= data.SPECIAL_DAMAGE_SCALE
+        return dmg
+
+    def clip_for(self, st: State) -> str:
+        if st == State.SPECIAL and self.shoots_special:
+            return SHOT_CLIP
+        return CLIP[st]
 
     def active_window(self) -> bool:
         spec = self.attack_spec()
@@ -175,7 +228,9 @@ class Fighter:
         self.windows_seen.clear()
         self.buffered_light = False
         self.self_impulse_done = False
-        self.rig.play(CLIP[st], restart=True, speed=1.0)
+        fast = self.kit.triple_slice and st in (State.LIGHT_1, State.LIGHT_2, State.LIGHT_3)
+        speed = TRIPLE_SLICE_SPEED if fast else (SPECIAL_SLASH_SPEED if st == State.SPECIAL else 1.0)
+        self.rig.play(self.clip_for(st), restart=True, speed=speed)
         self.events.append(("enter", st))
 
     def can_act(self) -> bool:
@@ -214,6 +269,19 @@ class Fighter:
     def die(self) -> None:
         if self.state != State.DEATH:
             self.enter(State.DEATH)
+            self.ult_left = 0.0
+
+    def start_dash(self, move) -> None:
+        """Dash (17.3): a short burst along the move input (else facing); no i-frames."""
+        d = norm((move[0], 0.0, move[1])) if length((move[0], 0.0, move[1])) > 0.1 else self.rig.forward()
+        self.dash_dir = d
+        self.dash_left = data.DASH_TIME
+        self.enter(State.DASH)
+        self.events.append(("dash", State.DASH))
+
+    def activate_ult(self) -> None:
+        self.ult_left = self.kit.ult_time
+        self.events.append(("ult", self.state))
 
     # ── Update ──────────────────────────────────────────────────────────────
     def update(self, dt: float, intent: Intent, opponent: "Fighter | None") -> None:
@@ -222,6 +290,8 @@ class Fighter:
         frozen = self.hitstop > 0.0
         self.rig.frozen = frozen
         if frozen:
+            if intent.light and self.state == State.LIGHT_1:
+                self.buffered_light = True                 # a combo press during hit-stop still counts
             self.hitstop = max(0.0, self.hitstop - dt)
             if self.hitstop <= 0.0 and self.pending_recoil is not None:
                 self.recoil(self.pending_recoil)
@@ -230,6 +300,8 @@ class Fighter:
             return
         self.stun = max(0.0, self.stun - dt)
         self.state_time += dt
+        if self.ult_left > 0.0:
+            self.ult_left = max(0.0, self.ult_left - dt)
 
         if intent.aim is not None:
             self.aim_point = intent.aim
@@ -252,19 +324,33 @@ class Fighter:
             return
         ready = self.can_act()
         grounded = not self.airborne
+        k = self.kit
 
-        if st in (State.LIGHT_1, State.LIGHT_2, State.HEAVY, State.LAUNCH):
+        # battle/duel.gate already checked cooldowns and the gauge for these presses.
+        if it.heavy and self.ult_left <= 0.0:
+            self.activate_ult()
+        if it.dash and self.can_dash():
+            self.start_dash(it.move)
+            return
+        if st == State.DASH:
+            if self.dash_left <= 0.0:
+                self.enter(State.AIRBORNE if self.airborne else State.IDLE)
+            return
+
+        if st in (State.LIGHT_1, State.LIGHT_2, State.LIGHT_3, State.SPECIAL):
             spec = self.attack_spec()
-            if it.light and st == State.LIGHT_1:
+            if k.kit == "sword" and it.light and st == State.LIGHT_1:
                 self.buffered_light = True
-            if st == State.LIGHT_1 and self.buffered_light and self.frame >= spec.combo_from:
-                self.enter(State.LIGHT_2)
-                return
+            if st in (State.LIGHT_1, State.LIGHT_2) and self.frame >= spec.combo_from:
+                if k.triple_slice:                          # General / Queen: 3 slices per press
+                    self.enter(State.LIGHT_2 if st == State.LIGHT_1 else State.LIGHT_3)
+                    return
+                if st == State.LIGHT_1 and self.buffered_light:
+                    self.enter(State.LIGHT_2)
+                    return
             if self.active_window() and not self.self_impulse_done:
                 self.self_impulse_done = True
                 self.events.append(("active_start", st))
-                if spec.self_vy:
-                    self.self_launch(spec.self_vy)
                 if spec.self_forward:
                     f = self.rig.forward()
                     self.velocity = add(self.velocity, mul(f, spec.self_forward))
@@ -293,24 +379,20 @@ class Fighter:
             return
 
         if not grounded:
-            if it.light or it.special:
-                self.enter(State.AIR_ATTACK)
-            elif it.jump and self.piece == Kind.HORSE and self.air_jumps < 3:
-                self.air_jumps += 1           # Horse: Triple Air Jump
-                self.jump(HORSE_AIR_JUMP_VY)
+            if it.special:
+                self.enter(State.SPECIAL)
+            elif it.light:
+                self.enter(State.AIR_ATTACK if k.kit == "sword" else State.LIGHT_1)
             elif st != State.AIRBORNE:
                 self.enter(State.AIRBORNE)
             return
 
-        self.air_jumps = 0
-        if it.block and BLOCK_DASH_ENABLED:
+        if it.block and BLOCK_ENABLED:
             if st != State.BLOCK:
                 self.enter(State.BLOCK)
             return
-        if it.heavy:
-            self.enter(State.HEAVY)
-        elif it.special:
-            self.enter(State.LAUNCH)
+        if it.special:
+            self.enter(State.SPECIAL)
         elif it.light:
             self.enter(State.LIGHT_1)
         elif it.jump:
@@ -330,18 +412,30 @@ class Fighter:
         moving = length((it.move[0], 0.0, it.move[1])) > 0.1
         m = norm((it.move[0], 0.0, it.move[1])) if moving else (0.0, 0.0, 0.0)
         controllable = self.state not in (State.RECOIL, State.DEATH, State.BLOCK) and self.stun <= 0.0
+        run = RUN_SPEED * self.kit.move                    # per-piece move speed (17.2)
+        if self.state == State.DASH:
+            speed = data.DASH_DISTANCE * self.kit.dash / data.DASH_TIME
+            vx, vy, vz = self.dash_dir[0] * speed, 0.0, self.dash_dir[2] * speed
+            self.dash_left -= dt
+            self.position = (max(-ARENA_HALF, min(ARENA_HALF, x + vx * dt)), y,
+                             max(-ARENA_HALF, min(ARENA_HALF, z + vz * dt)))
+            if self.dash_left <= 0.0:                      # don't keep the dash speed afterwards
+                vx, vz = vx * 0.1, vz * 0.1
+            self.velocity = (vx, vy, vz)
+            return
         if self.state == State.RUN:
-            vx, vz = m[0] * RUN_SPEED, m[2] * RUN_SPEED
+            vx, vz = m[0] * run, m[2] * run
         elif self.airborne:
             if moving and controllable:
                 k = min(1.0, dt * AIR_CONTROL)
-                vx += (m[0] * AIR_SPEED - vx) * k
-                vz += (m[2] * AIR_SPEED - vz) * k
+                air = AIR_SPEED * self.kit.move
+                vx += (m[0] * air - vx) * k
+                vz += (m[2] * air - vz) * k
             else:
                 decay = math.exp(-dt * 1.2)      # horizontal inertia decay in the air
                 vx, vz = vx * decay, vz * decay
         elif moving and controllable:
-            speed = RUN_SPEED * (ATTACK_MOVE_FACTOR if self.state in ATTACK_STATES else 1.0)
+            speed = run * (ATTACK_MOVE_FACTOR if self.state in ATTACK_STATES else 1.0)
             k = min(1.0, dt * GROUND_CONTROL)
             vx += (m[0] * speed - vx) * k
             vz += (m[2] * speed - vz) * k
@@ -351,9 +445,7 @@ class Fighter:
 
         if self.airborne:
             hovering = self.hover_left > 0.0 and vy < 2.0
-            g = G_AIR if hovering else G
-            if self.state == State.AIR_ATTACK and self.piece == Kind.ADVISOR:
-                g = 0.0 if vy <= 0 else g    # Feather Float: crossbow pauses gravity
+            g = G_AIR if hovering else G            # same gravity for every piece (17.2)
             vy -= g * dt
             if hovering:
                 self.hover_left -= dt
@@ -388,7 +480,7 @@ def pack_fighter(f: Fighter) -> list:
     aim = f.aim_point or (0.0, -99.0, 0.0)
     return [r(x), r(y), r(z), r(vx), r(vy), r(vz), r(f.yaw), STATE_LIST.index(f.state), r(f.state_time),
             r(f.rig.clip_time), r(f.hover_left), r(f.hitstop), r(f.stun), r(f.hit_flash),
-            r(aim[0]), r(aim[1]), r(aim[2])]
+            r(aim[0]), r(aim[1]), r(aim[2]), r(f.ult_left)]
 
 
 def unpack_fighter(v) -> dict | None:
@@ -401,7 +493,8 @@ def unpack_fighter(v) -> dict | None:
                 yaw=finite(v[6], 0, -1e3, 1e3), state=STATE_LIST[si], state_time=finite(v[8], 0, 0, 1e4),
                 clip_time=finite(v[9], 0, 0, 1e4), hover=finite(v[10], 0, 0, 30), hitstop=finite(v[11], 0, 0, 2),
                 stun=finite(v[12], 0, 0, 5), flash=finite(v[13], 0, 0, 1),
-                aim=unpack_aim(v[14:17]) if len(v) >= 17 else None)
+                aim=unpack_aim(v[14:17]) if len(v) >= 17 else None,
+                ult=finite(v[17], 0, 0, 30) if len(v) >= 18 else 0.0)
 
 
 def unpack_aim(v) -> tuple | None:
@@ -423,6 +516,7 @@ def apply_state(f: Fighter, s: dict) -> None:
     f.hover_left = s["hover"]
     f.hitstop = s["hitstop"]
     f.stun = s["stun"]
+    f.ult_left = s.get("ult", f.ult_left)
 
 
 def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter | None") -> None:
@@ -441,6 +535,7 @@ def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter |
         f.hitstop, f.stun = target["hitstop"], target["stun"]
         f.hit_flash = max(f.hit_flash, target["flash"])
         f.hover_left = target["hover"]
+        f.ult_left = target.get("ult", f.ult_left)
         if target.get("aim") is not None:
             f.aim_point = target["aim"]
     frozen = f.hitstop > 0.0

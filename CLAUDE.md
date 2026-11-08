@@ -1072,5 +1072,90 @@ All earlier sections stay as specified; this section adds/overrides the followin
 
 ### 16.7 Special Attacks (pending)
 
-The SPECIAL key (E) still triggers the shared launcher (crouch → upcut, self airborne) for every piece. `SPECS.md` Section 7.3 defines a distinct special per piece (Spear Thrust, Crossbow Shot, Stomp Slam, Lame Horse Flank, Iron Charge, Blast Vault, Command Aura, Dragon's Breath Wave); these are not implemented yet.
+*Superseded by Section 17:* the kits replace both the shared launcher and the `SPECS.md` 7.3 per-piece specials.
+
+---
+
+## 17. Revision 6 — Duel Kits, Dash & Time-Up Rule
+
+All earlier sections stay as specified; this section adds/overrides the following. It **replaces** the per-piece combat tables of Sections 10.1 / 10.2 and `SPECS.md` 7.1–7.4 for the 3D duel. Hover and block-reduction values from Section 10.1 are kept but are not used yet. Arenas are unchanged (Section 13.5 test arena). All numbers live in `battle/data.py` (`KIT`, constants). The HP column is also written into `game/kits.py`, so the Rules screen agrees.
+
+### 17.1 Time-Up Rule (overrides 13.3)
+
+* If the round is still open after **3:00**, the **attacker wins**: the capture goes through and the defender shatters (`BattleResult.ATTACKER_TIMEOUT`, HUD: *TIME UP · THE ATTACKER TAKES THE SQUARE*).
+* KO rules are unchanged: defender at 0 HP → `ATTACKER_WINS`; attacker at 0 HP → `DEFENDER_WINS`.
+
+### 17.2 Shared Rules
+
+* **Four kits.** Pieces that share a kit keep their own model, weapon and VFX.
+* **Gravity:** the same for every piece (Section 16.2). The old per-piece air quirks are gone: Horse triple jump, Advisor feather float, Chariot/Elephant spike-down, Queen vortex, launcher specials.
+* **Cooldowns:** BASIC 0.6 s and SPECIAL 6.0 s for every piece, DASH 2.0 s.
+  * Using a special **resets the basic cooldown**.
+  * A press the fighter can't act on (mid-attack, stunned) is refused without spending the cooldown.
+  * The 2nd sword-kit combo press is free and still counts if it comes during hit-stop.
+* **Melee reach ×2.2:** every socket melee weapon is stretched 2.2× along its blade (×1.2 girth), visual and hit box alike (`WEAPON_REACH`, `WEAPON_GIRTH`, `CharacterRig.weapon_obbs`).
+  * Melee hit boxes run from just past the grip to the tip, so a close opponent can still be hit.
+  * Hurt volumes now include knees and shins.
+* **Special slash** (sword kit and General): the horizontal slash clip played at 0.8× speed with a **1.5× hit box** and a large crescent.
+  * The overhead slam drove the 2.2× blades into the floor, so it is no longer used.
+* **Move speed** multiplies the ground run speed (5.2 m/s) and the air-control speed.
+* **Ultimate (Q):** always a **timed buff** on a full 100-point gauge; the fighter keeps acting while it runs.
+  * The gauge rules of 16.4 are unchanged.
+  * The HUD shows `ACTIVE x.x` while the buff runs; the remaining time travels in each `d_snap` fighter record.
+
+### 17.3 Dash (SHIFT)
+
+* A burst of `DASH_DISTANCE × dash` (4.0 m at 1.0×) in 0.18 s, along the WASD direction, or facing if no key is held.
+* Works on the ground and in the air (it holds height), and cancels attacks.
+* Blocked while stunned, in recoil or dead.
+* **No invulnerability:** a dashing fighter can be hit.
+* Cooldown 2.0 s; the `DASH` HUD medallion is live. RMB block is still reserved.
+
+### 17.4 Kit Table
+
+| Piece | Kit | HP | Move | Dash | Basic dmg (per hit) |
+| --- | --- | --- | --- | --- | --- |
+| Soldier | sword | 100 | 1.0× | 1.0× | 20 |
+| Advisor | sword | 100 | 1.0× | 1.0× | 20 |
+| Elephant | sword | 300 | 1.0× | 0.6× | 40 |
+| Horse | sword | 150 | 2.0× | 1.5× | 35 |
+| Chariot | sword | 200 | 1.5× | 1.5× | 50 |
+| Cannon | cannon | 150 | 1.0× | 2.0× | 50 / 25 (blast rings) |
+| General | general | 300 | 1.2× | 1.5× | 30 per slice |
+| Queen | queen | 400 | 2.0× | 1.75× | 30 per slice (45 during ult) |
+
+### 17.5 Sword Kit (Soldier, Advisor, Elephant, Horse, Chariot)
+
+* **Basic (LMB):** a swing; a second press chains Light 2. Every hit deals the piece's basic damage. In the air, LMB plays the air flurry, which has 2 hit windows.
+* **Special (E):** the bigger slash: 1.5× hit box and **1.5× damage** (Soldier 30 … Chariot 75).
+* **Ultimate (Q):** for **6.0 s**, BASIC and SPECIAL cooldowns are halved.
+
+### 17.6 Cannon
+
+* **Basic:** a shell flies to the crosshair (Section 16.5) and explodes on a fighter, the floor, the arena edge or after 1.6 s.
+  * Damage rings around the blast: within **1.5 m → 50**, within **3.5 m → 25** (distance to the nearest hurt sphere).
+  * **The Cannon is hurt by its own blast** when it is inside the rings.
+* **Special:** the same shell with **2× radii** (3 m / 7 m) and **1.5× damage** (75 / 37.5).
+* **Ultimate:** for **5.0 s**, every basic or special fires **twice** (0.12 s apart).
+* The Cannon has no melee hit box.
+
+### 17.7 General & Queen
+
+* **General:**
+  * **Basic:** one press plays **three consecutive slices** (Light 1 → Light 2 → Light 1, 1.3× clip speed), 30 per slice; air basics do the same.
+  * **Special:** the big slash (30) plus a **wind wave** that flies 20 m at 20 m/s. The wave passes through and hits each fighter once for **30**.
+  * **Ultimate:** **invulnerable for 5.0 s**: no damage from any source and no knockback. Weapon clashes still bounce him.
+* **Queen:**
+  * **Basic:** the General's triple slice, 30 per slice.
+  * **Special:** the Cannon special (2× radii, 75 / 37.5), fired from her blade. **She is immune** to her own blasts and flames.
+  * **Ultimate:** a **6.5 s buff**. Her slices deal **45** and every slice leaves **flame patches** under the blade tips (2.0 s, **15 DPS**, R = 1.2 m).
+  * The old passive Queen ground burn (14.7) only happens during her ultimate now.
+
+### 17.8 Sparring AI & Tests
+
+* **Sparring AI:**
+  * Melee pieces close to their (longer) reach; the Cannon keeps 4–7 m and shoots.
+  * It dashes to close long gaps and fires Q when its gauge is full.
+* **Smoke tour:** shot 18 is the General special (slash + wave), shot 19 the Queen ultimate flames, shot 20 the Elephant special.
+* **`--net-test`:** the host keeps both fighters at full HP until its scripted knockouts, so the two-process test still checks netcode rather than balance.
 

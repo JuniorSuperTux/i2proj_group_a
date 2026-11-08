@@ -143,6 +143,11 @@ def install(app, role: str, out_dir: str, port: int) -> None:
             if 1.5 < st["phase_t"] and once(f"fight{n}"):
                 shot(f"duel{n}_fight")
         if role == "host" and d.phase == "fight":
+            # The scripted fighters trade real blows; keep both alive so only the
+            # scripted knockouts below decide each duel (this tests netcode, not balance).
+            for s in scene.sim.state.fighters.values():
+                if s.alive:
+                    s.hp = float(s.max_hp)
             hp = scene.sim.state.fighters[Side.BLACK]
             if n == 1 and st["phase_t"] > 5.0 and hp.alive:
                 note("host: knocking the defender out")

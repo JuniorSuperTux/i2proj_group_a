@@ -11,7 +11,7 @@ One scene for both uses:
   the sparring AI, fully local. Not reachable from the menus (11.1).
 
 Third-person controls (15.5): mouse = facing / camera, WASD = move, SPACE =
-jump, LMB = basic, E = special, Q = ultimate; RMB block and SHIFT dash are
+jump, LMB = basic, E = special, Q = ultimate, SHIFT = dash; RMB block is
 bound but reserved. ESC releases the mouse (sandbox: back to the menu).
 """
 
@@ -75,7 +75,8 @@ class BattleConfig:
 
 
 class SparringAI:
-    """Minimal test opponent: closes to weapon reach, attacks on a timer."""
+    """Minimal test opponent: closes to weapon reach (the Cannon keeps its
+    distance and shoots), attacks on a timer, fires its ultimate when full."""
 
     def __init__(self, rng: random.Random) -> None:
         self.rng = rng
@@ -87,18 +88,22 @@ class SparringAI:
             return it
         to = sub(foe.position, me.position)
         dist = math.hypot(to[0], to[2])
+        d = norm((to[0], 0.0, to[2]))
         self.cooldown -= dt
+        it.heavy = self.rng.random() < dt * 0.5          # gated: only fires on a full gauge
         if me.airborne:
             it.light = self.rng.random() < dt * 3.0
             return it
-        reach = 0.95 if me.piece == Kind.ADVISOR else (1.5 if me.family == "polearm" else 1.2)
+        ranged = me.kit.ranged
+        reach = 7.0 if ranged else (2.2 if me.family == "polearm" else 1.8) * me.rig.scale
         if dist > reach:
-            d = norm((to[0], 0.0, to[2]))
             it.move = (d[0], d[2])
+            it.dash = dist > reach + 4.0 and self.rng.random() < dt
+        elif ranged and dist < 4.0:
+            it.move = (-d[0], -d[2])                       # don't stand in your own blast
         elif self.cooldown <= 0.0:
-            self.cooldown = self.rng.uniform(1.0, 2.2)
-            r = self.rng.random()
-            it.light, it.special, it.heavy = r < 0.6, 0.6 <= r < 0.8, r >= 0.8
+            self.cooldown = self.rng.uniform(0.9, 2.0)
+            it.light, it.special = (True, False) if self.rng.random() < 0.75 else (False, True)
         return it
 
 
@@ -249,6 +254,8 @@ class DuelScene(Scene):
             intent = Intent(face_yaw=self.camera.yaw)
         elif intent.aim is None:
             intent.aim = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
+        for side, f in self.sim.fighters.items():         # HUD: remaining ult buff (17.4)
+            self.sim.state.ults[side].active = f.ult_left
         if self.mode == "sandbox":
             self._debug_keys()
 
@@ -421,7 +428,7 @@ class DuelScene(Scene):
                  ("   ·   ESC AGAIN FOR MENU" if self.mode == "sandbox" else ""),
                  w / 2, h * 0.58, 16 * sc, UIC(config.CYAN_ACCENT), spacing=3, align="center")
         if self.show_help and d.phase not in ("result", "done"):
-            lines = ["MOUSE aim   ·   WASD move   ·   SPACE jump   ·   LMB basic   ·   E special   ·   Q ultimate   ·   RMB block / SHIFT dash (soon)   ·   ESC mouse"]
+            lines = ["MOUSE aim   ·   WASD move   ·   SPACE jump   ·   LMB basic   ·   E special   ·   Q ultimate   ·   SHIFT dash   ·   RMB block (soon)   ·   ESC mouse"]
             if self.mode == "sandbox":
                 lines.append("1 2 damage   ·   3 4 heal   ·   U ult   ·   O orb   ·   T -30s   ·   B sparring AI   ·   C clash test   ·   G hitboxes   ·   F1 hide")
             for i, line in enumerate(lines):

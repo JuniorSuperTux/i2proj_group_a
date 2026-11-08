@@ -98,7 +98,7 @@ def crosshair_target(cam: ThirdPersonCamera, spheres) -> tuple:
 def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
     """Read this frame's local controls (CLAUDE.md 15.5):
     mouse = facing, WASD = move, SPACE = jump, LMB = basic, E = special,
-    Q = ultimate, RMB = block (reserved), SHIFT = dash (reserved)."""
+    Q = ultimate, SHIFT = dash, RMB = block (reserved)."""
     if capture:
         d = rl.get_mouse_delta()
         if cam.settle > 0:

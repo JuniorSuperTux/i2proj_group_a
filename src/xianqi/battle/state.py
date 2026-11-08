@@ -1,5 +1,6 @@
-"""Arena duel round state (CLAUDE.md 13.3): fighter HP, round timer, the defender
-win rule, ability cooldowns, the ultimate gauge and Jade Healing Orb spawns.
+"""Arena duel round state (CLAUDE.md 13.3, 17.1): fighter HP, round timer, the
+time-up rule (attacker wins), ability cooldowns, the ultimate gauge and Jade
+Healing Orb spawns.
 
 Numbers only — the 3D fighters (combat/fighter.py) and the combat engine
 (combat/engine.py) read and write this state; the HUD only displays it.
@@ -26,7 +27,7 @@ class BattleResult(Enum):
     ONGOING = "ongoing"
     ATTACKER_WINS = "attacker_wins"
     DEFENDER_WINS = "defender_wins"          # defender KO'd the attacker
-    DEFENDER_SURVIVED = "defender_survived"  # timer expired: attacker shattered
+    ATTACKER_TIMEOUT = "attacker_timeout"    # timer expired: the attacker takes the square (17.1)
 
 
 @dataclass
@@ -74,7 +75,7 @@ class AbilitySlot:
     keybind: str
     cooldown: float
     remaining: float = 0.0
-    reserved: bool = False     # bound but not implemented yet (RMB block, SHIFT dash)
+    reserved: bool = False     # bound but not implemented yet (RMB block)
 
     @property
     def ready(self) -> bool:
@@ -100,6 +101,7 @@ class UltGauge:
     cost: int
     points: float = 0.0
     keybind: str = "Q"
+    active: float = 0.0         # seconds of the ult buff still running (HUD only)
 
     @property
     def full(self) -> bool:
@@ -127,13 +129,13 @@ class JadeOrb:
 
 
 def default_abilities() -> list[AbilitySlot]:
-    """Duel controls (CLAUDE.md 15.5): LMB basic, E special, Q ultimate (gauge);
-    RMB block and SHIFT dash are bound and shown but reserved for later."""
+    """Duel controls (CLAUDE.md 15.5, 17): LMB basic, E special, SHIFT dash,
+    Q ultimate (gauge); RMB block is bound and shown but reserved for later."""
     return [
         AbilitySlot("BASIC", "LMB", data.COOLDOWN_BASIC),
         AbilitySlot("SPECIAL", "E", data.COOLDOWN_SPECIAL),
         AbilitySlot("BLOCK", "RMB", 0.0, reserved=True),
-        AbilitySlot("DASH", "SHIFT", data.COOLDOWN_BLOCK_DASH, reserved=True),
+        AbilitySlot("DASH", "SHIFT", data.COOLDOWN_DASH),
     ]
 
 
@@ -204,9 +206,9 @@ class BattleState:
 
     @property
     def winner(self) -> FighterStatus | None:
-        if self.result is BattleResult.ATTACKER_WINS:
+        if self.result in (BattleResult.ATTACKER_WINS, BattleResult.ATTACKER_TIMEOUT):
             return self.attacker
-        if self.result in (BattleResult.DEFENDER_WINS, BattleResult.DEFENDER_SURVIVED):
+        if self.result is BattleResult.DEFENDER_WINS:
             return self.defender
         return None
 
@@ -257,5 +259,5 @@ class BattleState:
         elif not self.attacker.alive:
             self.result = BattleResult.DEFENDER_WINS
         elif self.time_remaining <= 0.0:
-            self.attacker.hp = 0.0
-            self.result = BattleResult.DEFENDER_SURVIVED
+            self.defender.hp = 0.0
+            self.result = BattleResult.ATTACKER_TIMEOUT
