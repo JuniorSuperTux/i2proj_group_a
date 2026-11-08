@@ -219,6 +219,9 @@ class BattleState:
         for slots in self.side_abilities.values():
             for slot in slots:
                 slot.update(dt)
+        for side, gauge in self.ults.items():          # passive background recharge (16.4)
+            if self.fighters[side].alive:
+                gauge.add(data.ULT_PASSIVE_PER_SEC * dt)
         spawned: list[JadeOrb] = []
         self.next_orb_in -= dt
         if self.next_orb_in <= 0.0:

@@ -329,7 +329,8 @@ class BattleHUD:
                          _rgba(config.TEXT_DIM, 200 * self._deny[slot.label]))
 
     def _reticle(self, w: int, h: int, sc: float) -> None:
-        cx, cy = w / 2, h * 0.46
+        from .camera import RETICLE_Y
+        cx, cy = w / 2, h * RETICLE_Y
         col = _rgba(config.TEXT, 150)
         g, L = 6 * sc, 9 * sc
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):

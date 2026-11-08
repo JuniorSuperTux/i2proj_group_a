@@ -25,6 +25,7 @@ HITSTOP_CLASH = 0.08          # 5 frames @ 60 fps
 HITSTOP_HIT = 0.045
 SHAKE_A, SHAKE_K = 0.12, 25.0
 ULT_GAIN_DEAL, ULT_GAIN_TAKE = 12.0, 6.0
+ULT_GAIN_SWING = 4.0      # every attack started charges the gauge a little (16.4)
 LAG_COMP_MAX = 0.200      # rolling hurtbox history (SPECS 3.3): rewind remote attacks by RTT
 SPIKE_DOWN_VY = -12.0
 BURN_TIP_HEIGHT = 0.3
@@ -208,11 +209,20 @@ class CombatEngine:
     def _socket_parts(self, f: Fighter):
         return [p for p in f.rig.weapons if p.meta["attach_bone"].startswith("WeaponSocket") and p.dropped is None]
 
+    def aim_target(self, f: Fighter, src):
+        """Where f's projectiles go: the crosshair point for players (16.5); the AI
+        (no crosshair) aims at its opponent's chest."""
+        if f.aim_point is not None:
+            return f.aim_point
+        return self.opponent(f).rig.bone_world("Chest")
+
     def _piece_hooks(self, f: Fighter, dt: float) -> None:
         opp = self.opponent(f)
         for kind, st in f.events:
             if kind == "enter" and f.piece == Kind.ADVISOR and st in (State.LIGHT_1, State.LIGHT_2):
                 self._ghost_timer = 0.0
+            if kind == "enter" and st in ATTACK_STATES and self.authoritative:
+                self.ult_of(f).add(ULT_GAIN_SWING)
             if kind != "active_start":
                 continue
             fwd = f.rig.forward()
@@ -223,8 +233,7 @@ class CombatEngine:
                 if part is not None:
                     from .mathx import xform_point
                     muzzle = xform_point(part.matrix, part.meta["muzzle"])
-                    barrel = norm(sub(part.tip, part.base))
-                    aim = norm(add(barrel, mul(norm(sub(opp.rig.bone_world("Chest"), muzzle)), 2.0)))
+                    aim = norm(sub(self.aim_target(f, muzzle), muzzle))
                     self.vfx.muzzle(muzzle, aim)
                     dmg = 35.0 if st == State.AIR_ATTACK else f.attack_spec().damage * 1.4
                     self.vfx.projectile(muzzle, aim, id(f), dmg, "shell")
@@ -242,11 +251,11 @@ class CombatEngine:
                 if bow is not None:
                     from .mathx import xform_point
                     src = xform_point(bow.matrix, (0.0, 0.05, 0.18))
-                    self.vfx.projectile(src, sub(opp.rig.bone_world("Chest"), src), id(f), 22.0, "bolt")
+                    self.vfx.projectile(src, sub(self.aim_target(f, src), src), id(f), 22.0, "bolt")
             elif f.piece == Kind.SOLDIER and st in (State.LIGHT_2, State.LAUNCH):
                 spear = next((p for p in f.rig.weapons if p.key.endswith("spear")), None)
                 start = spear.tip if spear else f.rig.bone_world("Hand_L")
-                self.vfx.focus_cone(start, opp.rig.bone_world("Chest"))
+                self.vfx.focus_cone(start, self.aim_target(f, start))
 
         attacking = f.state in ATTACK_STATES
         if f.piece == Kind.ADVISOR and f.state in (State.LIGHT_1, State.LIGHT_2):

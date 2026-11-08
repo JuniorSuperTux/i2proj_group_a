@@ -25,12 +25,21 @@ from .mathx import add, length, mul, norm, sub
 if TYPE_CHECKING:  # pragma: no cover
     from ..render.characters import CharacterRig
 
-G = 9.81
-G_AIR = 2.45                 # 25% gravity during hover
+# Gravity (CLAUDE.md 16.2 overrides Section 6): much snappier than Earth g so jumps
+# and launches come back down quickly. The hover phase keeps the spec's 25 % ratio.
+G = 24.0
+G_AIR = G * 0.25             # 25% gravity during hover
+HOVER_MAX_FALL = 3.0         # m/s: hover never falls faster than this
 FLOAT_A, FLOAT_W = 0.15, 4.5  # Y_float = A sin(ωt)
 ENEMY_LAUNCH_VY = 14.0
 SELF_LAUNCH_VY = 12.0
+JUMP_VY = 11.5               # ~2.75 m apex at G = 24
+HORSE_AIR_JUMP_VY = 9.0
 RUN_SPEED = 5.2
+ATTACK_MOVE_FACTOR = 0.55    # ground speed while attacking (16.3)
+AIR_SPEED = 4.6              # air-control top speed
+AIR_CONTROL = 5.0            # 1/s: how fast air velocity follows the stick
+GROUND_CONTROL = 12.0
 ARENA_HALF = 15.4
 
 
@@ -51,7 +60,7 @@ class State(Enum):
 CLIP = {
     State.IDLE: "Anim_Idle", State.RUN: "Anim_Run", State.LIGHT_1: "Anim_Attack_Light_01",
     State.LIGHT_2: "Anim_Attack_Light_02", State.HEAVY: "Anim_Attack_Heavy",
-    State.LAUNCH: "Anim_Special_Launch", State.AIRBORNE: "Anim_Air_Hover_Attack",
+    State.LAUNCH: "Anim_Special_Launch", State.AIRBORNE: "Anim_Air_Idle",
     State.AIR_ATTACK: "Anim_Air_Hover_Attack", State.BLOCK: "Anim_Block_Hold",
     State.RECOIL: "Anim_HitStop_Recoil", State.DEATH: "Anim_Shatter_Death",
 }
@@ -97,6 +106,7 @@ class Intent:
     dash: bool = False          # SHIFT (reserved)
     jump: bool = False          # SPACE
     face_yaw: float | None = None   # mouse-aimed facing; None = auto-face the opponent (AI)
+    aim: tuple | None = None        # world point under the crosshair (projectiles fly there)
 
 
 # RMB block and SHIFT dash are bound and transmitted but not implemented yet
@@ -127,6 +137,7 @@ class Fighter:
     air_jumps: int = 0
     windows_seen: set = field(default_factory=set)
     pending_recoil: tuple | None = None   # applied when the clash hit-stop ends
+    aim_point: tuple | None = None        # last crosshair target (None = AI: aim at the opponent)
 
     @property
     def stats(self):
@@ -152,9 +163,6 @@ class Fighter:
         if spec is None or self.hitstop > 0:
             return False
         f = self.frame
-        if self.state == State.AIR_ATTACK:
-            n = self.rig.assets.clip_meta(self.family, CLIP[self.state])["frames"] - 1
-            f = f % n
         return any(a <= f <= b for a, b in spec.windows)
 
     # ── State control ───────────────────────────────────────────────────────
@@ -189,6 +197,12 @@ class Fighter:
         self.position = (self.position[0], max(self.position[1], 0.02), self.position[2])
         self.hover_left = self.stats.hover_time
 
+    def jump(self, vy: float) -> None:
+        """Plain jump: full gravity, no hover float (hover belongs to launches, 16.2)."""
+        self.velocity = (self.velocity[0], vy, self.velocity[2])
+        self.position = (self.position[0], max(self.position[1], 0.02), self.position[2])
+        self.hover_left = 0.0
+
     def recoil(self, attack_dir, speed: float = 3.5, up: float = 1.0) -> None:
         """Clash knockback: v = -d_attack · 3.5 + n_up · 1.0, then 0.15 s stun."""
         d = norm((attack_dir[0], 0.0, attack_dir[2]))
@@ -217,6 +231,8 @@ class Fighter:
         self.stun = max(0.0, self.stun - dt)
         self.state_time += dt
 
+        if intent.aim is not None:
+            self.aim_point = intent.aim
         if intent.face_yaw is not None and self.state != State.DEATH:
             self.yaw = intent.face_yaw                     # mouse controls facing (15.5)
         elif opponent is not None and self.state not in (State.DEATH,):
@@ -256,17 +272,18 @@ class Fighter:
                 self.enter(State.AIRBORNE if self.airborne else State.IDLE)
             return
         if st == State.AIR_ATTACK:
-            n = self.rig.assets.clip_meta(self.family, CLIP[st])["frames"] - 1
-            cycle, f = divmod(self.frame, n)
+            # One flurry per press (16.1): play the clip once, then back to the air pose.
+            f = self.frame
             for i, (a, b) in enumerate(self.attack_spec().windows):
-                key = (int(cycle), i)
-                if a <= f <= b and key not in self.windows_seen:
-                    self.windows_seen.add(key)
+                if a <= f <= b and i not in self.windows_seen:
+                    self.windows_seen.add(i)
                     self.hit_targets.clear()          # each flurry window may hit again
                     self.events.append(("active_start", st))
                     self.hover_left += self.stats.hover_ext * 0.5
             if not self.airborne:
                 self.enter(State.IDLE)
+            elif self.state_time >= self.rig.clip_length():
+                self.enter(State.AIRBORNE)
             return
         if st == State.RECOIL:
             if self.stun <= 0 and self.state_time > 0.2:
@@ -280,7 +297,7 @@ class Fighter:
                 self.enter(State.AIR_ATTACK)
             elif it.jump and self.piece == Kind.HORSE and self.air_jumps < 3:
                 self.air_jumps += 1           # Horse: Triple Air Jump
-                self.self_launch(6.0)
+                self.jump(HORSE_AIR_JUMP_VY)
             elif st != State.AIRBORNE:
                 self.enter(State.AIRBORNE)
             return
@@ -297,7 +314,7 @@ class Fighter:
         elif it.light:
             self.enter(State.LIGHT_1)
         elif it.jump:
-            self.self_launch(7.0)
+            self.jump(JUMP_VY)
             self.enter(State.AIRBORNE)
         elif length((it.move[0], 0, it.move[1])) > 0.1:
             if st != State.RUN:
@@ -308,14 +325,28 @@ class Fighter:
     def _physics(self, dt: float, it: Intent) -> None:
         x, y, z = self.position
         vx, vy, vz = self.velocity
+        # Movement control (16.3): full speed running, reduced speed while attacking,
+        # steerable in the air. Recoil / block / death take control away.
+        moving = length((it.move[0], 0.0, it.move[1])) > 0.1
+        m = norm((it.move[0], 0.0, it.move[1])) if moving else (0.0, 0.0, 0.0)
+        controllable = self.state not in (State.RECOIL, State.DEATH, State.BLOCK) and self.stun <= 0.0
         if self.state == State.RUN:
-            m = norm((it.move[0], 0.0, it.move[1]))
             vx, vz = m[0] * RUN_SPEED, m[2] * RUN_SPEED
-        elif not self.airborne:
-            decay = math.exp(-dt * 8.0)
-            vx, vz = vx * decay, vz * decay
+        elif self.airborne:
+            if moving and controllable:
+                k = min(1.0, dt * AIR_CONTROL)
+                vx += (m[0] * AIR_SPEED - vx) * k
+                vz += (m[2] * AIR_SPEED - vz) * k
+            else:
+                decay = math.exp(-dt * 1.2)      # horizontal inertia decay in the air
+                vx, vz = vx * decay, vz * decay
+        elif moving and controllable:
+            speed = RUN_SPEED * (ATTACK_MOVE_FACTOR if self.state in ATTACK_STATES else 1.0)
+            k = min(1.0, dt * GROUND_CONTROL)
+            vx += (m[0] * speed - vx) * k
+            vz += (m[2] * speed - vz) * k
         else:
-            decay = math.exp(-dt * 1.2)      # horizontal inertia decay in the air
+            decay = math.exp(-dt * 8.0)
             vx, vz = vx * decay, vz * decay
 
         if self.airborne:
@@ -326,7 +357,7 @@ class Fighter:
             vy -= g * dt
             if hovering:
                 self.hover_left -= dt
-                vy = max(vy, -1.5)
+                vy = max(vy, -HOVER_MAX_FALL)
         x, y, z = x + vx * dt, y + vy * dt, z + vz * dt
         if y <= 0.0:
             y, vy = 0.0, 0.0
@@ -354,8 +385,10 @@ def pack_fighter(f: Fighter) -> list:
     x, y, z = f.position
     vx, vy, vz = f.velocity
     r = lambda v: round(v, 3)
+    aim = f.aim_point or (0.0, -99.0, 0.0)
     return [r(x), r(y), r(z), r(vx), r(vy), r(vz), r(f.yaw), STATE_LIST.index(f.state), r(f.state_time),
-            r(f.rig.clip_time), r(f.hover_left), r(f.hitstop), r(f.stun), r(f.hit_flash)]
+            r(f.rig.clip_time), r(f.hover_left), r(f.hitstop), r(f.stun), r(f.hit_flash),
+            r(aim[0]), r(aim[1]), r(aim[2])]
 
 
 def unpack_fighter(v) -> dict | None:
@@ -367,7 +400,18 @@ def unpack_fighter(v) -> dict | None:
                 vel=(finite(v[3], 0, -60, 60), finite(v[4], 0, -60, 60), finite(v[5], 0, -60, 60)),
                 yaw=finite(v[6], 0, -1e3, 1e3), state=STATE_LIST[si], state_time=finite(v[8], 0, 0, 1e4),
                 clip_time=finite(v[9], 0, 0, 1e4), hover=finite(v[10], 0, 0, 30), hitstop=finite(v[11], 0, 0, 2),
-                stun=finite(v[12], 0, 0, 5), flash=finite(v[13], 0, 0, 1))
+                stun=finite(v[12], 0, 0, 5), flash=finite(v[13], 0, 0, 1),
+                aim=unpack_aim(v[14:17]) if len(v) >= 17 else None)
+
+
+def unpack_aim(v) -> tuple | None:
+    from ..net.protocol import finite
+    if not isinstance(v, (list, tuple)) or len(v) != 3:
+        return None
+    y = finite(v[1], -99.0, -99.0, 100.0)
+    if y <= -98.0:
+        return None                     # "no aim" sentinel
+    return (finite(v[0], 0, -60, 60), y, finite(v[2], 0, -60, 60))
 
 
 def apply_state(f: Fighter, s: dict) -> None:
@@ -397,6 +441,8 @@ def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter |
         f.hitstop, f.stun = target["hitstop"], target["stun"]
         f.hit_flash = max(f.hit_flash, target["flash"])
         f.hover_left = target["hover"]
+        if target.get("aim") is not None:
+            f.aim_point = target["aim"]
     frozen = f.hitstop > 0.0
     f.rig.frozen = frozen
     if not frozen:

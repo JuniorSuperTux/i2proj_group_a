@@ -73,6 +73,7 @@ class GameScene(Scene):
         if self._suspended:
             # Back from an arena duel: the verdict arrives as an ordinary "move" event.
             self._suspended = False
+            rl.enable_cursor()                 # the board never captures the mouse (16.6)
             if self.link.match.over and self.overlay is None:
                 self._build_overlay()
             return

@@ -31,9 +31,9 @@ from xq_rig import ARMATURE_NAME
 CLIP_NAMES = [
     "Anim_Idle", "Anim_Run", "Anim_Attack_Light_01", "Anim_Attack_Light_02",
     "Anim_Attack_Heavy", "Anim_Special_Launch", "Anim_Air_Hover_Attack",
-    "Anim_Block_Hold", "Anim_HitStop_Recoil", "Anim_Shatter_Death",
+    "Anim_Block_Hold", "Anim_HitStop_Recoil", "Anim_Shatter_Death", "Anim_Air_Idle",
 ]
-LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Air_Hover_Attack", "Anim_Block_Hold"}
+LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Air_Hover_Attack", "Anim_Block_Hold", "Anim_Air_Idle"}
 FAMILIES = ("dual", "polearm")
 POLE_GRIP_SPACING = 0.38   # left wrist sits this far down the shaft from the right
 
@@ -149,6 +149,11 @@ def _clips_dual():
             hR=(V(-0.12, -0.36, 1.30), V(0.9, -0.1, 0.42), V(0, -1, 0)),
             hL=(V(0.12, -0.33, 1.16), V(-0.9, -0.1, 0.42), V(0, -1, 0)))
     C["Anim_Block_Hold"] = (30, [(0, blk), (15, P(blk, hips=(0, 0.04, -0.13))), (30, blk)])
+    # Airborne / falling without attacking: knees drawn up, weapons held ready,
+    # slow drift so hovering never reads as an attack.
+    air = P(g, hips=(0, 0, 0.0), spine=[("X", 8)], fL=(0.12, -0.10, 0.46), fR=(-0.12, 0.10, 0.38))
+    air2 = P(air, spine=[("X", 4)], fL=(0.12, -0.13, 0.42), fR=(-0.12, 0.13, 0.34))
+    C["Anim_Air_Idle"] = (60, [(0, air), (30, air2), (60, None)])
     C["Anim_HitStop_Recoil"] = (16, [
         (0, g),
         (3, P(g, hips=(0, 0.12, -0.07), spine=[("X", -16)], head=[("X", -18)],
@@ -233,6 +238,11 @@ def _clips_pole():
     blk = P(g, hips=(0, 0.04, -0.12), spine=[("X", 10)], chest=[("Z", 0)], head=[("X", 8)],
             hR=(V(-0.22, -0.36, 1.25), V(-1.0, 0.0, 0.15), V(0, -1, 0)))
     C["Anim_Block_Hold"] = (30, [(0, blk), (15, P(blk, hips=(0, 0.04, -0.13))), (30, blk)])
+    # Airborne / falling without attacking: knees drawn up, weapons held ready,
+    # slow drift so hovering never reads as an attack.
+    air = P(g, hips=(0, 0, 0.0), spine=[("X", 8)], fL=(0.12, -0.10, 0.46), fR=(-0.12, 0.10, 0.38))
+    air2 = P(air, spine=[("X", 4)], fL=(0.12, -0.13, 0.42), fR=(-0.12, 0.13, 0.34))
+    C["Anim_Air_Idle"] = (60, [(0, air), (30, air2), (60, None)])
     C["Anim_HitStop_Recoil"] = (16, [
         (0, g),
         (3, P(g, hips=(0, 0.12, -0.07), spine=[("X", -16)], head=[("X", -18)],

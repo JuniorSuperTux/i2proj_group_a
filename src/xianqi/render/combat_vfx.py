@@ -218,8 +218,9 @@ class VFXSystem:
             self.projectiles.append(Projectile(pos, mul(norm(direction), 32.0), owner, damage, (0, 229, 255), "bolt",
                                                life=0.9, radius=0.15))
         else:
-            self.projectiles.append(Projectile(pos, mul(norm(direction), 20.0), owner, damage, (255, 150, 40), "shell",
-                                               life=1.4, gravity=3.0, radius=0.25))
+            # Flat trajectory: shells land exactly under the crosshair (16.5).
+            self.projectiles.append(Projectile(pos, mul(norm(direction), 24.0), owner, damage, (255, 150, 40), "shell",
+                                               life=1.6, gravity=0.0, radius=0.25))
 
     def focus_cone(self, start, end) -> None:
         self.cones.append([start, end, 0.0])

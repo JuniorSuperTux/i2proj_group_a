@@ -39,7 +39,7 @@ from ..ui.widgets import C as UIC
 from ..ui.widgets import text, ui_scale
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
-from .camera import ThirdPersonCamera, sample_intent
+from .camera import ThirdPersonCamera, crosshair_target, sample_intent
 from .duel import RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
 from .hud import BattleHUD
 
@@ -120,7 +120,6 @@ class DuelScene(Scene):
         self._rt_size = (0, 0)
         self._use_rt = False
         self._clashes_seen = 0
-        self._own_audio = False
         self._returned = False
 
     @classmethod
@@ -145,8 +144,9 @@ class DuelScene(Scene):
         a.set_calm_rects([(-HALF, HALF, -HALF, HALF)])       # no wave crests through the slab (15.2)
         a.light.set_center(0.0, 0.0, SPOT_HEIGHT)
         if not rl.is_audio_device_ready():
+            # Opened once per run and closed by App.shutdown(): re-opening / closing the
+            # Windows audio device around every duel stalled whole processes (16.6).
             rl.init_audio_device()
-            self._own_audio = True
         self.combat = CombatAssets(a)
         self.vfx = VFXSystem()
         self.sound = ClashSound()
@@ -185,8 +185,6 @@ class DuelScene(Scene):
         a.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         a.set_calm_rects(a.board_calm_rects())
         a.set_env(self._prev_env)
-        if self._own_audio:
-            rl.close_audio_device()
 
     def restart(self) -> None:
         """Sandbox rematch."""
@@ -197,9 +195,29 @@ class DuelScene(Scene):
         self._build()
 
     def _set_capture(self, on: bool) -> None:
+        """Mouse capture is for the 3D duel only (16.6); the board always gets it back."""
         self.capture_mouse = on
-        if self.app.screenshot_request is None and rl.is_window_focused():
-            (rl.disable_cursor if on else rl.enable_cursor)()
+        if on:
+            if self._may_grab():
+                rl.disable_cursor()
+            self.camera.settle = 3
+        else:
+            rl.enable_cursor()
+
+    def _may_grab(self) -> bool:
+        # Only a focused window may take the cursor; grabbing from a background window
+        # (two game windows on one desktop) makes the windows fight over it.
+        return rl.is_window_focused() and not getattr(self.app, "no_mouse_capture", False)
+
+    def _keep_captured(self) -> None:
+        # A lock can be lost (focus change, window mode, a lock attempted while the
+        # window was unfocused). A free cursor would pin at the window edge and stop
+        # the turning, so re-lock it whenever we should be aiming.
+        self._relock_t = getattr(self, "_relock_t", 0.0) + rl.get_frame_time()
+        if self.capture_mouse and self._relock_t > 0.5 and self._may_grab() and not rl.is_cursor_hidden():
+            self._relock_t = 0.0                  # at most twice a second
+            rl.disable_cursor()
+            self.camera.settle = 3
 
     # -- update --------------------------------------------------------------------
     def update(self, dt: float) -> None:
@@ -210,20 +228,27 @@ class DuelScene(Scene):
                 self.app.go_menu()
                 return
             self._set_capture(not self.capture_mouse)
+        regrab = False
         if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT) and not self.capture_mouse:
             self._set_capture(True)
+            regrab = True                      # this click only re-captures the mouse
         if rl.is_key_pressed(rl.KEY_F1):
             self.show_help = not self.show_help
         if rl.is_key_pressed(rl.KEY_G):
             self.show_hitboxes = not self.show_hitboxes
 
+        self._keep_captured()
         intent = sample_intent(self.camera, self.capture_mouse)
+        if regrab:
+            intent.light = False
         if self.scripted_intent is not None:
             si = self.scripted_intent
             si.face_yaw = self.camera.yaw if si.face_yaw is None else si.face_yaw
             intent, self.scripted_intent = si, None
         if d.phase != "fight":
             intent = Intent(face_yaw=self.camera.yaw)
+        elif intent.aim is None:
+            intent.aim = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
         if self.mode == "sandbox":
             self._debug_keys()
 

@@ -20,6 +20,8 @@ PITCH_MIN, PITCH_MAX = -0.35, 0.85
 BASE_DIST = 4.9              # metres behind a 1.0-scale fighter
 SHOULDER = 0.55              # over-the-shoulder offset to the right
 PIVOT_H = 1.55               # look pivot height (chest / head)
+RETICLE_Y = 0.46             # crosshair height as a fraction of the screen (HUD draws it here)
+AIM_RANGE = 60.0             # metres: aim point when the crosshair ray hits nothing
 
 
 class ThirdPersonCamera:
@@ -68,6 +70,29 @@ class ThirdPersonCamera:
         target = (px + f[0] * 3.0, py - sp * 1.2, pz + f[2] * 3.0)
         self.cam.position = rl.Vector3(cam_pos[0] + shake[0], cam_pos[1] + shake[1], cam_pos[2] + shake[2])
         self.cam.target = rl.Vector3(target[0] + shake[0], target[1] + shake[1], target[2] + shake[2])
+
+
+def crosshair_target(cam: ThirdPersonCamera, spheres) -> tuple:
+    """World point under the crosshair (CLAUDE.md 16.5): the first hit among the
+    opponent's hurt spheres and the arena floor, else a point AIM_RANGE away."""
+    w, h = rl.get_screen_width(), rl.get_screen_height()
+    ray = rl.get_screen_to_world_ray(rl.Vector2(w / 2, h * RETICLE_Y), cam.cam)
+    o = (ray.position.x, ray.position.y, ray.position.z)
+    d = (ray.direction.x, ray.direction.y, ray.direction.z)
+    best = AIM_RANGE
+    for c, r in spheres:
+        oc = (o[0] - c[0], o[1] - c[1], o[2] - c[2])
+        b = oc[0] * d[0] + oc[1] * d[1] + oc[2] * d[2]
+        disc = b * b - (oc[0] ** 2 + oc[1] ** 2 + oc[2] ** 2 - r * r)
+        if disc >= 0.0:
+            t = -b - math.sqrt(disc)
+            if 0.5 < t < best:
+                best = t
+    if d[1] < -1e-4:
+        t = -o[1] / d[1]
+        if 0.5 < t < best:
+            best = t
+    return (o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best)
 
 
 def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:

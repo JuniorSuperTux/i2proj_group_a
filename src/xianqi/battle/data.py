@@ -25,6 +25,10 @@ COOLDOWN_BASIC = 0.6
 COOLDOWN_SPECIAL = 6.0
 COOLDOWN_BLOCK_DASH = 2.0
 
+# Ultimate gauge (CLAUDE.md 16.4): passive recharge on top of the per-attack /
+# per-hit gains, so a full gauge takes ~40 s without landing anything.
+ULT_PASSIVE_PER_SEC = 2.5
+
 
 @dataclass(frozen=True)
 class FighterStats:

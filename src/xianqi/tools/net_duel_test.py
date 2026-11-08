@@ -30,6 +30,8 @@ log = logging.getLogger("xianqi.nettest")
 def install(app, role: str, out_dir: str, port: int) -> None:
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
+    if os.environ.get("XQ_NO_CAPTURE"):
+        app.no_mouse_capture = True           # two scripted windows: nobody needs the cursor
 
     from ..battle.scene import DuelScene
     from ..game import Move, Side
@@ -168,7 +170,13 @@ def install(app, role: str, out_dir: str, port: int) -> None:
         if d.phase == "result" and 0.6 < st["phase_t"] and once(f"result{n}"):
             shot(f"duel{n}_result")
 
+    import faulthandler
+    import sys
+
     def hook(app_, dt):
+        # Watchdog: if a frame stalls for > 4 s, dump every thread's stack (hang triage).
+        faulthandler.cancel_dump_traceback_later()
+        faulthandler.dump_traceback_later(4.0, repeat=False, file=sys.stderr)
         if not app_.booted or st["done"]:
             return
         st["t"] += dt

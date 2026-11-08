@@ -172,6 +172,7 @@ class RemoteInput:
     seq: int = -1
     move: tuple = (0.0, 0.0)
     yaw: Optional[float] = None
+    aim: Optional[tuple] = None
     block: bool = False
     counters: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
     consumed: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
@@ -188,6 +189,9 @@ class RemoteInput:
         y = msg.get("y")
         self.yaw = P.finite(y, 0.0, -1e3, 1e3) if isinstance(y, (int, float)) else None
         self.block = bool(msg.get("b"))
+        a = msg.get("a")
+        if isinstance(a, list) and len(a) == 3:
+            self.aim = (P.finite(a[0], 0, -60, 60), P.finite(a[1], 0, -5, 60), P.finite(a[2], 0, -60, 60))
         c = msg.get("c")
         if isinstance(c, list) and len(c) == 5 and all(isinstance(v, int) for v in c):
             self.counters = [max(a, b) for a, b in zip(self.counters, c)]
@@ -197,7 +201,7 @@ class RemoteInput:
         fresh = [n - u for n, u in zip(self.counters, self.consumed)]
         self.consumed = list(self.counters)
         return Intent(move=self.move, light=fresh[0] > 0, special=fresh[1] > 0, heavy=fresh[2] > 0,
-                      jump=fresh[3] > 0, dash=fresh[4] > 0, block=self.block, face_yaw=self.yaw)
+                      jump=fresh[3] > 0, dash=fresh[4] > 0, block=self.block, face_yaw=self.yaw, aim=self.aim)
 
 
 def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent, dict]:
@@ -205,7 +209,7 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
     basic, special, _block, _dash = state.side_abilities[side]
     acc = {}
     if it.light:
-        it.light = f.state == State.LIGHT_1 or f.airborne or basic.try_trigger()
+        it.light = f.state == State.LIGHT_1 or basic.try_trigger()     # combo chain is free
         acc["BASIC"] = it.light
     if it.special:
         it.special = special.try_trigger()
@@ -521,7 +525,8 @@ class ClientDriver(DuelDriver):
         mx, mz = local.move
         self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [round(mx, 3), round(mz, 3)],
                     "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
-                    "c": self.counters.as_list(), "b": bool(local.block)}, False)
+                    "c": self.counters.as_list(), "b": bool(local.block),
+                    "a": [round(v, 2) for v in local.aim] if local.aim is not None else None}, False)
         self._puppets(dt)
         for side in sim.state.side_abilities:
             for slot in sim.state.side_abilities[side]:

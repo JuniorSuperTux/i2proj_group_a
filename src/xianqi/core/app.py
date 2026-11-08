@@ -152,6 +152,8 @@ class App:
             rl.unload_render_texture(self._post_rt)
         self.assets.unload()
         self.fonts.unload()
+        if rl.is_audio_device_ready():
+            rl.close_audio_device()           # opened lazily by the first duel
         rl.close_window()
 
 

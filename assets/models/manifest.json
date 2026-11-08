@@ -770,6 +770,12 @@
     "frames": 73,
     "fps": 60,
     "loop": false
+   },
+   "Anim_Air_Idle": {
+    "file": "anims/dual/Anim_Air_Idle.glb",
+    "frames": 61,
+    "fps": 60,
+    "loop": true
    }
   },
   "polearm": {
@@ -832,6 +838,12 @@
     "frames": 73,
     "fps": 60,
     "loop": false
+   },
+   "Anim_Air_Idle": {
+    "file": "anims/polearm/Anim_Air_Idle.glb",
+    "frames": 61,
+    "fps": 60,
+    "loop": true
    }
   }
  },
