@@ -117,6 +117,7 @@ class App:
             rl.draw_text_ex(self.font, f"{rl.get_fps()} FPS{'  FXAA' if self.fxaa else ''}",
                             rl.Vector2(10, rl.get_screen_height() - 26), 18, 1, rl.Color(120, 200, 220, 200))
         if self.screenshot_request:
+            rl.rl_draw_render_batch_active()     # flush pending 2D draws, or they miss the capture
             img = rl.load_image_from_screen()
             rl.export_image(img, self.screenshot_request)
             rl.unload_image(img)

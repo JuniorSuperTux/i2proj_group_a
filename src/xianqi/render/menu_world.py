@@ -23,6 +23,8 @@ from ..game.pieces import Kind, Side
 from . import layout
 
 RESTITUTION = 0.95
+MAX_SPIN = 2.5          # rad/s cap on disc yaw rate
+SPIN_RELAX = 0.6        # 1/s: spin relaxes back to the disc's own drift spin
 
 
 @dataclass
@@ -37,6 +39,7 @@ class Disc:
     phase: float
     omega: float
     spin: float
+    base_spin: float
     yaw: float
     tilt_axis: tuple
     tilt: float
@@ -69,7 +72,7 @@ class MenuWorld:
             self.discs.append(Disc(
                 x=x, z=z, vx=math.cos(a) * sp, vz=math.sin(a) * sp, r=r, mass=scale * scale,
                 y0=rng.uniform(1.0, 3.2), phase=rng.uniform(0, 6.28), omega=rng.uniform(0.9, 1.6),
-                spin=rng.uniform(-0.5, 0.5), yaw=rng.uniform(0, 6.28),
+                spin=(bs := rng.uniform(-0.5, 0.5)), base_spin=bs, yaw=rng.uniform(0, 6.28),
                 tilt_axis=(math.cos(ta), 0.0, math.sin(ta)), tilt=rng.uniform(0.15, 0.6),
                 kind=rng.choice(kinds), side=rng.choice((Side.RED, Side.BLACK)), uv=(rng.random(), rng.random()),
             ))
@@ -97,7 +100,11 @@ class MenuWorld:
                 d.vz *= k
             d.x += d.vx * dt
             d.z += d.vz * dt
-            d.yaw += d.spin * dt
+            # Collisions kick the spin; it must relax back and stay bounded, otherwise
+            # repeated contacts accumulate it without limit (discs spinning ever faster).
+            d.spin += (d.base_spin - d.spin) * min(1.0, SPIN_RELAX * dt)
+            d.spin = max(-MAX_SPIN, min(MAX_SPIN, d.spin))
+            d.yaw = (d.yaw + d.spin * dt) % math.tau
             # bounding plane walls
             if d.x - d.r < self.cx - self.half_w and d.vx < 0:
                 d.vx = -d.vx * RESTITUTION
@@ -127,8 +134,10 @@ class MenuWorld:
                     a.vz -= ja * dz
                     b.vx += jb * dx
                     b.vz += jb * dz
-                    a.spin += 0.3 * (b.mass / (a.mass + b.mass))
-                    b.spin -= 0.3 * (a.mass / (a.mass + b.mass))
+                    # Signed spin kick from the tangential relative velocity at contact.
+                    tang = (dvx * -dz + dvz * dx) / math.sqrt(dist2)
+                    a.spin += 0.35 * tang * (b.mass / (a.mass + b.mass)) / a.r
+                    b.spin -= 0.35 * tang * (a.mass / (a.mass + b.mass)) / b.r
                 # positional correction
                 dist = math.sqrt(dist2)
                 push = (rr - dist) / 2.0 / dist

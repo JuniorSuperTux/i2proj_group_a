@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections import deque
 
 from ..battle.state import BattleState
 from ..game.pieces import Kind, Side
@@ -24,6 +25,7 @@ HITSTOP_CLASH = 0.08          # 5 frames @ 60 fps
 HITSTOP_HIT = 0.045
 SHAKE_A, SHAKE_K = 0.12, 25.0
 ULT_GAIN_DEAL, ULT_GAIN_TAKE = 12.0, 6.0
+LAG_COMP_MAX = 0.200      # rolling hurtbox history (SPECS 3.3): rewind remote attacks by RTT
 SPIKE_DOWN_VY = -12.0
 BURN_TIP_HEIGHT = 0.3
 
@@ -54,18 +56,32 @@ class CameraShake:
 
 
 class CombatEngine:
-    def __init__(self, state: BattleState, player: Fighter, enemy: Fighter, vfx: VFXSystem,
-                 shake: CameraShake, sound=None) -> None:
+    """`authoritative=True` (host / sandbox) resolves clashes, hits, projectiles and
+    burns and records them in `net_events` for the client. The client runs it with
+    `authoritative=False`: animation-driven VFX only; damage arrives from the host."""
+
+    def __init__(self, state: BattleState, fighters: dict, vfx: VFXSystem, shake: CameraShake, sound=None,
+                 authoritative: bool = True) -> None:
         self.state = state
-        self.fighters = [player, enemy]
-        self.status = {id(player): state.player, id(enemy): state.enemy}
+        self.by_side = dict(fighters)
+        self.fighters = [fighters[s] for s in sorted(fighters, key=int)]
+        self.status = {id(f): state.fighters[side] for side, f in fighters.items()}
+        self.side_of = {id(f): side for side, f in fighters.items()}
         self.vfx = vfx
         self.shake = shake
         self.sound = sound
+        self.authoritative = authoritative
         self.clash_count = 0
         self._ghost_timer = 0.0
         self._gale_timer = 0.0
         self.log: list[str] = []
+        self.net_events: list[dict] = []          # host -> client reliable events
+        self.lag_comp: dict[int, float] = {}       # id(attacker) -> seconds to rewind targets
+        self._clock = 0.0
+        self._hurt_hist: dict[int, deque] = {id(f): deque() for f in self.fighters}
+
+    def ult_of(self, f: Fighter):
+        return self.state.ults[self.side_of[id(f)]]
 
     def opponent(self, f: Fighter) -> Fighter:
         return self.fighters[1] if f is self.fighters[0] else self.fighters[0]
@@ -73,10 +89,12 @@ class CombatEngine:
     # ── Per-frame ───────────────────────────────────────────────────────────
     def update(self, dt: float) -> None:
         a, b = self.fighters
+        self._clock += dt
         for f in self.fighters:
             self._piece_hooks(f, dt)
             self._trails(f)
-        if not self.state.finished:
+            self._record_hurtboxes(f)
+        if not self.state.finished and self.authoritative:
             if not self._check_clash(a, b):
                 self._check_hit(a, b)
                 self._check_hit(b, a)
@@ -105,19 +123,49 @@ class CombatEngine:
                         f.pending_recoil = f.rig.forward()
                         f.hit_targets.add("clash")
                         f.hit_flash = 0.6
-                    self.vfx.clash(p)
-                    self.shake.kick(SHAKE_A)
-                    if self.sound:
-                        self.sound.clang()
-                    self.clash_count += 1
-                    self.log.append("WEAPON CLASH")
+                    self.on_clash(p)
+                    self.net_events.append({"e": "clash", "p": [round(v, 3) for v in p]})
                     return True
         return False
+
+    def on_clash(self, p) -> None:
+        """Clash feedback (also replayed on the client from the host's event)."""
+        self.vfx.clash(p)
+        self.shake.kick(SHAKE_A)
+        if self.sound:
+            self.sound.clang()
+        self.clash_count += 1
+        self.log.append("WEAPON CLASH")
+
+    def on_hit(self, tgt: Fighter, point, blocked: bool) -> None:
+        tgt.hit_flash = 1.0
+        self.shake.kick(0.05 if not blocked else 0.03)
+        for _ in range(10):
+            self.vfx.particles.append(Particle(point, mul(rand_unit(), random.uniform(2, 5)), 0.3, 0.3, 0.03,
+                                               (255, 255, 255) if blocked else (255, 120, 140), "spark", gravity=5.0))
+
+    # -- lag compensation (SPECS 3.3) -------------------------------------------
+    def _record_hurtboxes(self, f: Fighter) -> None:
+        if not self.authoritative or not self.lag_comp:
+            return
+        h = self._hurt_hist[id(f)]
+        h.append((self._clock, f.rig.hurt_spheres()))
+        while h and self._clock - h[0][0] > LAG_COMP_MAX + 0.05:
+            h.popleft()
+
+    def _target_spheres(self, atk: Fighter, tgt: Fighter):
+        rewind = min(self.lag_comp.get(id(atk), 0.0), LAG_COMP_MAX)
+        h = self._hurt_hist.get(id(tgt))
+        if rewind <= 0.0 or not h:
+            return tgt.rig.hurt_spheres()
+        when = self._clock - rewind
+        best = min(h, key=lambda e: abs(e[0] - when))
+        return best[1]
 
     def _check_hit(self, atk: Fighter, tgt: Fighter) -> None:
         if not atk.active_window() or id(tgt) in atk.hit_targets or tgt.state == State.DEATH:
             return
-        spheres = tgt.rig.hurt_spheres()
+        spheres = self._target_spheres(atk, tgt)
         for _part, o in atk.rig.weapon_obbs():
             if any(obb_sphere(o, c, r) for c, r in spheres):
                 atk.hit_targets.add(id(tgt))
@@ -129,23 +177,19 @@ class CombatEngine:
         tst = self.status[id(tgt)]
         to_atk = norm(sub(atk.position, tgt.position))
         blocking = tgt.state == State.BLOCK and dot(tgt.rig.forward(), to_atk) > 0.3
-        if atk.state == State.HEAVY and atk is self.fighters[0]:
-            damage *= 1.5                                    # ultimate-powered heavy
+        if atk.state == State.HEAVY:
+            damage *= 1.5                                    # ultimate-powered heavy (Q)
         if blocking:
             damage *= 1.0 - tgt.stats.block_reduction
         tst.apply_damage(damage)
-        tgt.hit_flash = 1.0
         atk.hitstop = max(atk.hitstop, HITSTOP_HIT)
         tgt.hitstop = max(tgt.hitstop, HITSTOP_HIT)
-        self.shake.kick(0.05 if not blocking else 0.03)
         hit_pt = tgt.rig.bone_world("Chest")
-        for _ in range(10):
-            self.vfx.particles.append(Particle(hit_pt, mul(rand_unit(), random.uniform(2, 5)), 0.3, 0.3, 0.03,
-                                               (255, 255, 255) if blocking else (255, 120, 140), "spark", gravity=5.0))
-        if atk is self.fighters[0]:
-            self.state.ult.add(ULT_GAIN_DEAL)
-        else:
-            self.state.ult.add(ULT_GAIN_TAKE)
+        self.on_hit(tgt, hit_pt, blocking)
+        self.net_events.append({"e": "hit", "s": int(self.side_of[id(tgt)]), "p": [round(v, 3) for v in hit_pt],
+                                "b": bool(blocking)})
+        self.ult_of(atk).add(ULT_GAIN_DEAL)
+        self.ult_of(tgt).add(ULT_GAIN_TAKE)
         if blocking or not launch or spec is None:
             return
         fwd = atk.rig.forward()
@@ -189,7 +233,8 @@ class CombatEngine:
                 impact = add(f.position, mul(fwd, 1.3 * f.rig.scale))
                 self.vfx.shockwave(impact)
                 self.shake.kick(0.09)
-                if not opp.airborne and length(sub(opp.position, impact)) < 3.0 and id(opp) not in f.hit_targets:
+                if (self.authoritative and not opp.airborne and length(sub(opp.position, impact)) < 3.0
+                        and id(opp) not in f.hit_targets):
                     f.hit_targets.add(id(opp))
                     self._apply_hit(f, opp, f.attack_spec().damage)
             elif f.piece == Kind.ADVISOR and st in (State.AIR_ATTACK, State.LAUNCH):
@@ -245,8 +290,9 @@ class CombatEngine:
                         self.vfx.clash(proj.pos)
                         if atk.piece == Kind.ADVISOR:
                             f.hover_left = max(f.hover_left, 1.0)   # Feather Float suspends target
-                    if atk is self.fighters[0]:
-                        self.state.ult.add(ULT_GAIN_DEAL)
+                    self.ult_of(atk).add(ULT_GAIN_DEAL)
+                    self.net_events.append({"e": "hit", "s": int(self.side_of[id(f)]),
+                                            "p": [round(v, 3) for v in proj.pos], "b": False})
                     self.vfx.projectiles.remove(proj)
                     break
 

@@ -104,7 +104,8 @@ class JoinLobbyScene(BackdropScene):
         names = {Side.RED: self.session.host_name or "Host", Side.BLACK: self.app.profile.name}
         link = ClientLink(self.session, names, str(start_msg.get("start_fen", START_FEN)),
                           [m for m in start_msg.get("moves", []) if isinstance(m, str)],
-                          P.clean_env(start_msg.get("env")))
+                          P.clean_env(start_msg.get("env")),
+                          token=start_msg.get("token") if isinstance(start_msg.get("token"), str) else "")
         link.feed(rest)
         self.handed_off = True
         from .game import GameScene

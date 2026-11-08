@@ -1,19 +1,28 @@
 """Match links: the single interface the game scene uses to act on the board.
 
   LocalLink  — both sides on this machine. Development/test harness only; the
-               game itself is multiplayer-only (CLAUDE.md 11.1).
+               game itself is multiplayer-only (CLAUDE.md 11.1). Captures resolve
+               instantly (no arena duel).
   HostLink   — this machine is Red and the authority; validates the guest's moves.
-  ClientLink — this machine is Black; predicts its own moves optimistically and
-               rolls back if the host rejects them or the state hash diverges.
+  ClientLink — this machine is Black; predicts its own non-capture moves
+               optimistically and rolls back if the host rejects them or the
+               state hash diverges.
 
 The scene never mutates `link.match` directly: it calls `submit_move()` /
-`submit_drown()` (cast into the sea) /
-`resign()` and consumes `poll()` events to drive animation and HUD.
+`submit_drown()` (cast into the sea) / `resign()` and consumes `poll()` events
+to drive animation and HUD.
+
+Arena duels (CLAUDE.md Section 15): every capture becomes a duel. The host
+validates the capture, announces DUEL_START and emits a "duel_start" event on
+both machines; the scenes run the duel while `pump()` keeps the network alive
+and routes duel traffic into `duel_inbox`. The host commits the result with
+`finish_duel()` as an ordinary MOVE (code suffix 'L' = the attacker lost).
 """
 
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -21,12 +30,30 @@ from typing import Any, Optional
 from .. import config
 from ..game import IllegalMove, Match, Move, MoveRecord, Side
 from ..game.board import START_FEN
-from . import protocol as P
+from ..game.match import DUEL_LOST_SUFFIX
 from ..render.environment import Env
+from . import protocol as P
 from .discovery import LobbyBeacon
 from .session import ClientSession, HostSession
 
 log = logging.getLogger("xianqi.link")
+
+# Mid-duel disconnects (CLAUDE.md 15.4)
+DUEL_GRACE_SEC = 10.0          # after this the side that dropped loses
+RECONNECT_INTERVAL_SEC = 1.5   # client re-dial period while reconnecting
+
+
+class _PendingDuel:
+    """Marker returned by submit_*() when a capture went to an arena duel."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __repr__(self) -> str:
+        return "PENDING_DUEL"
+
+
+PENDING_DUEL = _PendingDuel()
 
 
 @dataclass
@@ -34,8 +61,25 @@ class LinkEvent:
     kind: str
     # kinds: move(record) | resync | hover(sel, cur) | peer_left(reason)
     #        rematch_offer | new_game | resigned(side) | notice(text)
+    #        duel_start(duel)
     record: Optional[MoveRecord] = None
     data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class DuelInfo:
+    """Everything both machines need to stage the same duel."""
+    duel_id: int
+    code: str                 # the capture move 'fxfytxty'
+    ply: int
+    seed: int
+    env: str
+    attacker_side: Side
+    move: Move
+
+    @property
+    def board_xy(self) -> tuple[int, int]:
+        return self.move.tx, self.move.ty
 
 
 class MatchLink:
@@ -48,10 +92,14 @@ class MatchLink:
         self._events: list[LinkEvent] = []
         self.rematch_offered_by_peer = False
         self.rematch_requested = False
+        self.duel: Optional[DuelInfo] = None
+        self.duel_inbox: list[dict] = []
+        self.awaiting_duel = False
 
     # -- queries ----------------------------------------------------------
     def can_move(self, side: Side) -> bool:
-        return not self.match.over and side in self.local_sides and self.match.turn is side
+        return (not self.match.over and side in self.local_sides and self.match.turn is side
+                and self.duel is None and not self.awaiting_duel)
 
     @property
     def ping_ms(self) -> int:
@@ -65,15 +113,19 @@ class MatchLink:
     def status_text(self) -> str:
         return "OFFLINE TEST"
 
+    @property
+    def is_authority(self) -> bool:
+        return True
+
     # -- actions ------------------------------------------------------------
-    def submit_move(self, move: Move) -> Optional[MoveRecord]:
+    def submit_move(self, move: Move):
         return self.submit_action(move.encode())
 
-    def submit_drown(self, sq, drop=None) -> Optional[MoveRecord]:
+    def submit_drown(self, sq, drop=None):
         """Cast own piece at `sq` into the sea; `drop` is an optional world (x, z) hint for the animation."""
         return self.submit_action(f"D{sq[0]}{sq[1]}", drop)
 
-    def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
+    def submit_action(self, code: str, drop=None):
         raise NotImplementedError
 
     def resign(self, side: Side) -> None:
@@ -85,12 +137,28 @@ class MatchLink:
     def send_hover(self, sel, cur) -> None:
         pass
 
+    def pump(self) -> None:
+        """Service the network without draining board events (used while a duel runs)."""
+
     def poll(self) -> list[LinkEvent]:
+        self.pump()
         ev, self._events = self._events, []
         return ev
 
     def close(self) -> None:
         pass
+
+    # -- duel transport (no-ops offline) --------------------------------------
+    def duel_send(self, msg: dict, reliable: bool = True) -> None:
+        pass
+
+    def take_duel_messages(self) -> list[dict]:
+        msgs, self.duel_inbox = self.duel_inbox, []
+        return msgs
+
+    @property
+    def board_channel_open(self) -> bool:
+        return True
 
     # -- helpers ------------------------------------------------------------
     def _emit(self, kind: str, record: Optional[MoveRecord] = None, **data) -> None:
@@ -111,6 +179,16 @@ class MatchLink:
             log.error("replay failed: %s", exc)
             return False
         return True
+
+    def _capture_move(self, code: str) -> Optional[Move]:
+        """The decoded move if `code` is a legal capture (=> arena duel), else None."""
+        if not isinstance(code, str) or len(code) != 4 or not code.isdigit():
+            return None
+        try:
+            mv = Move.decode(code)
+        except (ValueError, IndexError):
+            return None
+        return mv if self.match.is_capture(mv) else None
 
 
 class LocalLink(MatchLink):
@@ -142,6 +220,8 @@ class _NetLink(MatchLink):
             self._reset(start_fen, moves)
         self._last_hover: Any = None
         self._next_hover = 0.0
+        self.token = ""
+        self.duel_peer_lost_at: Optional[float] = None   # monotonic time the peer dropped mid-duel
 
     @property
     def ping_ms(self) -> int:
@@ -152,9 +232,15 @@ class _NetLink(MatchLink):
         return not self.peer_left_reason
 
     @property
+    def board_channel_open(self) -> bool:
+        return self.session.connected and not self.peer_left_reason
+
+    @property
     def status_text(self) -> str:
         if self.peer_left_reason:
             return "DISCONNECTED"
+        if self.duel_peer_lost_at is not None:
+            return "RECONNECTING"
         ping = self.ping_ms
         return f"LAN · {ping} ms" if ping >= 0 else "LAN"
 
@@ -174,6 +260,9 @@ class _NetLink(MatchLink):
         self.session.send(P.resign(int(side)))
         self._emit("resigned", side=side)
 
+    def duel_send(self, msg: dict, reliable: bool = True) -> None:
+        self.session.send(msg, reliable=reliable)
+
     def _handle_common(self, msg: dict) -> bool:
         t = msg["t"]
         if t == P.T.HOVER:
@@ -185,6 +274,9 @@ class _NetLink(MatchLink):
                 self._emit("resigned", side=peer_side)
         elif t == P.T.CHAT:
             self._emit("notice", text=f"{self.names[self.local_side.opponent]}: {str(msg.get('text', ''))[:120]}")
+        elif t in (P.T.DUEL_READY, P.T.DUEL_GO, P.T.DUEL_IN, P.T.DUEL_SNAP, P.T.DUEL_EV, P.T.DUEL_END):
+            if self.duel is not None and msg.get("id") == self.duel.duel_id:
+                self.duel_inbox.append(msg)
         else:
             return False
         return True
@@ -193,6 +285,13 @@ class _NetLink(MatchLink):
         if not self.peer_left_reason:
             self.peer_left_reason = reason or "opponent left"
             self._emit("peer_left", reason=self.peer_left_reason)
+
+    def forfeit_disconnected(self, side: Side, reason: str) -> None:
+        """`side` dropped mid-duel and never came back: it loses the game (15.4)."""
+        self.duel = None
+        self.duel_peer_lost_at = None
+        self.match.forfeit(side, reason)
+        self._peer_left(reason)
 
     def close(self) -> None:
         self.session.close()
@@ -206,17 +305,55 @@ class HostLink(_NetLink):
         super().__init__(session, Side.RED, names, START_FEN, [])
         self.env = Env.parse(env)
         self.beacon = beacon
+        self.token = secrets.token_hex(8)
+        self._duel_counter = 0
         if beacon is not None:
             beacon.players = 2
             beacon.state = "in_game"
-        session.send(P.start(self.match.start_fen, [], self.env.value))
+        session.send(P.start(self.match.start_fen, [], self.env.value, self.token))
 
-    def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
+    @property
+    def is_authority(self) -> bool:
+        return True
+
+    def submit_action(self, code: str, drop=None):
         if not self.can_move(self.local_side):
             return None
+        if self._capture_move(code) is not None:
+            return self._begin_duel(code)
         rec = self._apply_local(code, drop)
         if rec is not None:
             self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+        return rec
+
+    # -- duels --------------------------------------------------------------------
+    def _begin_duel(self, code: str):
+        mv = Move.decode(code)
+        attacker = self.match.board.get(mv.fx, mv.fy)
+        self._duel_counter += 1
+        self.duel = DuelInfo(self._duel_counter, code, self.match.ply, secrets.randbelow(2 ** 31), self.env.value,
+                             attacker.side, mv)
+        self.duel_inbox.clear()
+        self.session.send(P.duel_start(self.duel.duel_id, code, self.duel.ply, self.duel.seed, self.duel.env))
+        self._emit("duel_start", duel=self.duel)
+        return PENDING_DUEL
+
+    def finish_duel(self, attacker_won: bool, reason: str) -> Optional[MoveRecord]:
+        """Commit the duel result as the capture move (host only)."""
+        d = self.duel
+        if d is None:
+            return None
+        self.duel = None
+        self.duel_peer_lost_at = None
+        code = d.code + ("" if attacker_won else DUEL_LOST_SUFFIX)
+        try:
+            rec = self.match.apply_code(code)
+        except (IllegalMove, ValueError) as exc:   # pragma: no cover - board can't change mid-duel
+            log.error("duel result %s rejected: %s", code, exc)
+            return None
+        self.session.send(P.duel_end(d.duel_id, "attacker" if attacker_won else "defender", reason))
+        self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+        self._emit("move", rec)
         return rec
 
     def request_rematch(self) -> None:
@@ -228,22 +365,43 @@ class HostLink(_NetLink):
 
     def _start_new_game(self) -> None:
         self.match = Match()
+        self.duel = None
         self.rematch_offered_by_peer = self.rematch_requested = False
-        self.session.send(P.start(self.match.start_fen, [], self.env.value))
+        self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token))
         self._emit("new_game")
 
     def _sync_payload(self) -> tuple[str, list[str]]:
         return self.match.start_fen, self.match.move_strings()
 
-    def poll(self) -> list[LinkEvent]:
+    def pump(self) -> None:
         if self.beacon is not None:
             self.beacon.update()
         for ev in self.session.poll():
             if ev.kind == "disconnect":
-                self._peer_left(f"{ev.msg.get('name') or 'opponent'} disconnected")
+                if self.duel is not None and not self.match.over:
+                    # Mid-duel: hold the duel and wait for the guest to resume (15.4).
+                    if self.duel_peer_lost_at is None:
+                        self.duel_peer_lost_at = time.monotonic()
+                        self._emit("notice", text="Opponent connection lost - waiting for reconnect")
+                else:
+                    self._peer_left(f"{ev.msg.get('name') or 'opponent'} disconnected")
+            elif ev.kind == "connect":
+                self._on_reconnect(ev.msg)
             elif ev.kind == "message":
                 self._handle(ev.msg)
-        return super().poll()
+
+    def _on_reconnect(self, msg: dict) -> None:
+        resume = msg.get("resume", "")
+        if self.duel_peer_lost_at is not None and resume and secrets.compare_digest(str(resume), self.token):
+            self.duel_peer_lost_at = None
+            self.session.send(P.sync(*self._sync_payload()))
+            if self.duel is not None:
+                d = self.duel
+                self.session.send(P.duel_start(d.duel_id, d.code, d.ply, d.seed, d.env))
+            self._emit("notice", text="Opponent reconnected")
+        elif self.peer_left_reason or self.duel_peer_lost_at is not None or not resume:
+            # Not our guest (or no resume token): this match is not open to newcomers.
+            self.session.kick()
 
     def _handle(self, msg: dict) -> None:
         t = msg["t"]
@@ -258,6 +416,11 @@ class HostLink(_NetLink):
                 reason = "out of turn"
             if not reason and self.match.turn is not Side.BLACK:
                 reason = "not your turn"
+            if not reason and self.duel is not None:
+                reason = "a duel is in progress"
+            if not reason and self._capture_move(code) is not None:
+                self._begin_duel(code)
+                return
             rec = None
             if not reason:
                 try:
@@ -288,18 +451,30 @@ class HostLink(_NetLink):
 
 
 class ClientLink(_NetLink):
-    """Black side. Applies its own moves immediately (prediction) and reconciles."""
+    """Black side. Applies its own non-capture moves immediately (prediction) and reconciles."""
 
     def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str],
-                 env: str = "sea") -> None:
+                 env: str = "sea", token: str = "") -> None:
         super().__init__(session, Side.BLACK, names, start_fen, moves)
         self.env = Env.parse(env)
+        self.token = token
         self._pending: dict[int, str] = {}  # ply -> move string awaiting host ack
+        self._address = (getattr(session, "address", ""), getattr(session, "port", 0))
+        self._next_dial = 0.0
 
-    def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
+    @property
+    def is_authority(self) -> bool:
+        return False
+
+    def submit_action(self, code: str, drop=None):
         if not self.can_move(self.local_side):
             return None
         ply = self.match.ply
+        if self._capture_move(code) is not None:
+            # Captures are never predicted: the host answers with DUEL_START.
+            self.awaiting_duel = True
+            self.session.send(P.move_req(code, ply))
+            return PENDING_DUEL
         rec = self._apply_local(code, drop)
         if rec is not None:
             self._pending[ply] = rec.code
@@ -313,18 +488,45 @@ class ClientLink(_NetLink):
             self.rematch_requested = True
             self.session.send(P.simple(P.T.REMATCH_REQ))
 
-    def poll(self) -> list[LinkEvent]:
+    def pump(self) -> None:
         self.feed(self.session.poll())
-        return super().poll()
+        self._redial()
 
     def feed(self, net_events) -> None:
         """Process transport events (also used by the lobby to hand over the
         events that arrived in the same batch as START)."""
         for ev in net_events:
             if ev.kind == "disconnect":
-                self._peer_left(ev.msg.get("reason") or "host left")
+                if self.duel is not None and not self.match.over and self.token:
+                    if self.duel_peer_lost_at is None:
+                        self.duel_peer_lost_at = time.monotonic()
+                        self._next_dial = 0.0
+                else:
+                    self._peer_left(ev.msg.get("reason") or "host left")
+            elif ev.kind == "connect":
+                if self.duel_peer_lost_at is not None:
+                    self.duel_peer_lost_at = None
+                    self._emit("notice", text="Reconnected to host")
             elif ev.kind == "message":
                 self._handle(ev.msg)
+
+    def _redial(self) -> None:
+        """Mid-duel reconnect: re-dial the host with the resume token (15.4)."""
+        if self.duel_peer_lost_at is None or self.session.connected:
+            return
+        now = time.monotonic()
+        if now < self._next_dial:
+            return
+        self._next_dial = now + RECONNECT_INTERVAL_SEC
+        host, port = self._address
+        if not host:
+            return
+        try:
+            old = self.session
+            self.session = ClientSession(old.name, host, port, resume=self.token)
+            old.close()
+        except OSError as exc:  # pragma: no cover
+            log.warning("redial failed: %s", exc)
 
     def _resync(self, start_fen: str, moves: list[str], why: str) -> None:
         self._pending.clear()
@@ -337,6 +539,9 @@ class ClientLink(_NetLink):
 
     def _handle(self, msg: dict) -> None:
         t = msg["t"]
+        if t == P.T.DUEL_START:
+            self._on_duel_start(msg)
+            return
         if self._handle_common(msg):
             return
         if t == P.T.MOVE:
@@ -355,6 +560,9 @@ class ClientLink(_NetLink):
                 except (IllegalMove, ValueError):
                     self.session.send(P.simple(P.T.SYNC_REQ))
                     return
+                if self.duel is not None and self.duel.ply == ply:
+                    self.duel = None
+                self.awaiting_duel = False
                 self._emit("move", rec)
             else:
                 self.session.send(P.simple(P.T.SYNC_REQ))
@@ -364,15 +572,36 @@ class ClientLink(_NetLink):
                 log.warning("state hash mismatch at ply %s; requesting sync", ply)
                 self.session.send(P.simple(P.T.SYNC_REQ))
         elif t == P.T.MOVE_REJECT:
+            self.awaiting_duel = False
             self._resync(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])),
                          f"Move rejected: {str(msg.get('reason', ''))[:60]}")
         elif t == P.T.SYNC:
             self._resync(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])), "")
         elif t == P.T.START:
             self._pending.clear()
+            self.duel = None
+            self.awaiting_duel = False
             self.rematch_offered_by_peer = self.rematch_requested = False
+            if isinstance(msg.get("token"), str):
+                self.token = msg["token"]
             self._reset(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])))
             self._emit("new_game")
         elif t == P.T.REMATCH_REQ:
             self.rematch_offered_by_peer = True
             self._emit("rematch_offer")
+
+    def _on_duel_start(self, msg: dict) -> None:
+        duel_id, code, ply, seed = msg.get("id"), msg.get("mv"), msg.get("ply"), msg.get("seed")
+        if not (isinstance(duel_id, int) and isinstance(code, str) and isinstance(ply, int) and isinstance(seed, int)):
+            return
+        if self.duel is not None and self.duel.duel_id == duel_id:
+            return                              # re-sent after a reconnect: duel already running
+        if ply != self.match.ply or self._capture_move(code) is None:
+            self.session.send(P.simple(P.T.SYNC_REQ))
+            return
+        mv = Move.decode(code)
+        attacker = self.match.board.get(mv.fx, mv.fy)
+        self.awaiting_duel = False
+        self.duel = DuelInfo(duel_id, code, ply, seed, P.clean_env(msg.get("env")), attacker.side, mv)
+        self.duel_inbox.clear()
+        self._emit("duel_start", duel=self.duel)

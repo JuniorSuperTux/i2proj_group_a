@@ -1,0 +1,99 @@
+"""Third-person duel camera and mouse-look controls (CLAUDE.md 15.5).
+
+The camera sits behind the local fighter's back, slightly over the right
+shoulder, and orbits with the mouse: horizontal mouse motion turns the fighter
+(mouse controls facing), vertical motion tilts the view. WASD moves relative to
+that facing.
+"""
+
+from __future__ import annotations
+
+import math
+
+import pyray as rl
+
+from ..combat.fighter import Intent
+from ..core.tween import damp
+
+MOUSE_SENS = 0.0026          # rad per pixel
+PITCH_MIN, PITCH_MAX = -0.35, 0.85
+BASE_DIST = 4.9              # metres behind a 1.0-scale fighter
+SHOULDER = 0.55              # over-the-shoulder offset to the right
+PIVOT_H = 1.55               # look pivot height (chest / head)
+
+
+class ThirdPersonCamera:
+    def __init__(self, yaw: float = 0.0) -> None:
+        self.yaw = yaw            # = local fighter facing
+        self.pitch = 0.30
+        self.settle = 3              # ignore mouse deltas for a few frames after capture
+        self.scale = 1.0
+        self.cam = rl.Camera3D(rl.Vector3(0, 3, -4), rl.Vector3(0, 1.4, 0), rl.Vector3(0, 1, 0), 58.0,
+                               rl.CAMERA_PERSPECTIVE)
+        self._pivot = None
+        self._dist = BASE_DIST
+
+    @property
+    def position(self):
+        p = self.cam.position
+        return (p.x, p.y, p.z)
+
+    def forward(self):
+        return (math.sin(self.yaw), 0.0, math.cos(self.yaw))
+
+    def right(self):
+        # forward x up, for forward = (sin y, 0, cos y)
+        return (-math.cos(self.yaw), 0.0, math.sin(self.yaw))
+
+    def look(self, dx: float, dy: float) -> None:
+        self.yaw = (self.yaw - dx * MOUSE_SENS + math.pi) % (2 * math.pi) - math.pi
+        self.pitch = max(PITCH_MIN, min(PITCH_MAX, self.pitch + dy * MOUSE_SENS))
+
+    def update(self, dt: float, fighter_pos, fighter_scale: float, shake=(0.0, 0.0, 0.0)) -> None:
+        self.scale = fighter_scale
+        fx, fy, fz = fighter_pos
+        f, r = self.forward(), self.right()
+        pivot = (fx + r[0] * SHOULDER * fighter_scale, fy + PIVOT_H * fighter_scale,
+                 fz + r[2] * SHOULDER * fighter_scale)
+        if self._pivot is None:
+            self._pivot = pivot
+        # Light smoothing on the pivot keeps hit-stop / bobbing from jolting the view.
+        self._pivot = tuple(damp(self._pivot[i], pivot[i], 18.0, dt) for i in range(3))
+        want = BASE_DIST * fighter_scale
+        self._dist = damp(self._dist, want, 6.0, dt)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        px, py, pz = self._pivot
+        cam_pos = (px - f[0] * self._dist * cp, py + self._dist * sp, pz - f[2] * self._dist * cp)
+        cam_pos = (cam_pos[0], max(0.35, cam_pos[1]), cam_pos[2])     # never under the arena floor
+        target = (px + f[0] * 3.0, py - sp * 1.2, pz + f[2] * 3.0)
+        self.cam.position = rl.Vector3(cam_pos[0] + shake[0], cam_pos[1] + shake[1], cam_pos[2] + shake[2])
+        self.cam.target = rl.Vector3(target[0] + shake[0], target[1] + shake[1], target[2] + shake[2])
+
+
+def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
+    """Read this frame's local controls (CLAUDE.md 15.5):
+    mouse = facing, WASD = move, SPACE = jump, LMB = basic, E = special,
+    Q = ultimate, RMB = block (reserved), SHIFT = dash (reserved)."""
+    if capture:
+        d = rl.get_mouse_delta()
+        if cam.settle > 0:
+            cam.settle -= 1          # DisableCursor() re-centres the cursor: first deltas are bogus
+        elif rl.is_window_focused():
+            cam.look(d.x, d.y)
+    else:
+        cam.settle = 3
+    it = Intent()
+    fwd = (1 if rl.is_key_down(rl.KEY_W) else 0) - (1 if rl.is_key_down(rl.KEY_S) else 0)
+    strafe = (1 if rl.is_key_down(rl.KEY_D) else 0) - (1 if rl.is_key_down(rl.KEY_A) else 0)
+    f, r = cam.forward(), cam.right()
+    mx, mz = f[0] * fwd + r[0] * strafe, f[2] * fwd + r[2] * strafe
+    n = math.hypot(mx, mz)
+    it.move = (mx / n, mz / n) if n > 1e-6 else (0.0, 0.0)
+    it.face_yaw = cam.yaw
+    it.jump = rl.is_key_pressed(rl.KEY_SPACE)
+    it.light = rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)
+    it.special = rl.is_key_pressed(rl.KEY_E)
+    it.heavy = rl.is_key_pressed(rl.KEY_Q)
+    it.block = rl.is_mouse_button_down(rl.MOUSE_BUTTON_RIGHT)
+    it.dash = rl.is_key_pressed(rl.KEY_LEFT_SHIFT) or rl.is_key_pressed(rl.KEY_RIGHT_SHIFT)
+    return it

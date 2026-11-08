@@ -10,7 +10,7 @@ import pyray as rl
 from .. import config
 from ..core.scene import Scene
 from ..game import Kind, Move, MoveRecord, Side, Status
-from ..net.link import MatchLink
+from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
 from ..render.board_view import BoardView
 from ..render.environment import Env
@@ -63,18 +63,36 @@ class GameScene(Scene):
         else:
             self.view.markers.local_color = GOLD_F
 
+        self._suspended = False      # True while an arena duel runs on top of this scene (15.1)
         self.resign_btn = TextButton("RESIGN", self.ask_resign, size=22)
         self.menu_btn = TextButton("MENU", self.open_menu, size=22, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT)
         self.overlay_btns: list[TextButton] = []
 
     # -- lifecycle ------------------------------------------------------------
     def enter(self) -> None:
+        if self._suspended:
+            # Back from an arena duel: the verdict arrives as an ordinary "move" event.
+            self._suspended = False
+            if self.link.match.over and self.overlay is None:
+                self._build_overlay()
+            return
         self.view.sync(self.link.match.board)
         self.toasts.push("BATTLE BEGINS", f"{self.link.names[Side.RED].upper()}  vs  {self.link.names[Side.BLACK].upper()}",
                          config.GOLD, 2.6)
 
     def exit(self) -> None:
+        if self._suspended:
+            return            # the duel scene keeps the link alive and hands it back
         self.link.close()
+
+    def _start_duel(self, duel) -> None:
+        """Every capture becomes a 3D arena duel (CLAUDE.md 15.1)."""
+        from ..battle.scene import DuelScene
+
+        self._cancel_drag()
+        self._clear_selection()
+        self._suspended = True
+        self.app.go(DuelScene.networked(self.app, self.link, duel, self))
 
     @staticmethod
     def _yaw_for(side: Side) -> float:
@@ -160,6 +178,7 @@ class GameScene(Scene):
 
     # -- link events ------------------------------------------------------------
     def _on_link_events(self) -> None:
+        duel = None
         for ev in self.link.poll():
             k = ev.kind
             if k == "move":
@@ -198,6 +217,10 @@ class GameScene(Scene):
                 self.toasts.push(f"{side.label} RESIGNS", "", side_color(side))
             elif k == "notice":
                 self._say(ev.data.get("text", ""))
+            elif k == "duel_start":
+                duel = ev.data["duel"]
+        if duel is not None:
+            self._start_duel(duel)
 
     def _on_view_events(self, events) -> None:
         for kind, rec in events:
@@ -208,6 +231,9 @@ class GameScene(Scene):
                 elif rec.arena is not None and rec.captured is not None:
                     self.toasts.push(f"{rec.piece.glyph}  ×  {rec.captured.glyph}", rec.arena.title,
                                      side_color(rec.piece.side), 1.8)
+                elif rec.duel_lost:
+                    self.toasts.push(f"{rec.piece.glyph}  FELL IN THE ARENA", "the defender holds its square",
+                                     side_color(rec.piece.side.opponent), 1.8)
             elif kind == "promoted":
                 self.toasts.push("PROMOTED TO QUEEN", "王 / 后  ·  Ignited Valkyrie", config.GOLD)
             elif kind == "landed":
@@ -338,8 +364,11 @@ class GameScene(Scene):
 
     def _move_to(self, src, dst) -> None:
         self._clear_selection()
-        if self.link.submit_move(Move(src[0], src[1], dst[0], dst[1])) is None:
+        res = self.link.submit_move(Move(src[0], src[1], dst[0], dst[1]))
+        if res is None:
             self._say("That move is not allowed")
+        elif res is PENDING_DUEL:
+            self._say("Capture! Entering the arena ...")
 
     def _cast(self, sq, hit) -> None:
         self._clear_selection()

@@ -27,6 +27,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--battle-sandbox", nargs="?", const="soldier:advisor", metavar="YOU:ENEMY",
                         help="developer tool: 3D arena combat sandbox, e.g. general:queen")
     parser.add_argument("--battlefield", choices=["sea", "sky", "lava"], help="battlefield for --battle-sandbox")
+    parser.add_argument("--net-test", nargs=2, metavar=("ROLE", "DIR"),
+                        help="developer tool: scripted two-process LAN duel test (ROLE = host | client)")
+    parser.add_argument("--port", type=int, default=0, help="UDP port for --net-test")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -50,6 +53,11 @@ def main(argv: list[str] | None = None) -> int:
         from xianqi.tools.smoke import install
 
         install(app, args.smoke)
+    if args.net_test:
+        from xianqi import config as cfg
+        from xianqi.tools.net_duel_test import install as install_net
+
+        install_net(app, args.net_test[0], args.net_test[1], args.port or cfg.GAME_PORT + 50)
 
     first = None
     if args.rules:
@@ -65,13 +73,13 @@ def main(argv: list[str] | None = None) -> int:
 
         first = JoinLobbyScene(app)
     elif args.battle_sandbox:
-        from xianqi.battle.scene import BattleConfig, BattleSandboxScene
+        from xianqi.battle.scene import BattleConfig, DuelScene
         from xianqi.render.environment import Env
 
         cfg = BattleConfig.parse(args.battle_sandbox)
         if args.battlefield:
             cfg.env = Env.parse(args.battlefield)
-        first = BattleSandboxScene(app, cfg)
+        first = DuelScene.sandbox(app, cfg)
     app.run(first)
     return 0
 

@@ -1,8 +1,10 @@
 """ENet transport sessions (non-blocking; pumped once per frame).
 
 HostSession  — binds the game port, accepts exactly one opponent, politely
-               rejects anyone else ("lobby full").
-ClientSession — connects to a host address with a timeout.
+               rejects anyone else ("lobby full"). After the opponent drops it
+               accepts a new connection, which the match link may resume with a
+               token (CLAUDE.md 15.4).
+ClientSession — connects to a host address with a timeout; optionally resumes.
 
 Both expose `poll() -> list[NetEvent]` and `send(msg, reliable=True)`.
 """
@@ -158,8 +160,9 @@ class HostSession(_Endpoint):
                         self.peer = None
                         continue
                     self.guest_name = P.clean_name(msg.get("name"))
-                    self.send(P.welcome(1, self.name))
-                    out.append(NetEvent("connect", {"name": self.guest_name}, _peer_addr(ev.peer)))
+                    resume = msg.get("resume") if isinstance(msg.get("resume"), str) else ""
+                    self.send(P.welcome(1, self.name, resumed=bool(resume)))
+                    out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume}, _peer_addr(ev.peer)))
                     continue
                 if msg["t"] == P.T.BYE:
                     # Graceful leave: report now rather than waiting for ENet's timeout.
@@ -183,9 +186,10 @@ class HostSession(_Endpoint):
 class ClientSession(_Endpoint):
     """States: connecting -> handshaking -> joined | failed."""
 
-    def __init__(self, name: str, address: str, port: int) -> None:
+    def __init__(self, name: str, address: str, port: int, resume: str = "") -> None:
         super().__init__()
         self.name = P.clean_name(name)
+        self.resume = resume
         self.address = address
         self.port = port
         self.state = "connecting"
@@ -219,7 +223,7 @@ class ClientSession(_Endpoint):
         for ev in self._service():
             if ev.type == enet.EVENT_TYPE_CONNECT:
                 self.state = "handshaking"
-                self.send(P.hello(self.name))
+                self.send(P.hello(self.name, self.resume))
             elif ev.type == enet.EVENT_TYPE_DISCONNECT:
                 reason = self.error or ("connection refused" if self.state == "connecting" else "host left")
                 self.state = "failed"
@@ -237,7 +241,7 @@ class ClientSession(_Endpoint):
                     self.state = "joined"
                     self.host_name = P.clean_name(msg.get("host_name"))
                     self.side = 1
-                    out.append(NetEvent("connect", {"name": self.host_name}))
+                    out.append(NetEvent("connect", {"name": self.host_name, "resumed": bool(msg.get("resumed"))}))
                 elif t == P.T.REJECT:
                     self.error = str(msg.get("reason", "rejected"))[:80]
                 elif t == P.T.BYE:

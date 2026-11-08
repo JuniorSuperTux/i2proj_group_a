@@ -653,9 +653,9 @@ Pieces cast off the board (Section 11.3) animate according to the battlefield:
 
 ## 13. Arena Battle UI, Round Rules & Test Arena
 
-The 3D arena duel lives in `src/xianqi/battle/` (round state, HUD, test arena, sandbox scene) and `src/xianqi/combat/` (fighters, clash engine). It is **not wired into the board's capture flow yet**: `Match.apply()` still uses the instant-capture resolver (Section 4 hook in `game/match.py`). Networked real-time duels are the next step.
+The 3D arena duel lives in `src/xianqi/battle/` (round state, HUD, test arena, duel scene and drivers) and `src/xianqi/combat/` (fighters, clash engine). Online, every capture on the board becomes a networked duel (Section 15).
 
-Until then, the duel runs in a **developer sandbox**. The sandbox is not reachable from the menus, which keeps Section 11.1 (multiplayer only) intact:
+For development, the same duel also runs in a **sandbox** against a sparring AI. The sandbox is not reachable from the menus, which keeps Section 11.1 (multiplayer only) intact:
 
 ```
 python main.py --battle-sandbox general:queen [--battlefield sea|sky|lava]
@@ -663,7 +663,7 @@ python main.py --battle-sandbox general:queen [--battlefield sea|sky|lava]
 
 * Piece names follow the asset pipeline (`general`, `advisor`, `elephant`, `horse`, `chariot`, `cannon`, `soldier`, `queen`).
 * The battlefield defaults to the player's preferred one (Section 12.1).
-* The smoke tour (`main.py --smoke DIR`) ends with sandbox shots `15`–`21`.
+* The smoke tour (`main.py --smoke DIR`) ends with sandbox shots `15`–`22`.
 * Stats come from `game/kits.py` (single source of truth) via `battle/data.py`, and arena selection from `game/arena.py`.
 
 ### 13.1 Battle HUD Layout (`battle/hud.py`)
@@ -678,16 +678,16 @@ The HUD follows the board HUD's frameless house style (Section 2.1, `ui/widgets.
 |                                                                                 |
 |                         3D ARENA (transparent HUD regions)                      |
 |                                                                                 |
-| [ULT ICON]  ULTIMATE                          BASIC    SPECIAL   BLOCK/DASH     |
-|   ( R )     (100/100)                         [LMB]     [RMB]     [SHIFT]       |
+| [ULT ICON]  ULTIMATE                  BASIC    SPECIAL   BLOCK      DASH        |
+|   ( Q )     (100/100)                 [LMB]     [E]      [RMB]     [SHIFT]      |
 +---------------------------------------------------------------------------------+
 ```
 
 * **HP Gel Bars:** The player bar uses Red Gel, anchored left. The enemy bar uses Black Gel, anchored right and draining toward the right edge. Both have a gold inlay rim and a team-colored glow. Each bar has a glossy highlight band, drifting suspended bubbles, a bright meniscus at the fill edge and a centered `HP/MAX` readout. Taking damage flashes the bar white and leaves a white "ghost" trail that holds for 0.45s, then drains. Below 30% HP the bar rim pulses.
 * **Fighter Header:** Above each bar: piece glyph (兵/卒…), piece name and role (`ATTACKER` / `DEFENDER`).
 * **Round Timer (center):** `MM:SS` countdown from `03:00` in the serif title face. Its glow is cyan, turns gold at ≤ 30s, and turns red and pulses at ≤ 10s. A crimson→cyan glow line sits beneath it, followed by the arena title (e.g. `RIVERSIDE ARENA`).
-* **Ultimate (bottom-left):** A gold-ringed medallion (styled like a piece) with a charge arc (`points / ult_cost`) and a `pts / cost` readout. When full, the arc turns gold and the medallion glows and pulses. Keybind `[R]`.
-* **Abilities (bottom-right):** `BASIC [LMB]`, `SPECIAL [RMB]`, `BLOCK / DASH [SHIFT]`, each a gold-ringed medallion with a line-art icon.
+* **Ultimate (bottom-left):** A gold-ringed medallion (styled like a piece) with a charge arc (`points / ult_cost`) and a `pts / cost` readout. When full, the arc turns gold and the medallion glows and pulses. Keybind `[Q]`.
+* **Abilities (bottom-right):** `BASIC [LMB]`, `SPECIAL [E]`, `BLOCK [RMB]`, `DASH [SHIFT]`, each a gold-ringed medallion with a line-art icon. Block and dash are reserved (dim, marked *SOON*, Section 15.5).
   * The keybind keycap is **overlaid on top of the icon**.
   * During cooldown the keycap is **replaced by the remaining time `X.X`** (seconds, 1 decimal). A dark radial sweep unwinds clockwise as the cooldown elapses.
   * A ready ability has a glow line underneath. Pressing it flashes the medallion white. Pressing it while still on cooldown flashes a red ring.
@@ -730,15 +730,15 @@ Until the three Section 4 arenas are built, every `Arena` renders the **general 
   * the arena title near the front edge.
 * **Battlefield:** the slab floats over the selected battlefield (SEA / SKY / LAVA surface + backdrop, Section 12.1), fading out radially from the arena centre.
 * **Light:** the board spotlight is re-centred on the arena and raised to 22m so its cone covers the slab. Fighters, armor and weapons render into its shadow map, so they cast real spotlight shadows; the spotlight is restored when leaving the sandbox.
-* **Camera:** the board's `OrbitCamera`, kept side-on (perpendicular to the fighter axis), framing both fighters (distance $7 + 0.75 \cdot$ separation), plus the clash shake offset (Section 14.6).
+* **Camera:** third person behind the local fighter (Section 15.5), plus the clash shake offset (Section 14.6).
 * **Jade Orbs:** glowing jade spheres with a ground ring.
 
 ### 13.6 Placeholder Tuning & Debug Keys
 
-* Placeholder cooldowns until the per-piece kits exist: BASIC 0.6s, SPECIAL 6.0s, BLOCK/DASH 2.0s. In the test harness the ultimate starts fully charged.
-* Ult gain: +12 per hit dealt, +6 per hit taken (player gauge only).
-* Player controls: `WASD` move (camera-relative), `SPACE` jump, `LMB` light combo (`BASIC`, a second press chains Light 2), `RMB` launcher (`SPECIAL`), `SHIFT` hold = block, `SHIFT` while moving = dash at 9 m/s (`BLOCK/DASH` cooldown), `R` ultimate heavy slam (1.5× damage, needs a full gauge).
-* Debug keys: `1/2` damage player/enemy (−15), `3/4` heal (+15), `U` +25 ult, `O` spawn orb, `T` skip 30s, `B` toggle the sparring AI, `E` enemy light attack, `C` synced clash test (both fighters start Light 1 on the same frame, 1.5m apart), `G` show weapon OBBs and hurt spheres, `F1` toggle the help line.
+* Placeholder cooldowns until the per-piece kits exist: BASIC 0.6s, SPECIAL 6.0s (DASH 2.0s, reserved). Both fighters start with an empty ultimate gauge.
+* Ult gain, per side: +12 per hit dealt, +6 per hit taken.
+* Player controls: Section 15.5.
+* Sandbox debug keys: `1/2` damage player/enemy (−15), `3/4` heal (+15), `U` +25 ult, `O` spawn orb, `T` skip 30s, `B` toggle the sparring AI, `C` synced clash test (both fighters start Light 1 on the same frame, 1.5m apart), `G` show weapon OBBs and hurt spheres, `F1` toggle the help line, `ENTER` rematch after the result.
 
 ### 13.7 Implementation Notes
 
@@ -926,10 +926,11 @@ $$
   * `CombatAssets`: manifest, shared clips per family, combat shaders, cached weapon models.
   * `CharacterRig`: per-fighter model, crossfaded playback (`UpdateModelAnimationEx`, 0.12s), bone deltas, weapon matrices, Verlet chains, OBBs, hurt spheres, the shadow depth pass, weapon drop on death.
 * **`src/xianqi/render/combat_vfx.py`:** `VFXSystem` (trails, sparks, decals, arcs, smoke, shockwaves, projectiles, ghosts, gale).
-* **`src/xianqi/combat/fighter.py`:** `Fighter` state machine (`IDLE/RUN → LIGHT_1 → LIGHT_2`, `HEAVY`, `LAUNCH → AIR_ATTACK`, `AIRBORNE`, `BLOCK`, `RECOIL`, `DEATH`), attack specs (active windows, damage, launches), and launch/hover physics. Fighters auto-face their opponent.
+* **`src/xianqi/combat/fighter.py`:** `Fighter` state machine (`IDLE/RUN → LIGHT_1 → LIGHT_2`, `HEAVY`, `LAUNCH → AIR_ATTACK`, `AIRBORNE`, `BLOCK`, `RECOIL`, `DEATH`), attack specs (active windows, damage, launches), and launch/hover physics. Players face where the mouse aims; the sparring AI auto-faces its opponent. Also snapshot pack/unpack and the remote-puppet step used by the network client.
 * **`src/xianqi/combat/engine.py`:** clash and hit resolution, piece VFX hooks, projectiles, burns, death shatter, `CameraShake`.
 * **`src/xianqi/combat/verlet.py`, `obb.py`, `mathx.py`, `audio.py`:** pure helpers.
-* **`src/xianqi/battle/scene.py`:** `BattleSandboxScene`, a regular `core.scene.Scene`. It runs the board's shadow pass (`prepare_world`), mirrors `render_world`'s pass order, and offers the sparring AI. When gale ripples are alive it renders the world offscreen in `prepare_world`, so refraction also works with FXAA on.
+* **`src/xianqi/battle/scene.py`:** `DuelScene`, a regular `core.scene.Scene` used for both networked duels (`DuelScene.networked`) and the sandbox (`DuelScene.sandbox`). It runs the board's shadow pass (`prepare_world`) and mirrors `render_world`'s pass order. When gale ripples are alive it renders the world offscreen in `prepare_world`, so refraction also works with FXAA on.
+* **`src/xianqi/battle/duel.py`, `camera.py`:** the duel simulation and its local / host / client drivers (Section 15.3), and the third-person camera (Section 15.5).
 * **Performance:** about 2.5–3.5ms per frame for two fighters with VFX at 1280×720 (median, Windows desktop).
 
 ### 14.10 Verification Checklist
@@ -947,3 +948,75 @@ $$
 | [x] Arena Shaders       : Decals, spark flashes, gale refraction well within 60fps|
 +-----------------------------------------------------------------------------------+
 ```
+
+---
+
+## 15. Revision 4 — Networked Arena Duels, Third-Person Combat & Fixes
+
+All earlier sections stay as specified; this section adds/overrides the following. The netcode follows the PyENet rules of `SPECS.md` Section 3: a host-authoritative 60 Hz simulation, snapshots on the unreliable channel, skills and hits on the reliable channel, client prediction with reconciliation, and lag-compensated hit checks.
+
+### 15.1 Every Capture Is a Duel
+
+* **Duel trigger:** every legal capture becomes a 3D arena duel, including a Flying General capture. The Section 8.2 target ring stays a hint only: nothing triggers until a player actually makes the capture.
+* **Host validation:** the host validates the capture but does **not** apply it. It answers with `DUEL_START`, and both machines suspend the board scene, which keeps the link open, and open `DuelScene`. The guest never predicts captures.
+* **Outcome:** the duel decides the capture.
+  * Attacker wins: the capture happens. Move code `fxfytxty`.
+  * Attacker loses: the attacker is removed, the defender keeps its square, and the move code is `fxfytxtyL`. Replays and state hashes stay deterministic.
+* **No board clock:** players take as long as they like.
+* **Return:** after the verdict (shown for 3.2 s) both machines return to the board. The capture plays out or the attacker shatters, and **the turn passes to the other side regardless of who won** (the normal alternation).
+* **Offline harness:** the offline `LocalLink` test harness still resolves captures instantly.
+
+### 15.2 Fixes
+
+* **Sea through the wood:** the Gerstner sea (amplitude up to about 0.35 m, surface at −0.20 m) used to crest through the plateaus.
+  * `water.vs` now has calm zones, `u_calmRect[3]`. Waves fade to flat inside and within 1.4 m around each plateau rectangle (`RenderAssets.set_calm_rects`).
+  * The board uses both plateaus; the duel uses the 32 m arena slab.
+* **Menu discs spinning ever faster:** collisions added a fixed, unsigned spin kick that never decayed, so idle menus spun discs faster and faster.
+  * The kick is now signed by the tangential contact velocity.
+  * Spin relaxes back to each disc's own drift (0.6 /s) and is clamped to ±2.5 rad/s.
+* **Smoke screenshots:** `App.frame` flushes the 2D batch before `load_image_from_screen()` so captures include the last HUD draws.
+
+### 15.3 Duel Netcode (`battle/duel.py`, `net/link.py`, protocol v3)
+
+| Message | Dir | Channel | Rate | Payload |
+| --- | --- | --- | --- | --- |
+| `d_start` | h→c | reliable | once (re-sent on resume) | duel id, capture code, ply, seed, battlefield |
+| `d_ready` | c→h | reliable | until `d_go` | guest assets loaded |
+| `d_go` | h→c | reliable | once | the 3 s countdown starts |
+| `d_in` | c→h | unreliable | 60 Hz, every phase | seq, move dir, facing yaw, **cumulative press counters** (basic / special / ultimate / jump / dash), block held |
+| `d_snap` | h→c | unreliable | 30 Hz | tick, input ack, round timer, both fighters (pos, vel, yaw, state, state time, clip time, hover, hit-stop, stun, flash), HP, ult gauges, orbs |
+| `d_ev` | h→c | reliable | on event | `clash` point, `hit` target / point / blocked, `orb` pickup |
+| `d_end` | h→c | reliable | once | winner (attacker / defender), reason, followed by the board `MOVE` |
+
+* **Host (`HostDriver`):** simulates both fighters at frame rate. The guest's fighter is driven by the newest `d_in`. Press counters make button presses survive lost or reordered unsequenced packets. Cooldowns and ultimate cost are enforced per side. Hits by the guest are **lag-compensated**: target hurt spheres are rewound by the guest's RTT using a 200 ms ring buffer.
+* **Guest (`ClientDriver`):**
+  * **Own fighter:** predicted from local input. On each snapshot the host position is compared with the prediction recorded for the acknowledged input; if they differ by more than 0.05 the error is blended in at α = 0.35 per frame.
+  * **Overrides:** authoritative interrupts (recoil, death, launches) or any state disagreement older than 0.3 s are taken from the host.
+  * **Opponent:** a puppet following snapshots, extrapolated by velocity.
+  * **Effects:** VFX come from local animation events, and clashes and hits from host events.
+* **Values off the wire** are clamped with `protocol.finite()`.
+
+### 15.4 Disconnects Mid-Duel
+
+* **Waiting:** a peer silent for 0.75 s (no `d_in` / `d_snap`; `d_in` doubles as the heartbeat) freezes the duel. The HUD shows *OPPONENT CONNECTION LOST* / *RECONNECTING TO HOST* and the seconds left before the forfeit.
+* **Reconnecting:** if ENet reports a disconnect, the guest re-dials the host every 1.5 s with `HELLO{resume: token}`. The token comes from the match `START`. The host accepts only the matching token and kicks anyone else. It then re-sends `SYNC` (the board) and `d_start`, and the duel continues from the host's state.
+* **10 s timeout:** the silent side loses.
+  * **Board channel still open** (the reliable ENet connection): the silent side loses the **duel**. The host commits the capture result and both return to the board.
+  * **Board channel closed:** the silent side loses the **game** (`Match.forfeit`, e.g. *BLACK disconnected during a duel*).
+  * Each machine judges the peer it can no longer hear; the guest waits for the host's verdict while the board channel still works.
+* **Verified with two processes over loopback** (`main.py --net-test host|client DIR --port N`): host capture won, guest capture lost with a mid-duel drop and token resume, and a guest that vanishes and forfeits after 10 s. Both sides end on identical move lists and board hashes.
+
+### 15.5 Third-Person Duel Controls (`battle/camera.py`)
+
+* **Camera:** behind the local fighter's back, 4.9 m (× model scale), over the right shoulder, looking past the fighter. Pitch is −0.35 to 0.85 rad. The camera never dips under the arena floor and carries the clash shake.
+* **Controls:**
+  * **Mouse:** facing and camera (the cursor is captured; the first frames after capture are ignored).
+  * **WASD:** move relative to facing.
+  * **SPACE:** jump.
+  * **LMB:** basic (light combo; a second press chains Light 2).
+  * **E:** special (launcher).
+  * **Q:** ultimate (heavy slam, 1.5× damage, needs a full gauge).
+  * **RMB block / SHIFT dash:** bound, transmitted in `d_in` and shown on the HUD as *SOON*, but gated off (`fighter.BLOCK_DASH_ENABLED = False`) until their mechanics are designed.
+  * **ESC:** releases the mouse (sandbox: a second ESC returns to the menu); click to resume aiming.
+* **HUD additions:** a centre reticle, four ability medallions plus the Q ultimate, a 3-2-1-FIGHT countdown, the connection banner, and the result line (*RETURNING TO THE BOARD*).
+* **Low-HP post-process (13.2):** besides the dark-corner tunnel vision and the red heartbeat, blood splatters with satellite droplets and running drips appear around the screen borders. Each has its own HP threshold, so the screen gets bloodier as HP drains. The centre stays clear for aiming.

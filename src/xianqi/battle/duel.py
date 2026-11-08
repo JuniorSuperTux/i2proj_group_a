@@ -1,0 +1,603 @@
+"""Arena duel simulation and its three drivers (CLAUDE.md Section 15).
+
+    DuelSim        both fighters + the round state + the combat engine
+    LocalDriver    developer sandbox: you vs the sparring AI, fully local
+    HostDriver     network host (Red): authoritative 60 Hz simulation of both
+                   fighters; remote fighter driven by the guest's DUEL_IN inputs;
+                   DUEL_SNAP at 30 Hz (unreliable), clash / hit events (reliable),
+                   200 ms lag-compensated hits, the verdict via link.finish_duel()
+    ClientDriver   network guest (Black): predicts its own fighter from local
+                   input and reconciles toward the host (delta > 0.05 -> lerp,
+                   alpha = 0.35); the host's fighter is a smoothed puppet
+
+Disconnects (15.4): when the peer goes silent the duel freezes; the guest
+re-dials with its resume token; after 10 s the silent side loses the duel if
+the board channel is still open, otherwise it loses the game.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Optional
+
+from ..combat.engine import CameraShake, CombatEngine
+from ..combat.fighter import (Fighter, Intent, State, apply_state, pack_fighter, puppet_step,
+                              unpack_fighter)
+from ..combat.mathx import length, sub
+from ..game.pieces import Kind, Side
+from ..net import protocol as P
+from ..render.characters import CharacterRig
+from . import data
+from .arena_view import SPAWN_OFFSET
+from .state import BattleResult, BattleState, JadeOrb
+
+SIM_HZ = 60.0
+SNAP_HZ = 30.0
+COUNTDOWN_SEC = 3.0
+RESULT_SEC = 3.2
+STALE_SEC = 0.75              # no packets for this long -> freeze + "waiting"
+DISCONNECT_LOSE_SEC = 10.0    # silent this long -> the silent side loses (15.4)
+RECONCILE_EPS = 0.05          # SPECS 3.3
+RECONCILE_ALPHA = 0.35
+ORB_PICKUP_RADIUS = 0.9
+FORCED_STATES = {State.RECOIL, State.DEATH}
+
+
+@dataclass
+class DuelSetup:
+    attacker_kind: Kind
+    defender_kind: Kind
+    attacker_side: Side
+    local_side: Side
+    board_xy: tuple[int, int] = (4, 4)
+    seed: int = 0
+    env: str = "sea"
+
+    def kind_of(self, side: Side) -> Kind:
+        return self.attacker_kind if side is self.attacker_side else self.defender_kind
+
+
+SPAWN = {Side.RED: ((-SPAWN_OFFSET, 0.0, 0.0), math.pi / 2), Side.BLACK: ((SPAWN_OFFSET, 0.0, 0.0), -math.pi / 2)}
+
+
+class DuelSim:
+    def __init__(self, combat_assets, vfx, sound, setup: DuelSetup, authoritative: bool) -> None:
+        self.setup = setup
+        self.state = BattleState.create(setup.attacker_kind, setup.defender_kind, attacker_side=setup.attacker_side,
+                                        local_side=setup.local_side, board_xy=setup.board_xy, seed=setup.seed)
+        self.shake = CameraShake()
+        self.fighters: dict[Side, Fighter] = {}
+        for side in (Side.RED, Side.BLACK):
+            kind = setup.kind_of(side)
+            rig = CharacterRig(combat_assets, kind, side, data.PIECE_KEY[kind])
+            pos, yaw = SPAWN[side]
+            f = Fighter(rig, kind, position=pos, yaw=yaw)
+            f.enter(State.IDLE)
+            f._sync_rig(0.0)
+            self.fighters[side] = f
+        self.engine = CombatEngine(self.state, self.fighters, vfx, self.shake, sound, authoritative=authoritative)
+        self.vfx = vfx
+
+    @property
+    def local(self) -> Fighter:
+        return self.fighters[self.setup.local_side]
+
+    @property
+    def remote(self) -> Fighter:
+        return self.fighters[self.setup.local_side.opponent]
+
+    def unload(self) -> None:
+        for f in self.fighters.values():
+            f.rig.unload()
+
+    def step(self, dt: float, intents: dict[Side, Intent]) -> list[JadeOrb]:
+        """Authoritative step: both fighters, engine, round timer, orbs."""
+        for side, f in self.fighters.items():
+            f.update(dt, intents.get(side, Intent()), self.fighters[side.opponent])
+        self.engine.update(dt)
+        spawned = self.state.update(dt)
+        self._collect_orbs()
+        return spawned
+
+    def _collect_orbs(self) -> None:
+        for orb in list(self.state.orbs):
+            for side, f in self.fighters.items():
+                status = self.state.fighters[side]
+                if math.hypot(f.position[0] - orb.x, f.position[2] - orb.z) < ORB_PICKUP_RADIUS and status.alive:
+                    self.state.collect_orb(orb, status)
+                    self.engine.net_events.append({"e": "orb", "s": int(side)})
+                    break
+
+    def idle_visuals(self, dt: float) -> None:
+        """Keep idle animation / chains alive while frozen (countdown, waiting)."""
+        for f in self.fighters.values():
+            f.rig.update_pose(dt)
+            f.rig.update_attachments(dt)
+
+    # -- snapshots --------------------------------------------------------------------
+    def snapshot(self, tick: int, ack: int) -> dict:
+        st = self.state
+        return {"t": P.T.DUEL_SNAP, "k": tick, "a": ack, "tr": round(st.time_remaining, 3),
+                "el": round(st.elapsed, 3),
+                "f": [pack_fighter(self.fighters[s]) for s in (Side.RED, Side.BLACK)],
+                "hp": [round(st.fighters[s].hp, 2) for s in (Side.RED, Side.BLACK)],
+                "u": [round(st.ults[s].points, 1) for s in (Side.RED, Side.BLACK)],
+                "o": [[round(o.x, 2), round(o.z, 2), round(o.spawned_at, 2)] for o in st.orbs]}
+
+    def apply_round(self, snap: dict) -> None:
+        st = self.state
+        st.time_remaining = P.finite(snap.get("tr"), st.time_remaining, 0, 1e4)
+        st.elapsed = P.finite(snap.get("el"), st.elapsed, 0, 1e5)
+        for i, s in enumerate((Side.RED, Side.BLACK)):
+            hp = snap.get("hp")
+            if isinstance(hp, list) and len(hp) == 2:
+                st.fighters[s].hp = P.finite(hp[i], st.fighters[s].hp, 0, 1e4)
+            u = snap.get("u")
+            if isinstance(u, list) and len(u) == 2:
+                st.ults[s].points = P.finite(u[i], st.ults[s].points, 0, 1e4)
+        orbs = snap.get("o")
+        if isinstance(orbs, list):
+            st.orbs = [JadeOrb(P.finite(o[0]), P.finite(o[1]), P.finite(o[2])) for o in orbs[:6]
+                       if isinstance(o, list) and len(o) == 3]
+
+
+# ---------------------------------------------------------------------------
+# Input bookkeeping
+# ---------------------------------------------------------------------------
+@dataclass
+class PressCounters:
+    """Monotonic per-button press counters: lossy unreliable packets cannot drop a press."""
+    light: int = 0
+    special: int = 0
+    heavy: int = 0
+    jump: int = 0
+    dash: int = 0
+
+    def as_list(self) -> list[int]:
+        return [self.light, self.special, self.heavy, self.jump, self.dash]
+
+    def bump(self, it: Intent) -> None:
+        self.light += it.light
+        self.special += it.special
+        self.heavy += it.heavy
+        self.jump += it.jump
+        self.dash += it.dash
+
+
+@dataclass
+class RemoteInput:
+    seq: int = -1
+    move: tuple = (0.0, 0.0)
+    yaw: Optional[float] = None
+    block: bool = False
+    counters: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
+    consumed: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
+
+    def feed(self, msg: dict) -> bool:
+        q = msg.get("q")
+        if not isinstance(q, int) or q <= self.seq:
+            return False                     # stale / reordered unsequenced packet
+        self.seq = q
+        m = msg.get("m")
+        if isinstance(m, list) and len(m) == 2:
+            mx, mz = P.finite(m[0], 0, -1, 1), P.finite(m[1], 0, -1, 1)
+            self.move = (mx, mz)
+        y = msg.get("y")
+        self.yaw = P.finite(y, 0.0, -1e3, 1e3) if isinstance(y, (int, float)) else None
+        self.block = bool(msg.get("b"))
+        c = msg.get("c")
+        if isinstance(c, list) and len(c) == 5 and all(isinstance(v, int) for v in c):
+            self.counters = [max(a, b) for a, b in zip(self.counters, c)]
+        return True
+
+    def take_intent(self) -> Intent:
+        fresh = [n - u for n, u in zip(self.counters, self.consumed)]
+        self.consumed = list(self.counters)
+        return Intent(move=self.move, light=fresh[0] > 0, special=fresh[1] > 0, heavy=fresh[2] > 0,
+                      jump=fresh[3] > 0, dash=fresh[4] > 0, block=self.block, face_yaw=self.yaw)
+
+
+def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent, dict]:
+    """Apply cooldowns / ult cost for `side` (authoritative). Returns (intent, accepted flags)."""
+    basic, special, _block, _dash = state.side_abilities[side]
+    acc = {}
+    if it.light:
+        it.light = f.state == State.LIGHT_1 or f.airborne or basic.try_trigger()
+        acc["BASIC"] = it.light
+    if it.special:
+        it.special = special.try_trigger()
+        acc["SPECIAL"] = it.special
+    if it.heavy:
+        it.heavy = state.ults[side].try_fire()
+        acc["ULT"] = it.heavy
+    if it.block:
+        acc["BLOCK"] = False          # reserved (15.5)
+    if it.dash:
+        acc["DASH"] = False           # reserved (15.5)
+    return it, acc
+
+
+# ---------------------------------------------------------------------------
+# Drivers
+# ---------------------------------------------------------------------------
+class DuelDriver:
+    """Phases: connecting -> countdown -> fight -> result -> done."""
+
+    networked = False
+
+    def __init__(self, sim: DuelSim) -> None:
+        self.sim = sim
+        self.phase = "countdown"
+        self.phase_t = 0.0
+        self.waiting: Optional[float] = None     # seconds the peer has been silent (overlay)
+        self.waiting_text = ""
+        self.verdict: Optional[str] = None       # "attacker" | "defender"
+        self.verdict_reason = ""
+        self.forfeited = False                    # game ended by disconnect
+        self.toasts: list[tuple] = []             # (title, sub) for the HUD
+        self.accepted: dict = {}                  # local press feedback for the HUD
+
+    def _set_phase(self, phase: str) -> None:
+        self.phase, self.phase_t = phase, 0.0
+
+    @property
+    def countdown(self) -> float:
+        return max(0.0, COUNTDOWN_SEC - self.phase_t) if self.phase == "countdown" else 0.0
+
+    def update(self, dt: float, local: Intent) -> None:
+        raise NotImplementedError
+
+    def _drain_feedback(self) -> None:
+        for ev in self.sim.engine.net_events:
+            if ev.get("e") == "orb" and ev.get("s") == int(self.sim.setup.local_side):
+                self.toasts.append(("+35 HP", "jade orb"))
+
+    def _result_from_state(self) -> None:
+        st = self.sim.state
+        if st.result is BattleResult.ATTACKER_WINS:
+            self.verdict, self.verdict_reason = "attacker", "the attacker eliminated the defender"
+        elif st.result is BattleResult.DEFENDER_WINS:
+            self.verdict, self.verdict_reason = "defender", "the defender eliminated the attacker"
+        elif st.result is BattleResult.DEFENDER_SURVIVED:
+            self.verdict, self.verdict_reason = "defender", "the defender held for 3:00"
+
+
+class LocalDriver(DuelDriver):
+    """Sandbox: authoritative local sim, the opponent is the sparring AI."""
+
+    def __init__(self, sim: DuelSim, ai=None) -> None:
+        super().__init__(sim)
+        self.ai = ai
+        self.ai_enabled = ai is not None
+
+    def update(self, dt: float, local: Intent) -> None:
+        self.phase_t += dt
+        sim = self.sim
+        if self.phase == "countdown":
+            sim.idle_visuals(dt)
+            if self.phase_t >= COUNTDOWN_SEC:
+                self._set_phase("fight")
+            return
+        if self.phase == "fight":
+            local, self.accepted = gate(sim.state, sim.setup.local_side, sim.local, local)
+            remote = Intent()
+            if self.ai_enabled and self.ai is not None:
+                remote = self.ai.intent(sim.remote, sim.local, dt)
+                remote, _ = gate(sim.state, sim.setup.local_side.opponent, sim.remote, remote)
+            sim.step(dt, {sim.setup.local_side: local, sim.setup.local_side.opponent: remote})
+            self._drain_feedback()
+            sim.engine.net_events.clear()
+            if sim.state.finished:
+                self._result_from_state()
+                self._set_phase("result")
+            return
+        # result: keep animating (death shatter, idle)
+        sim.step(dt, {})
+
+
+class HostDriver(DuelDriver):
+    networked = True
+
+    def __init__(self, sim: DuelSim, link) -> None:
+        super().__init__(sim)
+        self.link = link
+        self.duel_id = link.duel.duel_id
+        self.remote_in = RemoteInput()
+        self.tick = 0
+        self._snap_acc = 0.0
+        self._last_rx = time.monotonic()
+        self._silent_since: Optional[float] = None
+        self.phase = "connecting"
+        self._last_ready_kick = time.monotonic()
+
+    def _send(self, msg: dict, reliable: bool) -> None:
+        msg["id"] = self.duel_id
+        self.link.duel_send(msg, reliable)
+
+    def _inbox(self) -> None:
+        for msg in self.link.take_duel_messages():
+            t = msg["t"]
+            self._last_rx = time.monotonic()
+            if t == P.T.DUEL_READY and self.phase == "connecting":
+                self._send(P.duel_simple(P.T.DUEL_GO, self.duel_id), True)
+                self._set_phase("countdown")
+            elif t == P.T.DUEL_IN:
+                self.remote_in.feed(msg)
+
+    def _peer_silent(self) -> bool:
+        now = time.monotonic()
+        silent = self.link.duel_peer_lost_at is not None or now - self._last_rx > STALE_SEC
+        if silent:
+            if self._silent_since is None:
+                self._silent_since = self.link.duel_peer_lost_at or (self._last_rx + STALE_SEC)
+            self.waiting = now - self._silent_since
+        else:
+            self._silent_since = None
+            self.waiting = None
+        return silent
+
+    def update(self, dt: float, local: Intent) -> None:
+        self.link.pump()
+        self._inbox()
+        self.phase_t += dt
+        sim = self.sim
+        if self.phase in ("result", "done"):
+            sim.step(dt, {})
+            return
+        if self.phase == "connecting":
+            sim.idle_visuals(dt)
+            # Waiting for DUEL_READY counts as silence too (the guest may never arrive).
+            if self._peer_silent() and self.waiting >= DISCONNECT_LOSE_SEC:
+                self._disconnect_verdict()
+            return
+        if self._peer_silent():
+            self.waiting_text = "OPPONENT CONNECTION LOST"
+            sim.idle_visuals(0.0)
+            if self.waiting >= DISCONNECT_LOSE_SEC:
+                self._disconnect_verdict()
+            return
+        if self.phase == "countdown":
+            sim.idle_visuals(dt)
+            if self.phase_t >= COUNTDOWN_SEC:
+                self._set_phase("fight")
+            self._maybe_snapshot(dt)
+            return
+        # fight
+        ls, rs = sim.setup.local_side, sim.setup.local_side.opponent
+        local, self.accepted = gate(sim.state, ls, sim.local, local)
+        remote, _ = gate(sim.state, rs, sim.remote, self.remote_in.take_intent())
+        sim.engine.lag_comp[id(sim.remote)] = max(0.0, self.link.ping_ms) / 1000.0
+        sim.step(dt, {ls: local, rs: remote})
+        self._drain_feedback()
+        for ev in sim.engine.net_events:
+            self._send({"t": P.T.DUEL_EV, **ev}, True)
+        sim.engine.net_events.clear()
+        self._maybe_snapshot(dt, force=sim.state.finished)
+        if sim.state.finished:
+            self._result_from_state()
+            self.link.finish_duel(self.verdict == "attacker", self.verdict_reason)
+            self._set_phase("result")
+
+    def _maybe_snapshot(self, dt: float, force: bool = False) -> None:
+        self._snap_acc += dt
+        if self._snap_acc >= 1.0 / SNAP_HZ or force:
+            self._snap_acc = 0.0
+            self.tick += 1
+            self._send(self.sim.snapshot(self.tick, self.remote_in.seq), False)
+
+    def _disconnect_verdict(self) -> None:
+        """The guest stayed silent for 10 s: it loses (15.4)."""
+        guest = self.sim.setup.local_side.opponent
+        attacker_won = guest is not self.sim.setup.attacker_side
+        if self.link.board_channel_open:
+            self.verdict = "attacker" if attacker_won else "defender"
+            self.verdict_reason = "opponent disconnected"
+            self.link.finish_duel(attacker_won, "disconnect")
+        else:
+            self.verdict = "attacker" if attacker_won else "defender"
+            self.verdict_reason = "opponent disconnected - battle won"
+            self.forfeited = True
+            self.link.forfeit_disconnected(guest, f"{guest.label} disconnected during a duel")
+        self.waiting = None
+        self._set_phase("result")
+
+
+class ClientDriver(DuelDriver):
+    networked = True
+
+    def __init__(self, sim: DuelSim, link) -> None:
+        super().__init__(sim)
+        self.link = link
+        self.duel_id = link.duel.duel_id
+        self.phase = "connecting"
+        self.seq = 0
+        self.counters = PressCounters()
+        self._hist: deque = deque(maxlen=120)          # (seq, predicted position)
+        self._correction = (0.0, 0.0, 0.0)
+        self._remote_target: Optional[dict] = None
+        self._last_tick = -1
+        self._last_rx = time.monotonic()
+        self._silent_since: Optional[float] = None
+        self._ready_sent_at = 0.0
+        self._send_ready()
+
+    def _send(self, msg: dict, reliable: bool) -> None:
+        msg["id"] = self.duel_id
+        self.link.duel_send(msg, reliable)
+
+    def _send_ready(self) -> None:
+        self._ready_sent_at = time.monotonic()
+        self._send(P.duel_simple(P.T.DUEL_READY, self.duel_id), True)
+
+    def _inbox(self) -> Optional[dict]:
+        latest = None
+        for msg in self.link.take_duel_messages():
+            t = msg["t"]
+            self._last_rx = time.monotonic()
+            if t == P.T.DUEL_GO and self.phase == "connecting":
+                self._set_phase("countdown")
+            elif t == P.T.DUEL_SNAP:
+                k = msg.get("k")
+                if isinstance(k, int) and k > self._last_tick:
+                    self._last_tick = k
+                    latest = msg
+                    if self.phase == "connecting":
+                        self._set_phase("fight")        # resumed mid-duel after a reconnect
+            elif t == P.T.DUEL_EV:
+                self._on_event(msg)
+            elif t == P.T.DUEL_END:
+                self.verdict = "attacker" if msg.get("winner") == "attacker" else "defender"
+                self.verdict_reason = str(msg.get("reason", ""))[:40].replace("disconnect", "opponent disconnected")
+                self._set_phase("result")
+        return latest
+
+    def _on_event(self, ev: dict) -> None:
+        e = ev.get("e")
+        p = ev.get("p")
+        point = tuple(P.finite(v) for v in p) if isinstance(p, list) and len(p) == 3 else None
+        if e == "clash" and point:
+            self.sim.engine.on_clash(point)
+            for f in self.sim.fighters.values():
+                f.hit_flash = max(f.hit_flash, 0.6)
+        elif e == "hit" and point and ev.get("s") in (0, 1):
+            self.sim.engine.on_hit(self.sim.fighters[Side(ev["s"])], point, bool(ev.get("b")))
+        elif e == "orb" and ev.get("s") == int(self.sim.setup.local_side):
+            self.toasts.append(("+35 HP", "jade orb"))
+
+    def _peer_silent(self) -> bool:
+        now = time.monotonic()
+        silent = self.link.duel_peer_lost_at is not None or now - self._last_rx > STALE_SEC
+        if silent:
+            if self._silent_since is None:
+                self._silent_since = self.link.duel_peer_lost_at or (self._last_rx + STALE_SEC)
+            self.waiting = now - self._silent_since
+        else:
+            self._silent_since = None
+            self.waiting = None
+        return silent
+
+    def update(self, dt: float, local: Intent) -> None:
+        self.link.pump()
+        snap = self._inbox()
+        self.phase_t += dt
+        sim = self.sim
+        if snap is not None:
+            self._apply_snapshot(snap)
+        if self.phase in ("result", "done"):
+            self._puppets(dt)
+            sim.engine.update(dt)
+            return
+        if self.phase != "fight":
+            self._heartbeat()                            # inputs double as the liveness signal (15.4)
+        if self.phase == "connecting":
+            sim.idle_visuals(dt)
+            if time.monotonic() - self._ready_sent_at > 1.0:
+                self._send_ready()                       # keep knocking (reliable, but cheap)
+            if self._peer_silent() and self.waiting >= DISCONNECT_LOSE_SEC:
+                self._host_lost()
+            return
+        if self._peer_silent():
+            self.waiting_text = "RECONNECTING TO HOST" if self.link.duel_peer_lost_at else "HOST CONNECTION LOST"
+            sim.idle_visuals(0.0)
+            if self.waiting >= DISCONNECT_LOSE_SEC:
+                self._host_lost()
+            return
+        if self.phase == "countdown":
+            sim.idle_visuals(dt)
+            if self.phase_t >= COUNTDOWN_SEC:
+                self._set_phase("fight")
+            return
+        # fight: predict the local fighter, puppet the remote one, stream inputs.
+        ls = sim.setup.local_side
+        local, self.accepted = gate(sim.state, ls, sim.local, local)
+        sim.local.update(dt, local, sim.remote)
+        self._apply_correction()
+        self.seq += 1
+        self._hist.append((self.seq, sim.local.position))
+        self.counters.bump(local)
+        mx, mz = local.move
+        self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [round(mx, 3), round(mz, 3)],
+                    "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
+                    "c": self.counters.as_list(), "b": bool(local.block)}, False)
+        self._puppets(dt)
+        for side in sim.state.side_abilities:
+            for slot in sim.state.side_abilities[side]:
+                slot.update(dt)
+        sim.engine.update(dt)
+        self._drain_feedback()
+        sim.engine.net_events.clear()
+
+    def _heartbeat(self) -> None:
+        self.seq += 1
+        self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [0.0, 0.0], "y": None,
+                    "c": self.counters.as_list(), "b": False}, False)
+
+    def _puppets(self, dt: float) -> None:
+        """Remote fighter follows the latest snapshot, extrapolated by its velocity."""
+        sim = self.sim
+        t = self._remote_target
+        if t is not None and t["hitstop"] <= 0.0:
+            p, v = t["pos"], t["vel"]
+            t["pos"] = (p[0] + v[0] * dt, max(0.0, p[1] + v[1] * dt), p[2] + v[2] * dt)
+        puppet_step(sim.remote, dt, t, sim.local)
+        if self.phase in ("result", "done"):
+            puppet_step(sim.local, dt, None, sim.remote)
+
+    def _apply_snapshot(self, snap: dict) -> None:
+        sim = self.sim
+        sim.apply_round(snap)
+        f = snap.get("f")
+        if not (isinstance(f, list) and len(f) == 2):
+            return
+        sides = (Side.RED, Side.BLACK)
+        ls = sim.setup.local_side
+        mine = unpack_fighter(f[sides.index(ls)])
+        theirs = unpack_fighter(f[sides.index(ls.opponent)])
+        if theirs is not None:
+            self._remote_target = theirs
+        if mine is None:
+            return
+        me = sim.local
+        # Authoritative interrupts (hit recoil, launches, death) always win; any other
+        # disagreement that outlives the round trip is a misprediction.
+        launched = mine["vel"][1] > 8.0 and not me.airborne
+        if mine["state"] != me.state and (mine["state"] in FORCED_STATES or launched or me.state_time > 0.3):
+            apply_state(me, mine)
+            me.position, me.velocity = mine["pos"], mine["vel"]
+            self._correction = (0.0, 0.0, 0.0)
+        me.hitstop = max(me.hitstop, mine["hitstop"])
+        me.hit_flash = max(me.hit_flash, mine["flash"])
+        # Positional reconciliation against the prediction made for the acked input.
+        ack = snap.get("a")
+        predicted = next((p for q, p in self._hist if q == ack), None) if isinstance(ack, int) else None
+        if predicted is not None:
+            err = sub(mine["pos"], predicted)
+            if length(err) > RECONCILE_EPS:
+                self._correction = err
+
+    def _apply_correction(self) -> None:
+        c = self._correction
+        if length(c) < 1e-4:
+            return
+        step = tuple(v * RECONCILE_ALPHA for v in c)
+        me = self.sim.local
+        me.position = tuple(me.position[i] + step[i] for i in range(3))
+        self._correction = tuple(c[i] - step[i] for i in range(3))
+
+    def _host_lost(self) -> None:
+        """The host stayed silent for 10 s (15.4)."""
+        if self.link.board_channel_open:
+            # The board channel still works: the host is alive and owns the verdict.
+            self.waiting_text = "WAITING FOR THE HOST VERDICT"
+            return
+        host = self.sim.setup.local_side.opponent
+        attacker_won = host is not self.sim.setup.attacker_side
+        self.verdict = "attacker" if attacker_won else "defender"
+        self.verdict_reason = "the host disconnected - battle won"
+        self.forfeited = True
+        self.link.forfeit_disconnected(host, f"{host.label} disconnected during a duel")
+        self.waiting = None
+        self._set_phase("result")

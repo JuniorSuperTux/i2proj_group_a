@@ -12,6 +12,12 @@ uniform mat4 u_lightVP;
 uniform float u_time;
 uniform float u_waveScale;   // per-battlefield amplitude (CLAUDE.md 12.1)
 uniform float u_waveSpeed;   // per-battlefield phase speed
+// Calm zones (CLAUDE.md 15.2): world-space rects (x0, x1, z0, z1) of the wooden
+// plateaus / arena slab. Waves fade out under and around them so crests never
+// rise through the wood (the sea sits only 0.2 below the plateau tops).
+uniform vec4 u_calmRect[3];
+uniform int u_calmCount;
+uniform float u_calmMargin;  // metres over which waves ramp back up outside a rect
 
 out vec3 fragPosition;
 out vec2 fragTexCoord;
@@ -42,10 +48,23 @@ float noise(vec2 p) {
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
 }
 
+float calmFactor(vec2 xz) {
+    float f = 1.0;
+    for (int i = 0; i < 3; i++) {
+        if (i >= u_calmCount) break;
+        vec4 r = u_calmRect[i];
+        vec2 d = max(vec2(r.x - xz.x, r.z - xz.y), vec2(xz.x - r.y, xz.y - r.w));
+        float outside = length(max(d, 0.0));          // 0 inside the rect
+        f = min(f, smoothstep(0.0, u_calmMargin, outside));
+    }
+    return f;
+}
+
 void main() {
     vec3 p = vertexPosition;
     vec2 xz = p.xz;
     float t = u_time;
+    float calm = u_calmCount > 0 ? calmFactor((matModel * vec4(p, 1.0)).xz) : 1.0;
 
     float chop = 0.45 + 1.1 * noise(xz * 0.07 + vec2(t * 0.021, -t * 0.013))
                       * (0.6 + 0.4 * noise(xz * 0.19 - vec2(t * 0.03, t * 0.017)));
@@ -57,7 +76,7 @@ void main() {
         vec2 D = vec2(cos(W[i].x), sin(W[i].x));
         float k = TAU / W[i].y;
         float c = sqrt(9.8 / k) * 0.32 * W[i].w * u_waveSpeed;
-        float A = W[i].z * chop * u_waveScale;
+        float A = W[i].z * chop * u_waveScale * calm;
         float f = k * (dot(D, xz) - c * t) + PHASE[i];
         float cf = cos(f), sf = sin(f);
         disp.x += Q * A * D.x * cf;
@@ -74,7 +93,7 @@ void main() {
     fragTexCoord = vertexTexCoord;
     fragNormal = normalize(n);
     fragPosLightSpace = u_lightVP * world;
-    fragWave = disp.y / ((0.11 * chop + 0.02) * max(u_waveScale, 0.05));
+    fragWave = disp.y / ((0.11 * chop + 0.02) * max(u_waveScale * max(calm, 0.25), 0.05));
     fragChop = chop;
     gl_Position = mvp * vec4(p, 1.0);
 }

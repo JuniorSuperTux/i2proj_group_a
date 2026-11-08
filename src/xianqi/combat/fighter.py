@@ -90,11 +90,21 @@ ATTACKS = {
 @dataclass
 class Intent:
     move: tuple = (0.0, 0.0)   # desired planar direction (world x, z)
-    light: bool = False
-    special: bool = False
-    heavy: bool = False         # ultimate / heavy slam
-    block: bool = False
-    jump: bool = False
+    light: bool = False         # LMB basic attack
+    special: bool = False       # E special
+    heavy: bool = False         # Q ultimate (heavy slam)
+    block: bool = False         # RMB (reserved, CLAUDE.md 15.5)
+    dash: bool = False          # SHIFT (reserved)
+    jump: bool = False          # SPACE
+    face_yaw: float | None = None   # mouse-aimed facing; None = auto-face the opponent (AI)
+
+
+# RMB block and SHIFT dash are bound and transmitted but not implemented yet
+# (CLAUDE.md 15.5); flip this once their mechanics are designed.
+BLOCK_DASH_ENABLED = False
+
+# Fighter state <-> wire index (DUEL_SNAP)
+STATE_LIST = list(State)
 
 
 @dataclass
@@ -207,7 +217,9 @@ class Fighter:
         self.stun = max(0.0, self.stun - dt)
         self.state_time += dt
 
-        if opponent is not None and self.state not in (State.DEATH,):
+        if intent.face_yaw is not None and self.state != State.DEATH:
+            self.yaw = intent.face_yaw                     # mouse controls facing (15.5)
+        elif opponent is not None and self.state not in (State.DEATH,):
             to = sub(opponent.position, self.position)
             if abs(to[0]) + abs(to[2]) > 1e-3:
                 target_yaw = math.atan2(to[0], to[2])
@@ -274,7 +286,7 @@ class Fighter:
             return
 
         self.air_jumps = 0
-        if it.block:
+        if it.block and BLOCK_DASH_ENABLED:
             if st != State.BLOCK:
                 self.enter(State.BLOCK)
             return
@@ -332,3 +344,68 @@ class Fighter:
         self.rig.hit_flash = self.hit_flash
         self.rig.update_pose(dt)
         self.rig.update_attachments(dt)
+
+
+# ---------------------------------------------------------------------------
+# Network helpers (CLAUDE.md 15.3)
+# ---------------------------------------------------------------------------
+def pack_fighter(f: Fighter) -> list:
+    """Compact authoritative snapshot of one fighter for DUEL_SNAP."""
+    x, y, z = f.position
+    vx, vy, vz = f.velocity
+    r = lambda v: round(v, 3)
+    return [r(x), r(y), r(z), r(vx), r(vy), r(vz), r(f.yaw), STATE_LIST.index(f.state), r(f.state_time),
+            r(f.rig.clip_time), r(f.hover_left), r(f.hitstop), r(f.stun), r(f.hit_flash)]
+
+
+def unpack_fighter(v) -> dict | None:
+    from ..net.protocol import finite
+    if not isinstance(v, list) or len(v) < 14:
+        return None
+    si = int(finite(v[7], 0, 0, len(STATE_LIST) - 1))
+    return dict(pos=(finite(v[0], 0, -40, 40), finite(v[1], 0, -5, 60), finite(v[2], 0, -40, 40)),
+                vel=(finite(v[3], 0, -60, 60), finite(v[4], 0, -60, 60), finite(v[5], 0, -60, 60)),
+                yaw=finite(v[6], 0, -1e3, 1e3), state=STATE_LIST[si], state_time=finite(v[8], 0, 0, 1e4),
+                clip_time=finite(v[9], 0, 0, 1e4), hover=finite(v[10], 0, 0, 30), hitstop=finite(v[11], 0, 0, 2),
+                stun=finite(v[12], 0, 0, 5), flash=finite(v[13], 0, 0, 1))
+
+
+def apply_state(f: Fighter, s: dict) -> None:
+    """Force a fighter onto an authoritative state (state machine + clip clock)."""
+    if f.state != s["state"]:
+        f.enter(s["state"])
+    f.state_time = s["state_time"]
+    f.rig.clip_time = s["clip_time"]
+    f.hover_left = s["hover"]
+    f.hitstop = s["hitstop"]
+    f.stun = s["stun"]
+
+
+def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter | None") -> None:
+    """Remote fighter on the client: follow the host's snapshots smoothly and derive
+    the animation events the local VFX hooks need (active-frame starts)."""
+    f.events.clear()
+    was_active = f.active_window()
+    if target is not None:
+        if f.state != target["state"]:
+            apply_state(f, target)
+        alpha = 0.35
+        f.position = tuple(f.position[i] + (target["pos"][i] - f.position[i]) * alpha for i in range(3))
+        f.velocity = target["vel"]
+        dyaw = (target["yaw"] - f.yaw + math.pi) % (2 * math.pi) - math.pi
+        f.yaw += dyaw * alpha
+        f.hitstop, f.stun = target["hitstop"], target["stun"]
+        f.hit_flash = max(f.hit_flash, target["flash"])
+        f.hover_left = target["hover"]
+    frozen = f.hitstop > 0.0
+    f.rig.frozen = frozen
+    if not frozen:
+        f.state_time += dt
+        if target is None:                       # no fresh snapshot: coast on velocity
+            f.position = add(f.position, mul(f.velocity, dt))
+        if f.position[1] < 0.0:
+            f.position = (f.position[0], 0.0, f.position[2])
+    f.hit_flash = max(0.0, f.hit_flash - dt * 5.0)
+    if f.active_window() and not was_active:
+        f.events.append(("active_start", f.state))
+    f._sync_rig(0.0 if frozen else dt)

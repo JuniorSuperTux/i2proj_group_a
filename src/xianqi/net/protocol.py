@@ -7,6 +7,14 @@ Authority model: the host (Red) owns the canonical `Match`. The client sends
 MOVE_REQ; the host validates with the shared rules engine and answers with
 MOVE (applied, includes the resulting state hash) or MOVE_REJECT (with a full
 SYNC payload so the client can roll back its optimistic prediction).
+
+Arena duels (CLAUDE.md Section 15): a capture is not applied straight away.
+The host answers it with DUEL_START, both machines fight the duel (host-
+authoritative 60 Hz simulation; client inputs DUEL_IN and host snapshots
+DUEL_SNAP on the unreliable channel; clashes / hits / the result on the
+reliable channel), then the host commits the capture as an ordinary MOVE whose
+code carries the outcome ('fxfytxty' = attacker won, 'fxfytxtyL' = attacker
+lost). A client that drops mid-duel reconnects with HELLO{resume: token}.
 """
 
 from __future__ import annotations
@@ -14,7 +22,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-PROTOCOL_VERSION = 2  # v2: sea-cast action codes 'D<x><y>'
+PROTOCOL_VERSION = 3  # v2: sea-cast codes 'D<x><y>'; v3: arena duels + resume
 GAME_ID = "XQCHAOS"
 
 CH_RELIABLE = 0
@@ -28,10 +36,10 @@ MAX_NAME_LEN = 20
 class T:
     """Message type tags."""
 
-    HELLO = "hello"              # c->h {ver, name}
-    WELCOME = "welcome"          # h->c {side, host_name}
+    HELLO = "hello"              # c->h {ver, name, resume?}
+    WELCOME = "welcome"          # h->c {side, host_name, resumed?}
     REJECT = "reject"            # h->c {reason}
-    START = "start"              # h->c {start_fen, moves, env}
+    START = "start"              # h->c {start_fen, moves, env, token}
     MOVE_REQ = "move_req"        # c->h {mv, ply}
     MOVE = "move"                # h->c {mv, ply, hash}
     MOVE_REJECT = "move_reject"  # h->c {reason, start_fen, moves}
@@ -43,6 +51,14 @@ class T:
     REMATCH_ACCEPT = "rematch_ok"  # both {}
     CHAT = "chat"                # both {text}
     BYE = "bye"                  # both {}
+    # Arena duel (CLAUDE.md Section 15)
+    DUEL_START = "d_start"       # h->c {id, mv, ply, seed, env}            reliable
+    DUEL_READY = "d_ready"       # c->h {id}                                reliable (assets loaded)
+    DUEL_GO = "d_go"             # h->c {id}                                reliable (countdown starts)
+    DUEL_IN = "d_in"             # c->h {id, q, m, y, c, b}                 unreliable, 60 Hz
+    DUEL_SNAP = "d_snap"         # h->c {id, k, tr, f, u, o, a}             unreliable, 30 Hz
+    DUEL_EV = "d_ev"             # h->c {id, e, ...}                        reliable (clash / hit)
+    DUEL_END = "d_end"           # h->c {id, winner, reason}                reliable
 
 
 class ProtocolError(ValueError):
@@ -91,12 +107,18 @@ def square_or_none(v: Any):
 
 
 # -- constructors -----------------------------------------------------------
-def hello(name: str) -> dict:
-    return {"t": T.HELLO, "ver": PROTOCOL_VERSION, "name": clean_name(name)}
+def hello(name: str, resume: str = "") -> dict:
+    msg = {"t": T.HELLO, "ver": PROTOCOL_VERSION, "name": clean_name(name)}
+    if resume:
+        msg["resume"] = str(resume)[:32]
+    return msg
 
 
-def welcome(side: int, host_name: str) -> dict:
-    return {"t": T.WELCOME, "side": side, "host_name": clean_name(host_name)}
+def welcome(side: int, host_name: str, resumed: bool = False) -> dict:
+    msg = {"t": T.WELCOME, "side": side, "host_name": clean_name(host_name)}
+    if resumed:
+        msg["resumed"] = True
+    return msg
 
 
 def reject(reason: str) -> dict:
@@ -111,8 +133,8 @@ def clean_env(v) -> str:
     return v if v in BATTLEFIELDS else "sea"
 
 
-def start(start_fen: str, moves: list[str], env: str = "sea") -> dict:
-    return {"t": T.START, "start_fen": start_fen, "moves": list(moves), "env": clean_env(env)}
+def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "") -> dict:
+    return {"t": T.START, "start_fen": start_fen, "moves": list(moves), "env": clean_env(env), "token": token}
 
 
 def move_req(mv: str, ply: int) -> dict:
@@ -141,3 +163,26 @@ def resign(side: int) -> dict:
 
 def simple(tag: str) -> dict:
     return {"t": tag}
+
+
+# -- arena duel ---------------------------------------------------------------
+def duel_start(duel_id: int, mv: str, ply: int, seed: int, env: str) -> dict:
+    return {"t": T.DUEL_START, "id": duel_id, "mv": mv, "ply": ply, "seed": seed, "env": clean_env(env)}
+
+
+def duel_simple(tag: str, duel_id: int) -> dict:
+    return {"t": tag, "id": duel_id}
+
+
+def duel_end(duel_id: int, winner: str, reason: str) -> dict:
+    return {"t": T.DUEL_END, "id": duel_id, "winner": "attacker" if winner == "attacker" else "defender",
+            "reason": str(reason)[:40]}
+
+
+def finite(v, default: float = 0.0, lo: float = -1e4, hi: float = 1e4) -> float:
+    """Clamp a number coming off the wire (rejects NaN / inf / non-numbers)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return default
+    if v != v:  # NaN
+        return default
+    return max(lo, min(hi, float(v)))

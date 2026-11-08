@@ -339,6 +339,7 @@ class RenderAssets:
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
             self.ready = True
             self.set_env(self.env)
+            self.set_calm_rects(self.board_calm_rects())
 
         out += [("Baking tileable sea normals", bake_water),
                 ("Engraving piece glyphs", glyphs),
@@ -361,6 +362,19 @@ class RenderAssets:
             prog.set_float("u_waveSpeed", s2.wave_speed)
         self.void.set_vec("u_glow", sp.void_glow)
         self.void.set_vec("u_base", sp.void_base)
+
+    def set_calm_rects(self, rects, margin: float = 1.4) -> None:
+        """World rects (x0, x1, z0, z1) where the battlefield surface stays flat so
+        waves never poke through the wood (CLAUDE.md 15.2). Max 3."""
+        rects = list(rects)[:3]
+        for prog in self.surface_prog.values():
+            for i, r in enumerate(rects):
+                prog.set_vec(f"u_calmRect[{i}]", r)
+            prog.set_int("u_calmCount", len(rects))
+            prog.set_float("u_calmMargin", margin)
+
+    def board_calm_rects(self):
+        return [layout.RED_PLATEAU, layout.BLACK_PLATEAU]
 
     @property
     def surface_y(self) -> float:

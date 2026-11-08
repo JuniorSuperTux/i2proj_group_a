@@ -76,12 +76,12 @@ def install(app, out_dir: str) -> None:
 
     def sandbox(spec, env):
         def f():
-            from ..battle.scene import BattleConfig, BattleSandboxScene
+            from ..battle.scene import BattleConfig, DuelScene
             from ..render.environment import Env
 
             cfg = BattleConfig.parse(spec)
             cfg.env, cfg.seed, cfg.sparring_ai = Env.parse(env), 7, False
-            state["battle"] = BattleSandboxScene(app, cfg)
+            state["battle"] = DuelScene.sandbox(app, cfg)
             app.go(state["battle"], instant=True)
             state["battle"].show_help = False
         return f
@@ -129,25 +129,27 @@ def install(app, out_dir: str) -> None:
         (25.4, drown((8, 3), (11.0, -2.5))),
         (26.1, shot("13_lava_flare.png")),
         (27.0, shot("14_lava_smoke.png")),
-        # Arena combat sandbox (CLAUDE.md 13-14)
+        # Arena duel sandbox, third person (CLAUDE.md 13-15). Each duel opens with a 3 s countdown.
         (27.2, sandbox("general:queen", "sea")),
-        (29.2, shot("15_battle_arena.png")),
-        (29.3, lambda: state["battle"].clash_test()),
-        (29.43, shot("16_battle_clash.png")),
-        (30.6, act(heavy=True)),
-        (31.0, shot("17_battle_dragon_arc.png")),
-        (31.4, sandbox("queen:horse", "lava")),
-        (33.0, act(light=True)),
-        (33.2, act(light=True)),
-        (33.55, shot("18_battle_lava_burns.png")),
-        (33.7, sandbox("elephant:soldier", "sky")),
-        (35.4, act(heavy=True)),
-        (35.85, shot("19_battle_sky_shockwave.png")),
-        (36.0, lambda: state["battle"].state.player.apply_damage(state["battle"].state.player.max_hp * 0.82)),
-        (36.6, shot("20_battle_low_hp.png")),
-        (36.7, lambda: state["battle"].state.enemy.apply_damage(9999)),
-        (38.0, shot("21_battle_shatter_victory.png")),
-        (38.2, lambda: setattr(app, "quit_requested", True)),
+        (28.4, shot("15_battle_countdown.png")),
+        (30.6, shot("16_battle_third_person.png")),
+        (30.7, lambda: state["battle"].clash_test()),
+        (30.83, shot("17_battle_clash.png")),
+        (31.9, act(heavy=True)),
+        (32.3, shot("18_battle_dragon_arc.png")),
+        (32.6, sandbox("queen:horse", "lava")),
+        (35.9, act(move=(1.0, 0.0))),
+        (36.0, act(light=True)),
+        (36.2, act(light=True)),
+        (36.55, shot("19_battle_lava_burns.png")),
+        (36.7, sandbox("elephant:soldier", "sky")),
+        (40.0, act(heavy=True)),
+        (40.45, shot("20_battle_sky_shockwave.png")),
+        (40.6, lambda: state["battle"].sim.state.player.apply_damage(state["battle"].sim.state.player.max_hp * 0.86)),
+        (41.4, shot("21_battle_low_hp_blood.png")),
+        (41.5, lambda: state["battle"].sim.state.enemy.apply_damage(9999)),
+        (42.9, shot("22_battle_shatter_victory.png")),
+        (43.1, lambda: setattr(app, "quit_requested", True)),
     ]
 
     def hook(app_, dt):

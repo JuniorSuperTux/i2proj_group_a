@@ -24,8 +24,11 @@ each has its own fall animation. Shatter residue stays on the plateaus for the w
 LAN: **START LOBBY** hosts as Red on UDP 47800 and broadcasts beacons on UDP 47777;
 **JOIN LOBBY** lists lobbies found on the network (or type `ip[:port]`). Allow both ports through the firewall.
 
-Arena duel sandbox (developer tool, not in the menus): WASD move · Space jump · LMB light combo · RMB launcher ·
-Shift block (dash while moving) · R ultimate · C clash test · B sparring AI · G hitboxes · F1 help · Esc menu.
+Every capture becomes a third-person 3D arena duel (CLAUDE.md 15): mouse aim · WASD move · Space jump · LMB basic ·
+E special · Q ultimate · RMB block / Shift dash (reserved) · Esc releases the mouse. The host simulates, the guest
+predicts; a dropped guest has 10 s to reconnect before forfeiting.
+Developer tools: `--battle-sandbox you:enemy` (vs AI; C clash test, B AI, G hitboxes) and
+`--net-test host|client DIR --port N` (scripted two-process LAN duel run).
 
 ## Layout
 
@@ -38,7 +41,7 @@ tools/blender/              Blender MCP pipeline that generates the character as
 src/xianqi/
   config.py                 spec constants: palette, board layout, light, ports
   game/                     pure rules engine (no raylib/network): pieces, board/FEN, rules, match, arena matrix, kits
-  battle/                   arena duel: round state, HUD, test arena, sandbox scene (CLAUDE.md 13)
+  battle/                   arena duel: round state, HUD, test arena, duel scene + net drivers, camera (CLAUDE.md 13, 15)
   combat/                   fighters, clash engine (SAT OBBs, hit-stop), Verlet chains (CLAUDE.md 14)
   net/                      protocol (JSON over ENet), Host/Client sessions, LAN discovery, match links
   render/                   GL helpers, baked assets + spotlight shadow map, board view, debris, menu disc physics,
@@ -59,5 +62,6 @@ presence travels on an unreliable channel so it never delays board actions.
 Unbounded General/Advisor, river-crossing Elephant, sea casts (Section 11.3, wire code `D<x><y>`), Soldier → Queen promotion (Queen slides in 8 directions),
 Flying General capture down an open file with the red target-ring hint, win by capturing the General.
 Captures announce the battle arena from the Section 4 matrix; `Match.apply(resolver=...)` is the hook for
-the 3D arena duel, which currently resolves instantly in the attacker's favour (the real-time duel runs in the
-`--battle-sandbox` developer scene until it is networked).
+the 3D arena duel: online, the host answers a capture with DUEL_START, both machines fight it out, and the verdict
+comes back as the capture move (`fxfytxtyL` when the attacker lost). The offline `LocalLink` test harness still
+resolves captures instantly.

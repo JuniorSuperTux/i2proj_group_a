@@ -8,7 +8,7 @@ rings borrowed from the pieces.
 
                                3D ARENA
 
-    (R) ULTIMATE (100/100)                       (BASIC) (SPECIAL) (BLOCK/DASH)
+    (Q) ULTIMATE (100/100)          (LMB BASIC) (E SPECIAL) (RMB BLOCK) (SHIFT DASH)
 
 Keybinds sit on top of each ability medallion and are replaced by an "X.X"
 countdown while it cools down. No bar backgrounds: empty HUD regions show the
@@ -108,15 +108,33 @@ class BattleHUD:
         self._vig = damp(self._vig, target, 4.0, dt)
 
     # -- draw ----------------------------------------------------------------------
-    def draw(self, state: BattleState, t: float) -> None:
+    def draw(self, state: BattleState, t: float, overlay: dict | None = None) -> None:
+        """`overlay`: {phase, countdown, waiting, waiting_text, verdict, reason, networked, forfeited}."""
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
+        ov = overlay or {}
+        phase = ov.get("phase")
         self._draw_vignette(w, h, t)
         self._draw_top(state, w, sc, t)
         self._draw_bottom(state, w, h, sc, t)
+        if phase == "fight" and ov.get("waiting") is None:
+            self._reticle(w, h, sc)
         self.toasts.draw(self.fonts.ui, w / 2, h * 0.30)
-        if state.finished:
-            self._draw_result(state, w, h, sc, t)
+        if phase == "connecting":
+            self._banner(w, h, sc, t, "PREPARING THE ARENA", "waiting for your opponent", config.CYAN_ACCENT)
+        elif phase == "countdown":
+            n = ov.get("countdown", 0.0)
+            label = str(int(math.ceil(n))) if n > 0.35 else "FIGHT"
+            k = 1.0 + 0.25 * ((math.ceil(n) - n) if n > 0.35 else 0.0)
+            glow_text(self.fonts.title, label, w / 2, h * 0.36 - 40 * sc * k, 110 * sc * k, C(config.TEXT),
+                      C(config.GOLD if label == "FIGHT" else config.RED_ACCENT), spacing=8)
+        if ov.get("waiting") is not None and phase not in ("result", "done"):
+            left = max(0.0, 10.0 - ov["waiting"])
+            self._banner(w, h, sc, t, ov.get("waiting_text") or "CONNECTION LOST",
+                         f"waiting for the connection   ·   {left:.1f} s before forfeit", config.RED_ACCENT,
+                         dim=True)
+        if phase in ("result", "done") or (state.finished and not ov):
+            self._draw_result(state, w, h, sc, t, ov)
 
     def _draw_vignette(self, w: int, h: int, t: float) -> None:
         if self._vig < 0.005:
@@ -232,8 +250,8 @@ class BattleHUD:
         else:
             text(self.fonts.title, pts, tx, ucy - 4 * sc, 28 * sc, C(config.TEXT_DIM), spacing=2)
 
-        r = 38 * sc
-        gap = 30 * sc
+        r = 34 * sc
+        gap = 26 * sc
         n = len(state.abilities)
         cx0 = w - margin - r - (n - 1) * (2 * r + gap)
         cy = h - margin - r - 8 * sc
@@ -273,6 +291,9 @@ class BattleHUD:
         self._keybind(ult.keybind, cx, cy, sc, dim=not ult.full)
 
     def _ability(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float, t: float, accent) -> None:
+        if slot.reserved:
+            self._reserved(slot, idx, cx, cy, r, sc)
+            return
         ready = slot.ready
         text(self.fonts.ui, slot.label, cx, cy - r - 26 * sc, 13 * sc, C(config.TEXT_DIM if ready else config.TEXT_FAINT),
              spacing=3, align="center")
@@ -284,7 +305,7 @@ class BattleHUD:
             frac = slot.cooldown_fraction
             rl.draw_circle_sector(c, r - 2.5 * sc, -90.0, -90.0 + 360.0 * frac, 64, rl.Color(0, 0, 0, 165))
             rl.draw_ring(c, r + 3 * sc, r + 5 * sc, -90.0 + 360.0 * frac, 270.0, 64, _rgba(accent, 200))
-            label = f"{slot.remaining:.1f}"
+            label = f"{max(0.1, slot.remaining):.1f}"
             m = measure(self.fonts.title, label, 26 * sc, 1)
             text(self.fonts.title, label, cx, cy - m.y / 2, 26 * sc, C(config.TEXT), spacing=1, align="center")
         else:
@@ -295,6 +316,34 @@ class BattleHUD:
             rl.draw_circle_v(c, r, rl.Color(255, 255, 255, int(110 * self._press[slot.label])))
         if self._deny.get(slot.label):
             rl.draw_ring(c, r, r + 3 * sc, 0, 360, 64, _rgba(config.RED_ACCENT, 255 * self._deny[slot.label]))
+
+    def _reserved(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float) -> None:
+        """Bound but not implemented yet (CLAUDE.md 15.5): dim medallion + keybind."""
+        text(self.fonts.ui, slot.label, cx, cy - r - 26 * sc, 13 * sc, C(config.TEXT_FAINT), spacing=3, align="center")
+        self._rings(cx, cy, r, sc, 0.35)
+        self._icon(idx, cx, cy, r, sc, _rgba(config.TEXT_FAINT, 70))
+        self._keybind(slot.keybind, cx, cy, sc, dim=True)
+        text(self.fonts.ui, "SOON", cx, cy + r + 8 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=3, align="center")
+        if self._deny.get(slot.label):
+            rl.draw_ring(rl.Vector2(cx, cy), r, r + 3 * sc, 0, 360, 64,
+                         _rgba(config.TEXT_DIM, 200 * self._deny[slot.label]))
+
+    def _reticle(self, w: int, h: int, sc: float) -> None:
+        cx, cy = w / 2, h * 0.46
+        col = _rgba(config.TEXT, 150)
+        g, L = 6 * sc, 9 * sc
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            rl.draw_line_ex(rl.Vector2(cx + dx * g, cy + dy * g), rl.Vector2(cx + dx * (g + L), cy + dy * (g + L)),
+                            max(1.0, 1.6 * sc), col)
+        rl.draw_circle_v(rl.Vector2(cx, cy), 1.6 * sc, _rgba(config.GOLD, 220))
+
+    def _banner(self, w, h, sc, t, title: str, sub: str, glow, dim: bool = False) -> None:
+        if dim:
+            rl.draw_rectangle(0, 0, w, h, rl.Color(3, 3, 5, 120))
+        a = 0.75 + 0.25 * math.sin(t * 4.0)
+        glow_text(self.fonts.ui, title, w / 2, h * 0.36, 44 * sc, C(config.TEXT), C(glow), spacing=6, strength=a)
+        text(self.fonts.ui, sub, w / 2, h * 0.36 + 62 * sc, 17 * sc, C(config.TEXT_DIM), spacing=3, align="center")
+        glow_line(w / 2, h * 0.36 + 94 * sc, 360 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.5)
 
     def _icon(self, idx: int, cx: float, cy: float, r: float, sc: float, col) -> None:
         k = r * 0.42
@@ -311,7 +360,11 @@ class BattleHUD:
                 pts.append(V(cx + math.cos(a) * rr, cy + math.sin(a) * rr))
             for j in range(8):
                 rl.draw_line_ex(pts[j], pts[(j + 1) % 8], th * 0.8, col)
-        else:             # BLOCK / DASH: shield
+        elif idx == 3:    # DASH: double chevron
+            for off in (-0.45, 0.25):
+                rl.draw_line_ex(V(cx + (off - 0.3) * k, cy - k * 0.7), V(cx + (off + 0.3) * k, cy), th, col)
+                rl.draw_line_ex(V(cx + (off + 0.3) * k, cy), V(cx + (off - 0.3) * k, cy + k * 0.7), th, col)
+        else:             # BLOCK: shield
             for a, b in (((-0.8, -1), (0.8, -1)), ((-0.8, -1), (-0.8, 0)), ((0.8, -1), (0.8, 0)),
                          ((-0.8, 0), (0, 1)), ((0.8, 0), (0, 1))):
                 rl.draw_line_ex(V(cx + a[0] * k, cy + a[1] * k), V(cx + b[0] * k, cy + b[1] * k), th, col)
@@ -326,20 +379,29 @@ class BattleHUD:
              align="center", shadow=False)
 
     # result -------------------------------------------------------------------------
-    def _draw_result(self, state: BattleState, w: int, h: int, sc: float, t: float) -> None:
+    def _draw_result(self, state: BattleState, w: int, h: int, sc: float, t: float, ov: dict | None = None) -> None:
+        ov = ov or {}
         rl.draw_rectangle(0, 0, w, h, rl.Color(3, 3, 5, 170))
-        winner = state.winner
+        verdict = ov.get("verdict")
+        if verdict is not None:
+            winner = state.attacker if verdict == "attacker" else state.defender
+        else:
+            winner = state.winner
         player_won = winner is state.player
         title = "VICTORY" if player_won else "DEFEAT"
         col = side_color(winner.side) if winner is not None else config.GOLD
         glow_text(self.fonts.ui, title, w / 2, h * 0.30, 96 * sc, C(config.TEXT), C(col), spacing=10)
-        reason = {
+        reason = (ov.get("reason") or "").upper() or {
             BattleResult.ATTACKER_WINS: "THE ATTACKER ELIMINATED THE DEFENDER",
             BattleResult.DEFENDER_WINS: "THE DEFENDER ELIMINATED THE ATTACKER",
             BattleResult.DEFENDER_SURVIVED: "THE DEFENDER HELD FOR 3:00   ·   THE ATTACKER SHATTERS",
         }.get(state.result, "")
         text(self.fonts.ui, reason, w / 2, h * 0.30 + 120 * sc, 20 * sc, C(config.TEXT_DIM), spacing=4, align="center")
         a = 0.55 + 0.45 * math.sin(t * 3.0)
-        text(self.fonts.ui, "ENTER  REMATCH      ·      ESC  MENU", w / 2, h * 0.30 + 152 * sc, 15 * sc,
-             C(config.TEXT_FAINT, a), spacing=4, align="center")
+        if ov.get("networked"):
+            follow = "THE BATTLE IS OVER" if ov.get("forfeited") else "RETURNING TO THE BOARD"
+        else:
+            follow = "ENTER  REMATCH      ·      ESC  MENU"
+        text(self.fonts.ui, follow, w / 2, h * 0.30 + 152 * sc, 15 * sc, C(config.TEXT_FAINT, a), spacing=4,
+             align="center")
         glow_line(w / 2, h * 0.52, 420 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)

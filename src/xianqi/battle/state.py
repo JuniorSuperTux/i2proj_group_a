@@ -74,6 +74,7 @@ class AbilitySlot:
     keybind: str
     cooldown: float
     remaining: float = 0.0
+    reserved: bool = False     # bound but not implemented yet (RMB block, SHIFT dash)
 
     @property
     def ready(self) -> bool:
@@ -84,7 +85,7 @@ class AbilitySlot:
         return 0.0 if self.cooldown <= 0 else max(0.0, min(1.0, self.remaining / self.cooldown))
 
     def try_trigger(self) -> bool:
-        if not self.ready:
+        if not self.ready or self.reserved:
             return False
         self.remaining = self.cooldown
         return True
@@ -98,7 +99,7 @@ class AbilitySlot:
 class UltGauge:
     cost: int
     points: float = 0.0
-    keybind: str = "R"
+    keybind: str = "Q"
 
     @property
     def full(self) -> bool:
@@ -125,10 +126,24 @@ class JadeOrb:
     spawned_at: float
 
 
+def default_abilities() -> list[AbilitySlot]:
+    """Duel controls (CLAUDE.md 15.5): LMB basic, E special, Q ultimate (gauge);
+    RMB block and SHIFT dash are bound and shown but reserved for later."""
+    return [
+        AbilitySlot("BASIC", "LMB", data.COOLDOWN_BASIC),
+        AbilitySlot("SPECIAL", "E", data.COOLDOWN_SPECIAL),
+        AbilitySlot("BLOCK", "RMB", 0.0, reserved=True),
+        AbilitySlot("DASH", "SHIFT", data.COOLDOWN_BLOCK_DASH, reserved=True),
+    ]
+
+
 @dataclass
 class BattleState:
-    player: FighterStatus
-    enemy: FighterStatus
+    """Side-indexed so the host can run both fighters; `player` / `enemy` are the
+    local machine's point of view (what the HUD shows)."""
+
+    fighters: dict[Side, FighterStatus]
+    local_side: Side
     board_xy: tuple[int, int]
     arena_half_extent: float = 16.0
     rng: random.Random = field(default_factory=random.Random)
@@ -138,27 +153,38 @@ class BattleState:
     result: BattleResult = BattleResult.ONGOING
     orbs: list[JadeOrb] = field(default_factory=list)
     next_orb_in: float = data.JADE_ORB_SPAWN_INTERVAL_SEC
-    abilities: list[AbilitySlot] = field(default_factory=list)
-    ult: UltGauge = field(init=False)
+    side_abilities: dict[Side, list[AbilitySlot]] = field(default_factory=dict)
+    ults: dict[Side, UltGauge] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.abilities:
-            self.abilities = [
-                AbilitySlot("BASIC", "LMB", data.COOLDOWN_BASIC),
-                AbilitySlot("SPECIAL", "RMB", data.COOLDOWN_SPECIAL),
-                AbilitySlot("BLOCK / DASH", "SHIFT", data.COOLDOWN_BLOCK_DASH),
-            ]
-        self.ult = UltGauge(cost=self.player.stats.ult_cost)
+        for side, f in self.fighters.items():
+            self.side_abilities.setdefault(side, default_abilities())
+            self.ults.setdefault(side, UltGauge(cost=f.stats.ult_cost))
 
     @classmethod
-    def create(cls, player_kind: Kind, enemy_kind: Kind, *, player_side: Side = Side.RED,
-               player_is_attacker: bool = True, board_xy: tuple[int, int] = (4, 4),
+    def create(cls, attacker_kind: Kind, defender_kind: Kind, *, attacker_side: Side = Side.RED,
+               local_side: Side = Side.RED, board_xy: tuple[int, int] = (4, 4),
                seed: int | None = None) -> "BattleState":
-        p_role = Role.ATTACKER if player_is_attacker else Role.DEFENDER
-        e_role = Role.DEFENDER if player_is_attacker else Role.ATTACKER
-        return cls(player=FighterStatus(player_kind, player_side, p_role),
-                   enemy=FighterStatus(enemy_kind, player_side.opponent, e_role),
-                   board_xy=board_xy, rng=random.Random(seed))
+        fighters = {attacker_side: FighterStatus(attacker_kind, attacker_side, Role.ATTACKER),
+                    attacker_side.opponent: FighterStatus(defender_kind, attacker_side.opponent, Role.DEFENDER)}
+        return cls(fighters=fighters, local_side=local_side, board_xy=board_xy, rng=random.Random(seed))
+
+    # -- point of view ----------------------------------------------------------
+    @property
+    def player(self) -> FighterStatus:
+        return self.fighters[self.local_side]
+
+    @property
+    def enemy(self) -> FighterStatus:
+        return self.fighters[self.local_side.opponent]
+
+    @property
+    def abilities(self) -> list[AbilitySlot]:
+        return self.side_abilities[self.local_side]
+
+    @property
+    def ult(self) -> UltGauge:
+        return self.ults[self.local_side]
 
     @property
     def arena(self) -> Arena:
@@ -190,8 +216,9 @@ class BattleState:
             return []
         self.elapsed += dt
         self.time_remaining = max(0.0, self.time_remaining - dt)
-        for slot in self.abilities:
-            slot.update(dt)
+        for slots in self.side_abilities.values():
+            for slot in slots:
+                slot.update(dt)
         spawned: list[JadeOrb] = []
         self.next_orb_in -= dt
         if self.next_orb_in <= 0.0:

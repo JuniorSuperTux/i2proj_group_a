@@ -42,18 +42,24 @@ class MoveRecord:
     flying_general: bool         # General captured General down an open column
     gives_check: bool
     drowned: bool = False        # piece was cast into the sea (Section 11.3)
+    duel_lost: bool = False      # capture attempt: the attacker lost the arena duel (15.1)
 
     @property
     def code(self) -> str:
-        """Wire/history encoding: 'fxfytxty' for moves, 'D<x><y>' for sea casts."""
-        return f"D{self.move.fx}{self.move.fy}" if self.drowned else self.move.encode()
+        """Wire/history encoding: 'fxfytxty' for moves, 'fxfytxtyL' for a capture whose
+        attacker lost the duel, 'D<x><y>' for sea casts."""
+        if self.drowned:
+            return f"D{self.move.fx}{self.move.fy}"
+        return self.move.encode() + (DUEL_LOST_SUFFIX if self.duel_lost else "")
 
     @property
     def notation(self) -> str:
         if self.drowned:
             return f"{self.piece.glyph} {square_name(self.move.fx, self.move.fy)}↓off"
-        sep = "x" if self.captured else "-"
+        sep = "x" if (self.captured or self.duel_lost) else "-"
         s = f"{self.piece.glyph} {square_name(self.move.fx, self.move.fy)}{sep}{square_name(self.move.tx, self.move.ty)}"
+        if self.duel_lost:
+            s += " ✗"
         if self.promoted:
             s += "=Q"
         if self.gives_check:
@@ -65,6 +71,9 @@ class IllegalMove(Exception):
     pass
 
 
+DUEL_LOST_SUFFIX = "L"
+
+
 # Combat hook (Section 4): given (attacker, defender, arena) decide whether the
 # attacker wins the duel. The default resolves captures instantly, as in
 # classical Xiangqi; a 3D arena duel can be plugged in here later.
@@ -73,6 +82,10 @@ CombatResolver = Callable[[Piece, Piece, Arena], bool]
 
 def instant_capture(attacker: Piece, defender: Piece, arena: Arena) -> bool:
     return True
+
+
+def attacker_loses(attacker: Piece, defender: Piece, arena: Arena) -> bool:
+    return False
 
 
 @dataclass
@@ -148,11 +161,13 @@ class Match:
         )
         arena = select_arena(move.tx, move.ty) if target is not None else None
 
+        duel_lost = False
         if target is not None and not resolver(piece, target, arena):
-            # Attacker lost the duel: attacker is removed, defender holds.
+            # Attacker lost the duel: attacker is removed, defender holds, the turn passes.
             b.set(move.fx, move.fy, None)
             b.turn = b.turn.opponent
             captured, promoted = None, False
+            duel_lost = True
         else:
             captured, promoted = rules.apply_unchecked(b, move)
 
@@ -167,10 +182,18 @@ class Match:
             arena=arena,
             flying_general=flying,
             gives_check=rules.in_check(b, mover.opponent),
+            duel_lost=duel_lost,
         )
         self.history.append(rec)
         self._update_status(mover)
         return rec
+
+    def is_capture(self, move: Move) -> bool:
+        """A legal move onto an enemy piece: it triggers an arena duel (CLAUDE.md 15.1)."""
+        if not self.is_legal(move):
+            return False
+        target = self.board.get(move.tx, move.ty)
+        return target is not None
 
     def can_drown(self, x: int, y: int) -> bool:
         p = self.board.get(x, y) if 0 <= x < 9 and 0 <= y < 10 else None
@@ -200,12 +223,23 @@ class Match:
         """Apply a wire/history action code (move or sea cast)."""
         if isinstance(code, str) and len(code) == 3 and code[0] == "D" and code[1:].isdigit():
             return self.drown(int(code[1]), int(code[2]))
+        if isinstance(code, str) and len(code) == 5 and code.endswith(DUEL_LOST_SUFFIX):
+            mv = Move.decode(code[:4])
+            if self.board.get(mv.tx, mv.ty) is None:
+                raise IllegalMove(f"{code}: duel result on a non-capture")
+            return self.apply(mv, resolver=attacker_loses)
         return self.apply(Move.decode(code))
 
     def resign(self, side: Side) -> None:
         if not self.over:
             self.status = win_for(side.opponent)
             self.end_reason = f"{side.label} resigned"
+
+    def forfeit(self, side: Side, reason: str) -> None:
+        """`side` loses outright (e.g. dropped the connection mid-duel, CLAUDE.md 15.4)."""
+        if not self.over:
+            self.status = win_for(side.opponent)
+            self.end_reason = reason
 
     def _update_status(self, mover: Side) -> None:
         b = self.board
