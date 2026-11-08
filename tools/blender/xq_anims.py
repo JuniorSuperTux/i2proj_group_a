@@ -5,16 +5,16 @@ Clips are authored with an IK control rig (hand / foot targets + poles) and then
 baked to plain FK pose keys on the shared 54-bone armature, so the exported clips
 contain bone transforms only.
 
-Two weapon families share the same 10 clip names:
-    dual    — one weapon per hand / one-handed weapons (Soldier, Advisor, Elephant,
-              Horse, Queen)
-    polearm — two-handed long weapons held by WeaponSocket_R with the left hand on
-              the shaft (General, Chariot, Cannon)
+Three weapon families, every one two-handed (CLAUDE.md 18):
+    blade   — short weapon, left hand stacked under the right (Soldier, Advisor,
+              Elephant, Horse, Queen)
+    polearm — long shaft, left hand down the shaft (General, Chariot)
+    cannon  — mortar held still, left hand under the barrel (Cannon)
 
 Key-pose vocabulary (all positions in ARMATURE space, chest-relative at rest,
 character faces -Y, LEFT = +X):
     hips   (dx, dy, dz) offset from rest   spine / chest / head  [(axis, deg), ...]
-    hR/hL  (wrist_pos, blade_dir, palm_normal)
+    hR     (wrist_pos, blade_dir, palm_normal); the left hand follows (left_hand)
     fR/fL  ankle position                   grip  0 = open hand, 1 = fist
 """
 
@@ -28,14 +28,24 @@ from mathutils import Matrix, Quaternion, Vector
 from xq_common import FPS, collection, deselect_all, link, quat_from_axes
 from xq_rig import ARMATURE_NAME
 
-CLIP_NAMES = [
-    "Anim_Idle", "Anim_Run", "Anim_Attack_Light_01", "Anim_Attack_Light_02",
-    "Anim_Attack_Heavy", "Anim_Special_Launch", "Anim_Air_Hover_Attack",
-    "Anim_Block_Hold", "Anim_HitStop_Recoil", "Anim_Shatter_Death", "Anim_Air_Idle",
-]
-LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Air_Hover_Attack", "Anim_Block_Hold", "Anim_Air_Idle"}
-FAMILIES = ("dual", "polearm")
-POLE_GRIP_SPACING = 0.38   # left wrist sits this far down the shaft from the right
+# Revision 7 (CLAUDE.md 18): every piece holds ONE weapon with BOTH hands.
+#   blade   — short two-handed grip, left hand stacked under the right
+#             (Soldier, Advisor, Elephant, Horse, Queen)
+#   polearm — long shaft, left hand 0.38 m down the shaft (General, Chariot)
+#   cannon  — mortar held still, left hand braced under the barrel (Cannon)
+FAMILIES = ("blade", "polearm", "cannon")
+COMMON_CLIPS = ["Anim_Idle", "Anim_Run", "Anim_Block_Hold", "Anim_HitStop_Recoil", "Anim_Shatter_Death",
+                "Anim_Air_Idle"]
+FAMILY_CLIPS = {
+    "blade": COMMON_CLIPS + ["Anim_Attack_Swing", "Anim_Air_Swing"],
+    "polearm": COMMON_CLIPS + ["Anim_Attack_Swing", "Anim_Air_Swing"],
+    "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire"],
+}
+CLIP_NAMES = sorted({c for v in FAMILY_CLIPS.values() for c in v})
+LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Block_Hold", "Anim_Air_Idle"}
+# Left wrist along the weapon axis from the right wrist (negative = toward the pommel).
+LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "cannon": 0.24}
+POLE_GRIP_SPACING = 0.38
 
 REST_FEET = {"L": (0.10, 0.02, 0.09), "R": (-0.10, 0.02, 0.09)}
 POLE_ARM_REST = {"L": (0.55, 0.45, 0.95), "R": (-0.55, 0.45, 0.95)}
@@ -52,11 +62,10 @@ def mirror_hand(h):
     return (V(-p[0], p[1], p[2]), V(-d[0], d[1], d[2]), V(-n[0], n[1], n[2]))
 
 
-def guard_dual():
-    hR = (V(-0.25, -0.34, 1.30), V(-0.10, -0.60, 0.80), V(1, 0, 0))
-    hL = (V(0.27, -0.26, 1.22), V(0.15, -0.70, 0.55), V(-1, 0, 0))
-    return dict(hips=(0, 0.02, -0.05), spine=[("X", 4)], chest=[("Z", -6)], head=[("Z", 6)],
-                hR=hR, hL=hL, fL=(0.15, -0.10, 0.09), fR=(-0.14, 0.12, 0.09), grip=1.0)
+def guard_blade():
+    hR = (V(-0.10, -0.34, 1.12), V(0.15, -0.60, 0.79), V(1, 0, 0))
+    return dict(hips=(0, 0.02, -0.06), spine=[("X", 5)], chest=[("Z", -10)], head=[("Z", 8)],
+                hR=hR, fL=(0.16, -0.12, 0.09), fR=(-0.14, 0.14, 0.09), grip=1.0)
 
 
 def guard_pole():
@@ -65,122 +74,80 @@ def guard_pole():
                 hR=hR, fL=(0.16, -0.12, 0.09), fR=(-0.14, 0.14, 0.09), grip=1.0)
 
 
+def guard_cannon():
+    hR = (V(-0.14, -0.30, 1.04), V(0.0, -0.95, 0.30), V(1, 0, 0))
+    return dict(hips=(0, 0.02, -0.06), spine=[("X", 4)], chest=[("Z", -6)], head=[("Z", 4)],
+                hR=hR, fL=(0.16, -0.14, 0.09), fR=(-0.15, 0.16, 0.09), grip=1.0)
+
+
+GUARD = {"blade": guard_blade, "polearm": guard_pole, "cannon": guard_cannon}
+
+
 def P(base, **over):
     out = dict(base)
     out.update(over)
     return out
 
 
-def _clips_dual():
-    g = guard_dual()
-    gb = P(g, hips=(0, 0.02, -0.065), spine=[("X", 6)])
-    C = {}
-    C["Anim_Idle"] = (120, [(0, g), (60, gb), (120, g)])
-    lean = [("X", 16)]
-    C["Anim_Run"] = (40, [
-        (0,  P(g, hips=(0, -0.05, -0.07), spine=lean, fL=(0.10, -0.32, 0.12), fR=(-0.10, 0.30, 0.26),
-               hR=(V(-0.30, -0.18, 1.00), V(-0.05, 0.6, -0.8), V(1, 0, 0)),
-               hL=(V(0.30, 0.12, 0.98), V(0.05, 0.6, -0.8), V(-1, 0, 0)))),
-        (10, P(g, hips=(0, -0.05, -0.02), spine=lean, fL=(0.10, -0.02, 0.09), fR=(-0.10, -0.05, 0.30),
-               hR=(V(-0.30, -0.05, 0.98), V(-0.05, 0.7, -0.7), V(1, 0, 0)),
-               hL=(V(0.30, -0.02, 0.98), V(0.05, 0.7, -0.7), V(-1, 0, 0)))),
-        (20, P(g, hips=(0, -0.05, -0.07), spine=lean, fL=(0.10, 0.30, 0.26), fR=(-0.10, -0.32, 0.12),
-               hR=(V(-0.30, 0.12, 0.98), V(-0.05, 0.6, -0.8), V(1, 0, 0)),
-               hL=(V(0.30, -0.18, 1.00), V(0.05, 0.6, -0.8), V(-1, 0, 0)))),
-        (30, P(g, hips=(0, -0.05, -0.02), spine=lean, fL=(0.10, -0.05, 0.30), fR=(-0.10, -0.02, 0.09),
-               hR=(V(-0.30, -0.02, 0.98), V(-0.05, 0.7, -0.7), V(1, 0, 0)),
-               hL=(V(0.30, -0.05, 0.98), V(0.05, 0.7, -0.7), V(-1, 0, 0)))),
-        (40, None),  # = frame 0 (loop)
-    ])
-    C["Anim_Attack_Light_01"] = (30, [
-        (0, g),
-        (6, P(g, chest=[("Z", -35)], hips=(0, 0.04, -0.07),
-              hR=(V(-0.52, 0.02, 1.25), V(-0.45, 0.45, 0.75), V(0, 0, -1)))),
-        (11, P(g, chest=[("Z", 10)], hips=(0, -0.04, -0.08),
-               hR=(V(-0.10, -0.52, 1.20), V(0.6, -0.8, 0.0), V(0, 0, -1)))),
-        (15, P(g, chest=[("Z", 35)], hips=(0, -0.05, -0.08),
-               hR=(V(0.30, -0.30, 1.15), V(0.9, 0.3, 0.0), V(0, 0, -1)))),
-        (30, g),
-    ])
-    C["Anim_Attack_Light_02"] = (30, [
-        (0, g),
-        (6, P(g, chest=[("Z", -20)], spine=[("X", -4)],
-              hR=(V(-0.40, -0.08, 1.55), V(-0.30, 0.20, 0.90), V(1, 0, 0)))),
-        (12, P(g, chest=[("Z", 15)], spine=[("X", 12)], hips=(0, -0.05, -0.10),
-               hR=(V(0.02, -0.50, 1.05), V(0.5, -0.6, -0.6), V(0.6, 0.5, 0)))),
-        (17, P(g, chest=[("Z", 28)], spine=[("X", 16)], hips=(0, -0.05, -0.10),
-               hR=(V(0.28, -0.25, 0.88), V(0.6, 0.2, -0.75), V(0.6, 0.2, 0.75)))),
-        (30, g),
-    ])
-    up = (V(-0.12, 0.02, 1.85), V(0.0, 0.6, 0.8), V(1, 0, 0))
-    down = (V(-0.13, -0.55, 1.05), V(0.0, -0.88, -0.45), V(1, 0, 0))
-    C["Anim_Attack_Heavy"] = (54, [
-        (0, g),
-        (12, P(g, hips=(0, 0.04, -0.02), spine=[("X", -14)], chest=[("Z", 0)], hR=up, hL=mirror_hand(up),
-               fL=(0.18, -0.15, 0.09), fR=(-0.18, 0.15, 0.09))),
-        (22, P(g, hips=(0, -0.06, -0.24), spine=[("X", 36)], chest=[("Z", 0)], hR=down, hL=mirror_hand(down),
-               fL=(0.22, -0.20, 0.09), fR=(-0.20, 0.18, 0.09))),
-        (36, P(g, hips=(0, -0.06, -0.22), spine=[("X", 32)], chest=[("Z", 0)], hR=down, hL=mirror_hand(down),
-               fL=(0.22, -0.20, 0.09), fR=(-0.20, 0.18, 0.09))),
-        (54, g),
-    ])
-    low = (V(-0.25, -0.35, 0.78), V(0.0, -0.5, -0.85), V(1, 0, 0))
-    high = (V(-0.20, -0.28, 1.85), V(0.0, -0.2, 1.0), V(1, 0, 0))
-    C["Anim_Special_Launch"] = (48, [
-        (0, g),
-        (10, P(g, hips=(0, -0.02, -0.26), spine=[("X", 22)], hR=low, hL=mirror_hand(low))),
-        (20, P(g, hips=(0, -0.02, 0.35), spine=[("X", -10)], hR=high, hL=mirror_hand(high),
-               fL=(0.12, -0.05, 0.42), fR=(-0.12, 0.08, 0.36))),
-        (32, P(g, hips=(0, 0.0, 0.42), spine=[("X", -4)], hR=high, hL=mirror_hand(high),
-               fL=(0.12, -0.12, 0.62), fR=(-0.12, 0.05, 0.55))),
-        (48, g),
-    ])
-    tuck = dict(fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0))
-    a = (V(-0.48, -0.10, 1.40), V(-0.7, -0.4, 0.6), V(0, 0, -1))
-    b = (V(0.15, -0.50, 1.10), V(0.8, -0.6, -0.1), V(0, 0, -1))
-    C["Anim_Air_Hover_Attack"] = (40, [
-        (0, P(g, **tuck, chest=[("Z", -25)], hR=a, hL=mirror_hand(b))),
-        (10, P(g, **tuck, chest=[("Z", 25)], hR=b, hL=mirror_hand(a))),
-        (20, P(g, **tuck, chest=[("Z", -15)], spine=[("X", 10)], hR=a, hL=mirror_hand(b))),
-        (30, P(g, **tuck, chest=[("Z", 20)], spine=[("X", 10)], hR=b, hL=mirror_hand(a))),
-        (40, None),
-    ])
-    blk = P(g, hips=(0, 0.04, -0.12), spine=[("X", 10)], chest=[("Z", 0)], head=[("X", 8)],
-            hR=(V(-0.12, -0.36, 1.30), V(0.9, -0.1, 0.42), V(0, -1, 0)),
-            hL=(V(0.12, -0.33, 1.16), V(-0.9, -0.1, 0.42), V(0, -1, 0)))
-    C["Anim_Block_Hold"] = (30, [(0, blk), (15, P(blk, hips=(0, 0.04, -0.13))), (30, blk)])
-    # Airborne / falling without attacking: knees drawn up, weapons held ready,
-    # slow drift so hovering never reads as an attack.
-    air = P(g, hips=(0, 0, 0.0), spine=[("X", 8)], fL=(0.12, -0.10, 0.46), fR=(-0.12, 0.10, 0.38))
-    air2 = P(air, spine=[("X", 4)], fL=(0.12, -0.13, 0.42), fR=(-0.12, 0.13, 0.34))
-    C["Anim_Air_Idle"] = (60, [(0, air), (30, air2), (60, None)])
-    C["Anim_HitStop_Recoil"] = (16, [
-        (0, g),
-        (3, P(g, hips=(0, 0.12, -0.07), spine=[("X", -16)], head=[("X", -18)],
-              hR=(V(-0.40, -0.10, 1.25), V(-0.3, -0.5, 0.8), V(1, 0, 0)),
-              hL=(V(0.40, -0.05, 1.20), V(0.3, -0.5, 0.8), V(-1, 0, 0)))),
-        (16, g),
-    ])
-    limp_R = (V(-0.24, -0.08, 0.80), V(0.0, -0.3, -0.95), V(1, 0, 0))
-    C["Anim_Shatter_Death"] = (72, [
-        (0, g),
-        (10, P(g, hips=(0, 0.16, -0.06), spine=[("X", -22)], head=[("X", -20)])),
-        (30, P(g, hips=(0, 0.02, -0.42), spine=[("X", 30)], head=[("X", 10)], grip=0.2,
-               hR=limp_R, hL=mirror_hand(limp_R))),
-        (50, P(g, hips=(0, -0.15, -0.66), spine=[("X", 60)], head=[("X", 30)], grip=0.0,
-               hR=(V(-0.25, -0.40, 0.45), V(0, -0.8, -0.6), V(1, 0, 0)),
-               hL=(V(0.25, -0.40, 0.45), V(0, -0.8, -0.6), V(-1, 0, 0)))),
-        (72, "hold"),
-    ])
-    return C
+def swing_pose(g, theta, lift=0.0, lunge=0.0, step=0.0, radius=0.42, height=1.12, air=False):
+    """One key of the two-handed forward sweep (CLAUDE.md 18.2).
+
+    theta: blade heading in degrees, 0 = straight ahead, negative = the fighter's
+    right, positive = left. The hands ride a smaller arc in front of the chest
+    and the chest turns with the blade, so the whole sweep stays in front of the
+    fighter instead of wrapping around it."""
+    t = math.radians(theta)
+    d = V(math.sin(t), -math.cos(t), lift)
+    th = math.radians(theta * 0.55)
+    p = V(math.sin(th) * radius, -0.02 - math.cos(th) * radius, height + lift * 0.25)
+    pose = P(g, hR=(p, d, V(0, 0, -1)), chest=[("Z", max(-42.0, min(42.0, theta * 0.48)))],
+             spine=[("X", 6 + 10 * lunge)], head=[("Z", -theta * 0.25)],
+             hips=(0, 0.04 - 0.14 * lunge, -0.07 - 0.05 * lunge))
+    if air:
+        pose.update(fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0))
+    else:
+        pose.update(fL=(0.17, -0.12 - 0.28 * step, 0.09), fR=(-0.14, 0.16 + 0.04 * step, 0.09))
+    return pose
 
 
-def _clips_pole():
-    g = guard_pole()
+def _swing_keys(g, air=False):
+    """Wind-up on the right, a flat sweep across the front, finish on the left."""
+    S = lambda th, **k: swing_pose(g, th, air=air, **k)
+    # theta is the arm/blade heading before the chest turn; with the chest the
+    # blade sweeps roughly -85..+80 degrees: a wide arc that stays in front.
+    if air:
+        return (32, [(0, P(g, fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0))),
+                     (5, S(-68, lift=0.20)), (8, S(-38, lift=0.02)), (10, S(-8, lift=-0.08)), (12, S(22, lift=-0.10)),
+                     (14, S(48, lift=-0.12)), (16, S(62, lift=-0.12)), (22, S(62, lift=-0.05)),
+                     (32, P(g, fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0)))])
+    return (36, [(0, g),
+                 (7, S(-70, lift=0.60, lunge=-0.3)),
+                 (10, S(-46, lift=0.42, lunge=0.2, step=0.3)),
+                 (12, S(-22, lift=0.33, lunge=0.6, step=0.7)),
+                 (14, S(0, lift=0.30, lunge=1.0, step=1.0)),
+                 (16, S(22, lift=0.29, lunge=1.0, step=1.0)),
+                 (18, S(44, lift=0.27, lunge=0.9, step=1.0)),
+                 (20, S(60, lift=0.25, lunge=0.8, step=1.0)),
+                 (26, S(62, lift=0.28, lunge=0.6, step=1.0)),
+                 (36, g)])
+
+
+def _cannon_fire_keys(g):
+    """Bring the mortar up, hold it still, fire on frame 10 with a recoil kick, settle."""
+    aim = P(g, hR=(V(-0.10, -0.44, 1.30), V(0.0, -1.0, 0.04), V(1, 0, 0)), chest=[("Z", -4)],
+            spine=[("X", 3)], head=[("X", 4)], hips=(0, 0.03, -0.08), fL=(0.17, -0.20, 0.09), fR=(-0.15, 0.18, 0.09))
+    kick = P(aim, hR=(V(-0.10, -0.32, 1.37), V(0.0, -0.93, 0.36), V(1, 0, 0)), spine=[("X", -7)],
+             hips=(0, 0.08, -0.08), head=[("X", -6)])
+    return (40, [(0, g), (6, aim), (10, aim), (13, kick), (22, aim), (28, aim), (40, g)])
+
+
+def _clips(family):
+    g = GUARD[family]()
     C = {}
     C["Anim_Idle"] = (120, [(0, g), (60, P(g, hips=(0, 0.02, -0.075), spine=[("X", 7)])), (120, g)])
     lean = [("X", 16)]
-    run_h = (V(-0.25, -0.15, 1.00), V(0.30, -0.45, 0.84), V(1, 0, 0))
+    run_h = (V(-0.25, -0.15, 1.00), V(0.30, -0.45, 0.84), V(1, 0, 0)) if family != "cannon" else \
+        (V(-0.16, -0.26, 1.00), V(0.0, -0.95, 0.28), V(1, 0, 0))
     C["Anim_Run"] = (40, [
         (0,  P(g, hips=(0, -0.05, -0.07), spine=lean, hR=run_h, fL=(0.10, -0.32, 0.12), fR=(-0.10, 0.30, 0.26))),
         (10, P(g, hips=(0, -0.05, -0.02), spine=lean, hR=run_h, fL=(0.10, -0.02, 0.09), fR=(-0.10, -0.05, 0.30))),
@@ -188,58 +155,9 @@ def _clips_pole():
         (30, P(g, hips=(0, -0.05, -0.02), spine=lean, hR=run_h, fL=(0.10, -0.05, 0.30), fR=(-0.10, -0.02, 0.09))),
         (40, None),
     ])
-    C["Anim_Attack_Light_01"] = (32, [
-        (0, g),
-        (7, P(g, chest=[("Z", -40)], hR=(V(-0.42, 0.05, 1.15), V(-0.7, 0.6, 0.35), V(0, 0, -1)))),
-        (12, P(g, chest=[("Z", 5)], hips=(0, -0.05, -0.08),
-               hR=(V(-0.08, -0.48, 1.15), V(0.7, -0.7, 0.1), V(0, 0, -1)))),
-        (17, P(g, chest=[("Z", 38)], hips=(0, -0.05, -0.08),
-               hR=(V(0.22, -0.25, 1.10), V(0.9, 0.35, 0.1), V(0, 0, -1)))),
-        (32, g),
-    ])
-    C["Anim_Attack_Light_02"] = (30, [
-        (0, g),
-        (6, P(g, chest=[("Z", -25)], hips=(0, 0.06, -0.06), hR=(V(-0.20, 0.05, 1.12), V(0.0, -1.0, 0.1), V(1, 0, 0)))),
-        (12, P(g, chest=[("Z", -5)], hips=(0, -0.14, -0.10), spine=[("X", 12)], fL=(0.16, -0.38, 0.09),
-               hR=(V(-0.08, -0.62, 1.22), V(0.05, -1.0, 0.05), V(1, 0, 0)))),
-        (18, P(g, chest=[("Z", -5)], hips=(0, -0.12, -0.10), spine=[("X", 10)], fL=(0.16, -0.38, 0.09),
-               hR=(V(-0.10, -0.55, 1.20), V(0.05, -1.0, 0.1), V(1, 0, 0)))),
-        (30, g),
-    ])
-    C["Anim_Attack_Heavy"] = (56, [
-        (0, g),
-        (14, P(g, hips=(0, 0.04, -0.02), spine=[("X", -14)], chest=[("Z", -5)],
-               hR=(V(-0.10, 0.0, 1.80), V(0, 0.5, 0.86), V(1, 0, 0)))),
-        (24, P(g, hips=(0, -0.06, -0.24), spine=[("X", 36)], chest=[("Z", -5)],
-               fL=(0.22, -0.22, 0.09), fR=(-0.20, 0.18, 0.09),
-               hR=(V(-0.10, -0.55, 1.05), V(0, -0.9, -0.42), V(1, 0, 0)))),
-        (38, P(g, hips=(0, -0.06, -0.22), spine=[("X", 32)], chest=[("Z", -5)],
-               fL=(0.22, -0.22, 0.09), fR=(-0.20, 0.18, 0.09),
-               hR=(V(-0.10, -0.53, 1.05), V(0, -0.9, -0.42), V(1, 0, 0)))),
-        (56, g),
-    ])
-    C["Anim_Special_Launch"] = (48, [
-        (0, g),
-        (10, P(g, hips=(0, -0.02, -0.26), spine=[("X", 22)], hR=(V(-0.20, -0.35, 0.80), V(0, -0.6, -0.8), V(1, 0, 0)))),
-        (20, P(g, hips=(0, -0.02, 0.35), spine=[("X", -10)], fL=(0.12, -0.05, 0.42), fR=(-0.12, 0.08, 0.36),
-               hR=(V(-0.15, -0.25, 1.70), V(0, -0.3, 0.95), V(1, 0, 0)))),
-        (32, P(g, hips=(0, 0.0, 0.42), spine=[("X", -4)], fL=(0.12, -0.12, 0.62), fR=(-0.12, 0.05, 0.55),
-               hR=(V(-0.15, -0.22, 1.72), V(0, -0.2, 0.98), V(1, 0, 0)))),
-        (48, g),
-    ])
-    tuck = dict(fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0))
-    C["Anim_Air_Hover_Attack"] = (40, [
-        (0, P(g, **tuck, chest=[("Z", -35)], hR=(V(-0.38, -0.10, 1.25), V(-0.8, -0.5, 0.3), V(0, 0, -1)))),
-        (12, P(g, **tuck, chest=[("Z", 30)], hR=(V(0.22, -0.25, 1.20), V(0.8, -0.5, 0.3), V(0, 0, -1)))),
-        (20, P(g, **tuck, chest=[("Z", 30)], spine=[("X", 10)], hR=(V(0.22, -0.25, 1.20), V(0.8, -0.5, 0.3), V(0, 0, -1)))),
-        (32, P(g, **tuck, chest=[("Z", -35)], spine=[("X", 10)], hR=(V(-0.38, -0.10, 1.25), V(-0.8, -0.5, 0.3), V(0, 0, -1)))),
-        (40, None),
-    ])
     blk = P(g, hips=(0, 0.04, -0.12), spine=[("X", 10)], chest=[("Z", 0)], head=[("X", 8)],
             hR=(V(-0.22, -0.36, 1.25), V(-1.0, 0.0, 0.15), V(0, -1, 0)))
     C["Anim_Block_Hold"] = (30, [(0, blk), (15, P(blk, hips=(0, 0.04, -0.13))), (30, blk)])
-    # Airborne / falling without attacking: knees drawn up, weapons held ready,
-    # slow drift so hovering never reads as an attack.
     air = P(g, hips=(0, 0, 0.0), spine=[("X", 8)], fL=(0.12, -0.10, 0.46), fR=(-0.12, 0.10, 0.38))
     air2 = P(air, spine=[("X", 4)], fL=(0.12, -0.13, 0.42), fR=(-0.12, 0.13, 0.34))
     C["Anim_Air_Idle"] = (60, [(0, air), (30, air2), (60, None)])
@@ -258,13 +176,19 @@ def _clips_pole():
                hR=(V(-0.20, -0.42, 0.45), V(0.2, -0.7, -0.7), V(1, 0, 0)))),
         (72, "hold"),
     ])
+    if family == "cannon":
+        C["Anim_Cannon_Fire"] = _cannon_fire_keys(g)
+    else:
+        C["Anim_Attack_Swing"] = _swing_keys(g)
+        C["Anim_Air_Swing"] = _swing_keys(g, air=True)
     return C
 
 
-def pole_left_hand(hR):
+def left_hand(hR, family):
+    """Second hand on the same weapon: along the weapon axis from the right wrist."""
     p, d, n = hR
     d = Vector(d).normalized()
-    return (Vector(p) - d * POLE_GRIP_SPACING, d, -Vector(n))
+    return (Vector(p) + d * LEFT_GRIP[family], d, -Vector(n))
 
 
 # ── Control rig ──────────────────────────────────────────────────────────────
@@ -377,7 +301,7 @@ def apply_pose(arm, ctrls, pose, family):
     D = arm.pose.bones["Chest"].matrix @ arm.data.bones["Chest"].matrix_local.inverted()
     Dq = D.to_quaternion()
     hR = pose["hR"]
-    hL = pole_left_hand(hR) if family == "polearm" else pose["hL"]
+    hL = left_hand(hR, family)
     for side, h in (("R", hR), ("L", hL)):
         p, d, n = h
         e = ctrls[f"IK_Hand_{side}"]
@@ -482,8 +406,9 @@ def build_all():
             bpy.data.actions.remove(a)
     made = []
     set_constraints_enabled(arm, True)
-    for family, clips in (("dual", _clips_dual()), ("polearm", _clips_pole())):
-        for name in CLIP_NAMES:
+    for family in FAMILIES:
+        clips = _clips(family)
+        for name in FAMILY_CLIPS[family]:
             length, keys = clips[name]
             made.append(bake_clip(arm, ctrls, family, name, length, keys).name)
     _clear_anim([arm, *ctrls.values()])

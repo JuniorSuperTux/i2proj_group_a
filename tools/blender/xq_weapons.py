@@ -300,25 +300,20 @@ def broadsword():
 # piece -> list of (part_id, builder_fn, attach_bone, mirror_x, offset, rot_steps)
 # offset / rot_steps are in RAYLIB model axes (Y up, character faces +Z), applied
 # at the attach bone's bind-pose head: M = D_bone · T(head + offset) · R(steps).
+# Revision 7 (CLAUDE.md 18): one weapon per piece, held two-handed. It rides the
+# right socket; the left hand grips the same weapon (xq_anims.left_hand).
 WEAPON_KITS = {
     "general":  [("guandao", guandao, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "advisor":  [("dagger_R", dagger, "WeaponSocket_R", False, (0, 0, 0), []),
-                 ("dagger_L", dagger, "WeaponSocket_L", True, (0, 0, 0), []),
-                 ("crossbow", crossbow, "LowerArm_L", False, (0.10, 0.0, 0.0), [("Y", 90)])],
-    "elephant": [("hammer_R", warhammer, "WeaponSocket_R", False, (0, 0, 0), []),
-                 ("hammer_L", warhammer, "WeaponSocket_L", True, (0, 0, 0), [])],
-    "horse":    [("scimitar_R", scimitar, "WeaponSocket_R", False, (0, 0, 0), []),
-                 ("scimitar_L", scimitar, "WeaponSocket_L", True, (0, 0, 0), []),
-                 ("lance", lance, "Chest", False, (0.0, 0.0, -0.16), [("X", -90), ("Z", 35)])],
+    "advisor":  [("dagger", dagger, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "elephant": [("hammer", warhammer, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "horse":    [("scimitar", scimitar, "WeaponSocket_R", False, (0, 0, 0), [])],
     "chariot":  [("glaive", glaive, "WeaponSocket_R", False, (0, 0, 0), [])],
     "cannon":   [("mortar", hand_mortar, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "soldier":  [("sabre", dao_sabre, "WeaponSocket_R", False, (0, 0, 0), []),
-                 ("spear", short_spear, "WeaponSocket_L", True, (0, 0, 0), [])],
-    "queen":    [("sword_R", broadsword, "WeaponSocket_R", False, (0, 0, 0), []),
-                 ("sword_L", broadsword, "WeaponSocket_L", True, (0, 0, 0), [])],
+    "soldier":  [("sabre", dao_sabre, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "queen":    [("sword", broadsword, "WeaponSocket_R", False, (0, 0, 0), [])],
 }
-PIECE_FAMILY = {"general": "polearm", "chariot": "polearm", "cannon": "polearm",
-                "advisor": "dual", "elephant": "dual", "horse": "dual", "soldier": "dual", "queen": "dual"}
+PIECE_FAMILY = {"general": "polearm", "chariot": "polearm", "cannon": "cannon",
+                "advisor": "blade", "elephant": "blade", "horse": "blade", "soldier": "blade", "queen": "blade"}
 
 
 def _mirror_pt(p, mirror):

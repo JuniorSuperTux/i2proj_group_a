@@ -214,12 +214,9 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
     acc = {}
     haste = 0.5 if (f.kit.kit == "sword" and f.ult_left > 0.0) else 1.0
     if it.light:
-        if f.kit.kit == "sword" and f.state == State.LIGHT_1:
-            it.light = True                                         # combo chain is free
-        else:
-            it.light = f.free() and basic.try_trigger()
-            if it.light:
-                basic.remaining *= haste
+        it.light = f.free() and basic.try_trigger()                # one swing per press (18.2)
+        if it.light:
+            basic.remaining *= haste
         acc["BASIC"] = it.light
     if it.special:
         it.special = f.free() and special.try_trigger()

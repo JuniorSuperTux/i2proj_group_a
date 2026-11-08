@@ -22,6 +22,14 @@ xq_anims, xq_weapons, xq_export = _mods["xq_anims"], _mods["xq_weapons"], _mods[
 step = globals().get("XQ_STEP") or (sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else "all")
 PIECES = list(xq_body.PIECE_MORPHS)
 
+import bpy  # noqa: E402
+
+if bpy.app.background:
+    # Headless runs start from the factory file: its default Cube would otherwise be
+    # swept into every glTF export.
+    for _o in [o for o in bpy.data.objects if o.name in ("Cube", "Camera", "Light")]:
+        bpy.data.objects.remove(_o, do_unlink=True)
+
 xq_common.ensure_dirs()
 xq_common.pipeline_scene()
 

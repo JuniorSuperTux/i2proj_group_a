@@ -93,7 +93,7 @@ def export_anims(arm):
     for family in xq_anims.FAMILIES:
         d = os.path.join(ANIM_DIR, family)
         os.makedirs(d, exist_ok=True)
-        for clip in xq_anims.CLIP_NAMES:
+        for clip in xq_anims.FAMILY_CLIPS[family]:
             act = bpy.data.actions[f"{family}|{clip}"]
             arm.animation_data.action = act
             xq_anims._assign_slot(arm)

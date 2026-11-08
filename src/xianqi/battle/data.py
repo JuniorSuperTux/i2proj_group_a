@@ -23,7 +23,7 @@ JADE_ORB_MAX_ACTIVE = 3
 # Ability cooldowns (seconds), shared by every kit (CLAUDE.md 17.2).
 COOLDOWN_BASIC = 0.6
 COOLDOWN_SPECIAL = 6.0
-COOLDOWN_DASH = 2.0
+COOLDOWN_DASH = 1.5          # 2.0 s minus 25 % (18.1)
 
 # Dash (17.3): a 1.0x dash covers DASH_DISTANCE in DASH_TIME; no invulnerability.
 DASH_DISTANCE = 4.0

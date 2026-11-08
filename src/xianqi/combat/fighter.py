@@ -35,6 +35,7 @@ G_AIR = G * 0.25             # 25% gravity during hover
 HOVER_MAX_FALL = 3.0         # m/s: hover never falls faster than this
 FLOAT_A, FLOAT_W = 0.15, 4.5  # Y_float = A sin(ωt)
 JUMP_VY = 11.5               # ~2.75 m apex at G = 24
+JUMP_BUFFER = 0.2            # s: early SPACE presses are kept until landing
 RUN_SPEED = 5.2
 ATTACK_MOVE_FACTOR = 0.55    # ground speed while attacking (16.3)
 AIR_SPEED = 4.6              # air-control top speed
@@ -58,14 +59,17 @@ class State(Enum):
     DEATH = auto()
 
 
+# Every piece holds one weapon two-handed (CLAUDE.md 18): one wide forward swing
+# per basic / special; the Cannon never swings, it aims and fires.
+SWING_CLIP = "Anim_Attack_Swing"
 CLIP = {
-    State.IDLE: "Anim_Idle", State.RUN: "Anim_Run", State.LIGHT_1: "Anim_Attack_Light_01",
-    State.LIGHT_2: "Anim_Attack_Light_02", State.LIGHT_3: "Anim_Attack_Light_01",
-    State.SPECIAL: "Anim_Attack_Light_01", State.AIRBORNE: "Anim_Air_Idle",
-    State.AIR_ATTACK: "Anim_Air_Hover_Attack", State.DASH: "Anim_Run", State.BLOCK: "Anim_Block_Hold",
+    State.IDLE: "Anim_Idle", State.RUN: "Anim_Run", State.LIGHT_1: SWING_CLIP,
+    State.LIGHT_2: SWING_CLIP, State.LIGHT_3: SWING_CLIP,
+    State.SPECIAL: SWING_CLIP, State.AIRBORNE: "Anim_Air_Idle",
+    State.AIR_ATTACK: "Anim_Air_Swing", State.DASH: "Anim_Run", State.BLOCK: "Anim_Block_Hold",
     State.RECOIL: "Anim_HitStop_Recoil", State.DEATH: "Anim_Shatter_Death",
 }
-SHOT_CLIP = "Anim_Attack_Light_02"     # cannon / queen special: a shot, not a slash
+SHOT_CLIP = "Anim_Cannon_Fire"         # cannon basic / special: hold still, fire, recoil
 ATTACK_STATES = {State.LIGHT_1, State.LIGHT_2, State.LIGHT_3, State.SPECIAL, State.AIR_ATTACK}
 FREE_STATES = {State.IDLE, State.RUN, State.AIRBORNE}      # may start an attack
 TRIPLE_SLICE_SPEED = 1.3       # General / Queen combo plays a little faster
@@ -79,23 +83,22 @@ class AttackSpec:
     combo_from: int = 10         # frame after which the next slice may chain
 
 
-# Frame windows match the authored key poses in tools/blender/xq_anims.py.
+# Frame windows match the authored key poses in tools/blender/xq_anims.py:
+# the swing sweeps from the right (frame 10) across the front to the left (frame 20).
+# General / Queen chain the next swing only once the previous one has finished
+# its sweep (combo_from), so each of their 3 swings is complete (18.2).
+_SWING = AttackSpec(((9, 20),), self_forward=2.0, combo_from=24)
 ATTACKS = {
-    "dual": {
-        State.LIGHT_1: AttackSpec(((7, 15),), combo_from=11),
-        State.LIGHT_2: AttackSpec(((8, 17),), combo_from=14),
-        State.LIGHT_3: AttackSpec(((7, 15),), combo_from=99),
-        State.SPECIAL: AttackSpec(((7, 15),)),        # big horizontal slash (17.2)
-        "shot": AttackSpec(((8, 17),)),
-        State.AIR_ATTACK: AttackSpec(((3, 11), (23, 31))),
+    "blade": {
+        State.LIGHT_1: _SWING, State.LIGHT_2: _SWING, State.LIGHT_3: _SWING, State.SPECIAL: _SWING,
+        State.AIR_ATTACK: AttackSpec(((6, 16),)),
     },
     "polearm": {
-        State.LIGHT_1: AttackSpec(((8, 17),), combo_from=12),
-        State.LIGHT_2: AttackSpec(((9, 18),), self_forward=3.0, combo_from=14),
-        State.LIGHT_3: AttackSpec(((8, 17),), combo_from=99),
-        State.SPECIAL: AttackSpec(((8, 17),)),
-        "shot": AttackSpec(((9, 18),)),
-        State.AIR_ATTACK: AttackSpec(((5, 13), (25, 33))),
+        State.LIGHT_1: _SWING, State.LIGHT_2: _SWING, State.LIGHT_3: _SWING, State.SPECIAL: _SWING,
+        State.AIR_ATTACK: AttackSpec(((6, 16),)),
+    },
+    "cannon": {
+        "shot": AttackSpec(((10, 12),)),            # the mortar fires on frame 10
     },
 }
 
@@ -145,6 +148,7 @@ class Fighter:
     ult_left: float = 0.0                 # seconds of the ultimate buff remaining (17.4)
     dash_left: float = 0.0
     dash_dir: tuple = (0.0, 0.0, 1.0)
+    jump_buffer: float = 0.0
 
     @property
     def stats(self):
@@ -179,8 +183,8 @@ class Fighter:
 
     def attack_spec(self) -> AttackSpec | None:
         fam = ATTACKS[self.family]
-        if self.state == State.SPECIAL and self.shoots_special:
-            return fam["shot"]
+        if self.kit.ranged:
+            return fam["shot"] if self.state in (State.LIGHT_1, State.SPECIAL) else None
         return fam.get(self.state)
 
     @property
@@ -207,7 +211,7 @@ class Fighter:
         return dmg
 
     def clip_for(self, st: State) -> str:
-        if st == State.SPECIAL and self.shoots_special:
+        if self.kit.ranged and st in (State.LIGHT_1, State.SPECIAL, State.AIR_ATTACK):
             return SHOT_CLIP
         return CLIP[st]
 
@@ -286,12 +290,12 @@ class Fighter:
     # ── Update ──────────────────────────────────────────────────────────────
     def update(self, dt: float, intent: Intent, opponent: "Fighter | None") -> None:
         self.events.clear()
+        # Jump buffer (18.1): a SPACE press shortly before landing fires on touchdown.
+        self.jump_buffer = JUMP_BUFFER if intent.jump else max(0.0, self.jump_buffer - dt)
         self.hit_flash = max(0.0, self.hit_flash - dt * 5.0)
         frozen = self.hitstop > 0.0
         self.rig.frozen = frozen
         if frozen:
-            if intent.light and self.state == State.LIGHT_1:
-                self.buffered_light = True                 # a combo press during hit-stop still counts
             self.hitstop = max(0.0, self.hitstop - dt)
             if self.hitstop <= 0.0 and self.pending_recoil is not None:
                 self.recoil(self.pending_recoil)
@@ -339,15 +343,9 @@ class Fighter:
 
         if st in (State.LIGHT_1, State.LIGHT_2, State.LIGHT_3, State.SPECIAL):
             spec = self.attack_spec()
-            if k.kit == "sword" and it.light and st == State.LIGHT_1:
-                self.buffered_light = True
-            if st in (State.LIGHT_1, State.LIGHT_2) and self.frame >= spec.combo_from:
-                if k.triple_slice:                          # General / Queen: 3 slices per press
-                    self.enter(State.LIGHT_2 if st == State.LIGHT_1 else State.LIGHT_3)
-                    return
-                if st == State.LIGHT_1 and self.buffered_light:
-                    self.enter(State.LIGHT_2)
-                    return
+            if k.triple_slice and st in (State.LIGHT_1, State.LIGHT_2) and self.frame >= spec.combo_from:
+                self.enter(State.LIGHT_2 if st == State.LIGHT_1 else State.LIGHT_3)   # 3 full swings
+                return
             if self.active_window() and not self.self_impulse_done:
                 self.self_impulse_done = True
                 self.events.append(("active_start", st))
@@ -358,7 +356,7 @@ class Fighter:
                 self.enter(State.AIRBORNE if self.airborne else State.IDLE)
             return
         if st == State.AIR_ATTACK:
-            # One flurry per press (16.1): play the clip once, then back to the air pose.
+            # One air swing per press (16.1, 18.2): play the clip once, then back to the air pose.
             f = self.frame
             for i, (a, b) in enumerate(self.attack_spec().windows):
                 if a <= f <= b and i not in self.windows_seen:
@@ -395,7 +393,8 @@ class Fighter:
             self.enter(State.SPECIAL)
         elif it.light:
             self.enter(State.LIGHT_1)
-        elif it.jump:
+        elif it.jump or self.jump_buffer > 0.0:
+            self.jump_buffer = 0.0
             self.jump(JUMP_VY)
             self.enter(State.AIRBORNE)
         elif length((it.move[0], 0, it.move[1])) > 0.1:

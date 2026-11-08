@@ -403,15 +403,16 @@ class CombatEngine:
                 self.ult_of(f).add(ULT_GAIN_TAKE)
 
     def _burns(self, dt: float) -> None:
-        for burn in self.vfx.burns:
-            for f in self.fighters:
-                if id(f) == burn.owner or f.state == State.DEATH:
-                    continue
-                d = math.hypot(f.position[0] - burn.pos[0], f.position[2] - burn.pos[2])
-                if d < burn.radius and f.position[1] < 0.5 and self._hurt(f, burn.dps * dt):
-                    if random.random() < dt * 30:                          # burning aura
-                        p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.6), random.uniform(-0.3, 0.3)))
-                        self.vfx.particles.append(Particle(p, (0, 1.2, 0), 0.5, 0.5, 0.08, (255, 110, 20), "ember"))
+        # Overlapping flame patches don't stack: a fighter takes the strongest one (17.7).
+        for f in self.fighters:
+            if f.state == State.DEATH or f.position[1] >= 0.5:
+                continue
+            dps = max((b.dps for b in self.vfx.burns if b.owner != id(f)
+                       and math.hypot(f.position[0] - b.pos[0], f.position[2] - b.pos[2]) < b.radius), default=0.0)
+            if dps > 0.0 and self._hurt(f, dps * dt):
+                if random.random() < dt * 30:                              # burning aura
+                    p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.6), random.uniform(-0.3, 0.3)))
+                    self.vfx.particles.append(Particle(p, (0, 1.2, 0), 0.5, 0.5, 0.08, (255, 110, 20), "ember"))
 
     # ── Death shatter ───────────────────────────────────────────────────────
     def _death(self, f: Fighter, dt: float) -> None:

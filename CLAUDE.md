@@ -1159,3 +1159,66 @@ All earlier sections stay as specified; this section adds/overrides the followin
 * **Smoke tour:** shot 18 is the General special (slash + wave), shot 19 the Queen ultimate flames, shot 20 the Elephant special.
 * **`--net-test`:** the host keeps both fighters at full HP until its scripted knockouts, so the two-process test still checks netcode rather than balance.
 
+---
+
+## 18. Revision 7 — Two-Handed Weapons, One Forward Swing & Movement Fixes
+
+All earlier sections stay as specified; this section adds/overrides the following. It replaces the weapon tables of 3.2 / 14.5 and the clip library of 14.4 / 16.1.
+
+### 18.1 Movement
+
+* **Dash cooldown:** 1.5 s (2.0 s minus 25 %). Dash works on the ground and in the air; an air dash keeps its height (17.3).
+* **Jump buffer:** there is no jump cooldown. A SPACE press up to **0.2 s** before landing is remembered and fires the instant the fighter touches down (`fighter.JUMP_BUFFER`).
+
+### 18.2 One Weapon, Held Two-Handed
+
+Every piece carries exactly **one** weapon. It rides `WeaponSocket_R`, and the left hand grips the same weapon (`xq_anims.left_hand`):
+
+| Piece | Weapon | Family | Left hand |
+| --- | --- | --- | --- |
+| General | Guan Dao (polearm) | `polearm` | 0.38 m down the shaft |
+| Chariot | Glaive (polearm) | `polearm` | 0.38 m down the shaft |
+| Cannon | Hand mortar | `cannon` | braced 0.24 m forward, under the barrel |
+| Soldier | Dao sabre | `blade` | stacked 0.10 m under the right hand |
+| Advisor | Jade dagger | `blade` | stacked under the right hand |
+| Elephant | Warhammer | `blade` | stacked under the right hand |
+| Horse | Scimitar | `blade` | stacked under the right hand |
+| Queen | Flaming broadsword | `blade` | stacked under the right hand |
+
+* **Removed:** the off-hand weapons (second dagger / hammer / scimitar / sword, the Soldier's spear), the Advisor's wrist crossbow and the Horse's slung lance.
+* **Weapon parts:** now one per piece (`W_<piece>_<weapon>.glb`).
+* **Reach:** the 2.2× stretch of 17.2 still applies to every melee weapon.
+
+### 18.3 Clip Library (overrides 14.4 / 16.1)
+
+Three families, every one two-handed. The `blade` / `polearm` families have 8 clips each and the `cannon` family has 7, so 23 in total.
+
+| Clip | Families | Frames | Loop | Active frames |
+| --- | --- | --- | --- | --- |
+| `Anim_Idle`, `Anim_Run`, `Anim_Block_Hold`, `Anim_Air_Idle` | all | 120 / 40 / 30 / 60 | ✓ | — |
+| `Anim_HitStop_Recoil`, `Anim_Shatter_Death` | all | 16 / 72 | | — |
+| `Anim_Attack_Swing` | blade, polearm | 36 | | 9–20 |
+| `Anim_Air_Swing` | blade, polearm | 32 | | 6–16 |
+| `Anim_Cannon_Fire` | cannon | 40 | | 10–12 (the shot) |
+
+* **The swing (`xq_anims.swing_pose`):**
+  * A short wind-up on the right, then one flat two-handed sweep across the front, finishing on the left, with a lunge and a front-foot step (`self_forward` 2.0 m/s).
+  * The arc stays **in front of the fighter**: the blade heading runs from about −90° to +80° (about −75° to +77° during the hit frames) and the blade stays at waist to chest height. Earlier clips wrapped around the body or dug into the floor.
+  * Air version: the same arc with tucked legs and the blade a little lower, so it reaches grounded opponents.
+* **Cannon:** it never swings. It raises the mortar, holds it still, fires on frame 10 with a recoil kick (barrel up, lean back), and settles.
+
+### 18.4 Attacks (overrides 17.5 / 17.7 combos)
+
+* **Sword kit:** one press = **one swing**. The second combo hit is gone.
+* **Special:** the same swing at 0.8× speed with the 1.5× hit box (sword kit and General). The Queen's special plays the swing and fires the blast shell from her blade.
+* **General / Queen basic:** **three complete swings** per press. The next swing starts only after the previous one finishes its sweep (`combo_from` = frame 24), at 1.3× speed.
+* **Cannon:** basic, special and air basic all play `Anim_Cannon_Fire`.
+* **Queen ult flames:** overlapping patches **don't stack**. A fighter takes the strongest patch (15 DPS), not the sum.
+* **Measured basic reach** (centre to centre, hit lands): Advisor 1.4 m, Soldier 2.2 m, Horse 2.4 m, Elephant 2.8 m, Chariot / Queen 3.2 m, General 3.8 m.
+
+### 18.5 Pipeline Notes
+
+* **Headless:** `blender -b --python tools/blender/run_step.py -- all` now deletes the factory-startup Cube / Camera / Light first; otherwise the default cube is swept into every glTF export.
+* **Families:** `xq_anims.FAMILY_CLIPS` lists the clips per family, and `xq_export` exports exactly those.
+* **Reference file:** `assets/blender/xianqi_characters.blend` is re-saved with the new clips.
+
