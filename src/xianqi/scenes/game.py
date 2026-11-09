@@ -468,19 +468,19 @@ class GameScene(Scene):
         rl.draw_rectangle_gradient_v(0, 0, w, int(150 * sc), rl.Color(3, 3, 5, 150), rl.Color(3, 3, 5, 0))
 
         # Players (top-left)
-        y = 22 * sc
+        y = 20 * sc
         for side in (Side.RED, Side.BLACK):
             active = m.turn is side and not m.over
             col = side_color(side)
             glyph = "帥" if side is Side.RED else "將"
             if active:
-                glow_text(f, glyph, 40 * sc, y - 4 * sc, 34 * sc, C(col), C(col), align="center", strength=0.8)
+                glow_text(f, glyph, 36 * sc, y - 4 * sc, 26 * sc, C(col), C(col), align="center", strength=0.8)
             else:
-                text(f, glyph, 40 * sc, y - 4 * sc, 34 * sc, C(col, 0.45), align="center")
+                text(f, glyph, 36 * sc, y - 4 * sc, 26 * sc, C(col, 0.45), align="center")
             name = self.link.names.get(side, side.label)
-            tag = f"  ({self._local_label(side).lower()})" if self.link.online else ""
-            text(f, f"{name.upper()}{tag}", 70 * sc, y, 22 * sc, C(config.TEXT) if active else C(config.TEXT_DIM), spacing=2)
-            y += 46 * sc
+            tag = f" ({self._local_label(side).lower()})" if self.link.online else ""
+            text(f, f"{name.upper()}{tag}", 56 * sc, y, 13 * sc, C(config.TEXT) if active else C(config.TEXT_DIM), spacing=1)
+            y += 36 * sc
 
         # Turn banner (top-centre)
         if not m.over:
@@ -489,46 +489,46 @@ class GameScene(Scene):
                 banner = "YOUR MOVE" if mine else "OPPONENT'S MOVE"
             else:
                 banner = f"{m.turn.label} TO MOVE"
-            glow_text(f, banner, w / 2, 20 * sc, 34 * sc, C(config.TEXT), C(side_color(m.turn)), spacing=6, strength=0.7)
+            glow_text(f, banner, w / 2, 16 * sc, 22 * sc, C(config.TEXT), C(side_color(m.turn)), spacing=3, strength=0.7)
             sub = f"MOVE {m.ply // 2 + 1}"
             if m.in_check(m.turn):
-                sub += "   ·   CHECK"
-            text(f, sub, w / 2, 64 * sc, 15 * sc, C(config.TEXT_DIM), spacing=4, align="center")
+                sub += "  ·  CHECK"
+            text(f, sub, w / 2, 46 * sc, 11 * sc, C(config.TEXT_DIM), spacing=2, align="center")
 
         # Connection (top-right)
         status = self.link.status_text
-        text(f, status, w - 24 * sc, 24 * sc, 16 * sc,
-             C(config.CYAN_ACCENT) if self.link.peer_connected else C(config.RED_ACCENT), spacing=3, align="right")
+        text(f, status, w - 24 * sc, 20 * sc, 12 * sc,
+             C(config.CYAN_ACCENT) if self.link.peer_connected else C(config.RED_ACCENT), spacing=2, align="right")
 
         # Move log (right)
-        text(f, "BATTLE LOG", w - 24 * sc, 70 * sc, 14 * sc, C(config.TEXT_FAINT), spacing=4, align="right")
+        text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=2, align="right")
         hist = m.history[-16:]
         base = len(m.history) - len(hist)
-        ly = 96 * sc
+        ly = 76 * sc
         for i, rec in enumerate(hist):
             n = base + i
             prefix = f"{n // 2 + 1}." if n % 2 == 0 else "   "
             fade = 0.45 + 0.55 * (i + 1) / len(hist)
-            text(f, f"{prefix} {rec.notation}", w - 24 * sc, ly, 17 * sc, C(side_color(rec.piece.side), fade),
+            text(f, f"{prefix} {rec.notation}", w - 24 * sc, ly, 11 * sc, C(side_color(rec.piece.side), fade),
                  align="right", shadow=False)
-            ly += 22 * sc
+            ly += 18 * sc
 
         # Captured pieces (bottom-left): what each side has taken
-        by = h - 90 * sc
+        by = h - 68 * sc
         for side in (Side.RED, Side.BLACK):
             taken = [r.captured for r in m.history if r.captured is not None and r.piece.side is side]
-            text(f, f"{side.label} TOOK", 24 * sc, by, 13 * sc, C(config.TEXT_FAINT), spacing=3)
-            gx = 150 * sc
-            for p in taken[-14:]:
-                text(f, p.glyph, gx, by - 6 * sc, 24 * sc, C(side_color(p.side), 0.9))
-                gx += 26 * sc
-            by += 34 * sc
+            text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT), spacing=1)
+            gx = 110 * sc
+            for p in taken[-10:]:
+                text(f, p.glyph, gx, by - 4 * sc, 18 * sc, C(side_color(p.side), 0.9))
+                gx += 22 * sc
+            by += 28 * sc
 
         # Controls hint + notice (bottom-centre)
         if self.notice_t > 0:
-            text(f, self.notice, w / 2, h - 96 * sc, 20 * sc, C(config.GOLD, min(1.0, self.notice_t)), align="center")
-        text(f, f"LMB click or drag to move   ·   drop off-board = into the {self._abyss.lower()}   ·   RMB drag orbit   ·   WHEEL zoom   ·   V flip   ·   R reset   ·   ESC menu",
-             w / 2, h - 34 * sc, 13 * sc, C(config.TEXT_FAINT), spacing=2, align="center")
+            text(f, self.notice, w / 2, h - 70 * sc, 14 * sc, C(config.GOLD, min(1.0, self.notice_t)), align="center")
+        text(f, f"LMB move  ·  drop off = void  ·  RMB orbit  ·  WHEEL zoom  ·  V flip  ·  ESC menu",
+             w / 2, h - 22 * sc, 10 * sc, C(config.TEXT_FAINT), spacing=1, align="center")
 
         if self.overlay is None:
             self.resign_btn.draw(f)

@@ -11,7 +11,7 @@ from ..game import Board, Kind, Piece, Side, rules
 from ..game.kits import KITS, MOVE_RULES
 from ..game.pieces import GLYPHS, NAMES
 from ..ui.miniboard import board_height, draw_mini_board
-from ..ui.widgets import C, TextButton, glow_text, text, ui_scale
+from ..ui.widgets import C, TextButton, glow_text, measure, text, ui_scale
 from .backdrop import BackdropScene
 
 EMPTY = "9/9/9/9/9/9/9/9/9/9 r"
@@ -163,22 +163,23 @@ class RulesScene(BackdropScene):
         sc = ui_scale()
         title, sub, body, diagram = PAGES[self.page]
         a = self.fade
-        text(f, "RULES & TUTORIAL", w / 2, h * 0.04, 16 * sc, C(config.TEXT_DIM), spacing=6, align="center")
+        text(f, "RULES & TUTORIAL", w / 2, h * 0.04, 12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
         has_diagram = diagram is not None
         left = w * 0.08 if has_diagram else w / 2 - 430 * sc
         width = (w * 0.50) if has_diagram else 860 * sc
-        glow_text(f, title, left, h * 0.09, 46 * sc, C(config.TEXT, a), C(config.RED_ACCENT), spacing=5, align="left",
+        glow_text(f, title, left, h * 0.08, 26 * sc, C(config.TEXT, a), C(config.RED_ACCENT), spacing=2, align="left",
                   strength=a)
-        text(f, sub.upper(), left, h * 0.09 + 58 * sc, 16 * sc, C(config.CYAN_ACCENT, a), spacing=4)
+        text(f, sub.upper(), left, h * 0.08 + 38 * sc, 11 * sc, C(config.CYAN_ACCENT, a), spacing=2)
 
-        y = h * 0.09 + 100 * sc
-        size = 20 * sc
-        chars = max(30, int(width / (size * 0.52)))
+        y = h * 0.08 + 68 * sc
+        size = 11 * sc
+        char_w = max(1.0, measure(f, "A", size, 1.0).x)
+        chars = max(20, int(width / (char_w * 1.05)))
         for para in body:
             for line in textwrap.wrap(para, chars):
                 text(f, line, left, y, size, C(config.TEXT, a * 0.92))
-                y += size * 1.45
-            y += size * 0.7
+                y += size * 1.55
+            y += size * 0.8
 
         if has_diagram:
             bw = min(w * 0.30, (h * 0.72) / board_height(1.0))
@@ -198,11 +199,11 @@ class RulesScene(BackdropScene):
             else:
                 draw_mini_board(f, rect, None, arena_map=True, alpha=a)
 
-        text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.86, 16 * sc, C(config.TEXT_DIM), spacing=3,
+        text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.86, 11 * sc, C(config.TEXT_DIM), spacing=2,
              align="center")
         by = h * 0.92
-        self.prev_btn.layout(w / 2 - 240 * sc, by)
+        self.prev_btn.layout(w / 2 - 220 * sc, by)
         self.next_btn.layout(w / 2, by)
-        self.back_btn.layout(w / 2 + 240 * sc, by)
+        self.back_btn.layout(w / 2 + 220 * sc, by)
         for b in (self.prev_btn, self.next_btn, self.back_btn):
             b.draw(f)

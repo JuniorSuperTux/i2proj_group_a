@@ -14,7 +14,8 @@ GOLD_TOP = (1.0, 0.86, 0.45)
 RED_BOTTOM = (0.92, 0.12, 0.20)
 
 
-def draw_title(assets, font, cx: float, cy: float, t: float, size: float = 96.0, text: str = TITLE) -> float:
+def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0.0, size: float = 96.0, text: str = TITLE) -> float:
+    font = rl.get_font_default()
     s = size * ui_scale() * 1.25  # 96pt @ 1080p-equivalent
     spacing = s * 0.06
     m = measure(font, text, s, spacing)

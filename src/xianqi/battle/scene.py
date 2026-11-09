@@ -482,10 +482,11 @@ class DuelScene(Scene):
                  ("   ·   ESC AGAIN FOR MENU" if self.mode == "sandbox" else ""),
                  w / 2, h * 0.58, 16 * sc, UIC(config.CYAN_ACCENT), spacing=3, align="center")
         if self.show_help and d.phase not in ("result", "done"):
-            lines = ["MOUSE aim   ·   WASD move   ·   SPACE jump   ·   LMB basic   ·   E special   ·   Q ultimate   ·   SHIFT dash   ·   2x SPACE double jump   ·   walk into walls to climb   ·   WHEEL zoom   ·   ESC mouse"]
+            lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  ESC mouse"]
             if self.mode == "sandbox":
-                lines.append("1 2 damage   ·   3 4 heal   ·   U ult   ·   O orb   ·   T -30s   ·   B sparring AI   ·   C clash test   ·   G hitboxes   ·   F1 hide")
+                lines.append("1/2 dmg  ·  3/4 heal  ·  U ult  ·  O orb  ·  T -30s")
+                lines.append("B sparring  ·  C clash  ·  G hitboxes  ·  F1 hide")
             for i, line in enumerate(lines):
-                text(self.app.font, line, w / 2, h - (52 - i * 20) * sc, 13 * sc, UIC(config.TEXT_FAINT), spacing=2,
+                text(self.app.font, line, w / 2, h - (38 - i * 12) * sc, 8 * sc, UIC(config.TEXT_FAINT), spacing=1,
                      align="center")
 

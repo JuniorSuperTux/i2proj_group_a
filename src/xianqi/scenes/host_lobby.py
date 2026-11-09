@@ -113,11 +113,11 @@ class HostLobbyScene(BackdropScene):
         self.name_input.update(dt, mouse, clicked)
         if not self.name_input.active and self.name_input.value != self.app.profile.name and clicked:
             self._rename(self.name_input.value)
-        self.column.layout(w / 2, h * 0.79)
+        self.column.layout(w / 2, h * 0.77)
         self.column.update(self.app.font, dt, mouse, clicked)
         sc = ui_scale()
-        self.env_prev.layout(w / 2 - 170 * sc, h * 0.665)
-        self.env_next.layout(w / 2 + 170 * sc, h * 0.665)
+        self.env_prev.layout(w / 2 - 150 * sc, h * 0.63)
+        self.env_next.layout(w / 2 + 150 * sc, h * 0.63)
         self.env_prev.update(self.app.font, dt, mouse, clicked)
         self.env_next.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_ESCAPE) and not self.name_input.active:
@@ -127,39 +127,39 @@ class HostLobbyScene(BackdropScene):
         f = self.app.font
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        glow_text(f, "START LOBBY", w / 2, h * 0.09, 64 * sc, C(config.TEXT), C(config.RED_ACCENT), spacing=8)
-        text(f, "YOU COMMAND RED  ·  帥", w / 2, h * 0.09 + 78 * sc, 18 * sc, C(config.RED_ACCENT), spacing=5,
+        glow_text(f, "START LOBBY", w / 2, h * 0.08, 36 * sc, C(config.TEXT), C(config.RED_ACCENT), spacing=4)
+        text(f, "YOU COMMAND RED  ·  帥", w / 2, h * 0.08 + 50 * sc, 13 * sc, C(config.RED_ACCENT), spacing=2,
              align="center")
 
-        col_x = w / 2 - 300 * sc
-        self.name_input.draw(f, col_x, h * 0.235, 600 * sc)
+        col_x = w / 2 - 260 * sc
+        self.name_input.draw(f, col_x, h * 0.20, 520 * sc)
 
-        y = h * 0.375
+        y = h * 0.34
         if self.error:
-            text(f, self.error, w / 2, y, 22 * sc, C(config.RED_ACCENT), align="center")
+            text(f, self.error, w / 2, y, 16 * sc, C(config.RED_ACCENT), align="center")
         elif self.session is not None:
             addrs = "   ·   ".join(f"{ip}:{self.session.port}" for ip in self.ips)
-            text(f, "LOBBY ADDRESS", w / 2, y, 15 * sc, C(config.TEXT_DIM), spacing=4, align="center")
-            text(f, addrs, w / 2, y + 24 * sc, 26 * sc, C(config.CYAN_ACCENT), spacing=2, align="center")
-            y2 = y + 90 * sc
+            text(f, "LOBBY ADDRESS", w / 2, y, 11 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+            text(f, addrs, w / 2, y + 18 * sc, 14 * sc, C(config.CYAN_ACCENT), spacing=1, align="center")
+            y2 = y + 70 * sc
             if self.session.has_guest:
-                glow_text(f, f"{self.session.guest_name.upper()}  HAS ENTERED", w / 2, y2, 36 * sc, C(config.TEXT),
-                          C(config.CYAN_ACCENT), spacing=4)
-                text(f, "BLACK  ·  將   —   ready when you are", w / 2, y2 + 48 * sc, 18 * sc, C(config.TEXT_DIM),
-                     spacing=3, align="center")
+                glow_text(f, f"{self.session.guest_name.upper()}  HAS ENTERED", w / 2, y2, 20 * sc, C(config.TEXT),
+                          C(config.CYAN_ACCENT), spacing=2)
+                text(f, "BLACK  ·  將   —   ready when you are", w / 2, y2 + 30 * sc, 13 * sc, C(config.TEXT_DIM),
+                     spacing=1, align="center")
             else:
                 dots = "." * (int(self.t * 2) % 4)
-                text(f, f"Waiting for a challenger{dots}", w / 2, y2, 30 * sc, C(config.TEXT), align="center")
-                text(f, f"Broadcasting on LAN (UDP {config.DISCOVERY_PORT})", w / 2, y2 + 42 * sc, 16 * sc,
-                     C(config.TEXT_FAINT), spacing=3, align="center")
-            ly = h * 0.555
+                text(f, f"Waiting for a challenger{dots}", w / 2, y2, 16 * sc, C(config.TEXT), align="center")
+                text(f, f"Broadcasting on LAN (UDP {config.DISCOVERY_PORT})", w / 2, y2 + 26 * sc, 11 * sc,
+                     C(config.TEXT_FAINT), spacing=1, align="center")
+            ly = h * 0.51
             for i, line in enumerate(self.log[-2:]):
-                text(f, line, w / 2, ly + i * 20 * sc, 15 * sc, C(config.TEXT_FAINT), align="center")
+                text(f, line, w / 2, ly + i * 16 * sc, 11 * sc, C(config.TEXT_FAINT), align="center")
         # Battlefield picker (CLAUDE.md 12.1)
         env = self.app.env
-        text(f, "BATTLEFIELD", w / 2, h * 0.615, 14 * sc, C(config.TEXT_DIM), spacing=5, align="center")
-        glow_text(f, env.title, w / 2, h * 0.645, 34 * sc, C(config.TEXT), C(ENV_ACCENT[env]), spacing=8)
-        text(f, env_spec(env).blurb, w / 2, h * 0.645 + 44 * sc, 14 * sc, C(config.TEXT_FAINT), spacing=1, align="center")
+        text(f, "BATTLEFIELD", w / 2, h * 0.58, 11 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+        glow_text(f, env.title, w / 2, h * 0.61, 24 * sc, C(config.TEXT), C(ENV_ACCENT[env]), spacing=4)
+        text(f, env_spec(env).blurb, w / 2, h * 0.61 + 32 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1, align="center")
         self.env_prev.draw(f)
         self.env_next.draw(f)
         self.column.draw(f)

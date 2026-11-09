@@ -153,46 +153,46 @@ class JoinLobbyScene(BackdropScene):
         f = self.app.font
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        glow_text(f, "JOIN LOBBY", w / 2, h * 0.09, 64 * sc, C(config.TEXT), C(config.CYAN_ACCENT), spacing=8)
-        text(f, "YOU COMMAND BLACK  ·  將", w / 2, h * 0.09 + 78 * sc, 18 * sc, C(config.CYAN_ACCENT), spacing=5,
+        glow_text(f, "JOIN LOBBY", w / 2, h * 0.08, 36 * sc, C(config.TEXT), C(config.CYAN_ACCENT), spacing=4)
+        text(f, "YOU COMMAND BLACK  ·  將", w / 2, h * 0.08 + 50 * sc, 13 * sc, C(config.CYAN_ACCENT), spacing=2,
              align="center")
 
-        left = w / 2 - 520 * sc
-        right = w / 2 + 120 * sc
-        top = h * 0.27
+        left = w / 2 - 540 * sc
+        right = w / 2 + 80 * sc
+        top = h * 0.23
 
         # -- lobby list -----------------------------------------------------
-        text(f, "LOBBIES ON YOUR NETWORK", left, top, 16 * sc, C(config.TEXT_DIM), spacing=4)
-        y = top + 36 * sc
+        text(f, "LOBBIES ON YOUR NETWORK", left, top, 12 * sc, C(config.TEXT_DIM), spacing=2)
+        y = top + 28 * sc
         self.row_rects = []
         if not self.lobbies:
             dots = "." * (int(self.t * 2) % 4)
-            text(f, f"No lobbies found yet{dots}", left, y + 6 * sc, 24 * sc, C(config.TEXT_FAINT))
-            text(f, "Ask your opponent to press START LOBBY on the same network.", left, y + 42 * sc, 16 * sc,
+            text(f, f"No lobbies found yet{dots}", left, y + 6 * sc, 14 * sc, C(config.TEXT_FAINT))
+            text(f, "Ask your opponent to press START LOBBY on the same network.", left, y + 28 * sc, 10 * sc,
                  C(config.TEXT_FAINT))
         for lobby in self.lobbies[:7]:
             g = self.row_glow.get(lobby.lobby_id, 0.0)
-            row_h = 62 * sc
-            rect = rl.Rectangle(left - 10, y - 6, 560 * sc, row_h)
+            row_h = 54 * sc
+            rect = rl.Rectangle(left - 10, y - 6, 540 * sc, row_h)
             self.row_rects.append((rect, lobby))
             name_col = C(config.TEXT) if lobby.joinable else C(config.TEXT_FAINT)
-            text(f, lobby.name.upper(), left + 8 * g * sc, y, (28 + 3 * g) * sc, name_col, spacing=2)
+            text(f, lobby.name.upper(), left + 8 * g * sc, y, (15 + 2 * g) * sc, name_col, spacing=1)
             state = {"open": "OPEN · 1/2", "full": "FULL · 2/2", "in_game": "IN BATTLE"}.get(lobby.state, lobby.state.upper())
             if lobby.version != P.PROTOCOL_VERSION:
                 state = f"INCOMPATIBLE v{lobby.version}"
-            text(f, f"{lobby.address}:{lobby.port}   ·   {lobby.env.upper()}", left + 8 * g * sc, y + 34 * sc, 15 * sc, C(config.TEXT_DIM), spacing=2)
-            text(f, state, left + 540 * sc, y + 8 * sc, 16 * sc,
-                 C(config.CYAN_ACCENT) if lobby.joinable else C(config.TEXT_FAINT), spacing=3, align="right")
-            glow_line(left + 270 * sc, y + row_h - 8 * sc, 540 * sc * (0.2 + 0.8 * g), config.CYAN_ACCENT,
+            text(f, f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}", left + 8 * g * sc, y + 26 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
+            text(f, state, left + 520 * sc, y + 6 * sc, 11 * sc,
+                 C(config.CYAN_ACCENT) if lobby.joinable else C(config.TEXT_FAINT), spacing=1, align="right")
+            glow_line(left + 260 * sc, y + row_h - 6 * sc, 520 * sc * (0.2 + 0.8 * g), config.CYAN_ACCENT,
                       config.RED_ACCENT, 0.15 + 0.85 * g)
-            y += row_h + 8 * sc
+            y += row_h + 6 * sc
 
         # -- right column: name + direct connect ------------------------------------
-        self.name_input.draw(f, right, top, 400 * sc)
-        self.addr_input.draw(f, right, top + 120 * sc, 400 * sc)
-        self.connect_btn.layout(right + 70 * sc, top + 250 * sc)
+        self.name_input.draw(f, right, top, 440 * sc)
+        self.addr_input.draw(f, right, top + 90 * sc, 440 * sc)
+        self.connect_btn.layout(right + 220 * sc, top + 195 * sc)
         self.connect_btn.draw(f)
 
-        text(f, self.status, w / 2, h * 0.80, 20 * sc, C(self.status_color), align="center")
+        text(f, self.status, w / 2, h * 0.80, 13 * sc, C(self.status_color), align="center")
         self.back_btn.layout(w / 2, h * 0.88)
         self.back_btn.draw(f)

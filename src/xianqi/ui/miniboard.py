@@ -8,7 +8,7 @@ from .. import config
 from ..game.pieces import Kind
 from ..game import Board, Side
 from ..game.arena import Arena, select_arena
-from .widgets import C
+from .widgets import C, get_cjk_font
 
 ARENA_TINT = {
     Arena.IMPERIAL_PALACE: (255, 190, 90),
@@ -86,10 +86,11 @@ def draw_mini_board(font, rect, board: Board | None = None, moves=(), captures=(
     river = rl.Rectangle(rect.x + cell * 0.5, b.y + 2, cell * 8, a.y - b.y - 4)
     rl.draw_rectangle_gradient_v(int(river.x), int(river.y), int(river.width), int(river.height),
                                  C((10, 60, 90), 0.55 * alpha), C((5, 30, 50), 0.55 * alpha))
+    cjk = get_cjk_font() or font
     fs = cell * 0.55
     for s, fx in (("楚 河", 0.27), ("漢 界", 0.73)):
-        m = rl.measure_text_ex(font, s, fs, 2)
-        rl.draw_text_ex(font, s, rl.Vector2(river.x + river.width * fx - m.x / 2, river.y + river.height / 2 - m.y / 2),
+        m = rl.measure_text_ex(cjk, s, fs, 2)
+        rl.draw_text_ex(cjk, s, rl.Vector2(river.x + river.width * fx - m.x / 2, river.y + river.height / 2 - m.y / 2),
                         fs, 2, C((120, 210, 240), 0.6 * alpha))
 
     for sq in moves:
@@ -112,8 +113,8 @@ def draw_mini_board(font, rect, board: Board | None = None, moves=(), captures=(
             rl.draw_circle_v(p, r, C(body, alpha))
             rl.draw_ring(p, r * 0.80, r * 0.88, 0, 360, 48, C(rim, 0.9 * alpha))
             gs = r * 1.15
-            m = rl.measure_text_ex(font, piece.glyph, gs, 0)
-            rl.draw_text_ex(font, piece.glyph, rl.Vector2(p.x - m.x / 2, p.y - m.y / 2), gs, 0, C(rim, alpha))
+            m = rl.measure_text_ex(cjk, piece.glyph, gs, 0)
+            rl.draw_text_ex(cjk, piece.glyph, rl.Vector2(p.x - m.x / 2, p.y - m.y / 2), gs, 0, C(rim, alpha))
     for sq in captures:
         p = _pt(rect, *sq)
         rl.draw_ring(p, cell * 0.46, cell * 0.52, 0, 360, 48, C(config.RED_ACCENT, alpha))

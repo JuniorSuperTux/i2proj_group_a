@@ -123,7 +123,7 @@ class BattleHUD:
             n = ov.get("countdown", 0.0)
             label = str(int(math.ceil(n))) if n > 0.35 else "FIGHT"
             k = 1.0 + 0.25 * ((math.ceil(n) - n) if n > 0.35 else 0.0)
-            glow_text(self.fonts.title, label, w / 2, h * 0.36 - 40 * sc * k, 110 * sc * k, C(config.TEXT),
+            glow_text(self.fonts.ui, label, w / 2, h * 0.36 - 40 * sc * k, 110 * sc * k, C(config.TEXT),
                       C(config.GOLD if label == "FIGHT" else config.RED_ACCENT), spacing=8)
         if ov.get("waiting") is not None and phase not in ("result", "done"):
             left = max(0.0, 10.0 - ov["waiting"])
@@ -147,7 +147,7 @@ class BattleHUD:
                 rl.draw_ring(c, 33 * sc, 35 * sc, 0, 360, 64, _rgba(config.GOLD, 120 + 120 * math.sin(t * 12)))
             text(self.fonts.ui, f"{int(charge * 100)}%", cx, cy + 40 * sc, 13 * sc, C(col), spacing=2, align="center")
         if ov.get("targeting"):
-            glow_text(self.fonts.title, "SELECT THE BLAST ZONE", cx, h * 0.62, 30 * sc, C(config.TEXT),
+            glow_text(self.fonts.ui, "SELECT THE BLAST ZONE", cx, h * 0.62, 30 * sc, C(config.TEXT),
                       C(config.GOLD), spacing=4, strength=0.7)
             text(self.fonts.ui, f"LMB  DROP THE BOMB   ·   {ov.get('target_left', 0.0):.1f} s   ·   INVINCIBLE",
                  cx, h * 0.62 + 40 * sc, 14 * sc, C(config.TEXT_DIM), spacing=3, align="center")
@@ -189,13 +189,13 @@ class BattleHUD:
         glyph = f.stats.glyph(f.side)
         name = f.stats.name
         gx = x + 16 * sc if not mirrored else x + bw - 16 * sc
-        glow_text(font, glyph, gx, y - 6 * sc, 34 * sc, C(col), C(col), align="center", strength=0.8)
+        glow_text(font, glyph, gx, y - 6 * sc, 28 * sc, C(col), C(col), align="center", strength=0.8)
         if not mirrored:
-            nw, _ = text(font, name, x + 42 * sc, y, 22 * sc, C(config.TEXT), spacing=2)
-            text(font, f.role.value, x + 52 * sc + nw, y + 6 * sc, 13 * sc, C(config.TEXT_DIM), spacing=3)
+            nw, _ = text(font, name, x + 38 * sc, y, 14 * sc, C(config.TEXT), spacing=1)
+            text(font, f.role.value, x + 46 * sc + nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
         else:
-            nw, _ = text(font, name, x + bw - 42 * sc, y, 22 * sc, C(config.TEXT), spacing=2, align="right")
-            text(font, f.role.value, x + bw - 52 * sc - nw, y + 6 * sc, 13 * sc, C(config.TEXT_DIM), spacing=3,
+            nw, _ = text(font, name, x + bw - 38 * sc, y, 14 * sc, C(config.TEXT), spacing=1, align="right")
+            text(font, f.role.value, x + bw - 46 * sc - nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1,
                  align="right")
 
     def _gel_bar(self, r, f: FighterStatus, anim: _BarAnim, t: float, mirrored: bool, sc: float) -> None:
@@ -237,25 +237,25 @@ class BattleHUD:
         # Gold inlay rim, as on the board and the pieces.
         rl.draw_rectangle_rounded_lines_ex(r, rnd, seg, max(1.0, 1.4 * sc), _rgba(INLAY_GOLD, 200 + 55 * pulse))
         label = f"{int(math.ceil(f.hp))} / {f.max_hp}"
-        m = measure(self.fonts.ui, label, r.height * 0.82, 2)
-        text(self.fonts.ui, label, r.x + r.width / 2, r.y + (r.height - m.y) / 2, r.height * 0.82, C(config.TEXT),
-             spacing=2, align="center")
+        m = measure(self.fonts.ui, label, r.height * 0.65, 1)
+        text(self.fonts.ui, label, r.x + r.width / 2, r.y + (r.height - m.y) / 2, r.height * 0.65, C(config.TEXT),
+             spacing=1, align="center")
 
     def _timer(self, state: BattleState, cx: float, y: float, sc: float, t: float) -> None:
         secs = int(math.ceil(state.time_remaining))
         label = f"{secs // 60:02d}:{secs % 60:02d}"
         glow = config.GOLD
-        size = 54 * sc
+        size = 32 * sc
         if state.time_remaining <= 10.0 and not state.finished:
             p = 0.5 + 0.5 * math.sin(t * 10.0)
             glow = config.RED_ACCENT
             size *= 1.0 + 0.05 * p
         elif state.time_remaining > 30.0:
             glow = config.CYAN_ACCENT
-        _, th = glow_text(self.fonts.title, label, cx, y, size, C(config.TEXT), C(glow), spacing=6, strength=0.7)
+        _, th = glow_text(self.fonts.ui, label, cx, y, size, C(config.TEXT), C(glow), spacing=2, strength=0.7)
         ly = y + th + 4 * sc
-        glow_line(cx, ly, 220 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)
-        text(self.fonts.ui, state.arena.title, cx, ly + 8 * sc, 13 * sc, C(config.TEXT_DIM), spacing=4, align="center")
+        glow_line(cx, ly, 180 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)
+        text(self.fonts.ui, state.arena.title, cx, ly + 6 * sc, 10 * sc, C(config.TEXT_DIM), spacing=2, align="center")
 
     # bottom row ---------------------------------------------------------------------
     def _draw_bottom(self, state: BattleState, w: int, h: int, sc: float, t: float) -> None:
@@ -265,16 +265,16 @@ class BattleHUD:
         ucx, ucy = margin + ur, h - margin - ur - 8 * sc
         self._ult(state.ult, ucx, ucy, ur, sc, t, accent)
         tx = ucx + ur + 18 * sc
-        text(self.fonts.ui, "ULTIMATE", tx, ucy - 24 * sc, 13 * sc, C(config.TEXT_FAINT), spacing=4)
+        text(self.fonts.ui, "ULTIMATE", tx, ucy - 20 * sc, 10 * sc, C(config.TEXT_FAINT), spacing=2)
         pts = f"{int(state.ult.points)} / {state.ult.cost}"
         if state.ult.active > 0.0:                           # buff running (17.4)
-            glow_text(self.fonts.title, f"ACTIVE {state.ult.active:0.1f}", tx, ucy - 4 * sc, 28 * sc, C(config.TEXT),
-                      C(config.GOLD), align="left", spacing=2, strength=0.8)
+            glow_text(self.fonts.ui, f"ACTIVE {state.ult.active:0.1f}", tx, ucy - 4 * sc, 18 * sc, C(config.TEXT),
+                      C(config.GOLD), align="left", spacing=1, strength=0.8)
         elif state.ult.full:
-            glow_text(self.fonts.title, pts, tx, ucy - 4 * sc, 28 * sc, C(config.TEXT), C(config.GOLD), align="left",
-                      spacing=2, strength=0.6)
+            glow_text(self.fonts.ui, pts, tx, ucy - 4 * sc, 18 * sc, C(config.TEXT), C(config.GOLD), align="left",
+                      spacing=1, strength=0.6)
         else:
-            text(self.fonts.title, pts, tx, ucy - 4 * sc, 28 * sc, C(config.TEXT_DIM), spacing=2)
+            text(self.fonts.ui, pts, tx, ucy - 4 * sc, 18 * sc, C(config.TEXT_DIM), spacing=1)
 
         r = 34 * sc
         gap = 26 * sc
@@ -321,8 +321,8 @@ class BattleHUD:
             self._reserved(slot, idx, cx, cy, r, sc)
             return
         ready = slot.ready
-        text(self.fonts.ui, slot.label, cx, cy - r - 26 * sc, 13 * sc, C(config.TEXT_DIM if ready else config.TEXT_FAINT),
-             spacing=3, align="center")
+        text(self.fonts.ui, slot.label, cx, cy - r - 22 * sc, 10 * sc, C(config.TEXT_DIM if ready else config.TEXT_FAINT),
+             spacing=1, align="center")
         self._rings(cx, cy, r, sc, 1.0 if ready else 0.55)
         self._icon(idx, cx, cy, r, sc, _rgba(accent, 150 if ready else 60))
         c = rl.Vector2(cx, cy)
@@ -332,8 +332,8 @@ class BattleHUD:
             rl.draw_circle_sector(c, r - 2.5 * sc, -90.0, -90.0 + 360.0 * frac, 64, rl.Color(0, 0, 0, 165))
             rl.draw_ring(c, r + 3 * sc, r + 5 * sc, -90.0 + 360.0 * frac, 270.0, 64, _rgba(accent, 200))
             label = f"{max(0.1, slot.remaining):.1f}"
-            m = measure(self.fonts.title, label, 26 * sc, 1)
-            text(self.fonts.title, label, cx, cy - m.y / 2, 26 * sc, C(config.TEXT), spacing=1, align="center")
+            m = measure(self.fonts.ui, label, 18 * sc, 1)
+            text(self.fonts.ui, label, cx, cy - m.y / 2, 18 * sc, C(config.TEXT), spacing=1, align="center")
         else:
             glow_line(cx, cy + r + 14 * sc, r * 1.6, accent, config.CYAN_ACCENT if accent != config.CYAN_ACCENT
                       else config.RED_ACCENT, 0.8)

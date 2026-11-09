@@ -19,7 +19,7 @@ class MainMenuScene(BackdropScene):
                        hint="Find a lobby on your network"),
             TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
             TextButton("QUIT", self.quit, size=24),
-        ], spacing=78)
+        ], spacing=64)
         self.t = 0.0
 
     def start_lobby(self) -> None:
@@ -46,7 +46,7 @@ class MainMenuScene(BackdropScene):
         if self.app.scenes.transitioning:
             return
         w, h = rl.get_screen_width(), rl.get_screen_height()
-        self.column.layout(w / 2, h * 0.47)
+        self.column.layout(w / 2, h * 0.44)
         mouse, clicked = self.mouse()
         self.column.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_ESCAPE):
@@ -62,13 +62,13 @@ class MainMenuScene(BackdropScene):
         # soft dark vignette band behind the title for legibility (no frame)
         rl.draw_rectangle_gradient_v(0, 0, w, int(h * 0.42), rl.Color(3, 3, 5, 170), rl.Color(3, 3, 5, 0))
         draw_title(self.app.assets, self.app.fonts.title, w / 2, h * 0.22, self.app.time)
-        text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, h * 0.22 + 78 * sc,
-             18 * sc, C(config.TEXT_DIM), spacing=4, align="center")
+        text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, h * 0.22 + 70 * sc,
+             12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
         self.column.draw(self.app.font)
-        foot = 15 * sc
-        text(self.app.font, f"v{__version__}   ·   F2 FXAA   ·   F3 FPS   ·   F11 FULLSCREEN", 24 * sc, h - 34 * sc, foot,
-             C(config.TEXT_FAINT), spacing=2)
-        env_label = f"BACKDROP  ‹ {self.app.env.title} ›   (B)"
-        text(self.app.font, env_label, w / 2, h - 34 * sc, foot, C(config.TEXT_DIM), spacing=2, align="center")
-        text(self.app.font, f"PLAYING AS  {self.app.profile.name.upper()}", w - 24 * sc, h - 34 * sc, foot,
-             C(config.TEXT_DIM), spacing=2, align="right")
+        foot = 10 * sc
+        text(self.app.font, f"v{__version__}  ·  F2 FXAA  ·  F3 FPS  ·  F11 FULL", 24 * sc, h - 28 * sc, foot,
+             C(config.TEXT_FAINT), spacing=1)
+        env_label = f"BACKDROP < {self.app.env.title} > (B)"
+        text(self.app.font, env_label, w / 2, h - 28 * sc, foot, C(config.TEXT_DIM), spacing=1, align="center")
+        text(self.app.font, f"PLAYING AS {self.app.profile.name.upper()}", w - 24 * sc, h - 28 * sc, foot,
+             C(config.TEXT_DIM), spacing=1, align="right")

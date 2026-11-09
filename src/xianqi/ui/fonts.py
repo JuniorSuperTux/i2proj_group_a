@@ -27,34 +27,24 @@ UI_EXTRA = "·•—–←→↑↓★◆◇×…“”‘’°‹›"
 _WIN = os.environ.get("WINDIR", "C:/Windows")
 _FONTS = os.path.join(_WIN, "Fonts")
 
-TITLE_CANDIDATES = [
-    os.path.join(config.FONT_DIR, "Cinzel-Bold.ttf"),
-    os.path.join(config.FONT_DIR, "NotoSerif-ExtraBold.ttf"),
-    os.path.join(_FONTS, "georgiab.ttf"),
-    os.path.join(_FONTS, "palab.ttf"),
-    os.path.join(_FONTS, "timesbd.ttf"),
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-    "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
-]
+TITLE_CANDIDATES = []
 
 UI_CANDIDATES = [
-    os.path.join(config.FONT_DIR, "NotoSansTC-Bold.ttf"),
-    os.path.join(config.FONT_DIR, "NotoSansSC-Bold.ttf"),
-    os.path.join(_FONTS, "msjhbd.ttc"),     # Microsoft JhengHei Bold (Traditional)
-    os.path.join(_FONTS, "msyhbd.ttc"),     # Microsoft YaHei Bold
-    os.path.join(_FONTS, "msjh.ttc"),
-    os.path.join(_FONTS, "msyh.ttc"),
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
-    "/System/Library/Fonts/PingFang.ttc",
+    os.path.join(config.FONT_DIR, "PressStart2P-Regular.ttf"),
+    os.path.join(config.FONT_DIR, "PressStart2P.ttf"),
 ]
 
-GLYPH_CANDIDATES = [
-    os.path.join(config.FONT_DIR, "glyph.ttf"),
-    os.path.join(_FONTS, "STKAITI.TTF"),    # calligraphic Kaiti for engraved pieces
-    os.path.join(_FONTS, "simkai.ttf"),
-    os.path.join(_FONTS, "kaiu.ttf"),
-] + UI_CANDIDATES
+CJK_CANDIDATES = [
+    os.path.join(config.FONT_DIR, "NotoSerifCJK-Bold.ttc"),
+    os.path.join(config.FONT_DIR, "NotoSerifCJK-Bold.otf"),
+    os.path.join(config.FONT_DIR, "NotoSerifCJK-Bold.ttf"),
+    "/usr/share/fonts/noto/NotoSerifCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc",
+    os.path.join(_FONTS, "NotoSerifCJK-Bold.ttc"),
+]
+
+GLYPH_CANDIDATES = CJK_CANDIDATES
 
 
 def _ttc_to_ttf(data: bytes, index: int = 0) -> bytes:
@@ -87,10 +77,12 @@ class FontSet:
     title: object
     ui: object
     glyph: object
+    cjk: object
+    button: object
     _buffers: list
 
     def unload(self) -> None:
-        for f in (self.title, self.ui, self.glyph):
+        for f in (self.title, self.ui, self.glyph, self.cjk, self.button):
             if f is not None and f.texture.id != rl.get_font_default().texture.id:
                 rl.unload_font(f)
 
@@ -112,7 +104,7 @@ def _load(paths: list[str], size: int, codepoints: list[int], keep: list) -> Opt
             continue
         keep.append(buf)
         rl.gen_texture_mipmaps(font.texture)
-        rl.set_texture_filter(font.texture, rl.TEXTURE_FILTER_TRILINEAR)
+        rl.set_texture_filter(font.texture, rl.TEXTURE_FILTER_BILINEAR)
         log.info("loaded font %s @%dpx", os.path.basename(path), size)
         return font
     return None
@@ -120,12 +112,24 @@ def _load(paths: list[str], size: int, codepoints: list[int], keep: list) -> Opt
 
 def load_fonts(extra_ui_text: str = "") -> FontSet:
     keep: list = []
-    ui_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA + UI_EXTRA + extra_ui_text)
-    title = _load(TITLE_CANDIDATES, 128, _codepoints(""), keep)
-    ui = _load(UI_CANDIDATES, 64, ui_cps, keep)
-    glyph = _load(GLYPH_CANDIDATES, 256, _codepoints(ALL_GLYPHS + CJK_EXTRA, latin=False) + [32], keep)
     default = rl.get_font_default()
-    ui = ui or default
-    if title is None:
-        log.warning("no serif title font found; using UI font")
-    return FontSet(title=title or ui, ui=ui, glyph=glyph or ui, _buffers=keep)
+    # Title and big buttons retain the original raylib default font
+    title = default
+    button = default
+
+    # UI: PressStart2P-Regular for english text outside of big buttons
+    ui_cps = list(range(32, 127))
+    ui = _load(UI_CANDIDATES, 64, ui_cps, keep) or default
+
+    # CJK: Noto Serif CJK Bold for chinese characters and symbols
+    cjk_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA + UI_EXTRA + extra_ui_text, latin=True)
+    cjk = _load(CJK_CANDIDATES, 64, cjk_cps, keep) or default
+
+    # Pieces / Glyph: Noto Serif CJK Bold at high resolution (256px) for piece textures
+    glyph_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA, latin=False) + [32]
+    glyph = _load(GLYPH_CANDIDATES, 256, glyph_cps, keep) or cjk
+
+    font_set = FontSet(title=title, ui=ui, glyph=glyph, cjk=cjk, button=button, _buffers=keep)
+    from .widgets import set_cjk_font
+    set_cjk_font(cjk)
+    return font_set

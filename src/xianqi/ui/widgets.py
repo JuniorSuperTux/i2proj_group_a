@@ -28,8 +28,72 @@ def ui_scale() -> float:
     return max(0.6, min(rl.get_screen_height() / 900.0, rl.get_screen_width() / 1600.0 * 1.15))
 
 
+_CJK_FONT = None
+
+
+def set_cjk_font(font) -> None:
+    global _CJK_FONT
+    _CJK_FONT = font
+
+
+def get_cjk_font():
+    return _CJK_FONT
+
+
+def _split_runs(s: str) -> list[tuple[str, bool]]:
+    if not s:
+        return []
+    runs = []
+    is_cjk = ord(s[0]) > 127
+    curr = [s[0]]
+    for ch in s[1:]:
+        c = ord(ch) > 127
+        if c == is_cjk:
+            curr.append(ch)
+        else:
+            runs.append((''.join(curr), is_cjk))
+            is_cjk = c
+            curr = [ch]
+    runs.append((''.join(curr), is_cjk))
+    return runs
+
+
 def measure(font, text: str, size: float, spacing: float = 1.0):
+    if not text:
+        return rl.Vector2(0, 0)
+    cjk = _CJK_FONT
+    if cjk is not None and font is not None and font.texture.id != cjk.texture.id and any(ord(c) > 127 for c in text):
+        runs = _split_runs(text)
+        total_w = 0.0
+        max_h = 0.0
+        for i, (part, is_c) in enumerate(runs):
+            f = cjk if is_c else font
+            m = rl.measure_text_ex(f, part, size, spacing)
+            total_w += m.x
+            if i > 0:
+                total_w += spacing
+            if m.y > max_h:
+                max_h = m.y
+        return rl.Vector2(total_w, max_h)
     return rl.measure_text_ex(font, text, size, spacing)
+
+
+def _draw_raw(font, s: str, x: float, y: float, size: float, spacing: float, color) -> None:
+    if not s:
+        return
+    cjk = _CJK_FONT
+    if cjk is not None and font is not None and font.texture.id != cjk.texture.id and any(ord(c) > 127 for c in s):
+        runs = _split_runs(s)
+        cur_x = x
+        for i, (part, is_c) in enumerate(runs):
+            f = cjk if is_c else font
+            if i > 0:
+                cur_x += spacing
+            rl.draw_text_ex(f, part, rl.Vector2(cur_x, y), size, spacing, color)
+            seg_m = rl.measure_text_ex(f, part, size, spacing)
+            cur_x += seg_m.x
+    else:
+        rl.draw_text_ex(font, s, rl.Vector2(x, y), size, spacing, color)
 
 
 def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 1.0, shadow: bool = True,
@@ -40,8 +104,8 @@ def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 
     elif align == "right":
         x -= m.x
     if shadow:
-        rl.draw_text_ex(font, s, rl.Vector2(x + 2, y + 2), size, spacing, rl.Color(0, 0, 0, int(color.a * 0.75)))
-    rl.draw_text_ex(font, s, rl.Vector2(x, y), size, spacing, color)
+        _draw_raw(font, s, x + 2, y + 2, size, spacing, rl.Color(0, 0, 0, int(color.a * 0.75)))
+    _draw_raw(font, s, x, y, size, spacing, color)
     return m.x, m.y
 
 
@@ -56,11 +120,11 @@ def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacin
     for r, a in ((3.0, 0.10), (6.0, 0.06), (10.0, 0.035)):
         for ang in range(0, 360, 45):
             ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
-            rl.draw_text_ex(font, s, rl.Vector2(x + ox, y + oy), size, spacing,
-                            rl.Color(glow.r, glow.g, glow.b, int(255 * a * strength)))
+            _draw_raw(font, s, x + ox, y + oy, size, spacing,
+                      rl.Color(glow.r, glow.g, glow.b, int(255 * a * strength)))
     rl.end_blend_mode()
-    rl.draw_text_ex(font, s, rl.Vector2(x + 2, y + 3), size, spacing, rl.Color(0, 0, 0, 170))
-    rl.draw_text_ex(font, s, rl.Vector2(x, y), size, spacing, color)
+    _draw_raw(font, s, x + 2, y + 3, size, spacing, rl.Color(0, 0, 0, 170))
+    _draw_raw(font, s, x, y, size, spacing, color)
     return m.x, m.y
 
 
@@ -100,12 +164,17 @@ class TextButton:
         self.cx = 0.0
         self.cy = 0.0
 
+    def _display_label(self) -> str:
+        return self.label.replace("‹", "<").replace("›", ">").replace("—", "-").replace("–", "-")
+
     def layout(self, cx: float, cy: float) -> None:
         self.cx, self.cy = cx, cy
 
     def update(self, font, dt: float, mouse, clicked: bool) -> bool:
+        btn_font = rl.get_font_default()
+        lbl = self._display_label()
         s = self.size * ui_scale()
-        m = measure(font, self.label, s, 3)
+        m = rl.measure_text_ex(btn_font, lbl, s, 3)
         pad = 14 * ui_scale()
         self.rect = rl.Rectangle(self.cx - m.x / 2 - pad, self.cy - m.y / 2 - pad * 0.5, m.x + pad * 2, m.y + pad)
         self.hovered = self.enabled and rl.check_collision_point_rec(mouse, self.rect)
@@ -121,9 +190,11 @@ class TextButton:
         if self.enabled:
             self.on_click()
 
-    def draw(self, font) -> None:
+    def draw(self, font, draw_hint: bool = True) -> None:
+        btn_font = rl.get_font_default()
+        lbl = self._display_label()
         s = self.size * ui_scale() * self.scale
-        m = measure(font, self.label, s, 3)
+        m = rl.measure_text_ex(btn_font, lbl, s, 3)
         x, y = self.cx - m.x / 2, self.cy - m.y / 2
         if not self.enabled:
             col = C(config.TEXT_FAINT)
@@ -136,15 +207,15 @@ class TextButton:
             for r, a in ((4.0, 0.10), (9.0, 0.05)):
                 for ang in range(0, 360, 60):
                     ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
-                    rl.draw_text_ex(font, self.label, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow))
+                    rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow))
             rl.end_blend_mode()
-        rl.draw_text_ex(font, self.label, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, 160))
-        rl.draw_text_ex(font, self.label, rl.Vector2(x, y), s, 3, col)
+        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, 160))
+        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x, y), s, 3, col)
         glow_line(self.cx, y + m.y + 6 * ui_scale(), (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
                   0.25 + 0.75 * self.glow if self.enabled else 0.0)
-        if self.hint and self.glow > 0.05:
-            hs = 16 * ui_scale()
-            text(font, self.hint, self.cx, y + m.y + 16 * ui_scale(), hs, C(config.TEXT_DIM, self.glow), align="center")
+        if draw_hint and self.hint and self.glow > 0.05:
+            hs = 10 * ui_scale()
+            text(font, self.hint, self.cx, y + m.y + 12 * ui_scale(), hs, C(config.TEXT_DIM, self.glow), align="center")
 
 
 class ButtonColumn:
@@ -179,8 +250,18 @@ class ButtonColumn:
             self.buttons[self.focus].activate()
 
     def draw(self, font) -> None:
+        active_hint = ""
+        active_glow = 0.0
         for b in self.buttons:
-            b.draw(font)
+            b.draw(font, draw_hint=False)
+            if b.hint and b.glow > active_glow:
+                active_hint = b.hint
+                active_glow = b.glow
+        if active_hint and active_glow > 0.05:
+            last_b = self.buttons[-1]
+            hy = last_b.cy + 38 * ui_scale()
+            hs = 10 * ui_scale()
+            text(font, active_hint, last_b.cx, hy, hs, C(config.TEXT_DIM, active_glow), align="center")
 
 
 class TextInput:
@@ -225,18 +306,18 @@ class TextInput:
 
     def draw(self, font, x: float, y: float, width: float) -> None:
         sc = ui_scale()
-        ls = 16 * sc
-        vs = 30 * sc
-        text(font, self.label.upper(), x, y, ls, C(config.TEXT_DIM), spacing=3)
-        vy = y + ls + 8 * sc
+        ls = 11 * sc
+        vs = 16 * sc
+        text(font, self.label.upper(), x, y, ls, C(config.TEXT_DIM), spacing=2)
+        vy = y + ls + 6 * sc
         shown = self.value or self.placeholder
         col = C(config.TEXT) if self.value else C(config.TEXT_FAINT)
-        w, h = text(font, shown, x, vy, vs, col)
-        self.rect = rl.Rectangle(x - 6, y - 4, width + 12, ls + vs + 30 * sc)
+        w, h = text(font, shown, x, vy, vs, col, spacing=1)
+        self.rect = rl.Rectangle(x - 6, y - 4, width + 12, ls + vs + 18 * sc)
         if self.active and int(self.blink * 2) % 2 == 0:
             cx = x + (w if self.value else 0) + 3
             rl.draw_rectangle(int(cx), int(vy + 2), max(2, int(2 * sc)), int(vs), C(config.CYAN_ACCENT))
-        line_y = vy + vs + 10 * sc
+        line_y = vy + vs + 6 * sc
         rl.draw_rectangle(int(x), int(line_y), int(width), 1, C(config.TEXT_FAINT, 0.6))
         glow_line(x + width / 2, line_y, width * (0.3 + 0.7 * self.glow), config.RED_ACCENT, config.CYAN_ACCENT,
                   0.2 + 0.8 * self.glow)
