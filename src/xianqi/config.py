@@ -19,7 +19,8 @@ PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".xianqi_chaos.json")
 TITLE = "XIANQI: CHAOS"
 WINDOW_W = 1600
 WINDOW_H = 900
-TARGET_FPS = 60
+TARGET_FPS = 60          # legacy; frame pacing uses MAX_FPS (20.12)
+MAX_FPS = 144
 MSAA_4X = True
 FXAA_DEFAULT = False   # toggle in-game with F2 (renders 3D via an offscreen pass)
 

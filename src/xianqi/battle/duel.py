@@ -44,6 +44,7 @@ DISCONNECT_LOSE_SEC = 10.0    # silent this long -> the silent side loses (15.4)
 RECONCILE_EPS = 0.05          # SPECS 3.3
 RECONCILE_ALPHA = 0.35
 ORB_PICKUP_RADIUS = 0.9
+INPUT_SEND_DT = 1.0 / 60.0    # guest input packets: 60 /s whatever the frame rate (20.12)
 FORCED_STATES = {State.RECOIL, State.DEATH, State.STUN}
 PICKUP_RADIUS = 1.0
 PICKUP_KINDS = ("heal", "boost")
@@ -471,6 +472,8 @@ class ClientDriver(DuelDriver):
         self._last_rx = time.monotonic()
         self._silent_since: Optional[float] = None
         self._ready_sent_at = 0.0
+        self._in_acc = INPUT_SEND_DT                      # send on the first frame
+        self._hb_at = 0.0
         self._send_ready()
 
     def _send(self, msg: dict, reliable: bool) -> None:
@@ -569,14 +572,17 @@ class ClientDriver(DuelDriver):
         local, self.accepted = gate(sim.state, ls, sim.local, local)
         sim.local.update(dt, local, sim.remote)
         self._apply_correction()
-        self.seq += 1
-        self._hist.append((self.seq, sim.local.position))
-        self.counters.bump(local)
-        mx, mz = local.move
-        self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [round(mx, 3), round(mz, 3)],
-                    "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
-                    "c": self.counters.as_list(), "b": bool(local.block), "h": bool(local.light_held),
-                    "a": [round(v, 2) for v in local.aim] if local.aim is not None else None}, False)
+        self.counters.bump(local)                        # presses are counted every frame...
+        self._in_acc += dt
+        if self._in_acc >= INPUT_SEND_DT:                # ...but sent at most 60 times a second (20.12)
+            self._in_acc = min(self._in_acc - INPUT_SEND_DT, INPUT_SEND_DT)
+            self.seq += 1
+            self._hist.append((self.seq, sim.local.position))
+            mx, mz = local.move
+            self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [round(mx, 3), round(mz, 3)],
+                        "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
+                        "c": self.counters.as_list(), "b": bool(local.block), "h": bool(local.light_held),
+                        "a": [round(v, 2) for v in local.aim] if local.aim is not None else None}, False)
         self._puppets(dt)
         for side in sim.state.side_abilities:
             for slot in sim.state.side_abilities[side]:
@@ -586,6 +592,10 @@ class ClientDriver(DuelDriver):
         sim.engine.net_events.clear()
 
     def _heartbeat(self) -> None:
+        now = time.monotonic()
+        if now - self._hb_at < INPUT_SEND_DT:
+            return
+        self._hb_at = now
         self.seq += 1
         self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [0.0, 0.0], "y": None,
                     "c": self.counters.as_list(), "b": False}, False)

@@ -21,9 +21,7 @@ log = logging.getLogger("xianqi.app")
 
 class App:
     def __init__(self, width: int = config.WINDOW_W, height: int = config.WINDOW_H, hidden: bool = False) -> None:
-        flags = rl.FLAG_WINDOW_RESIZABLE
-        if not os.environ.get("XQ_NO_VSYNC"):          # benchmarks measure the uncapped frame cost
-            flags |= rl.FLAG_VSYNC_HINT
+        flags = rl.FLAG_WINDOW_RESIZABLE                # vsync is decided after the window exists (below)
         if config.MSAA_4X:
             flags |= rl.FLAG_MSAA_4X_HINT
         if hidden:
@@ -32,7 +30,7 @@ class App:
         rl.set_trace_log_level(rl.LOG_WARNING)
         rl.init_window(width, height, config.TITLE)
         rl.set_window_min_size(1024, 600)
-        rl.set_target_fps(config.TARGET_FPS)
+        self.target_fps = self._frame_pacing()
         rl.set_exit_key(rl.KEY_NULL)
 
         self.profile = Profile.load()
@@ -49,6 +47,27 @@ class App:
         self._post_size = (0, 0)
         self.frame_hooks: list[Callable[["App", float], None]] = []
         self.screenshot_request: Optional[str] = None
+
+    @staticmethod
+    def _frame_pacing() -> int:
+        """Frame rate (20.12): up to MAX_FPS (144). A screen at or below that runs vsynced
+        at its own refresh rate; a faster one (e.g. 165 Hz) runs unsynced at a steady
+        MAX_FPS, since vsync below the refresh rate would judder."""
+        if os.environ.get("XQ_NO_VSYNC"):             # benchmarks measure the uncapped frame cost
+            rl.set_target_fps(0)
+            return 0
+        try:
+            hz = rl.get_monitor_refresh_rate(rl.get_current_monitor())
+        except Exception:
+            hz = 0
+        if 0 < hz <= config.MAX_FPS:
+            rl.set_window_state(rl.FLAG_VSYNC_HINT)
+            fps = hz
+        else:
+            fps = config.MAX_FPS
+        rl.set_target_fps(fps)
+        log.info("frame pacing: monitor %s Hz -> %s fps (%s)", hz, fps, "vsync" if 0 < hz <= config.MAX_FPS else "capped")
+        return fps
 
     # -- convenience --------------------------------------------------------
     @property
