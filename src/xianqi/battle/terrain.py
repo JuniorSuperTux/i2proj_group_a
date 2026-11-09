@@ -75,7 +75,9 @@ class Terrain:
         """Highest standable surface under (x, z) at or just above the feet."""
         g = 0.0
         for b in self.boxes:
-            if b.contains_xz(x, z, FIGHTER_RADIUS * 0.4) and b.top <= feet_y + STEP_UP:
+            # Stand while the body circle still overlaps the top (20.6): once you step
+            # past that you simply fall, with no sideways push-out pop at the edge.
+            if b.contains_xz(x, z, FIGHTER_RADIUS) and b.top <= feet_y + STEP_UP:
                 g = max(g, b.top)
         return g
 
@@ -84,7 +86,7 @@ class Terrain:
         Returns (x, z, normal) where normal is the wall face normal touched or None."""
         normal = None
         for b in self.boxes:
-            if y >= b.top - 0.05 or y + 1.7 <= 0.0:
+            if y >= b.top - 0.3 or y + 1.7 <= 0.0:          # tolerance: falling past the rim never jitters
                 continue
             cx = min(max(x, b.x0), b.x1)
             cz = min(max(z, b.z0), b.z1)

@@ -136,6 +136,7 @@ class DuelScene(Scene):
         self._use_rt = False
         self._clashes_seen = 0
         self._returned = False
+        self._nuke_aim = None
 
     @classmethod
     def networked(cls, app, link, duel, return_scene) -> "DuelScene":
@@ -256,6 +257,24 @@ class DuelScene(Scene):
             self.show_hitboxes = not self.show_hitboxes
 
         self._keep_captured()
+        me = self.sim.local
+        targeting = me.state == State.ULT_TARGET
+        self.camera.freeze_look = targeting
+        if targeting:                                     # nuke: the mouse slides the blast circle (20.5)
+            if self._nuke_aim is None:
+                p = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
+                self._nuke_aim = (p[0], p[2])
+            md = rl.get_mouse_delta() if self.capture_mouse else rl.Vector2(0, 0)
+            f, r = self.camera.forward(), self.camera.right()
+            k = 0.03
+            x = self._nuke_aim[0] - r[0] * md.x * k - f[0] * md.y * k
+            z = self._nuke_aim[1] - r[2] * md.x * k - f[2] * md.y * k
+            self._nuke_aim = (max(-14.5, min(14.5, x)), max(-14.5, min(14.5, z)))
+            self.camera.aerial = self._nuke_aim
+        else:
+            self._nuke_aim = None
+            self.camera.aerial = None
+        self.camera.aim_t += ((1.0 if me.state == State.AIM else 0.0) - self.camera.aim_t) * min(1.0, dt * 10.0)
         intent = sample_intent(self.camera, self.capture_mouse)
         if regrab:
             intent.light = False
@@ -272,6 +291,8 @@ class DuelScene(Scene):
             intent, self.scripted_intent = si, None
         if d.phase != "fight":
             intent = Intent(face_yaw=self.camera.yaw)
+        elif targeting and self._nuke_aim is not None:
+            intent.aim = (self._nuke_aim[0], 0.0, self._nuke_aim[1])
         elif intent.aim is None:
             intent.aim = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
         for side, f in self.sim.fighters.items():         # HUD: remaining ult buff (17.4)
@@ -280,8 +301,8 @@ class DuelScene(Scene):
             self._debug_keys()
 
         d.update(dt, intent)
-        self.skill.update(dt, self.sim.engine)
-        self.sim.vfx.update(dt)
+        self.skill.update(dt * d.slow, self.sim.engine)
+        self.sim.vfx.update(dt * d.slow)
         for key, ok in d.accepted.items():
             self.hud.notify_pressed(key, ok)
         d.accepted = {}

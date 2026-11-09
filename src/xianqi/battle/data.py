@@ -37,7 +37,7 @@ COOLDOWN_DASH = 1.0          # reduced again (19.1)
 
 # Dash (17.3): a 1.0x dash covers DASH_DISTANCE in DASH_TIME; no invulnerability.
 DASH_DISTANCE = 4.0
-DASH_TIME = 0.18
+DASH_TIME = 0.26           # longer, eased burst (20.7)
 
 # Melee reach (17.2): every melee weapon is stretched along its blade.
 WEAPON_REACH = 2.2          # blade length / hit box length multiplier

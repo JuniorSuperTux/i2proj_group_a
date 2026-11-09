@@ -39,7 +39,7 @@ class Morph:
 PIECE_MORPHS: dict[str, Morph] = {
     "soldier":  Morph(accessories=["helmet_cone"]),
     "advisor":  Morph(girth=0.88, limbs=0.92, accessories=["sleeves", "advisor_cap"]),
-    "elephant": Morph(girth=1.5 / 1.35, torso=1.08, limbs=1.08, model_scale=1.35,
+    "elephant": Morph(girth=1.12, torso=1.06, limbs=1.05, model_scale=1.0,   # same height as everyone (20.9)
                       accessories=["chest_plate", "pauldrons_heavy", "belt_plates"]),
     "horse":    Morph(girth=0.95, limbs=0.95, accessories=["greaves", "bracers"]),
     "chariot":  Morph(girth=1.06, torso=1.05, accessories=["pauldrons", "chest_plate"]),

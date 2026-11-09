@@ -201,7 +201,7 @@ class SkillRenderer:
         for pk in state.pickups:                                  # glowing ground indicators
             col = tuple(c / 255 for c in PICKUP_COL[pk.kind])
             self._floor_quad(pk.x, pk.z, 1.0, 3, col, fill=0.6 + 0.2 * math.sin(t * 3.0))
-        spikes = []
+        spikes, arrows = [], []
         C.BeginBlendMode(C.BLEND_ADDITIVE)
         for e in engine.entities:
             col = TEAM.get(e.owner, (1.0, 0.6, 0.2))
@@ -232,11 +232,15 @@ class SkillRenderer:
                     C.DrawCircle3D((c[0], 0.08, c[2]), E.FIELD_R - rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 160))
             elif e.kind == "spikes":
                 spikes.append(e)
-            elif e.kind == "bolt":
+            elif e.kind == "bolt":                          # arrows (20.3)
                 tr = e.trail
+                glow = (120, 255, 200) if e.ult else (255, 240, 210)
                 for i in range(len(tr) - 1):
-                    C.DrawLine3D(tr[i], tr[i + 1], _c((120, 255, 200) if e.ult else (230, 240, 255), 255 * (1 - i / 8)))
-                C.DrawSphere(e.p, 0.07, _c((200, 255, 230), 255))
+                    C.DrawLine3D(tr[i], tr[i + 1], _c(glow, 200 * (1 - i / 8)))
+                L = math.sqrt(sum(v * v for v in e.v)) or 1.0
+                d = (e.v[0] / L, e.v[1] / L, e.v[2] / L)
+                tail = (e.p[0] - d[0] * 0.8, e.p[1] - d[1] * 0.8, e.p[2] - d[2] * 0.8)
+                arrows.append((tail, e.p, d, e.ult))
             elif e.kind == "push" and e.age < 0.6:
                 rr = 5.5 * e.age / 0.6
                 C.DrawCircle3D((e.x, 0.1, e.z), rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 255 * (1 - e.age / 0.6)))
@@ -249,6 +253,13 @@ class SkillRenderer:
         C.rlEnableDepthMask()
         for e in spikes:                                           # solid rock spikes
             self._draw_spikes(e)
+        for tail, tip, d, ult in arrows:                           # solid arrows: shaft, head, fletching
+            C.DrawCylinderEx(tail, tip, 0.014, 0.014, 5, (120, 82, 44, 255))
+            C.DrawCylinderEx(tip, (tip[0] + d[0] * 0.12, tip[1] + d[1] * 0.12, tip[2] + d[2] * 0.12), 0.035, 0.0, 6,
+                             (210, 215, 225, 255))
+            for k in (-1, 1):
+                C.DrawCylinderEx(tail, (tail[0] + d[0] * 0.16, tail[1] + d[1] * 0.16 + 0.03 * k, tail[2] + d[2] * 0.16),
+                                 0.004, 0.03, 3, (90, 255, 190, 255) if ult else (220, 40, 50, 255))
 
     def _draw_lasers(self, e, col) -> None:
         fade = max(0.0, 1.0 - e.age / E.LASER_LIFE)

@@ -15,6 +15,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
+# Hybrid-GPU laptops route python.exe to the power-saving integrated GPU (e.g. an
+# AMD Radeon 610M next to an RTX 5060), which made the game run at ~45 fps. This
+# asks NVIDIA Optimus for the dedicated GPU; it must be set before raylib opens
+# the OpenGL context. Harmless on desktops / single-GPU machines.
+if sys.platform == "win32":
+    os.environ.setdefault("SHIM_MCCOMPAT", "0x800000001")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="XIANQI: CHAOS")
@@ -30,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--net-test", nargs=2, metavar=("ROLE", "DIR"),
                         help="developer tool: scripted two-process LAN duel test (ROLE = host | client)")
     parser.add_argument("--port", type=int, default=0, help="UDP port for --net-test")
+    parser.add_argument("--bench", nargs="?", type=float, const=8.0, metavar="SECONDS",
+                        help="developer tool: duel frame-time benchmark for every piece")
+    parser.add_argument("--profile", metavar="FILE", help="with --bench: write cProfile stats to FILE")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -49,6 +59,14 @@ def main(argv: list[str] | None = None) -> int:
 
         app.profile.name = clean_name(args.name)
 
+    if args.bench:
+        from xianqi.tools.bench import run as run_bench
+
+        try:
+            run_bench(app, args.bench, args.profile)
+        finally:
+            app.shutdown()
+        return 0
     if args.smoke:
         from xianqi.tools.smoke import install
 

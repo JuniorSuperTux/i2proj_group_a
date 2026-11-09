@@ -241,6 +241,8 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         else:
             # Free, or late in a combo swing (queues the next step, 19.4).
             it.light = (f.free() or f.can_buffer()) and basic.try_trigger()
+            if it.light and f.flying:
+                basic.remaining *= 0.35                             # elephant ult: rapid split shots (20.4)
         acc["BASIC"] = it.light
     if it.special:
         it.special = f.free() and special.try_trigger()
@@ -281,6 +283,14 @@ class DuelDriver:
 
     def _set_phase(self, phase: str) -> None:
         self.phase, self.phase_t = phase, 0.0
+
+    @property
+    def slow(self) -> float:
+        """After the verdict the fighters ease to a stop (20.10): 1 -> 0 over 1.4 s."""
+        if self.phase not in ("result", "done"):
+            return 1.0
+        u = min(1.0, self.phase_t / 1.4)
+        return 1.0 - u * u * (3.0 - 2.0 * u)
 
     @property
     def countdown(self) -> float:
@@ -333,8 +343,8 @@ class LocalDriver(DuelDriver):
                 self._result_from_state()
                 self._set_phase("result")
             return
-        # result: keep animating (death shatter, idle)
-        sim.step(dt, {})
+        # result: keep animating (death shatter, idle), easing to a stop
+        sim.step(dt * self.slow, {})
 
 
 class HostDriver(DuelDriver):
@@ -384,7 +394,7 @@ class HostDriver(DuelDriver):
         self.phase_t += dt
         sim = self.sim
         if self.phase in ("result", "done"):
-            sim.step(dt, {})
+            sim.step(dt * self.slow, {})
             return
         if self.phase == "connecting":
             sim.idle_visuals(dt)
@@ -531,8 +541,8 @@ class ClientDriver(DuelDriver):
         if snap is not None:
             self._apply_snapshot(snap)
         if self.phase in ("result", "done"):
-            self._puppets(dt)
-            sim.engine.update(dt)
+            self._puppets(dt * self.slow)
+            sim.engine.update(dt * self.slow)
             return
         if self.phase != "fight":
             self._heartbeat()                            # inputs double as the liveness signal (15.4)

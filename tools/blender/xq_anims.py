@@ -34,9 +34,9 @@ from xq_rig import ARMATURE_NAME
 #              swings two swords with independent hands
 #   polearm  — long shaft, left hand down the shaft (Chariot Guan Dao, Horse spear)
 #   chains   — two burning chains, one per hand, hands move independently (General)
-#   crossbow — heavy crossbow held at the shoulder (Elephant)
+#   bow      — longbow in the left hand, right hand draws the string (Elephant, 20.3)
 #   cannon   — mortar held still, left hand braced under the barrel (Cannon)
-FAMILIES = ("blade", "polearm", "chains", "crossbow", "cannon")
+FAMILIES = ("blade", "polearm", "chains", "bow", "cannon")
 COMMON_CLIPS = ["Anim_Idle", "Anim_Run", "Anim_Dash", "Anim_Climb", "Anim_Block_Hold", "Anim_HitStop_Recoil",
                 "Anim_Shatter_Death", "Anim_Air_Idle", "Anim_Ult_Cast"]
 COMBO = ["Anim_Combo_1", "Anim_Combo_2", "Anim_Combo_3", "Anim_Combo_4"]
@@ -44,15 +44,15 @@ FAMILY_CLIPS = {
     "blade": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Dual", "Anim_Special_Upswing", "Anim_Heli_Spin"],
     "polearm": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Plant", "Anim_Special_Plunge"],
     "chains": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Chain_Whirl"],
-    "crossbow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Bow_Shoot"],
+    "bow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Aim_Walk", "Anim_Bow_Shoot"],
     "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire"],
 }
 CLIP_NAMES = sorted({c for v in FAMILY_CLIPS.values() for c in v})
 LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Dash", "Anim_Climb", "Anim_Block_Hold", "Anim_Air_Idle", "Anim_Heli_Spin",
-           "Anim_Special_Plunge", "Anim_Chain_Whirl", "Anim_Aim_Hold"}
+           "Anim_Special_Plunge", "Anim_Chain_Whirl", "Anim_Aim_Hold", "Anim_Aim_Walk"}
 # Left wrist along the weapon axis from the right wrist (negative = toward the pommel).
 # "chains" has no shared weapon: both hands are authored explicitly.
-LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "crossbow": 0.24, "cannon": 0.24, "chains": None}
+LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "bow": None, "cannon": 0.24, "chains": None}
 POLE_GRIP_SPACING = 0.38
 
 REST_FEET = {"L": (0.10, 0.02, 0.09), "R": (-0.10, 0.02, 0.09)}
@@ -90,10 +90,12 @@ def guard_chains():
                 hR=hR, hL=mirror_hand(hR), fL=(0.17, -0.12, 0.09), fR=(-0.15, 0.14, 0.09), grip=1.0)
 
 
-def guard_crossbow():
-    hR = (V(-0.10, -0.32, 1.18), V(0.0, -0.96, 0.25), V(1, 0, 0))
-    return dict(hips=(0, 0.02, -0.06), spine=[("X", 4)], chest=[("Z", -6)], head=[("Z", 4)],
-                hR=hR, fL=(0.16, -0.14, 0.09), fR=(-0.15, 0.16, 0.09), grip=1.0)
+def guard_bow():
+    # Bow carried low in the left hand (fist points up the bow, palm forward), right hand free.
+    hL = (V(0.26, -0.28, 1.00), V(0.0, -0.20, 0.98), V(0, -1, 0))
+    hR = (V(-0.27, -0.10, 1.00), V(0.0, -0.45, -0.89), V(1, 0, 0))
+    return dict(hips=(0, 0.02, -0.06), spine=[("X", 4)], chest=[("Z", -4)], head=[("Z", 4)],
+                hR=hR, hL=hL, fL=(0.16, -0.14, 0.09), fR=(-0.15, 0.16, 0.09), grip=1.0)
 
 
 def guard_cannon():
@@ -102,7 +104,7 @@ def guard_cannon():
                 hR=hR, fL=(0.16, -0.14, 0.09), fR=(-0.15, 0.16, 0.09), grip=1.0)
 
 
-GUARD = {"blade": guard_blade, "polearm": guard_pole, "chains": guard_chains, "crossbow": guard_crossbow,
+GUARD = {"blade": guard_blade, "polearm": guard_pole, "chains": guard_chains, "bow": guard_bow,
          "cannon": guard_cannon}
 
 
@@ -267,12 +269,26 @@ def _cannon_fire_keys(g):
     return (40, [(0, g), (6, aim), (10, aim), (13, kick), (22, aim), (28, aim), (40, g)])
 
 
-def _crossbow(g):
-    aim = P(g, hR=(V(-0.08, -0.36, 1.42), V(0.0, -1.0, 0.02), V(1, 0, 0)), chest=[("Z", -8)], head=[("Z", 6), ("X", 6)],
-            spine=[("X", 3)], hips=(0, 0.03, -0.08), fL=(0.17, -0.22, 0.09), fR=(-0.15, 0.18, 0.09))
-    kick = P(aim, hR=(V(-0.08, -0.28, 1.47), V(0.0, -0.94, 0.30), V(1, 0, 0)), spine=[("X", -5)])
+def _bow(g):
+    """Drawn bow (20.3): bow arm straight out at shoulder height, string hand anchored
+    at the cheek with the elbow high and back; release snaps the string hand back."""
+    bow_hand = (V(0.12, -0.60, 1.44), V(0.0, -0.12, 0.99), V(0, -1, 0))
+    draw = (V(-0.04, -0.10, 1.52), V(0.0, -1.0, 0.0), V(1, 0, 0))
+    aim = P(g, hL=bow_hand, hR=draw, chest=[("Z", 10)], head=[("Z", -6), ("X", 4)], spine=[("X", 4)],
+            hips=(0, 0.03, -0.08), fL=(0.17, -0.22, 0.09), fR=(-0.15, 0.18, 0.09),
+            pole_R=(-0.55, 0.35, 1.60), pole_L=(0.40, 0.10, 1.20))
+    release = P(aim, hR=(V(-0.16, 0.12, 1.50), V(-0.3, 0.9, 0.0), V(1, 0, 0)),
+                hL=(V(0.13, -0.58, 1.47), V(0.0, -0.05, 1.0), V(0, -1, 0)), spine=[("X", 1)])
+    walk = []
+    for f, (fl, fr, dz) in zip((0, 10, 20, 30), (((0.15, -0.26, 0.11), (-0.14, 0.18, 0.14), -0.07),
+                                                 ((0.15, -0.06, 0.09), (-0.14, 0.02, 0.20), -0.05),
+                                                 ((0.15, 0.14, 0.14), (-0.14, -0.22, 0.11), -0.07),
+                                                 ((0.15, -0.02, 0.20), (-0.14, -0.02, 0.09), -0.05))):
+        walk.append((f, P(aim, fL=fl, fR=fr, hips=(0, 0.02, dz))))
+    walk.append((40, None))
     return {"Anim_Aim_Hold": (40, [(0, aim), (20, P(aim, hips=(0, 0.03, -0.09))), (40, None)]),
-            "Anim_Bow_Shoot": (24, [(0, aim), (3, kick), (12, aim), (24, aim)])}
+            "Anim_Aim_Walk": (40, walk),
+            "Anim_Bow_Shoot": (20, [(0, aim), (2, release), (12, P(release, hR=draw)), (20, aim)])}
 
 
 def _common(g, family):
@@ -282,7 +298,7 @@ def _common(g, family):
     run_h = {"blade": (V(-0.25, -0.15, 1.00), V(0.30, -0.45, 0.84), V(1, 0, 0)),
              "polearm": (V(-0.25, -0.30, 1.02), V(0.30, -0.55, 0.78), V(1, 0, 0)),
              "cannon": (V(-0.16, -0.26, 1.00), V(0.0, -0.95, 0.28), V(1, 0, 0)),
-             "crossbow": (V(-0.14, -0.26, 1.06), V(0.0, -0.95, 0.28), V(1, 0, 0)),
+             "bow": None,
              "chains": None}[family]
     hands = {} if run_h is None else dict(hR=run_h)
     C["Anim_Run"] = (40, [
@@ -296,20 +312,26 @@ def _common(g, family):
     # weapon trailing low behind.
     trail = (V(-0.26, 0.12, 0.92), V(-0.10, 0.75, -0.65), V(1, 0, 0))
     dh = dict(hR=trail) if family != "chains" else dict(hR=trail, hL=mirror_hand(trail))
-    if family in ("cannon", "crossbow"):
+    if family == "cannon":
         dh = dict(hR=(V(-0.14, -0.22, 0.96), V(0.0, -0.9, -0.2), V(1, 0, 0)))
-    dl = [("X", 40)]
+    if family == "bow":
+        dh = dict(hR=trail, hL=(V(0.24, 0.05, 0.95), V(0.0, 0.4, 0.9), V(0, -1, 0)))
+    # Whole upper body pitched forward (20.7): spine + chest lean, head up to look ahead.
+    dl = [("X", 50)]
+    lean = dict(spine=dl, chest=[("X", 16)], head=[("X", -38)])
     C["Anim_Dash"] = (16, [
-        (0, P(g, hips=(0, -0.10, -0.30), spine=dl, head=[("X", -24)], fL=(0.11, -0.50, 0.14), fR=(-0.11, 0.42, 0.34), **dh)),
-        (8, P(g, hips=(0, -0.10, -0.27), spine=dl, head=[("X", -24)], fL=(0.11, 0.42, 0.34), fR=(-0.11, -0.50, 0.14), **dh)),
+        (0, P(g, hips=(0, -0.14, -0.34), fL=(0.11, -0.52, 0.16), fR=(-0.11, 0.46, 0.36), **lean, **dh)),
+        (8, P(g, hips=(0, -0.14, -0.31), fL=(0.11, 0.46, 0.36), fR=(-0.11, -0.52, 0.16), **lean, **dh)),
         (16, None)])
-    # Climb (19.2): facing the wall, hands reaching up alternately, legs pushing.
+    # Climb (19.2, 20.6): facing the wall, hands reaching up alternately close to the
+    # body, elbows tucked in and down (poles in front and low), legs pushing.
     up = lambda x, z: (V(x, -0.30, z), V(0.0, -0.2, 1.0), V(0, -1, 0))
+    tuck = dict(pole_R=(-0.16, -0.30, 0.95), pole_L=(0.16, -0.30, 0.95))
     C["Anim_Climb"] = (40, [
-        (0, P(g, hR=up(-0.22, 1.90), hL=up(0.22, 1.55), spine=[("X", -4)], chest=[("Z", 0)], head=[("X", -14)],
-              fL=(0.15, -0.26, 0.55), fR=(-0.15, -0.26, 0.22), hips=(0, 0.0, -0.04))),
-        (20, P(g, hR=up(-0.22, 1.55), hL=up(0.22, 1.90), spine=[("X", -4)], chest=[("Z", 0)], head=[("X", -14)],
-               fL=(0.15, -0.26, 0.22), fR=(-0.15, -0.26, 0.55), hips=(0, 0.0, 0.02))),
+        (0, P(g, hR=up(-0.15, 1.90), hL=up(0.15, 1.58), spine=[("X", -4)], chest=[("Z", 0)], head=[("X", -14)],
+              fL=(0.13, -0.26, 0.55), fR=(-0.13, -0.26, 0.22), hips=(0, 0.0, -0.04), **tuck)),
+        (20, P(g, hR=up(-0.15, 1.58), hL=up(0.15, 1.90), spine=[("X", -4)], chest=[("Z", 0)], head=[("X", -14)],
+               fL=(0.13, -0.26, 0.22), fR=(-0.13, -0.26, 0.55), hips=(0, 0.0, 0.02), **tuck)),
         (40, None)])
     blk = P(g, hips=(0, 0.04, -0.12), spine=[("X", 10)], chest=[("Z", 0)], head=[("X", 8)],
             hR=(V(-0.22, -0.40, 1.25), V(-1.0, 0.0, 0.15), V(0, -1, 0)))
@@ -336,6 +358,8 @@ def _common(g, family):
     cast = P(g, hR=sky, spine=[("X", -10)], head=[("X", -22)], chest=[("Z", 0)])
     if family == "chains":
         cast["hL"] = mirror_hand(sky)
+    if family == "bow":
+        cast["hL"] = (V(0.14, -0.20, 1.95), V(0.0, -0.1, 1.0), V(0, -1, 0))
     C["Anim_Ult_Cast"] = (48, [(0, g), (10, cast), (34, P(cast, hips=(0, 0.02, -0.03))), (48, g)])
     return C
 
@@ -354,8 +378,8 @@ def _clips(family):
         C["Anim_Special_Plunge"] = _plunge(g)
     if family == "chains":
         C.update(_chains(g))
-    if family == "crossbow":
-        C.update(_crossbow(g))
+    if family == "bow":
+        C.update(_bow(g))
     if family == "cannon":
         C["Anim_Cannon_Fire"] = _cannon_fire_keys(g)
     return C
@@ -484,7 +508,7 @@ def apply_pose(arm, ctrls, pose, family):
         e = ctrls[f"IK_Hand_{side}"]
         e.location = D @ Vector(p)
         e.rotation_quaternion = Dq @ _hand_target_rot(arm, side, d, n)
-        ctrls[f"Pole_Arm_{side}"].location = D @ Vector(POLE_ARM_REST[side])
+        ctrls[f"Pole_Arm_{side}"].location = D @ Vector(pose.get(f"pole_{side}", POLE_ARM_REST[side]))
     for side in ("L", "R"):
         e = ctrls[f"IK_Foot_{side}"]
         e.location = Vector(pose.get(f"f{side}", REST_FEET[side]))

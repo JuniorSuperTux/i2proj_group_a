@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Callable, Optional
 
 import pyray as rl
@@ -20,7 +21,9 @@ log = logging.getLogger("xianqi.app")
 
 class App:
     def __init__(self, width: int = config.WINDOW_W, height: int = config.WINDOW_H, hidden: bool = False) -> None:
-        flags = rl.FLAG_WINDOW_RESIZABLE | rl.FLAG_VSYNC_HINT
+        flags = rl.FLAG_WINDOW_RESIZABLE
+        if not os.environ.get("XQ_NO_VSYNC"):          # benchmarks measure the uncapped frame cost
+            flags |= rl.FLAG_VSYNC_HINT
         if config.MSAA_4X:
             flags |= rl.FLAG_MSAA_4X_HINT
         if hidden:

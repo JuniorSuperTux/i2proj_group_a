@@ -998,70 +998,76 @@
     "loop": true
    }
   },
-  "crossbow": {
+  "bow": {
    "Anim_Idle": {
-    "file": "anims/crossbow/Anim_Idle.glb",
+    "file": "anims/bow/Anim_Idle.glb",
     "frames": 121,
     "fps": 60,
     "loop": true
    },
    "Anim_Run": {
-    "file": "anims/crossbow/Anim_Run.glb",
+    "file": "anims/bow/Anim_Run.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
    },
    "Anim_Dash": {
-    "file": "anims/crossbow/Anim_Dash.glb",
+    "file": "anims/bow/Anim_Dash.glb",
     "frames": 17,
     "fps": 60,
     "loop": true
    },
    "Anim_Climb": {
-    "file": "anims/crossbow/Anim_Climb.glb",
+    "file": "anims/bow/Anim_Climb.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
    },
    "Anim_Block_Hold": {
-    "file": "anims/crossbow/Anim_Block_Hold.glb",
+    "file": "anims/bow/Anim_Block_Hold.glb",
     "frames": 31,
     "fps": 60,
     "loop": true
    },
    "Anim_HitStop_Recoil": {
-    "file": "anims/crossbow/Anim_HitStop_Recoil.glb",
+    "file": "anims/bow/Anim_HitStop_Recoil.glb",
     "frames": 17,
     "fps": 60,
     "loop": false
    },
    "Anim_Shatter_Death": {
-    "file": "anims/crossbow/Anim_Shatter_Death.glb",
+    "file": "anims/bow/Anim_Shatter_Death.glb",
     "frames": 73,
     "fps": 60,
     "loop": false
    },
    "Anim_Air_Idle": {
-    "file": "anims/crossbow/Anim_Air_Idle.glb",
+    "file": "anims/bow/Anim_Air_Idle.glb",
     "frames": 61,
     "fps": 60,
     "loop": true
    },
    "Anim_Ult_Cast": {
-    "file": "anims/crossbow/Anim_Ult_Cast.glb",
+    "file": "anims/bow/Anim_Ult_Cast.glb",
     "frames": 49,
     "fps": 60,
     "loop": false
    },
    "Anim_Aim_Hold": {
-    "file": "anims/crossbow/Anim_Aim_Hold.glb",
+    "file": "anims/bow/Anim_Aim_Hold.glb",
+    "frames": 41,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Aim_Walk": {
+    "file": "anims/bow/Anim_Aim_Walk.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
    },
    "Anim_Bow_Shoot": {
-    "file": "anims/crossbow/Anim_Bow_Shoot.glb",
-    "frames": 25,
+    "file": "anims/bow/Anim_Bow_Shoot.glb",
+    "frames": 21,
     "fps": 60,
     "loop": false
    }
@@ -1223,10 +1229,10 @@
   },
   "elephant": {
    "model": "models/characters/character_elephant.glb",
-   "family": "crossbow",
-   "model_scale": 1.35,
+   "family": "bow",
+   "model_scale": 1.0,
    "weapons": [
-    "elephant/crossbow"
+    "elephant/bow"
    ],
    "chains": []
   },
@@ -1473,13 +1479,14 @@
    },
    "chains": [],
    "muzzle": null,
-   "show": "always"
+   "show": "always",
+   "bow_tips": null
   },
-  "elephant/crossbow": {
+  "elephant/bow": {
    "piece": "elephant",
-   "part": "crossbow",
-   "file": "models/weapons/W_elephant_crossbow.glb",
-   "attach_bone": "WeaponSocket_R",
+   "part": "bow",
+   "file": "models/weapons/W_elephant_bow.glb",
+   "attach_bone": "WeaponSocket_L",
    "offset": [
     0,
     0,
@@ -1493,33 +1500,45 @@
    ],
    "blade_tip": [
     0.0,
-    0.0,
-    0.56
+    0.1,
+    0.75
    ],
    "obb": {
     "center": [
      0.0,
-     0.0,
-     0.28
+     0.05,
+     0.375
     ],
     "axis": [
      0.0,
-     0.0,
-     1.0
+     0.13216,
+     0.99123
     ],
     "half_extents": [
-     0.31,
-     0.32,
-     0.07
+     0.4083,
+     0.05,
+     0.05
     ]
    },
    "chains": [],
    "muzzle": [
     0,
-    0.035,
-    0.58
+    0.02,
+    -0.0
    ],
-   "show": "always"
+   "show": "always",
+   "bow_tips": [
+    [
+     0.0,
+     0.1,
+     -0.75
+    ],
+    [
+     0.0,
+     0.1,
+     0.75
+    ]
+   ]
   },
   "horse/spear": {
    "piece": "horse",
@@ -1595,7 +1614,8 @@
     }
    ],
    "muzzle": null,
-   "show": "always"
+   "show": "always",
+   "bow_tips": null
   },
   "chariot/guandao": {
    "piece": "chariot",
@@ -1671,7 +1691,8 @@
     }
    ],
    "muzzle": null,
-   "show": "always"
+   "show": "always",
+   "bow_tips": null
   },
   "cannon/mortar": {
    "piece": "cannon",
@@ -1751,7 +1772,8 @@
     0,
     0.66
    ],
-   "show": "always"
+   "show": "always",
+   "bow_tips": null
   },
   "soldier/sword": {
    "piece": "soldier",
@@ -1793,7 +1815,8 @@
    },
    "chains": [],
    "muzzle": null,
-   "show": "always"
+   "show": "always",
+   "bow_tips": null
   },
   "soldier/sword_L": {
    "piece": "soldier",
@@ -1835,7 +1858,8 @@
    },
    "chains": [],
    "muzzle": null,
-   "show": "special"
+   "show": "special",
+   "bow_tips": null
   },
   "soldier/sword_back": {
    "piece": "soldier",
@@ -1886,7 +1910,8 @@
    },
    "chains": [],
    "muzzle": null,
-   "show": "not_special"
+   "show": "not_special",
+   "bow_tips": null
   },
   "queen/sword": {
    "piece": "queen",
@@ -1980,7 +2005,8 @@
     }
    ],
    "muzzle": null,
-   "show": "always"
+   "show": "always",
+   "bow_tips": null
   }
  },
  "materials": {

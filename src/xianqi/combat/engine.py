@@ -286,19 +286,35 @@ class CombatEngine:
             return
         spheres = self._target_spheres(atk, tgt)
         if atk.kit.kit == "chains":
-            hit = any(math.dist(c, p) < r + pr for c, r in spheres for p, pr in atk.rig.chain_spheres())
+            hit = self._whip_arc(atk, tgt) or any(
+                math.dist(c, p) < r + pr for c, r in spheres for p, pr in atk.rig.chain_spheres())
         else:
             hit = any(obb_sphere(o, c, r) for _part, o in atk.rig.weapon_obbs(atk.hit_scale()) for c, r in spheres)
         if hit:
             atk.hit_targets.add(id(tgt))
             self._melee_hit(atk, tgt)
 
+    @staticmethod
+    def _whip_arc(atk: Fighter, tgt: Fighter) -> bool:
+        """General basics (20.1): the chains sweep the whole front arc, so anything in
+        it is hit - not only what the simulated links happen to touch. The sweep sits
+        at waist height: a double jump (feet > 1.6 m up) clears it."""
+        rel = (tgt.position[0] - atk.position[0], tgt.position[2] - atk.position[2])
+        d = math.hypot(*rel)
+        if d > 3.7 * atk.rig.scale or d < 1e-4:
+            return False
+        f = atk.rig.forward()
+        cos = (rel[0] * f[0] + rel[1] * f[2]) / d
+        dy = tgt.position[1] - atk.position[1]
+        return cos > math.cos(math.radians(80)) and -1.0 < dy < 1.6
+
     def _melee_hit(self, atk: Fighter, tgt: Fighter) -> None:
         dmg = atk.hit_damage()
         fwd = atk.rig.forward()
         k = atk.kit.kit
         if k == "kanabo" and atk.state == State.SPECIAL:            # upswing: launch + stun (19.5)
-            self.damage(atk, tgt, dmg, knock=(0.0, 13.0, 0.0), stun=1.6, shake=0.08)
+            if self.damage(atk, tgt, dmg, knock=(0.0, 13.0, 0.0), stun=1.9, shake=0.08):
+                tgt.suspend_t = 1.9                                 # hangs at the apex for the spin (20.2)
         else:
             push = 6.0 if atk.is_finisher() else (4.0 if atk.state == State.SPECIAL else 2.0)
             up = 3.0 if atk.is_finisher() else 0.0
@@ -364,6 +380,15 @@ class CombatEngine:
         lst = self._chain_burns.setdefault(id(f), [])
         if f.state_time < 0.05:
             lst.clear()
+        if f.is_finisher() and "slam" not in f.hit_targets:        # overhead slam scorches a line ahead
+            f.hit_targets.add("slam")
+            fwd = f.rig.forward()
+            owner = int(self.side_of[id(f)])
+            for dist in (1.4, 2.5, 3.6):
+                x, z = f.position[0] + fwd[0] * dist, f.position[2] + fwd[2] * dist
+                lst.append((x, z))
+                self.spawn(E.Zone(owner, [x, z, 1.1, 12.0, 3.0]))
+                self.add_mark(x, z, 0.9, "scorch", owner)
         for tip in f.rig.chain_tips():
             if tip[1] > 0.12:
                 continue
@@ -468,8 +493,10 @@ class CombatEngine:
             self.spawn(E.Spears(owner, [f.yaw]))
 
     def _bolts(self, f: Fighter, owner: int) -> None:
+        """Bow arrows (20.3): leave from the bow grip toward the crosshair."""
         part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
         src = xform_point(part.matrix, part.meta["muzzle"]) if part else add(f.position, (0, 1.4, 0))
+        src = add(src, mul(f.rig.forward(), 0.25))
         aim = norm(sub(self.aim_target(f, src), src))
         dmg = 12.0 + 36.0 * f.shot_charge
         ult = 1 if f.flying else 0
@@ -552,8 +579,13 @@ class CombatEngine:
     def _trails(self, f: Fighter) -> None:
         active = f.state in ATTACK_STATES and f.state_time > 0.05 and f.melee()
         color = TRAIL_COLORS[f.piece]
-        for p in self._socket_parts(f):
-            self.vfx.trail((id(f), p.key, color), p.tip, p.base, active)
+        # Every socket part is sampled, hidden ones as inactive: a trail of a part that
+        # was put away (the Pawn's second sword) must fade instead of freezing in mid-air.
+        for p in f.rig.weapons:
+            if not p.meta["attach_bone"].startswith("WeaponSocket") or p.dropped is not None:
+                continue
+            vis = f.rig.part_visible(p)
+            self.vfx.trail((id(f), p.key, color), p.tip, p.base, active and vis)
 
     # -- shells (cannon basic / special, queen special) ------------------------------------------------------
     def _fire(self, f: Fighter, special: bool) -> None:

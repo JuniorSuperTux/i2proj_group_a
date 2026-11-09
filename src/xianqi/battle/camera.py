@@ -37,6 +37,10 @@ class ThirdPersonCamera:
         self._pivot = None
         self._dist = BASE_DIST
         self.zoom = BASE_DIST          # mouse wheel adjusts the distance (19.1)
+        self.aim_t = 0.0               # 0..1 bow-aim blend: tight over-the-shoulder view (20.3)
+        self.aerial = None             # (x, z): cannon nuke targeting looks down from above (20.5)
+        self.freeze_look = False
+        self._aer = None
 
     @property
     def position(self):
@@ -51,6 +55,8 @@ class ThirdPersonCamera:
         return (-math.cos(self.yaw), 0.0, math.sin(self.yaw))
 
     def look(self, dx: float, dy: float) -> None:
+        if self.freeze_look:
+            return
         self.yaw = (self.yaw - dx * MOUSE_SENS + math.pi) % (2 * math.pi) - math.pi
         self.pitch = max(PITCH_MIN, min(PITCH_MAX, self.pitch + dy * MOUSE_SENS))
 
@@ -58,14 +64,27 @@ class ThirdPersonCamera:
         self.scale = fighter_scale
         fx, fy, fz = fighter_pos
         f, r = self.forward(), self.right()
-        pivot = (fx + r[0] * SHOULDER * fighter_scale, fy + PIVOT_H * fighter_scale,
-                 fz + r[2] * SHOULDER * fighter_scale)
+        a = self.aim_t
+        if self.aerial is not None:                      # bird's-eye view over the blast zone
+            ax, az = self.aerial
+            want = (ax - f[0] * 7.0, 24.0, az - f[2] * 7.0)
+            self._aer = want if self._aer is None else tuple(damp(self._aer[i], want[i], 6.0, dt) for i in range(3))
+            self.cam.position = rl.Vector3(*self._aer)
+            self.cam.target = rl.Vector3(ax, 0.0, az)
+            self.cam.fovy = damp(self.cam.fovy, 55.0, 6.0, dt)
+            self._pivot = None
+            return
+        self._aer = None
+        shoulder = SHOULDER + 0.25 * a
+        pivot = (fx + r[0] * shoulder * fighter_scale, fy + (PIVOT_H + 0.08 * a) * fighter_scale,
+                 fz + r[2] * shoulder * fighter_scale)
         if self._pivot is None:
             self._pivot = pivot
         # Light smoothing on the pivot keeps hit-stop / bobbing from jolting the view.
         self._pivot = tuple(damp(self._pivot[i], pivot[i], 18.0, dt) for i in range(3))
-        want = self.zoom * fighter_scale
-        self._dist = damp(self._dist, want, 6.0, dt)
+        want = (self.zoom * (1.0 - a) + 1.5 * a) * fighter_scale
+        self._dist = damp(self._dist, want, 9.0, dt)
+        self.cam.fovy = 58.0 - 18.0 * a                   # zoom in on the arrow while aiming
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         px, py, pz = self._pivot
         cam_pos = (px - f[0] * self._dist * cp, py + self._dist * sp, pz - f[2] * self._dist * cp)

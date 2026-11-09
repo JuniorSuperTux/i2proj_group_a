@@ -31,6 +31,7 @@ BURN_RADIUS = 1.2
 BURN_LIFE = 3.0
 BURN_DPS = 10.0
 ARC_SPEED = 18.0
+MAX_PARTICLES = 1000
 
 
 def _c(rgb, a=255):
@@ -289,6 +290,8 @@ class VFXSystem:
                 p.vel = (p.vel[0] * 0.5, -p.vel[1] * 0.3, p.vel[2] * 0.5)
             p.size += p.grow * dt
         self.particles = [p for p in self.particles if p.life > 0]
+        if len(self.particles) > MAX_PARTICLES:          # worst-case ult moments stay cheap
+            self.particles = self.particles[-MAX_PARTICLES:]
         for g in self.ghosts:
             g[5] += dt
         self.ghosts = [g for g in self.ghosts if g[5] < g[4]]

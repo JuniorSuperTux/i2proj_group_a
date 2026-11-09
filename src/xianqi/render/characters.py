@@ -213,6 +213,7 @@ class CharacterRig:
         self.speed_scale = 1.0
         # The General's two burning chains, simulated from the hands (19.5).
         self.chain_mode = "idle"
+        self.bow_drawn = False
         self.war_chains: list[VerletChain] = []
         self._war_chains = piece_key == "general"
         self.update_pose(0.0)
@@ -371,7 +372,7 @@ class CharacterRig:
     CHAIN_NODES, CHAIN_SEG = 15, 0.26
     CHAIN_MODES = {
         "idle": ChainBehavior(gravity=1.0, damping=0.05, stiffness=0.0, iterations=6),
-        "swing": ChainBehavior(gravity=0.7, damping=0.03, stiffness=0.045, iterations=6),
+        "swing": ChainBehavior(gravity=0.5, damping=0.03, stiffness=0.14, iterations=6),
         "whirl": ChainBehavior(gravity=0.15, damping=0.03, stiffness=0.22, iterations=6),
     }
 
@@ -380,7 +381,10 @@ class CharacterRig:
         chest = self.bone_world("Chest")
         out = sub(hand, chest)
         out = norm((out[0], 0.0, out[2])) if abs(out[0]) + abs(out[2]) > 1e-4 else self.forward()
-        drop = -0.15 if self.chain_mode == "whirl" else -0.55
+        if self.chain_mode == "swing":                     # lash forward through the front arc (20.1)
+            f = self.forward()
+            out = norm((out[0] * 0.6 + f[0], 0.0, out[2] * 0.6 + f[2]))
+        drop = {"whirl": -0.12, "swing": -0.28}.get(self.chain_mode, -0.55)
         d = norm((out[0], drop, out[2]))
         return [add(hand, mul(d, self.CHAIN_SEG * i)) for i in range(self.CHAIN_NODES)]
 
@@ -481,6 +485,29 @@ class CharacterRig:
         self.draw_chains()
         if self.war_chains and self.weapon_alpha > 0.3:
             _draw_war_chains(self.war_chains, self.weapon_alpha)
+        self._draw_bow_string()
+
+    def _draw_bow_string(self) -> None:
+        """Bow string + nocked arrow (20.3): pulled back to the right hand while aiming."""
+        for part in self.weapons:
+            tips = part.meta.get("bow_tips")
+            if not tips or part.matrix is None or not self.part_visible(part):
+                continue
+            a, b = (xform_point(part.matrix, t) for t in tips)
+            if self.bow_drawn and part.dropped is None:
+                nock = self.bone_world("Hand_R")
+                C.DrawLine3D(a, nock, (235, 225, 200, 255))
+                C.DrawLine3D(nock, b, (235, 225, 200, 255))
+                grip = xform_point(part.matrix, (0.0, 0.0, 0.0))
+                d = norm(sub(grip, nock))
+                head = add(grip, mul(d, 0.18))
+                C.DrawCylinderEx(nock, head, 0.008, 0.008, 5, (120, 80, 40, 255))
+                C.DrawCylinderEx(head, add(head, mul(d, 0.09)), 0.022, 0.0, 6, (200, 205, 215, 255))
+                for k in (-1, 1):                              # fletching
+                    off = (0.0, 0.025 * k, 0.0)
+                    C.DrawLine3D(add(nock, off), add(add(nock, mul(d, 0.12)), (0.0, 0.0, 0.0)), (220, 40, 50, 255))
+            else:
+                C.DrawLine3D(a, b, (235, 225, 200, 255))
 
     def draw_weapons(self) -> None:
         prog = self.assets.metal
@@ -522,17 +549,31 @@ class CharacterRig:
 
 
 def _draw_war_chains(chains, alpha: float) -> None:
-    """Heavy iron links with a burning glow (19.5)."""
+    """Iron chains glowing red-hot toward the ends (19.5, 20.1): each segment is split
+    into short alternating links (a flat oval and a thin cross bar), with a molten
+    core that brightens toward the tip."""
     for sim in chains:
         pts = sim.pos
-        for i in range(len(pts) - 1):
-            C.DrawCylinderEx(pts[i], pts[i + 1], 0.045, 0.045, 6, (48, 44, 42, 255))
-            if i % 2 == 0:
-                C.DrawSphere(pts[i], 0.06, (70, 62, 58, 255))
+        n = len(pts)
+        for i in range(n - 1):
+            a, b = pts[i], pts[i + 1]
+            for k in range(3):                             # three links per simulated segment
+                u0, u1 = k / 3.0, (k + 0.82) / 3.0
+                p0 = add(mul(a, 1 - u0), mul(b, u0))
+                p1 = add(mul(a, 1 - u1), mul(b, u1))
+                heat = i / n
+                col = (int(70 + 120 * heat), int(52 + 30 * heat), int(46 - 10 * heat), 255)
+                if k % 2 == 0:
+                    C.DrawCylinderEx(p0, p1, 0.028, 0.028, 5, col)
+                else:
+                    C.DrawCylinderEx(p0, p1, 0.016, 0.016, 4, col)
+                    C.DrawSphere(p0, 0.034, col)
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-        for i in range(2, len(pts) - 1):
-            heat = i / len(pts)
-            C.DrawCylinderEx(pts[i], pts[i + 1], 0.07, 0.07, 6, (255, int(90 + 80 * heat), 20, int(60 * alpha)))
+        for i in range(3, n - 1):
+            heat = (i - 3) / max(1, n - 4)
+            C.DrawCylinderEx(pts[i], pts[i + 1], 0.05, 0.05, 6,
+                             (255, int(70 + 110 * heat), 20, int((25 + 70 * heat) * alpha)))
+        C.DrawSphere(pts[-1], 0.09, (255, 170, 60, int(120 * alpha)))
         rl.end_blend_mode()
 
 

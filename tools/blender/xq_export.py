@@ -23,7 +23,7 @@ import xq_body
 import xq_props
 import xq_weapons
 
-COMMON = dict(export_format="GLB", use_selection=True, export_yup=True, export_apply=False,
+COMMON = dict(export_format="GLB", use_selection=True, use_active_scene=True, export_yup=True, export_apply=False,
               export_skins=True, export_influence_nb=4, export_def_bones=False,
               export_morph=False, export_cameras=False, export_lights=False)
 

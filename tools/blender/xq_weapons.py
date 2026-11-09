@@ -342,6 +342,32 @@ def arbalest():
                    muzzle=(0, -0.58, 0.035))
 
 
+def longbow():
+    """Elephant (20.3): a recurve longbow held in the LEFT fist. Socket frame: limbs
+    along +-Y (the fist points up the bow), string side toward +Z (back at the
+    archer). The string and the nocked arrow are drawn at runtime from `bow_tips`."""
+    b = Builder()
+    b.cyl("leather_straps", 0.09, -0.09, 0.026)                         # grip wrap
+    n = 10
+    for s in (1, -1):
+        prev = None
+        for i in range(n + 1):
+            t = i / n
+            y = s * (0.09 + 0.66 * t)
+            z = 0.13 * t * t - 0.03 * math.sin(t * math.pi)              # recurve: bends back, tips flick out
+            if prev is not None:
+                (py, pz) = prev
+                L = math.hypot(y - py, z - pz)
+                tmp_r = 0.022 * (1.0 - 0.55 * t)
+                b.box("wood_lacquer", (0.0, (y + py) / 2, (z + pz) / 2), (tmp_r * 1.6, L + 0.004, tmp_r),
+                      rot=(math.atan2(z - pz, y - py), 0, 0))
+            prev = (y, z)
+        b.sphere("engraved_gold", (0.0, s * 0.75, 0.10), 0.016)            # horn nocks
+    b.box("engraved_gold", (0.0, 0.0, -0.02), (0.05, 0.05, 0.02))
+    return b, dict(base=(0, 0.0, 0), tip=(0, -0.75, 0.10), width=0.06, thick=0.06, chains=[],
+                   muzzle=(0, 0.0, 0.02), bow_tips=[(0.0, 0.75, 0.10), (0.0, -0.75, 0.10)])
+
+
 # piece -> list of (part_id, builder_fn, attach_bone, mirror_x, offset, rot_steps)
 # offset / rot_steps are in RAYLIB model axes (Y up, character faces +Z), applied
 # at the attach bone's bind-pose head: M = D_bone · T(head + offset) · R(steps).
@@ -353,7 +379,7 @@ def arbalest():
 WEAPON_KITS = {
     "general":  [],
     "advisor":  [("kanabo", kanabo, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "elephant": [("crossbow", arbalest, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "elephant": [("bow", longbow, "WeaponSocket_L", False, (0, 0, 0), [])],
     "horse":    [("spear", long_spear, "WeaponSocket_R", False, (0, 0, 0), [])],
     "chariot":  [("guandao", guandao, "WeaponSocket_R", False, (0, 0, 0), [])],
     "cannon":   [("mortar", hand_mortar, "WeaponSocket_R", False, (0, 0, 0), [])],
@@ -365,7 +391,7 @@ WEAPON_KITS = {
 # When a part is drawn: "special" = only during the special, "not_special" = otherwise.
 PART_SHOW = {"soldier/sword_L": "special", "soldier/sword_back": "not_special"}
 PIECE_FAMILY = {"general": "chains", "chariot": "polearm", "horse": "polearm", "cannon": "cannon",
-                "advisor": "blade", "soldier": "blade", "queen": "blade", "elephant": "crossbow"}
+                "advisor": "blade", "soldier": "blade", "queen": "blade", "elephant": "bow"}
 
 
 def _mirror_pt(p, mirror):
@@ -400,6 +426,7 @@ def build_all():
                 chains=chains,
                 muzzle=b2r(_mirror_pt(meta["muzzle"], mirror)) if "muzzle" in meta else None,
                 show=PART_SHOW.get(f"{piece}/{part_id}", "always"),
+                bow_tips=[b2r(_mirror_pt(t, mirror)) for t in meta["bow_tips"]] if "bow_tips" in meta else None,
                 object=obj.name,
             )
     print("weapon parts:", len(parts))

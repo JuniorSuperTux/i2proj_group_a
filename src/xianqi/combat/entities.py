@@ -368,7 +368,7 @@ class Bolt(Ent):
         for f in eng.enemies_of(self.owner):
             if id(f) in self.hit:
                 continue
-            if any(math.dist(c, self.p) < r + 0.15 for c, r in f.rig.hurt_spheres()):
+            if any(math.dist(c, self.p) < r + 0.35 for c, r in f.rig.hurt_spheres()):   # bigger arrow hitbox (20.3)
                 self.hit.add(id(f))
                 eng.damage_side(self.owner, f, self.dmg, burn=(8.0, 3.0) if self.ult else None,
                                 point=self.p)
