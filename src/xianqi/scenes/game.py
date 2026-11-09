@@ -15,7 +15,7 @@ from ..render import layout
 from ..render.board_view import BoardView
 from ..render.environment import Env
 from ..render.world import OrbitCamera, render_world, shadow_pass
-from ..ui.widgets import C, TextButton, Toasts, glow_line, glow_text, text, ui_scale
+from ..ui.widgets import C, TextButton, Toasts, get_cjk_font, glow_line, glow_text, text, ui_scale
 
 DRAG_THRESHOLD_PX = 6.0
 SNAP_RADIUS = layout.SNAP_RADIUS   # CLAUDE.md 12.3
@@ -474,12 +474,12 @@ class GameScene(Scene):
             col = side_color(side)
             glyph = "帥" if side is Side.RED else "將"
             if active:
-                glow_text(f, glyph, 36 * sc, y - 4 * sc, 26 * sc, C(col), C(col), align="center", strength=0.8)
+                glow_text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col), C(col), align="center", strength=0.8)
             else:
-                text(f, glyph, 36 * sc, y - 4 * sc, 26 * sc, C(col, 0.45), align="center")
+                text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, 0.45), align="center")
             name = self.link.names.get(side, side.label)
             tag = f" ({self._local_label(side).lower()})" if self.link.online else ""
-            text(f, f"{name.upper()}{tag}", 56 * sc, y, 13 * sc, C(config.TEXT) if active else C(config.TEXT_DIM), spacing=1)
+            text(f, f"{name.upper()}{tag}", 76 * sc, y, 13 * sc, C(config.TEXT) if active else C(config.TEXT_DIM), spacing=1)
             y += 36 * sc
 
         # Turn banner (top-centre)
@@ -501,24 +501,41 @@ class GameScene(Scene):
              C(config.CYAN_ACCENT) if self.link.peer_connected else C(config.RED_ACCENT), spacing=2, align="right")
 
         # Move log (right)
-        text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=2, align="right")
+        text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 12 * sc, C(config.TEXT_FAINT), spacing=2, align="right")
+        # Fixed columns (21.3): move number | piece glyph (centred on the row) | notation,
+        # so CJK glyphs and Latin text line up row to row.
         hist = m.history[-16:]
         base = len(m.history) - len(hist)
-        ly = 76 * sc
+        size = 12 * sc
+        row_h = 24 * sc
+        x_num = w - 250 * sc
+        x_glyph = x_num + 58 * sc
+        x_txt = x_glyph + 22 * sc
+        cjk = get_cjk_font() or f
+        ly = 80 * sc
         for i, rec in enumerate(hist):
             n = base + i
-            prefix = f"{n // 2 + 1}." if n % 2 == 0 else "   "
-            fade = 0.45 + 0.55 * (i + 1) / len(hist)
-            text(f, f"{prefix} {rec.notation}", w - 24 * sc, ly, 11 * sc, C(side_color(rec.piece.side), fade),
-                 align="right", shadow=False)
-            ly += 18 * sc
+            fade = 0.5 + 0.5 * (i + 1) / len(hist)
+            col = C(side_color(rec.piece.side), fade)
+            cy = ly + row_h / 2
+            if n % 2 == 0:
+                text(f, f"{n // 2 + 1}.", x_num, cy - size / 2, size, C(config.TEXT_DIM, fade))
+            gs = row_h * 1.45                         # Noto CJK has ~25% em padding
+            gm = rl.measure_text_ex(cjk, rec.piece.glyph, gs, 0)
+            gp = rl.Vector2(x_glyph - gm.x / 2, cy - gm.y / 2)
+            for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                rl.draw_text_ex(cjk, rec.piece.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs, 0, C((6, 5, 10), fade))
+            rl.draw_text_ex(cjk, rec.piece.glyph, gp, gs, 0, col)
+            rest = rec.notation.split(" ", 1)[1] if " " in rec.notation else rec.notation
+            text(f, rest.replace("↓", " v").replace("✗", "×"), x_txt, cy - size / 2, size, col)
+            ly += row_h
 
         # Captured pieces (bottom-left): what each side has taken
         by = h - 68 * sc
         for side in (Side.RED, Side.BLACK):
             taken = [r.captured for r in m.history if r.captured is not None and r.piece.side is side]
-            text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT), spacing=1)
-            gx = 110 * sc
+            lw, _ = text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT), spacing=1)
+            gx = 24 * sc + lw + 14 * sc
             for p in taken[-10:]:
                 text(f, p.glyph, gx, by - 4 * sc, 18 * sc, C(side_color(p.side), 0.9))
                 gx += 22 * sc

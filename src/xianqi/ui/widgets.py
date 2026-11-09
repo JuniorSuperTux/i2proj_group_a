@@ -29,6 +29,8 @@ def ui_scale() -> float:
 
 
 _CJK_FONT = None
+_UI_FONT = None          # Press Start 2P: pixel font, drawn on whole pixels with an outline (21.3)
+OUTLINE_RGB = (6, 5, 10)
 
 # CJK glyphs in Noto Serif CJK have ~25% internal padding in the em-square.
 # Scale them up so they appear slightly larger than the adjacent Latin text.
@@ -42,6 +44,24 @@ def set_cjk_font(font) -> None:
 
 def get_cjk_font():
     return _CJK_FONT
+
+
+def set_ui_font(font) -> None:
+    global _UI_FONT
+    _UI_FONT = font
+
+
+def _is_pixel(font) -> bool:
+    return _UI_FONT is not None and font is not None and font.texture.id == _UI_FONT.texture.id
+
+
+def _px(font, size: float) -> float:
+    """Pixel font: whole-pixel sizes, snapped to the 8 px design grid when close, so
+    every design pixel covers the same number of screen pixels (no blur)."""
+    if not _is_pixel(font):
+        return size
+    g = round(size / 8.0) * 8.0
+    return g if g >= 8 and abs(g - size) <= 1.6 else float(max(6, round(size)))
 
 
 def _split_runs(s: str) -> list[tuple[str, bool]]:
@@ -65,6 +85,7 @@ def _split_runs(s: str) -> list[tuple[str, bool]]:
 def measure(font, text: str, size: float, spacing: float = 1.0):
     if not text:
         return rl.Vector2(0, 0)
+    size = _px(font, size)
     cjk = _CJK_FONT
     if cjk is not None and font is not None and font.texture.id != cjk.texture.id and any(ord(c) > 127 for c in text):
         runs = _split_runs(text)
@@ -86,6 +107,9 @@ def measure(font, text: str, size: float, spacing: float = 1.0):
 def _draw_raw(font, s: str, x: float, y: float, size: float, spacing: float, color) -> None:
     if not s:
         return
+    size = _px(font, size)
+    if _is_pixel(font):
+        x, y = round(x), round(y)
     cjk = _CJK_FONT
     if cjk is not None and font is not None and font.texture.id != cjk.texture.id and any(ord(c) > 127 for c in s):
         runs = _split_runs(s)
@@ -112,9 +136,23 @@ def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 
     elif align == "right":
         x -= m.x
     if shadow:
-        _draw_raw(font, s, x + 2, y + 2, size, spacing, rl.Color(0, 0, 0, int(color.a * 0.75)))
+        o = _outline_px(font, size)
+        _draw_raw(font, s, x + o + 1, y + o + 1, size, spacing, rl.Color(0, 0, 0, int(color.a * 0.6)))
+        outline(font, s, x, y, size, spacing, color.a / 255.0)
     _draw_raw(font, s, x, y, size, spacing, color)
     return m.x, m.y
+
+
+def _outline_px(font, size: float) -> int:
+    return max(1, round(_px(font, size) / 12.0))
+
+
+def outline(font, s: str, x: float, y: float, size: float, spacing: float = 1.0, alpha: float = 1.0) -> None:
+    """Dark border around text (21.3): 8 offset copies under the fill."""
+    o = _outline_px(font, size)
+    col = rl.Color(*OUTLINE_RGB, int(235 * max(0.0, min(1.0, alpha))))
+    for dx, dy in ((-o, 0), (o, 0), (0, -o), (0, o), (-o, -o), (o, -o), (-o, o), (o, o)):
+        _draw_raw(font, s, x + dx, y + dy, size, spacing, col)
 
 
 def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacing: float = 1.0, align="center",
@@ -132,6 +170,7 @@ def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacin
                       rl.Color(glow.r, glow.g, glow.b, int(255 * a * strength)))
     rl.end_blend_mode()
     _draw_raw(font, s, x + 2, y + 3, size, spacing, rl.Color(0, 0, 0, 170))
+    outline(font, s, x, y, size, spacing, color.a / 255.0)
     _draw_raw(font, s, x, y, size, spacing, color)
     return m.x, m.y
 

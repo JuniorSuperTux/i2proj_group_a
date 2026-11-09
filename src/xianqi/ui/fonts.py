@@ -87,7 +87,7 @@ class FontSet:
                 rl.unload_font(f)
 
 
-def _load(paths: list[str], size: int, codepoints: list[int], keep: list) -> Optional[object]:
+def _load(paths: list[str], size: int, codepoints: list[int], keep: list, pixel: bool = False) -> Optional[object]:
     cp_arr = ffi.new("int[]", codepoints)
     for path in paths:
         if not os.path.isfile(path):
@@ -103,8 +103,12 @@ def _load(paths: list[str], size: int, codepoints: list[int], keep: list) -> Opt
         if font.texture.id == 0 or font.texture.id == rl.get_font_default().texture.id or font.glyphCount < 10:
             continue
         keep.append(buf)
-        rl.gen_texture_mipmaps(font.texture)
-        rl.set_texture_filter(font.texture, rl.TEXTURE_FILTER_BILINEAR)
+        if pixel:
+            # Pixel font: nearest sampling keeps the blocky edges sharp (21.3).
+            rl.set_texture_filter(font.texture, rl.TEXTURE_FILTER_POINT)
+        else:
+            rl.gen_texture_mipmaps(font.texture)
+            rl.set_texture_filter(font.texture, rl.TEXTURE_FILTER_BILINEAR)
         log.info("loaded font %s @%dpx", os.path.basename(path), size)
         return font
     return None
@@ -119,7 +123,7 @@ def load_fonts(extra_ui_text: str = "") -> FontSet:
 
     # UI: PressStart2P-Regular for english text outside of big buttons
     ui_cps = list(range(32, 127))
-    ui = _load(UI_CANDIDATES, 64, ui_cps, keep) or default
+    ui = _load(UI_CANDIDATES, 64, ui_cps, keep, pixel=True) or default
 
     # CJK: Noto Serif CJK Bold for chinese characters and symbols
     cjk_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA + UI_EXTRA + extra_ui_text, latin=True)
@@ -130,6 +134,7 @@ def load_fonts(extra_ui_text: str = "") -> FontSet:
     glyph = _load(GLYPH_CANDIDATES, 256, glyph_cps, keep) or cjk
 
     font_set = FontSet(title=title, ui=ui, glyph=glyph, cjk=cjk, button=button, _buffers=keep)
-    from .widgets import set_cjk_font
+    from .widgets import set_cjk_font, set_ui_font
     set_cjk_font(cjk)
+    set_ui_font(ui if ui is not default else None)
     return font_set

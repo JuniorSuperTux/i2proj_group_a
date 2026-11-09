@@ -127,6 +127,30 @@ class Terrain:
                 best = (b, n, L)
         return None if best is None else best[:2]
 
+    def segment_hit(self, a, b, pad: float = 0.0) -> float:
+        """Fraction 0..1 along a->b where the segment first enters a box (1.0 = clear).
+        Slab test against each box (floor to top, grown by `pad`)."""
+        best = 1.0
+        d = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        for bx in self.boxes:
+            lo = (bx.x0 - pad, -0.01, bx.z0 - pad)
+            hi = (bx.x1 + pad, bx.top + pad, bx.z1 + pad)
+            t0, t1 = 0.0, best
+            for i in range(3):
+                if abs(d[i]) < 1e-9:
+                    if not lo[i] <= a[i] <= hi[i]:
+                        break
+                    continue
+                u0, u1 = (lo[i] - a[i]) / d[i], (hi[i] - a[i]) / d[i]
+                if u0 > u1:
+                    u0, u1 = u1, u0
+                t0, t1 = max(t0, u0), min(t1, u1)
+                if t0 > t1:
+                    break
+            else:
+                best = min(best, t0)
+        return best
+
     def blocks(self, p) -> bool:
         """Projectile test: is the point inside an obstacle?"""
         return any(b.contains(p) for b in self.boxes)

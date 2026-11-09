@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import textwrap
-
 import pyray as rl
 
 from .. import config
@@ -125,6 +123,21 @@ PAGES = [_intro_page()] + [_piece_page(k) for k in (Kind.GENERAL, Kind.ADVISOR, 
         + [_sea_page(), _duel_page(), _arena_page(), _lan_page()]
 
 
+def _wrap(font, para: str, size: float, width: float) -> list[str]:
+    """Greedy word wrap by measured width (CJK runs are drawn larger than Latin)."""
+    out, cur = [], ""
+    for word in para.split(" "):
+        trial = word if not cur else cur + " " + word
+        if cur and measure(font, trial, size, 1.0).x > width:
+            out.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        out.append(cur)
+    return out
+
+
 class RulesScene(BackdropScene):
     def __init__(self, app, page: int = 0) -> None:
         super().__init__(app)
@@ -134,10 +147,15 @@ class RulesScene(BackdropScene):
         self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=24)
         self.back_btn = TextButton("BACK", self.back, size=24)
         self.fade = 1.0
+        self.scroll = 0.0              # body scroll offset in px (21.3)
+        self._scroll_max = 0.0
+        self._bar = None               # (track rect, thumb rect) for dragging
+        self._drag = None              # mouse y offset inside the thumb while dragging
 
     def turn(self, d: int) -> None:
         self.page = (self.page + d) % len(PAGES)
         self.fade = 0.0
+        self.scroll = 0.0
 
     def back(self) -> None:
         self.app.go_menu()
@@ -156,6 +174,26 @@ class RulesScene(BackdropScene):
             self.turn(-1)
         if rl.is_key_pressed(rl.KEY_ESCAPE):
             self.back()
+        # Scroll long descriptions: wheel, arrow keys, or drag the scrollbar thumb.
+        step = 40 * ui_scale()
+        self.scroll -= rl.get_mouse_wheel_move() * step * 1.5
+        if rl.is_key_down(rl.KEY_DOWN):
+            self.scroll += step * dt * 12
+        if rl.is_key_down(rl.KEY_UP):
+            self.scroll -= step * dt * 12
+        if self._bar is not None:
+            track, thumb = self._bar
+            if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT):
+                if rl.check_collision_point_rec(mouse, thumb):
+                    self._drag = mouse.y - thumb.y
+                elif rl.check_collision_point_rec(mouse, rl.Rectangle(track.x - 8, track.y, track.width + 16, track.height)):
+                    self._drag = thumb.height / 2
+            if self._drag is not None and rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
+                span = max(1.0, track.height - thumb.height)
+                self.scroll = (mouse.y - self._drag - track.y) / span * self._scroll_max
+        if not rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
+            self._drag = None
+        self.scroll = max(0.0, min(self._scroll_max, self.scroll))
 
     def draw_ui(self) -> None:
         f = self.app.font
@@ -163,23 +201,53 @@ class RulesScene(BackdropScene):
         sc = ui_scale()
         title, sub, body, diagram = PAGES[self.page]
         a = self.fade
-        text(f, "RULES & TUTORIAL", w / 2, h * 0.04, 12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+        text(f, "RULES & TUTORIAL", w / 2, h * 0.035, 16 * sc, C(config.TEXT_DIM), spacing=2, align="center")
         has_diagram = diagram is not None
         left = w * 0.08 if has_diagram else w / 2 - 430 * sc
         width = (w * 0.50) if has_diagram else 860 * sc
-        glow_text(f, title, left, h * 0.08, 26 * sc, C(config.TEXT, a), C(config.RED_ACCENT), spacing=2, align="left",
+        glow_text(f, title, left, h * 0.08, 32 * sc, C(config.TEXT, a), C(config.RED_ACCENT), spacing=2, align="left",
                   strength=a)
-        text(f, sub.upper(), left, h * 0.08 + 38 * sc, 11 * sc, C(config.CYAN_ACCENT, a), spacing=2)
+        text(f, sub.upper(), left, h * 0.08 + 46 * sc, 16 * sc, C(config.CYAN_ACCENT, a), spacing=2)
 
-        y = h * 0.08 + 68 * sc
-        size = 11 * sc
-        char_w = max(1.0, measure(f, "A", size, 1.0).x)
-        chars = max(20, int(width / (char_w * 1.05)))
+        # Body: larger text (21.3), wrapped by measured width, scrolled inside a clip
+        # rectangle with a scrollbar when it doesn't fit.
+        top = h * 0.08 + 84 * sc
+        bottom = h * 0.83
+        size = 16 * sc
+        lh = size * 1.6
+        bar_w = 6 * sc
+        lines = []
         for para in body:
-            for line in textwrap.wrap(para, chars):
-                text(f, line, left, y, size, C(config.TEXT, a * 0.92))
-                y += size * 1.55
-            y += size * 0.8
+            lines += [(ln, False) for ln in _wrap(f, para, size, width - bar_w * 4)]
+            lines.append(("", True))
+        total = sum(size * 0.7 if gap else lh for _, gap in lines)
+        view = bottom - top
+        self._scroll_max = max(0.0, total - view)
+        self.scroll = max(0.0, min(self._scroll_max, self.scroll))
+        rl.begin_scissor_mode(int(left - 12 * sc), int(top - 4 * sc), int(width + 24 * sc), int(view + 8 * sc))
+        y = top - self.scroll
+        for ln, gap in lines:
+            if gap:
+                y += size * 0.7
+                continue
+            if top - lh < y < bottom + lh:
+                text(f, ln, left, y, size, C(config.TEXT, a))
+            y += lh
+        rl.end_scissor_mode()
+        if self._scroll_max > 0.5:
+            track = rl.Rectangle(left + width - bar_w, top, bar_w, view)
+            th = max(36 * sc, view * view / total)
+            ty = top + (view - th) * (self.scroll / self._scroll_max)
+            thumb = rl.Rectangle(track.x - 2 * sc, ty, bar_w + 4 * sc, th)
+            self._bar = (track, thumb)
+            rl.draw_rectangle_rounded(track, 1.0, 6, C(config.TEXT_FAINT, 0.35 * a))
+            hot = self._drag is not None or rl.check_collision_point_rec(rl.get_mouse_position(), thumb)
+            rl.draw_rectangle_rounded(thumb, 1.0, 6, C(config.GOLD if hot else config.TEXT_DIM, 0.9 * a))
+            if self.scroll < self._scroll_max - 1:      # more below: soft hint
+                text(f, "SCROLL ↓", left + width - bar_w, bottom + 6 * sc, 10 * sc, C(config.TEXT_DIM, 0.7 * a),
+                     align="right")
+        else:
+            self._bar = None
 
         if has_diagram:
             bw = min(w * 0.30, (h * 0.72) / board_height(1.0))
@@ -199,7 +267,7 @@ class RulesScene(BackdropScene):
             else:
                 draw_mini_board(f, rect, None, arena_map=True, alpha=a)
 
-        text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.86, 11 * sc, C(config.TEXT_DIM), spacing=2,
+        text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.865, 14 * sc, C(config.TEXT_DIM), spacing=2,
              align="center")
         by = h * 0.92
         self.prev_btn.layout(w / 2 - 220 * sc, by)

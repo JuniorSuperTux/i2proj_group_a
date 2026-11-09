@@ -8,7 +8,7 @@
                    200 ms lag-compensated hits, the verdict via link.finish_duel()
     ClientDriver   network guest (Black): predicts its own fighter from local
                    input and reconciles toward the host (delta > 0.05 -> lerp,
-                   alpha = 0.35); the host's fighter is a smoothed puppet
+                   alpha = 1 - exp(-14 dt), history-shifted); the host's fighter is a smoothed puppet
 
 Disconnects (15.4): when the peer goes silent the duel freezes; the guest
 re-dials with its resume token; after 10 s the silent side loses the duel if
@@ -26,7 +26,7 @@ from typing import Optional
 from ..combat.engine import CameraShake, CombatEngine
 from ..combat.fighter import (Fighter, Intent, State, apply_state, pack_fighter, puppet_step,
                               unpack_fighter)
-from ..combat.mathx import length, sub
+from ..combat.mathx import add, length, sub
 from ..game.pieces import Kind, Side
 from ..net import protocol as P
 from ..render.characters import CharacterRig
@@ -36,13 +36,15 @@ from .state import BattleResult, BattleState, Pickup
 from .terrain import Terrain
 
 SIM_HZ = 60.0
-SNAP_HZ = 30.0
+SNAP_HZ = 60.0                # LAN: twice the old rate, ~40 KB/s (21.2)
 COUNTDOWN_SEC = 3.0
 RESULT_SEC = 3.2
 STALE_SEC = 0.75              # no packets for this long -> freeze + "waiting"
 DISCONNECT_LOSE_SEC = 10.0    # silent this long -> the silent side loses (15.4)
 RECONCILE_EPS = 0.05          # SPECS 3.3
-RECONCILE_ALPHA = 0.35
+RECONCILE_RATE = 14.0         # /s: own-fighter error bleeds off frame-rate independently (21.2)
+RECONCILE_SNAP = 1.5          # m: errors this large are applied at once (teleport-size mispredictions)
+PUPPET_RATE = 22.0            # /s: remote fighter follows its extrapolated snapshot
 ORB_PICKUP_RADIUS = 0.9
 INPUT_SEND_DT = 1.0 / 60.0    # guest input packets: 60 /s whatever the frame rate (20.12)
 FORCED_STATES = {State.RECOIL, State.DEATH, State.STUN}
@@ -414,6 +416,7 @@ class HostDriver(DuelDriver):
             if self.phase_t >= COUNTDOWN_SEC:
                 self._set_phase("fight")
             self._maybe_snapshot(dt)
+            self.link.flush()
             return
         # fight
         ls, rs = sim.setup.local_side, sim.setup.local_side.opponent
@@ -430,6 +433,7 @@ class HostDriver(DuelDriver):
             self._result_from_state()
             self.link.finish_duel(self.verdict == "attacker", self.verdict_reason)
             self._set_phase("result")
+        self.link.flush()                                # snapshot + events leave this frame (21.2)
 
     def _maybe_snapshot(self, dt: float, force: bool = False) -> None:
         self._snap_acc += dt
@@ -571,7 +575,7 @@ class ClientDriver(DuelDriver):
         ls = sim.setup.local_side
         local, self.accepted = gate(sim.state, ls, sim.local, local)
         sim.local.update(dt, local, sim.remote)
-        self._apply_correction()
+        self._apply_correction(dt)
         self.counters.bump(local)                        # presses are counted every frame...
         self._in_acc += dt
         if self._in_acc >= INPUT_SEND_DT:                # ...but sent at most 60 times a second (20.12)
@@ -583,6 +587,7 @@ class ClientDriver(DuelDriver):
                         "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
                         "c": self.counters.as_list(), "b": bool(local.block), "h": bool(local.light_held),
                         "a": [round(v, 2) for v in local.aim] if local.aim is not None else None}, False)
+        self.link.flush()                                # the input leaves now, not next frame (21.2)
         self._puppets(dt)
         for side in sim.state.side_abilities:
             for slot in sim.state.side_abilities[side]:
@@ -599,6 +604,7 @@ class ClientDriver(DuelDriver):
         self.seq += 1
         self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [0.0, 0.0], "y": None,
                     "c": self.counters.as_list(), "b": False}, False)
+        self.link.flush()
 
     def _puppets(self, dt: float) -> None:
         """Remote fighter follows the latest snapshot, extrapolated by its velocity."""
@@ -607,7 +613,7 @@ class ClientDriver(DuelDriver):
         if t is not None and t["hitstop"] <= 0.0:
             p, v = t["pos"], t["vel"]
             t["pos"] = (p[0] + v[0] * dt, max(0.0, p[1] + v[1] * dt), p[2] + v[2] * dt)
-        puppet_step(sim.remote, dt, t, sim.local)
+        puppet_step(sim.remote, dt, t, sim.local, 1.0 - math.exp(-PUPPET_RATE * dt))
         if self.phase in ("result", "done"):
             puppet_step(sim.local, dt, None, sim.remote)
 
@@ -631,7 +637,9 @@ class ClientDriver(DuelDriver):
         launched = mine["vel"][1] > 8.0 and not me.airborne
         if mine["state"] != me.state and (mine["state"] in FORCED_STATES or launched or me.state_time > 0.3):
             apply_state(me, mine)
+            shift = sub(mine["pos"], me.position)
             me.position, me.velocity = mine["pos"], mine["vel"]
+            self._shift_history(shift)
             self._correction = (0.0, 0.0, 0.0)
         me.hitstop = max(me.hitstop, mine["hitstop"])
         me.ult_left = mine.get("ult", me.ult_left)
@@ -641,17 +649,34 @@ class ClientDriver(DuelDriver):
         ack = snap.get("a")
         predicted = next((p for q, p in self._hist if q == ack), None) if isinstance(ack, int) else None
         if predicted is not None:
+            # History entries are shifted by every correction already applied, so this
+            # is only the NEW error: no double-correcting, no rubber-band oscillation.
             err = sub(mine["pos"], predicted)
-            if length(err) > RECONCILE_EPS:
+            if length(err) > RECONCILE_SNAP:
+                self._apply_step(err)
+                self._correction = (0.0, 0.0, 0.0)
+            elif length(err) > RECONCILE_EPS:
                 self._correction = err
+            else:
+                self._correction = (0.0, 0.0, 0.0)
 
-    def _apply_correction(self) -> None:
+    def _shift_history(self, d) -> None:
+        if length(d) < 1e-9:
+            return
+        self._hist = deque(((q, add(p, d)) for q, p in self._hist), maxlen=self._hist.maxlen)
+
+    def _apply_step(self, step) -> None:
+        me = self.sim.local
+        me.position = add(me.position, step)
+        self._shift_history(step)
+
+    def _apply_correction(self, dt: float) -> None:
         c = self._correction
         if length(c) < 1e-4:
             return
-        step = tuple(v * RECONCILE_ALPHA for v in c)
-        me = self.sim.local
-        me.position = tuple(me.position[i] + step[i] for i in range(3))
+        k = 1.0 - math.exp(-RECONCILE_RATE * dt)
+        step = tuple(v * k for v in c)
+        self._apply_step(step)
         self._correction = tuple(c[i] - step[i] for i in range(3))
 
     def _host_lost(self) -> None:

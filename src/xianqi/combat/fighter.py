@@ -818,14 +818,14 @@ def _statuses(f: Fighter, s: dict) -> None:
     f.timer = s.get("timer", f.timer)
 
 
-def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter | None") -> None:
+def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter | None",
+                alpha: float = 0.35) -> None:
     """Remote fighter on the client: follow the host's snapshots smoothly and derive
     the animation events the local VFX hooks need."""
     f.events.clear()
     if target is not None:
         if f.state != target["state"]:
             apply_state(f, target)
-        alpha = 0.35
         f.position = tuple(f.position[i] + (target["pos"][i] - f.position[i]) * alpha for i in range(3))
         f.velocity = target["vel"]
         dyaw = (target["yaw"] - f.yaw + math.pi) % (2 * math.pi) - math.pi

@@ -152,6 +152,9 @@ class MatchLink:
     def duel_send(self, msg: dict, reliable: bool = True) -> None:
         pass
 
+    def flush(self) -> None:
+        """Push queued packets onto the wire now instead of at the next pump (21.2)."""
+
     def take_duel_messages(self) -> list[dict]:
         msgs, self.duel_inbox = self.duel_inbox, []
         return msgs
@@ -262,6 +265,9 @@ class _NetLink(MatchLink):
 
     def duel_send(self, msg: dict, reliable: bool = True) -> None:
         self.session.send(msg, reliable=reliable)
+
+    def flush(self) -> None:
+        self.session.flush()
 
     def _handle_common(self, msg: dict) -> bool:
         t = msg["t"]

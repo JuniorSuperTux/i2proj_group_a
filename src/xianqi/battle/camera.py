@@ -17,13 +17,16 @@ from ..core.tween import damp
 
 MOUSE_SENS = 0.0026          # rad per pixel
 PITCH_MIN, PITCH_MAX = -1.15, 1.25   # aim up at the sky / down at the floor (19.1)
-BASE_DIST = 3.6              # metres behind a 1.0-scale fighter (closer by default, 19.1)
-ZOOM_MIN, ZOOM_MAX = 1.8, 9.0
+BASE_DIST = 2.7              # metres behind a 1.0-scale fighter (closer by default, 21.1)
+ZOOM_MIN, ZOOM_MAX = 1.6, 9.0
 ZOOM_STEP = 0.4
-SHOULDER = 0.55              # over-the-shoulder offset to the right
+SHOULDER = 0.45              # over-the-shoulder offset to the right
 PIVOT_H = 1.55               # look pivot height (chest / head)
 RETICLE_Y = 0.46             # crosshair height as a fraction of the screen (HUD draws it here)
 AIM_RANGE = 60.0             # metres: aim point when the crosshair ray hits nothing
+EYE_H = 1.62                 # first-person eye height (x fighter scale)
+WALL_PAD = 0.18              # keep the third-person camera this far off walls
+FP_BLOCKED = 0.55            # third-person boom shorter than this (m) -> switch to first person
 
 
 class ThirdPersonCamera:
@@ -41,6 +44,13 @@ class ThirdPersonCamera:
         self.aerial = None             # (x, z): cannon nuke targeting looks down from above (20.5)
         self.freeze_look = False
         self._aer = None
+        self.terrain = None            # duel terrain: walls behind the fighter switch to first person
+        self.fp_t = 0.0                # 0 = third person, 1 = first person (back against a wall)
+
+    @property
+    def first_person(self) -> bool:
+        """Hide the local fighter's own model once the view is mostly first person."""
+        return self.fp_t > 0.55
 
     @property
     def position(self):
@@ -73,6 +83,7 @@ class ThirdPersonCamera:
             self.cam.target = rl.Vector3(ax, 0.0, az)
             self.cam.fovy = damp(self.cam.fovy, 55.0, 6.0, dt)
             self._pivot = None
+            self.fp_t = 0.0
             return
         self._aer = None
         shoulder = SHOULDER + 0.25 * a
@@ -89,6 +100,23 @@ class ThirdPersonCamera:
         px, py, pz = self._pivot
         cam_pos = (px - f[0] * self._dist * cp, py + self._dist * sp, pz - f[2] * self._dist * cp)
         cam_pos = (cam_pos[0], max(0.35, cam_pos[1]), cam_pos[2])     # never under the arena floor
+        # Back against a wall (21.1): the boom from the pivot to the camera runs into a
+        # box. Pull the camera in front of the wall; when there's too little room, blend
+        # into a first-person view from the eyes. Facing the wall never triggers this:
+        # only the space behind the fighter is tested.
+        want_fp = 0.0
+        if self.terrain is not None:
+            hit = self.terrain.segment_hit(self._pivot, cam_pos, WALL_PAD)
+            if hit < 1.0:
+                room = self._dist * hit
+                cam_pos = tuple(self._pivot[i] + (cam_pos[i] - self._pivot[i]) * hit for i in range(3))
+                want_fp = 1.0 if room < FP_BLOCKED * fighter_scale else 0.0
+        self.fp_t = damp(self.fp_t, want_fp, 14.0, dt)
+        if self.fp_t > 1e-3:
+            eye = (fx + f[0] * 0.18 * fighter_scale, fy + EYE_H * fighter_scale, fz + f[2] * 0.18 * fighter_scale)
+            k = self.fp_t
+            cam_pos = tuple(cam_pos[i] * (1.0 - k) + eye[i] * k for i in range(3))
+            px, py, pz = (self._pivot[i] * (1.0 - k) + eye[i] * k for i in range(3))
         # Look along the aim: pitching up looks at the sky, pitching down at the floor.
         target = (px + f[0] * 3.0 * cp, py - sp * 3.0, pz + f[2] * 3.0 * cp)
         self.cam.position = rl.Vector3(cam_pos[0] + shake[0], cam_pos[1] + shake[1], cam_pos[2] + shake[2])

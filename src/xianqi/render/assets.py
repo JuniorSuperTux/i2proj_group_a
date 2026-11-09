@@ -486,7 +486,7 @@ class RenderAssets:
                     a = i * math.pi / 4
                     rl.draw_circle_v(rl.Vector2(c.x + math.cos(a) * w * 0.375, c.y + math.sin(a) * w * 0.375), w * 0.018,
                                      rl.Color(*col, 255))
-            size = w * 0.50
+            size = w * 0.74                      # bigger glyph, still inside the inner ring (21.3)
             m = rl.measure_text_ex(font, glyph, size, 0)
             pos = rl.Vector2(c.x - m.x / 2, c.y - m.y / 2 - size * 0.02)
             rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + w * 0.008, pos.y + w * 0.010), size, 0, rl.Color(*shadow, 230))

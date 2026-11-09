@@ -185,6 +185,7 @@ class DuelScene(Scene):
                                (red.stats.glyph(Side.RED), black.stats.glyph(Side.BLACK)))
         self.arena.set_terrain(self.sim.terrain)
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
+        self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st)
         self.vfx.clear()
         self._clashes_seen = 0
@@ -267,8 +268,9 @@ class DuelScene(Scene):
             md = rl.get_mouse_delta() if self.capture_mouse else rl.Vector2(0, 0)
             f, r = self.camera.forward(), self.camera.right()
             k = 0.03
-            x = self._nuke_aim[0] - r[0] * md.x * k - f[0] * md.y * k
-            z = self._nuke_aim[1] - r[2] * md.x * k - f[2] * md.y * k
+            # Screen right = camera right, screen up = forward in the bird's-eye view (21.4).
+            x = self._nuke_aim[0] + r[0] * md.x * k - f[0] * md.y * k
+            z = self._nuke_aim[1] + r[2] * md.x * k - f[2] * md.y * k
             self._nuke_aim = (max(-14.5, min(14.5, x)), max(-14.5, min(14.5, z)))
             self.camera.aerial = self._nuke_aim
         else:
@@ -439,6 +441,8 @@ class DuelScene(Scene):
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
         self.skill.draw_pickups(self.sim.state, t)
         for f in self.sim.fighters.values():
+            if f is self.sim.local and self.camera.first_person:
+                continue                                  # first person: don't render our own head (21.1)
             f.rig.draw()
         draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
         rl.rl_disable_depth_mask()

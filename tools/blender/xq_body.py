@@ -45,7 +45,7 @@ PIECE_MORPHS: dict[str, Morph] = {
     "chariot":  Morph(girth=1.06, torso=1.05, accessories=["pauldrons", "chest_plate"]),
     "cannon":   Morph(accessories=["bandolier", "helmet_cone"]),
     "general":  Morph(torso=1.15, accessories=["pauldrons_ornate", "general_helm", "chest_plate"]),
-    "queen":    Morph(girth=0.95, limbs=0.95, accessories=["pauldrons", "crown_halo"]),
+    "queen":    Morph(girth=0.95, limbs=0.95, accessories=["dragon_scale_armor"]),   # xq_queen_armor
 }
 
 # Joint graph: name -> (position, radius, region). Left side mirrored automatically.
@@ -278,6 +278,8 @@ ACCESSORY_PARTS = {
 
 def build_armor(piece: str, armature: bpy.types.Object, col: bpy.types.Collection):
     morph = PIECE_MORPHS[piece]
+    if "dragon_scale_armor" in morph.accessories:
+        return _build_generated_armor(piece, morph, armature, col)
     parts = [p for acc in morph.accessories for p in ACCESSORY_PARTS[acc]]
     if not parts:
         return None
@@ -317,6 +319,50 @@ def build_armor(piece: str, armature: bpy.types.Object, col: bpy.types.Collectio
     obj.parent = armature
     mod = obj.modifiers.new("Armature", "ARMATURE")
     mod.object = armature
+    return obj
+
+
+def _build_generated_armor(piece, morph, armature, col):
+    """Many-piece generated armour (Queen dragon scale): gold scales, deep-gold plates, ruby eyes."""
+    import importlib
+    import xq_queen_armor
+    importlib.reload(xq_queen_armor)
+    pieces = xq_queen_armor.build(morph)
+    bm = bmesh.new()
+    groups: dict[str, list[int]] = {}
+    mats: list[int] = []
+    flats: list[bool] = []
+    for entry in pieces:
+        bone, mat_index, part = entry[:3]
+        flat = len(entry) > 3 and entry[3]
+        tmp_mesh = bpy.data.meshes.new("tmp")
+        part.to_mesh(tmp_mesh)
+        part.free()
+        start, fstart = len(bm.verts), len(bm.faces)
+        bm.from_mesh(tmp_mesh)
+        bpy.data.meshes.remove(tmp_mesh)
+        groups.setdefault(bone, []).extend(range(start, len(bm.verts)))
+        mats.extend([mat_index] * (len(bm.faces) - fstart))
+        flats.extend([flat] * (len(bm.faces) - fstart))
+    bm.faces.ensure_lookup_table()
+    for f, mi, fl in zip(bm.faces, mats, flats):
+        f.material_index = mi
+        f.smooth = not fl                     # low-poly helm facets stay flat shaded
+    mesh = bpy.data.meshes.new(f"{piece}_armor")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(f"{piece.capitalize()}_Armor", mesh)
+    link(obj, col)
+    mesh.materials.append(material("XQ_Armor_Gold", (1.0, 0.68, 0.16), metallic=1.0, roughness=0.12))
+    mesh.materials.append(material("XQ_Armor_GoldDeep", (0.80, 0.46, 0.08), metallic=1.0, roughness=0.2))
+    mesh.materials.append(material("XQ_Armor_Ruby", (0.85, 0.04, 0.06), metallic=0.6, roughness=0.1))
+    for bone, idx in groups.items():
+        vg = obj.vertex_groups.get(bone) or obj.vertex_groups.new(name=bone)
+        vg.add(idx, 1.0, "REPLACE")
+    obj.parent = armature
+    mod = obj.modifiers.new("Armature", "ARMATURE")
+    mod.object = armature
+    print(f"  {piece} armour: {len(pieces)} pieces, {len(mesh.polygons)} faces")
     return obj
 
 

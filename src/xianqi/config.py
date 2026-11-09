@@ -31,9 +31,9 @@ VOID_BG = (3, 3, 5, 255)               # #030305
 RED_ACCENT = (255, 42, 75, 255)        # #FF2A4B
 CYAN_ACCENT = (0, 229, 255, 255)       # #00E5FF
 GOLD = (255, 196, 92, 255)
-TEXT = (232, 226, 214, 255)
-TEXT_DIM = (150, 146, 140, 255)
-TEXT_FAINT = (90, 88, 96, 255)
+TEXT = (246, 241, 230, 255)
+TEXT_DIM = (200, 194, 184, 255)       # brighter for contrast on the void (21.3)
+TEXT_FAINT = (146, 142, 154, 255)
 
 SUN_LIGHT = (255, 242, 220)            # warm spotlight
 AQUA_BOUNCE = (10, 40, 60)             # cool river reflection
