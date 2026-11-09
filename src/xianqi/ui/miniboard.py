@@ -87,7 +87,7 @@ def draw_mini_board(font, rect, board: Board | None = None, moves=(), captures=(
     rl.draw_rectangle_gradient_v(int(river.x), int(river.y), int(river.width), int(river.height),
                                  C((10, 60, 90), 0.55 * alpha), C((5, 30, 50), 0.55 * alpha))
     cjk = get_cjk_font() or font
-    fs = cell * 0.55
+    fs = cell * 1.00
     for s, fx in (("楚 河", 0.27), ("漢 界", 0.73)):
         m = rl.measure_text_ex(cjk, s, fs, 2)
         rl.draw_text_ex(cjk, s, rl.Vector2(river.x + river.width * fx - m.x / 2, river.y + river.height / 2 - m.y / 2),
@@ -112,7 +112,7 @@ def draw_mini_board(font, rect, board: Board | None = None, moves=(), captures=(
             rl.draw_circle_v(rl.Vector2(p.x + 2, p.y + 3), r, C((0, 0, 0), 0.5 * alpha))
             rl.draw_circle_v(p, r, C(body, alpha))
             rl.draw_ring(p, r * 0.80, r * 0.88, 0, 360, 48, C(rim, 0.9 * alpha))
-            gs = r * 1.15
+            gs = r * 2.00
             m = rl.measure_text_ex(cjk, piece.glyph, gs, 0)
             rl.draw_text_ex(cjk, piece.glyph, rl.Vector2(p.x - m.x / 2, p.y - m.y / 2), gs, 0, C(rim, alpha))
     for sq in captures:

@@ -30,6 +30,10 @@ def ui_scale() -> float:
 
 _CJK_FONT = None
 
+# CJK glyphs in Noto Serif CJK have ~25% internal padding in the em-square.
+# Scale them up so they appear slightly larger than the adjacent Latin text.
+CJK_SCALE = 2.00
+
 
 def set_cjk_font(font) -> None:
     global _CJK_FONT
@@ -68,7 +72,8 @@ def measure(font, text: str, size: float, spacing: float = 1.0):
         max_h = 0.0
         for i, (part, is_c) in enumerate(runs):
             f = cjk if is_c else font
-            m = rl.measure_text_ex(f, part, size, spacing)
+            sz = size * CJK_SCALE if is_c else size
+            m = rl.measure_text_ex(f, part, sz, spacing)
             total_w += m.x
             if i > 0:
                 total_w += spacing
@@ -87,10 +92,13 @@ def _draw_raw(font, s: str, x: float, y: float, size: float, spacing: float, col
         cur_x = x
         for i, (part, is_c) in enumerate(runs):
             f = cjk if is_c else font
+            sz = size * CJK_SCALE if is_c else size
             if i > 0:
                 cur_x += spacing
-            rl.draw_text_ex(f, part, rl.Vector2(cur_x, y), size, spacing, color)
-            seg_m = rl.measure_text_ex(f, part, size, spacing)
+            # Vertically centre larger CJK glyphs against the Latin baseline
+            dy = (sz - size) * 0.5 if is_c else 0.0
+            rl.draw_text_ex(f, part, rl.Vector2(cur_x, y - dy), sz, spacing, color)
+            seg_m = rl.measure_text_ex(f, part, sz, spacing)
             cur_x += seg_m.x
     else:
         rl.draw_text_ex(font, s, rl.Vector2(x, y), size, spacing, color)
