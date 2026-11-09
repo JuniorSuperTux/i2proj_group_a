@@ -24,6 +24,17 @@ uniform float u_emissive;        // >0 for the Queen's lava blades
 uniform vec3 u_emissiveColor;
 uniform float u_time;
 uniform float u_hitFlash;
+uniform float u_dissolve;         // 0 = solid, 1 = gone (weapon vanish / appear, 19.2)
+uniform vec3 u_dissolveColor;     // glowing edge colour (team)
+
+float dhash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float dnoise(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(mix(dhash(i), dhash(i + vec3(1, 0, 0)), f.x), mix(dhash(i + vec3(0, 1, 0)), dhash(i + vec3(1, 1, 0)), f.x), f.y);
+    float b = mix(mix(dhash(i + vec3(0, 0, 1)), dhash(i + vec3(1, 0, 1)), f.x), mix(dhash(i + vec3(0, 1, 1)), dhash(i + vec3(1, 1, 1)), f.x), f.y);
+    return mix(a, b, f.z);
+}
 uniform vec3 u_flashPos;
 uniform vec3 u_flashColor;
 uniform float u_flashIntensity;
@@ -82,5 +93,12 @@ void main() {
         color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, d / max(dist, 1e-4)), 0.0);
     }
     color = mix(color, vec3(1.5), u_hitFlash * 0.6);
+    if (u_dissolve > 0.0) {
+        // Digital dissolve: blocky cells blink out from the tip, edges burn in the team colour.
+        float n = 0.65 * dnoise(fragPosition * 14.0) + 0.35 * dhash(floor(fragPosition * 40.0));
+        if (n < u_dissolve) discard;
+        float edge = 1.0 - smoothstep(u_dissolve, u_dissolve + 0.12, n);
+        color += u_dissolveColor * edge * 6.0;
+    }
     finalColor = vec4(color, 1.0);
 }

@@ -20,6 +20,7 @@ from xq_common import ANIM_DIR, ASSETS, CHAR_DIR, FPS, WEAPON_DIR, b2r, deselect
 from xq_rig import ARMATURE_NAME, BONE_NAMES
 import xq_anims
 import xq_body
+import xq_props
 import xq_weapons
 
 COMMON = dict(export_format="GLB", use_selection=True, export_yup=True, export_apply=False,
@@ -125,7 +126,25 @@ def export_weapons(parts):
             bpy.data.objects.remove(tmp, do_unlink=True)
 
 
-def build_manifest(arm, char_files, clips, parts):
+def export_props(objs):
+    """Arena props (CLAUDE.md 19): rigid GLBs, Y-up, authored at display scale."""
+    col = bpy.data.collections["XQ_Props"]
+    d = os.path.join(ASSETS, "models", "props")
+    os.makedirs(d, exist_ok=True)
+    out = {}
+    for name, src in objs.items():
+        tmp = bpy.data.objects.new(src.name + "_export", src.data)
+        col.objects.link(tmp)
+        try:
+            path = os.path.join(d, f"{name}.glb")
+            _export(path, [tmp], export_animations=False, export_materials="EXPORT", export_skins=False)
+            out[name] = _rel(path, ASSETS)
+        finally:
+            bpy.data.objects.remove(tmp, do_unlink=True)
+    return out
+
+
+def build_manifest(arm, char_files, clips, parts, props=None):
     rest = {b.name: dict(head=b2r(b.head_local), tail=b2r(b.tail_local)) for b in arm.data.bones}
     pieces = {}
     for piece, morph in xq_body.PIECE_MORPHS.items():
@@ -144,7 +163,7 @@ def build_manifest(arm, char_files, clips, parts):
         meta["file"] = "models/" + meta["file"]
     manifest = dict(
         version=1, up="+Y", forward="+Z", fps=FPS, bones=BONE_NAMES, bone_rest=rest,
-        clips=clips, pieces=pieces,
+        clips=clips, pieces=pieces, props=props or {},
         weapons={k: {kk: vv for kk, vv in v.items() if kk != "object"} for k, v in parts.items()},
         materials={k: dict(color=list(v["color"]), metallic=v.get("metallic", 0.0),
                            roughness=v.get("roughness", 0.5), emissive=v.get("emission_strength", 0.0) > 0)
@@ -162,4 +181,5 @@ def export_all():
     char_files = export_characters(arm)
     clips = export_anims(arm)
     export_weapons(parts)
-    build_manifest(arm, char_files, clips, parts)
+    props = export_props(xq_props.build_all())
+    build_manifest(arm, char_files, clips, parts, props)

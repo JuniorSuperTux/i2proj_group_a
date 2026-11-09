@@ -281,7 +281,7 @@ class SplashSystem:
     def draw_depth(self, assets) -> None:
         for f in self.fallers:
             if not f.splashed:
-                assets.piece_mesh.draw(assets.depth_mat, self._faller_transform(f))
+                assets.mesh_for(f.piece.kind).draw(assets.depth_mat, self._faller_transform(f))
 
     def draw_opaque(self, assets) -> None:
         w = assets.wood
@@ -291,7 +291,7 @@ class SplashSystem:
                 h = f.heat
                 w.set_vec("u_emissive", (1.6 * h, 0.35 * h * h, 0.05 * h))
                 w.set_vec("u_tintColor", (1.0 - 0.75 * h, 1.0 - 0.8 * h, 1.0 - 0.8 * h))  # charring
-            assets.piece_mesh.draw(assets.piece_mat[(f.piece.kind, f.piece.side)], self._faller_transform(f))
+            assets.mesh_for(f.piece.kind).draw(assets.piece_mat[(f.piece.kind, f.piece.side)], self._faller_transform(f))
             if f.heat > 0:
                 w.set_vec("u_emissive", (0.0, 0.0, 0.0))
                 w.set_vec("u_tintColor", (1.0, 1.0, 1.0))

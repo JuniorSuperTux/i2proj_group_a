@@ -16,8 +16,10 @@ from ..combat.fighter import Intent
 from ..core.tween import damp
 
 MOUSE_SENS = 0.0026          # rad per pixel
-PITCH_MIN, PITCH_MAX = -0.35, 0.85
-BASE_DIST = 4.9              # metres behind a 1.0-scale fighter
+PITCH_MIN, PITCH_MAX = -1.15, 1.25   # aim up at the sky / down at the floor (19.1)
+BASE_DIST = 3.6              # metres behind a 1.0-scale fighter (closer by default, 19.1)
+ZOOM_MIN, ZOOM_MAX = 1.8, 9.0
+ZOOM_STEP = 0.4
 SHOULDER = 0.55              # over-the-shoulder offset to the right
 PIVOT_H = 1.55               # look pivot height (chest / head)
 RETICLE_Y = 0.46             # crosshair height as a fraction of the screen (HUD draws it here)
@@ -34,6 +36,7 @@ class ThirdPersonCamera:
                                rl.CAMERA_PERSPECTIVE)
         self._pivot = None
         self._dist = BASE_DIST
+        self.zoom = BASE_DIST          # mouse wheel adjusts the distance (19.1)
 
     @property
     def position(self):
@@ -61,13 +64,14 @@ class ThirdPersonCamera:
             self._pivot = pivot
         # Light smoothing on the pivot keeps hit-stop / bobbing from jolting the view.
         self._pivot = tuple(damp(self._pivot[i], pivot[i], 18.0, dt) for i in range(3))
-        want = BASE_DIST * fighter_scale
+        want = self.zoom * fighter_scale
         self._dist = damp(self._dist, want, 6.0, dt)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         px, py, pz = self._pivot
         cam_pos = (px - f[0] * self._dist * cp, py + self._dist * sp, pz - f[2] * self._dist * cp)
         cam_pos = (cam_pos[0], max(0.35, cam_pos[1]), cam_pos[2])     # never under the arena floor
-        target = (px + f[0] * 3.0, py - sp * 1.2, pz + f[2] * 3.0)
+        # Look along the aim: pitching up looks at the sky, pitching down at the floor.
+        target = (px + f[0] * 3.0 * cp, py - sp * 3.0, pz + f[2] * 3.0 * cp)
         self.cam.position = rl.Vector3(cam_pos[0] + shake[0], cam_pos[1] + shake[1], cam_pos[2] + shake[2])
         self.cam.target = rl.Vector3(target[0] + shake[0], target[1] + shake[1], target[2] + shake[2])
 
@@ -99,6 +103,9 @@ def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
     """Read this frame's local controls (CLAUDE.md 15.5):
     mouse = facing, WASD = move, SPACE = jump, LMB = basic, E = special,
     Q = ultimate, SHIFT = dash, RMB = block (reserved)."""
+    wheel = rl.get_mouse_wheel_move()
+    if wheel:
+        cam.zoom = max(ZOOM_MIN, min(ZOOM_MAX, cam.zoom - wheel * ZOOM_STEP))
     if capture:
         d = rl.get_mouse_delta()
         if cam.settle > 0:
@@ -117,6 +124,7 @@ def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
     it.face_yaw = cam.yaw
     it.jump = rl.is_key_pressed(rl.KEY_SPACE)
     it.light = rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)
+    it.light_held = rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT)
     it.special = rl.is_key_pressed(rl.KEY_E)
     it.heavy = rl.is_key_pressed(rl.KEY_Q)
     it.block = rl.is_mouse_button_down(rl.MOUSE_BUTTON_RIGHT)

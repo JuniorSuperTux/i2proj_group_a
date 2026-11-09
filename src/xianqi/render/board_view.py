@@ -246,7 +246,7 @@ class BoardView:
         assets.red_plateau.draw(assets.depth_mat, rl.matrix_identity())
         assets.black_plateau.draw(assets.depth_mat, rl.matrix_identity())
         for v in self.visuals:
-            assets.piece_mesh.draw(assets.depth_mat, self._piece_transform(v))
+            assets.mesh_for(v.piece.kind).draw(assets.depth_mat, self._piece_transform(v))
         self.debris.draw_depth(assets)
         self.splash.draw_depth(assets)
 
@@ -266,7 +266,7 @@ class BoardView:
             g = v.glow * (0.55 + 0.45 * math.sin(self.time * 5.0)) * 0.18 + v.flash * 0.9
             w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.8, lc[2] * g * 0.5))
             w.set_vec("u_uvOffset", v.uv)
-            assets.piece_mesh.draw(assets.piece_mat[(v.piece.kind, v.piece.side)], self._piece_transform(v))
+            assets.mesh_for(v.piece.kind).draw(assets.piece_mat[(v.piece.kind, v.piece.side)], self._piece_transform(v))
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))
         self.debris.draw_opaque(assets)

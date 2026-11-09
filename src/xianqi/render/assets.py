@@ -129,6 +129,54 @@ def build_piece_mesh() -> GpuMesh:
     return d.upload()
 
 
+def _profile_normals(pts):
+    """Lathe profile with smooth outward normals from (r, y) points."""
+    out = []
+    n = len(pts)
+    for i, (r, y) in enumerate(pts):
+        a = pts[max(0, i - 1)]
+        b = pts[min(n - 1, i + 1)]
+        tr, ty = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(tr, ty) or 1.0
+        out.append((r, y, ty / L, -tr / L))
+    return out
+
+
+def _sphere(d: MeshData, c, rad: float, seg: int = 12) -> None:
+    rows = []
+    for i in range(seg // 2 + 1):
+        v = math.pi * i / (seg // 2)
+        ring = []
+        for j in range(seg + 1):
+            u = 2 * math.pi * j / seg
+            n = (math.sin(v) * math.cos(u), math.cos(v), math.sin(v) * math.sin(u))
+            ring.append(d.vertex((c[0] + n[0] * rad, c[1] + n[1] * rad, c[2] + n[2] * rad), n, (j / seg, i / seg)))
+        rows.append(ring)
+    for i in range(len(rows) - 1):
+        for j in range(seg):
+            d.tri(rows[i][j], rows[i + 1][j], rows[i + 1][j + 1])
+            d.tri(rows[i][j], rows[i + 1][j + 1], rows[i][j + 1])
+
+
+def build_queen_mesh() -> GpuMesh:
+    """Western chess queen for the promoted Soldier (CLAUDE.md 19.11): turned foot,
+    slim waist, collar, flared crown ringed with balls and a top ball. Same wood
+    material as the other pieces."""
+    R = config.PIECE_RADIUS
+    body = [(0.0, 0.0), (R * 0.95, 0.0), (R, 0.035), (R * 0.97, 0.085), (R * 0.74, 0.13), (R * 0.55, 0.18),
+            (R * 0.40, 0.26), (R * 0.32, 0.40), (R * 0.29, 0.52), (R * 0.47, 0.56), (R * 0.48, 0.60),
+            (R * 0.31, 0.63), (R * 0.36, 0.72), (R * 0.47, 0.82), (R * 0.50, 0.86), (R * 0.42, 0.865)]
+    top = [(R * 0.42, 0.865), (R * 0.25, 0.83), (R * 0.12, 0.81), (0.0, 0.80)]
+    d = MeshData()
+    lathe(d, _profile_normals(body), config.PIECE_SEGMENTS, "wrap", R, uv_v_scale=2.0)
+    lathe(d, [(r, y, 0.0, 1.0) for r, y in top], config.PIECE_SEGMENTS, "disc", R * 0.5)
+    for k in range(9):
+        a = 2 * math.pi * k / 9
+        _sphere(d, (math.cos(a) * R * 0.48, 0.885, math.sin(a) * R * 0.48), 0.032, 10)
+    _sphere(d, (0.0, 0.93, 0.0), 0.055, 14)
+    return d.upload()
+
+
 def build_box(d: MeshData, x0, x1, z0, z1, y0, y1, bevel: float, uv_rect=None) -> None:
     """Box with a chamfered top rim. Top-face UVs map `uv_rect` (x0,x1,z0,z1) to 0..1."""
     ux0, ux1, uz0, uz1 = uv_rect or (x0, x1, z0, z1)
@@ -303,6 +351,7 @@ class RenderAssets:
 
         def meshes():
             self.piece_mesh = self._mesh(build_piece_mesh())
+            self.queen_mesh = self._mesh(build_queen_mesh())
             self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
             self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
             self.quad = self._mesh(build_quad())
@@ -349,6 +398,10 @@ class RenderAssets:
         return out
 
     # -- battlefield ------------------------------------------------------------------
+    def mesh_for(self, kind: Kind):
+        """Board mesh for a piece kind: the promoted Queen is a western chess queen (19.11)."""
+        return self.queen_mesh if kind is Kind.QUEEN else self.piece_mesh
+
     def set_env(self, env: Env) -> None:
         """Switch the battlefield the plateaus float over (CLAUDE.md 12.1)."""
         self.env = env

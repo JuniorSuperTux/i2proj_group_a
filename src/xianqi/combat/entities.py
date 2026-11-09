@@ -1,0 +1,441 @@
+"""
+Skill entities (CLAUDE.md 19.5): everything a kit leaves in the arena.
+
+Pure simulation: each entity advances itself and asks the engine (`eng`) to deal
+damage, apply statuses or spawn follow-ups. Damage only lands on the
+authoritative side (host / sandbox); the guest runs the same entities for the
+visuals. The host spawns every entity and sends it to the guest as an
+{"e": "ent", "k": kind, "a": args} event, so both machines simulate the same thing
+(`make(kind, args)` rebuilds it).
+
+Rendering lives in render/skill_fx.py.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+
+ARENA = 15.6
+
+# Tunables (19.5)
+METEOR_DELAY, METEOR_FALL, METEOR_R, METEOR_DMG = 1.4, 0.45, 2.4, 30.0
+ZONE_DPS = 12.0
+CHARIOT_DELAY, CHARIOT_SPEED, CHARIOT_HALF_W, CHARIOT_DMG = 1.6, 26.0, 1.2, 55.0
+LASER_LIFE, LASER_W, LASER_H, LASER_DMG = 0.5, 0.7, 1.5, 40.0
+BUBBLE_R, BUBBLE_SPEED, BUBBLE_LIFE, BUBBLE_DMG = 0.5, 9.0, 5.0, 20.0
+FIELD_R, FIELD_LIFE, FIELD_PULL, FIELD_PUSH = 6.0, 3.5, 16.0, 14.0
+SPIKE_SWEEP, SPIKE_HALF_W, SPIKE_DMG, SPIKE_STUN = 1.4, 1.2, 30.0, 1.2
+SPEAR_OUT, SPEAR_HOLD, SPEAR_R, SPEAR_DMG = 0.9, 0.4, 9.0, 16.0
+BOMB_DELAY, BOMB_R, BOMB_DMG = 2.0, 6.5, 80.0
+BOLT_SPEED = 42.0
+
+
+def _seg_dist(p, a, b) -> float:
+    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    L2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 or 1e-9
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1] + (p[2] - a[2]) * ab[2]) / L2))
+    return math.dist(p, (a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t))
+
+
+def _planar(a, b) -> float:
+    return math.hypot(a[0] - b[0], a[2] - b[2])
+
+
+class Ent:
+    kind = "ent"
+
+    def __init__(self, owner: int, args: list) -> None:
+        self.owner = owner            # Side value of the caster
+        self.args = list(args)
+        self.age = 0.0
+        self.alive = True
+
+    def net(self) -> dict:
+        return {"e": "ent", "k": self.kind, "o": self.owner, "a": [round(v, 3) if isinstance(v, float) else v
+                                                                     for v in self.args]}
+
+    def update(self, dt: float, eng) -> None:
+        self.age += dt
+
+
+class Zone(Ent):
+    """Burning ground in the caster's team colour: damage per second while you stand in it."""
+    kind = "zone"
+
+    def __init__(self, owner, args):            # x, z, radius, dps, life
+        super().__init__(owner, args)
+        self.x, self.z, self.r, self.dps, self.life = args
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if self.age >= self.life:
+            self.alive = False
+
+
+class Meteor(Ent):
+    """General ult: a warning ring, then a meteor drops, knocks back, leaves a burning crater."""
+    kind = "meteor"
+
+    def __init__(self, owner, args):            # x, z, delay
+        super().__init__(owner, args)
+        self.x, self.z, self.delay = args
+        self.done = False
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if not self.done and self.age >= self.delay + METEOR_FALL:
+            self.done = True
+            p = (self.x, 0.0, self.z)
+            eng.fx_impact(p, METEOR_R, "meteor")
+            for f in eng.enemies_of(self.owner):
+                if _planar(f.position, p) < METEOR_R + 0.3 and f.position[1] < 2.5:
+                    away = eng.away(p, f.position)
+                    eng.damage_side(self.owner, f, METEOR_DMG, knock=(away[0] * 7, 8.0, away[2] * 7))
+            if eng.authoritative:
+                eng.spawn(Zone(self.owner, [self.x, self.z, METEOR_R * 0.8, ZONE_DPS, 3.5]))
+                eng.add_mark(self.x, self.z, METEOR_R * 0.9, "scorch", self.owner)
+        if self.age > self.delay + METEOR_FALL + 0.2:
+            self.alive = False
+
+
+class ChariotRun(Ent):
+    """Chariot ult: one lane through the enemy along one of 8 axes; a war chariot thunders down it."""
+    kind = "chariot"
+
+    def __init__(self, owner, args):            # cx, cz (point on the lane), angle, cast_id
+        super().__init__(owner, args)
+        cx, cz, ang, self.cast = args
+        self.d = (math.cos(ang), 0.0, math.sin(ang))
+        # lane from edge to edge through (cx, cz)
+        t0 = self._edge(cx, cz, -1)
+        self.start = (cx - self.d[0] * t0, 0.0, cz - self.d[2] * t0)
+        self.length = t0 + self._edge(cx, cz, 1)
+        self.c = (cx, 0.0, cz)
+        self.prog = 0.0
+
+    def _edge(self, cx, cz, sign) -> float:
+        ts = []
+        for v, d in ((cx, self.d[0] * sign), (cz, self.d[2] * sign)):
+            if abs(d) > 1e-6:
+                ts.append(((ARENA if d > 0 else -ARENA) - v) / d)
+        return max(0.5, min(ts)) if ts else ARENA
+
+    def pos(self):
+        s = self.prog
+        return (self.start[0] + self.d[0] * s, 0.0, self.start[2] + self.d[2] * s)
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if self.age < CHARIOT_DELAY:
+            return
+        self.prog += CHARIOT_SPEED * dt
+        p = self.pos()
+        side = (-self.d[2], 0.0, self.d[0])
+        for f in eng.enemies_of(self.owner):
+            rel = (f.position[0] - p[0], 0.0, f.position[2] - p[2])
+            along = rel[0] * self.d[0] + rel[2] * self.d[2]
+            lat = rel[0] * side[0] + rel[2] * side[2]
+            if abs(along) < 1.4 and abs(lat) < CHARIOT_HALF_W + 0.3 and eng.once(("chariot", self.cast), f):
+                # Undodgeable inside the lane (no height test), one hit per cast.
+                eng.damage_side(self.owner, f, CHARIOT_DMG, controls=False,
+                                knock=(self.d[0] * 9, 7.5, self.d[2] * 9))
+        if self.prog > self.length + 2.0:
+            self.alive = False
+
+
+class Lasers(Ent):
+    """Chariot special: four beams along the arena axes from the planted Guan Dao."""
+    kind = "lasers"
+
+    def __init__(self, owner, args):            # x, y, z
+        super().__init__(owner, args)
+        self.x, self.y, self.z = args
+        self.hit = False
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if not self.hit:
+            self.hit = True
+            for f in eng.enemies_of(self.owner):
+                dx, dz = f.position[0] - self.x, f.position[2] - self.z
+                on_line = min(abs(dx), abs(dz)) < LASER_W
+                if on_line and f.position[1] - self.y < LASER_H:      # jump over it to dodge
+                    eng.damage_side(self.owner, f, LASER_DMG)
+        if self.age > LASER_LIFE:
+            self.alive = False
+
+
+class Bubble(Ent):
+    """Pawn special: a translucent ball that rolls and bounces around the arena, then pops."""
+    kind = "bubble"
+
+    def __init__(self, owner, args):            # x, z, dx, dz
+        super().__init__(owner, args)
+        self.x, self.z, dx, dz = args
+        L = math.hypot(dx, dz) or 1.0
+        self.vx, self.vz = dx / L * BUBBLE_SPEED, dz / L * BUBBLE_SPEED
+        self.y = BUBBLE_R
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        nx, nz = self.x + self.vx * dt, self.z + self.vz * dt
+        if abs(nx) > ARENA - BUBBLE_R:
+            self.vx = -self.vx
+            nx = self.x
+        if abs(nz) > ARENA - BUBBLE_R:
+            self.vz = -self.vz
+            nz = self.z
+        if eng.terrain is not None and eng.terrain.blocks((nx, 0.3, nz)):
+            if eng.terrain.blocks((nx, 0.3, self.z)):
+                self.vx = -self.vx
+            else:
+                self.vz = -self.vz
+            nx, nz = self.x, self.z
+        self.x, self.z = nx, nz
+        self.y = BUBBLE_R + abs(math.sin(self.age * 5.0)) * 0.7 * max(0.2, 1.0 - self.age / BUBBLE_LIFE)
+        p = (self.x, self.y, self.z)
+        for f in eng.enemies_of(self.owner):
+            if any(math.dist(c, p) < r + BUBBLE_R for c, r in f.rig.hurt_spheres()):
+                eng.damage_side(self.owner, f, BUBBLE_DMG)
+                self.pop(eng)
+                return
+        if self.age >= BUBBLE_LIFE:
+            self.pop(eng)
+
+    def pop(self, eng):
+        self.alive = False
+        eng.fx_impact((self.x, self.y, self.z), 1.0, "bubble", self.owner)
+        if eng.authoritative:
+            eng.add_mark(self.x, self.z, 1.1, "stain", self.owner)
+
+
+class ForceField(Ent):
+    """Pawn ult: pulls enemies in (dash resists it), then blasts them outward."""
+    kind = "field"
+
+    def __init__(self, owner, args):            # life
+        super().__init__(owner, args)
+        self.life = args[0]
+        self.pushed = False
+
+    def center(self, eng):
+        f = eng.fighter_of(self.owner)
+        return f.position if f is not None else (0.0, 0.0, 0.0)
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        c = self.center(eng)
+        push_at = self.life - 0.6
+        for f in eng.enemies_of(self.owner):
+            d = _planar(f.position, c)
+            if d > FIELD_R or f.state.name == "DEATH":
+                continue
+            to = ((c[0] - f.position[0]) / max(d, 1e-3), 0.0, (c[2] - f.position[2]) / max(d, 1e-3))
+            if self.age < push_at and d > 1.2 and eng.authoritative:
+                k = FIELD_PULL * dt * (0.2 if f.dashing else 1.0)          # dash partly resists the pull
+                vx, vy, vz = f.velocity
+                f.velocity = (vx + to[0] * k, vy, vz + to[2] * k)
+            elif self.age >= push_at and not self.pushed:
+                eng.knock_side(self.owner, f, (-to[0] * FIELD_PUSH, 5.0, -to[2] * FIELD_PUSH))
+        if self.age >= push_at and not self.pushed:
+            self.pushed = True
+            eng.fx_impact(c, FIELD_R, "field_push", self.owner)
+        if self.age >= self.life:
+            self.alive = False
+
+
+class SpikeWave(Ent):
+    """Advisor ult: a band of ground spikes sweeps top to bottom, then left to right."""
+    kind = "spikes"
+
+    def __init__(self, owner, args):
+        super().__init__(owner, args)
+
+    def front(self):
+        """(axis, coordinate) of the moving band, or None when finished."""
+        t = self.age
+        if t < SPIKE_SWEEP:
+            return "z", -ARENA + 2 * ARENA * t / SPIKE_SWEEP
+        t -= SPIKE_SWEEP + 0.25
+        if 0.0 <= t < SPIKE_SWEEP:
+            return "x", -ARENA + 2 * ARENA * t / SPIKE_SWEEP
+        return None
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        fr = self.front()
+        if fr is None:
+            if self.age > 2 * SPIKE_SWEEP + 0.8:
+                self.alive = False
+            return
+        axis, c = fr
+        for f in eng.enemies_of(self.owner):
+            v = f.position[2] if axis == "z" else f.position[0]
+            if abs(v - c) < SPIKE_HALF_W and f.position[1] - f.ground < 1.0 and eng.once(("spike", id(self), axis), f):
+                eng.damage_side(self.owner, f, SPIKE_DMG, stun=SPIKE_STUN, knock=(0.0, 6.0, 0.0))
+
+
+class Spears(Ent):
+    """Horse ult: eight spinning spears fly out like a windmill and come back like boomerangs."""
+    kind = "spears"
+
+    def __init__(self, owner, args):            # yaw0
+        super().__init__(owner, args)
+        self.yaw0 = args[0]
+        self.total = SPEAR_OUT * 2 + SPEAR_HOLD
+
+    def radius(self) -> float:
+        t = self.age
+        if t < SPEAR_OUT:                                       # fast -> slow
+            u = t / SPEAR_OUT
+            return SPEAR_R * (1 - (1 - u) ** 3)
+        if t < SPEAR_OUT + SPEAR_HOLD:
+            return SPEAR_R
+        u = min(1.0, (t - SPEAR_OUT - SPEAR_HOLD) / SPEAR_OUT)  # slow -> fast
+        return SPEAR_R * (1 - u ** 3)
+
+    def heads(self, eng):
+        c = eng.fighter_of(self.owner).position if eng.fighter_of(self.owner) else (0, 0, 0)
+        r = self.radius()
+        rot = self.yaw0 + self.age * 2.2
+        return [(c[0] + math.cos(rot + k * math.pi / 4) * r, c[1] + 1.1, c[2] + math.sin(rot + k * math.pi / 4) * r,
+                 rot + k * math.pi / 4) for k in range(8)]
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        back = self.age > SPEAR_OUT + SPEAR_HOLD
+        for hx, hy, hz, a in self.heads(eng):
+            # The whole spinning spear (about 2.4 m long) hits, not just its point.
+            tail = (hx - math.cos(a) * 2.4, hy, hz - math.sin(a) * 2.4)
+            for f in eng.enemies_of(self.owner):
+                if any(_seg_dist(c, tail, (hx, hy, hz)) < r + 0.45 for c, r in f.rig.hurt_spheres()) \
+                        and eng.once(("spear", id(self), back), f):
+                    eng.damage_side(self.owner, f, SPEAR_DMG, stun=0.8, knock=(0.0, 9.0, 0.0))
+        if self.age >= self.total:
+            self.alive = False
+
+
+class Bomb(Ent):
+    """Cannon ult: the chosen circle stays marked while the bomb falls; huge blast, burn, push out."""
+    kind = "bomb"
+
+    def __init__(self, owner, args):            # x, z
+        super().__init__(owner, args)
+        self.x, self.z = args
+        self.done = False
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if not self.done and self.age >= BOMB_DELAY:
+            self.done = True
+            p = (self.x, 0.0, self.z)
+            eng.fx_impact(p, BOMB_R, "nuke", self.owner)
+            for f in eng.all_fighters():
+                if f is eng.fighter_of(self.owner):
+                    continue
+                d = _planar(f.position, p)
+                if d < BOMB_R:
+                    away = eng.away(p, f.position)
+                    eng.damage_side(self.owner, f, BOMB_DMG, burn=(12.0, 4.0),
+                                    knock=(away[0] * 16.0, 0.0, away[2] * 16.0))
+            if eng.authoritative:
+                eng.spawn(Zone(self.owner, [self.x, self.z, BOMB_R * 0.7, 10.0, 4.0]))
+                eng.add_mark(self.x, self.z, BOMB_R, "scorch", self.owner)
+        if self.age > BOMB_DELAY + 0.3:
+            self.alive = False
+
+
+class Bolt(Ent):
+    """Elephant crossbow bolt. Charged damage; ult bolts pierce, burn and set the floor alight."""
+    kind = "bolt"
+
+    def __init__(self, owner, args):            # x, y, z, dx, dy, dz, dmg, ult(0/1)
+        super().__init__(owner, args)
+        x, y, z, dx, dy, dz, self.dmg, ult = args
+        L = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+        self.p = (x, y, z)
+        self.v = (dx / L * BOLT_SPEED, dy / L * BOLT_SPEED, dz / L * BOLT_SPEED)
+        self.ult = bool(ult)
+        self.trail = [self.p]
+        self.hit: set = set()
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        p = self.p
+        self.p = (p[0] + self.v[0] * dt, p[1] + self.v[1] * dt - 1.5 * dt * dt, p[2] + self.v[2] * dt)
+        self.trail = ([self.p] + self.trail)[:8]
+        for f in eng.enemies_of(self.owner):
+            if id(f) in self.hit:
+                continue
+            if any(math.dist(c, self.p) < r + 0.15 for c, r in f.rig.hurt_spheres()):
+                self.hit.add(id(f))
+                eng.damage_side(self.owner, f, self.dmg, burn=(8.0, 3.0) if self.ult else None,
+                                point=self.p)
+                eng.fx_impact(self.p, 0.3, "bolt_hit", self.owner)
+                if self.ult and eng.authoritative:
+                    eng.spawn(Zone(self.owner, [f.position[0], f.position[2], 1.4, 10.0, 3.0]))
+                if not self.ult:
+                    self.alive = False
+                    return
+        blocked = eng.terrain is not None and eng.terrain.blocks(self.p)
+        if self.p[1] <= 0.02 or blocked or self.age > 1.4 or max(abs(self.p[0]), abs(self.p[2])) > ARENA + 2:
+            self.alive = False
+            if self.ult and eng.authoritative and self.p[1] <= 0.3:
+                eng.spawn(Zone(self.owner, [self.p[0], self.p[2], 1.4, 10.0, 3.0]))
+                eng.add_mark(self.p[0], self.p[2], 1.0, "scorch", self.owner)
+
+
+class PushField(Ent):
+    """Elephant special: a wide push (no damage); a watchtower rises underneath the Elephant."""
+    kind = "push"
+
+    def __init__(self, owner, args):            # x, z
+        super().__init__(owner, args)
+        self.x, self.z = args
+        self.done = False
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if not self.done:
+            self.done = True
+            p = (self.x, 0.0, self.z)
+            for f in eng.enemies_of(self.owner):
+                if _planar(f.position, p) < 5.5:
+                    a = eng.away(p, f.position)
+                    eng.knock_side(self.owner, f, (a[0] * 13.0, 5.0, a[2] * 13.0))
+            if eng.terrain is not None:
+                eng.terrain.add_tower(self.x, self.z)
+                me = eng.fighter_of(self.owner)
+                if me is not None:
+                    me.position = (self.x, eng.terrain.ground_y(self.x, self.z, 99.0), self.z)
+                    me.velocity = (0.0, 0.0, 0.0)
+        if self.age > 0.6:
+            self.alive = False
+
+
+KINDS = {c.kind: c for c in (Zone, Meteor, ChariotRun, Lasers, Bubble, ForceField, SpikeWave, Spears, Bomb, Bolt,
+                             PushField)}
+
+
+def make(kind: str, owner: int, args: list) -> Ent | None:
+    cls = KINDS.get(kind)
+    if cls is None:
+        return None
+    try:
+        return cls(owner, args)
+    except (TypeError, ValueError):
+        return None
+
+
+def meteor_shower(target, rng: random.Random, n: int = 16) -> list[tuple]:
+    """Positions + delays for the General's ult: scattered over the map, a few near the target."""
+    out = []
+    for i in range(n):
+        if i < 4:
+            x = target[0] + rng.uniform(-2.5, 2.5)
+            z = target[2] + rng.uniform(-2.5, 2.5)
+        else:
+            x, z = rng.uniform(-13.5, 13.5), rng.uniform(-13.5, 13.5)
+        out.append((max(-14.5, min(14.5, x)), max(-14.5, min(14.5, z)), METEOR_DELAY + i * 0.12))
+    return out

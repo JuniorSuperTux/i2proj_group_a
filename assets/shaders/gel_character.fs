@@ -28,6 +28,7 @@ uniform float u_hpRatio;      // 1 = intact
 uniform float u_hitFlash;
 uniform float u_shatter;      // 0..1 death dissolve
 uniform float u_ghost;        // >0: shadow after-image
+uniform vec3 u_ghostTint;     // non-zero: dash after-image colour (19.1, Sandevistan style)
 uniform vec3 u_flashPos;      // dynamic flash light (clash sparks / muzzle flash)
 uniform vec3 u_flashColor;
 uniform float u_flashIntensity;
@@ -129,8 +130,15 @@ void main() {
         color += vec3(1.0, 0.6, 0.3) * (1.0 - smoothstep(u_shatter, u_shatter + 0.06, n)) * 2.0;
     }
     if (u_ghost > 0.0) {
-        color = mix(vec3(0.02, 0.0, 0.05), u_teamColor * 0.8, fresnel + 0.2);
-        alpha = 0.32 * u_ghost;
+        if (dot(u_ghostTint, u_ghostTint) > 0.0) {
+            // Dash after-image: flat neon silhouette with a hot rim and scanlines.
+            float scan = 0.75 + 0.25 * step(0.5, fract(gl_FragCoord.y * 0.25));
+            color = u_ghostTint * (0.55 + 2.2 * fresnel) * scan;
+            alpha = (0.18 + 0.55 * fresnel) * u_ghost;
+        } else {
+            color = mix(vec3(0.02, 0.0, 0.05), u_teamColor * 0.8, fresnel + 0.2);
+            alpha = 0.32 * u_ghost;
+        }
     }
     finalColor = vec4(color, alpha);
 }

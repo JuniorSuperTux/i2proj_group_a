@@ -11,10 +11,8 @@ draw_transparent). Used for every Arena until the three Section 4 arenas exist.
 
 from __future__ import annotations
 
-import math
 
 import pyray as rl
-from raylib import rl as C
 
 from .. import config
 from ..game.pieces import Side
@@ -45,6 +43,7 @@ class ArenaView:
             build_box(d, x0, x1, -HALF, HALF, -THICKNESS, 0.0, config.PLATEAU_BEVEL, uv_rect=rect)
             self.meshes.append((d.upload(), side))
         self.inlay = self._markings(fonts, title, left_side, glyphs)
+        self.walls = []                       # (GpuMesh, side) for terrain walls / pillars (19.2)
         self.materials = {}
         for _mesh, side in self.meshes:
             wood = "plateau_red" if side is Side.RED else "plateau_black"
@@ -54,6 +53,28 @@ class ArenaView:
             m.maps[rl.MATERIAL_MAP_METALNESS].texture = self.inlay
             m.maps[rl.MATERIAL_MAP_NORMAL].texture = assets.wood_nrm[wood]
             self.materials[side] = m
+        self.wall_mat = {}
+        for _mesh, side in self.meshes:          # walls: same wood, without the floor inlay
+            wood = "plateau_red" if side is Side.RED else "plateau_black"
+            m = rl.load_material_default()
+            m.shader = assets.wood.shader
+            m.maps[rl.MATERIAL_MAP_ALBEDO].texture = assets.wood_tex[wood]
+            m.maps[rl.MATERIAL_MAP_NORMAL].texture = assets.wood_nrm[wood]
+            self.wall_mat[side] = m
+
+    def set_terrain(self, terrain) -> None:
+        """Walls and pillars as bevelled wooden blocks (towers are drawn as props)."""
+        for mesh, _s in self.walls:
+            mesh.unload()
+        self.walls = []
+        for i, b in enumerate(terrain.boxes):
+            if b.kind == "tower":
+                continue
+            d = MeshData()
+            build_box(d, b.x0, b.x1, b.z0, b.z1, 0.0, b.top, config.PLATEAU_BEVEL,
+                      uv_rect=(b.x0 * 0.25, b.x1 * 0.25, b.z0 * 0.25, b.z1 * 0.25))
+            side = self.meshes[0][1] if (b.x0 + b.x1) < 0 else self.meshes[1][1]
+            self.walls.append((d.upload(), side))
 
     # -- inlay ---------------------------------------------------------------------
     def _markings(self, fonts, title: str, left_side: Side, glyphs: tuple[str, str]):
@@ -114,7 +135,7 @@ class ArenaView:
 
     # -- Layer protocol ------------------------------------------------------------
     def draw_depth(self, assets) -> None:
-        for mesh, _side in self.meshes:
+        for mesh, _side in self.meshes + self.walls:
             mesh.draw(assets.depth_mat, rl.matrix_identity())
 
     def draw_opaque(self, assets) -> None:
@@ -122,24 +143,15 @@ class ArenaView:
         for mesh, side in self.meshes:
             mesh.draw(self.materials[side], rl.matrix_identity())
         assets.wood.set_vec("u_uvScale", (1.0, 1.0))
+        for mesh, side in self.walls:
+            mesh.draw(self.wall_mat[side], rl.matrix_identity())
 
     def draw_transparent(self, assets, state: BattleState | None = None) -> None:
-        if state is None:
-            return
-        t = state.elapsed
-        for orb in state.orbs:
-            grow = min(1.0, (t - orb.spawned_at) / 0.6)
-            y = 1.0 + 0.25 * math.sin(t * 2.2 + orb.x)
-            p = (orb.x, y, orb.z)
-            C.DrawSphere(p, 0.36 * grow, (*JADE, 255))
-            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-            C.DrawSphere(p, 0.62 * grow, (*JADE, 60))
-            C.DrawSphere(p, 0.95 * grow, (*JADE, 22))
-            rl.end_blend_mode()
-            C.DrawCircle3D((orb.x, 0.02, orb.z), 0.9 * grow, (1.0, 0.0, 0.0), 90.0, (*JADE, 170))
+        """Pickups are drawn by render/skill_fx.py (19.6)."""
+        return
 
     def unload(self) -> None:
-        for mesh, _side in self.meshes:
+        for mesh, _side in self.meshes + self.walls:
             mesh.unload()
         rl.unload_texture(self.inlay)
         # Materials only reference RenderAssets textures, so they are not unloaded here.

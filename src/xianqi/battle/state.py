@@ -128,6 +128,15 @@ class JadeOrb:
     spawned_at: float
 
 
+@dataclass
+class Pickup:
+    """Arena pickup (19.6): "heal" pill (green, every 20 s) or "boost" soda can (blue, every 15 s)."""
+    x: float
+    z: float
+    kind: str
+    spawned_at: float
+
+
 def default_abilities() -> list[AbilitySlot]:
     """Duel controls (CLAUDE.md 15.5, 17): LMB basic, E special, SHIFT dash,
     Q ultimate (gauge); RMB block is bound and shown but reserved for later."""
@@ -153,9 +162,13 @@ class BattleState:
     time_remaining: float = data.ROUND_DURATION_SEC
     elapsed: float = 0.0
     result: BattleResult = BattleResult.ONGOING
-    orbs: list[JadeOrb] = field(default_factory=list)
+    orbs: list[JadeOrb] = field(default_factory=list)        # legacy (unused since 19.6)
     next_orb_in: float = data.JADE_ORB_SPAWN_INTERVAL_SEC
+    pickups: list[Pickup] = field(default_factory=list)
+    next_pill_in: float = data.PILL_INTERVAL_SEC
+    next_can_in: float = data.CAN_INTERVAL_SEC
     side_abilities: dict[Side, list[AbilitySlot]] = field(default_factory=dict)
+    terrain: object = None
     ults: dict[Side, UltGauge] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -224,17 +237,39 @@ class BattleState:
         for side, gauge in self.ults.items():          # passive background recharge (16.4)
             if self.fighters[side].alive:
                 gauge.add(data.ULT_PASSIVE_PER_SEC * dt)
-        spawned: list[JadeOrb] = []
-        self.next_orb_in -= dt
-        if self.next_orb_in <= 0.0:
-            self.next_orb_in += data.JADE_ORB_SPAWN_INTERVAL_SEC
-            orb = self.spawn_orb()
-            if orb is not None:
-                spawned.append(orb)
+        spawned: list[Pickup] = []
+        self.next_pill_in -= dt
+        self.next_can_in -= dt
+        if self.next_pill_in <= 0.0:
+            self.next_pill_in += data.PILL_INTERVAL_SEC
+            p = self.spawn_pickup("heal")
+            if p is not None:
+                spawned.append(p)
+        if self.next_can_in <= 0.0:
+            self.next_can_in += data.CAN_INTERVAL_SEC
+            p = self.spawn_pickup("boost")
+            if p is not None:
+                spawned.append(p)
         self._resolve()
         return spawned
 
-    def spawn_orb(self) -> JadeOrb | None:
+    def spawn_pickup(self, kind: str, terrain=None) -> Pickup | None:
+        if sum(1 for p in self.pickups if p.kind == kind) >= data.PICKUP_MAX_EACH:
+            return None
+        lim = self.arena_half_extent - 3.0
+        for _ in range(12):
+            x, z = self.rng.uniform(-lim, lim), self.rng.uniform(-lim, lim)
+            if self.terrain is None or not self.terrain.blocks((x, 0.5, z)):
+                break
+        p = Pickup(x, z, kind, self.elapsed)
+        self.pickups.append(p)
+        return p
+
+    def spawn_orb(self) -> Pickup | None:
+        """Debug key O: a heal pill right now."""
+        return self.spawn_pickup("heal")
+
+    def _legacy_spawn_orb(self) -> JadeOrb | None:
         if len(self.orbs) >= data.JADE_ORB_MAX_ACTIVE:
             return None
         lim = self.arena_half_extent - 3.0

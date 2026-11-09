@@ -158,7 +158,7 @@ class MenuWorld:
 
     def draw_depth(self, assets) -> None:
         for d in self.discs:
-            assets.piece_mesh.draw(assets.depth_mat, self._transform(d))
+            assets.mesh_for(d.kind).draw(assets.depth_mat, self._transform(d))
 
     def draw_opaque(self, assets) -> None:
         w = assets.wood
@@ -166,7 +166,7 @@ class MenuWorld:
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         for d in self.discs:
             w.set_vec("u_uvOffset", d.uv)
-            assets.piece_mesh.draw(assets.piece_mat[(d.kind, d.side)], self._transform(d))
+            assets.mesh_for(d.kind).draw(assets.piece_mat[(d.kind, d.side)], self._transform(d))
         w.set_vec("u_uvOffset", (0.0, 0.0))
 
     def draw_transparent(self, assets) -> None:

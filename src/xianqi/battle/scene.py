@@ -11,8 +11,9 @@ One scene for both uses:
   the sparring AI, fully local. Not reachable from the menus (11.1).
 
 Third-person controls (15.5): mouse = facing / camera, WASD = move, SPACE =
-jump, LMB = basic, E = special, Q = ultimate, SHIFT = dash; RMB block is
-bound but reserved. ESC releases the mouse (sandbox: back to the menu).
+jump (double jump in the air), LMB = basic (combo; crossbow: hold to charge), E = special,
+Q = ultimate, SHIFT = dash, mouse wheel = camera distance; walk into a wall to climb it.
+RMB block is bound but reserved. ESC releases the mouse (sandbox: back to the menu).
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from ..game.pieces import Kind, Side
 from ..render import layout
 from ..render.characters import CombatAssets, FlashLight
 from ..render.combat_vfx import VFXSystem
+from ..render.skill_fx import SkillRenderer
 from ..render.environment import Env
 from ..render.world import draw_void, draw_water, shadow_pass
 from ..ui.widgets import C as UIC
@@ -91,6 +93,13 @@ class SparringAI:
         d = norm((to[0], 0.0, to[2]))
         self.cooldown -= dt
         it.heavy = self.rng.random() < dt * 0.5          # gated: only fires on a full gauge
+        if me.state == State.ULT_TARGET:                 # cannon nuke: aim at the foe, drop after a beat
+            it.aim = foe.position
+            it.light = me.timer < 5.8
+            return it
+        if me.state == State.AIM:                        # crossbow: hold for a while, then release
+            it.light_held = me.charge < self.rng.uniform(0.4, 1.2)
+            return it
         if me.airborne:
             it.light = self.rng.random() < dt * 3.0
             return it
@@ -120,6 +129,7 @@ class DuelScene(Scene):
         self.show_hitboxes = False
         self.flash = FlashLight()
         self.scripted_intent: Intent | None = None      # smoke tour / tools drive the local fighter
+        self.scripted_hold: list | None = None           # [Intent, seconds left]: held input (smoke tour)
         self.capture_mouse = True
         self._rt = None
         self._rt_size = (0, 0)
@@ -154,6 +164,7 @@ class DuelScene(Scene):
             rl.init_audio_device()
         self.combat = CombatAssets(a)
         self.vfx = VFXSystem()
+        self.skill = SkillRenderer(self.combat, self.vfx)
         self.sound = ClashSound()
         self._build()
         self._set_capture(True)
@@ -171,6 +182,7 @@ class DuelScene(Scene):
         red, black = st.fighters[Side.RED], st.fighters[Side.BLACK]
         self.arena = ArenaView(self.app.assets, self.app.fonts, st.arena.title, Side.RED,
                                (red.stats.glyph(Side.RED), black.stats.glyph(Side.BLACK)))
+        self.arena.set_terrain(self.sim.terrain)
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.hud = BattleHUD(self.app.fonts, st)
         self.vfx.clear()
@@ -183,6 +195,7 @@ class DuelScene(Scene):
         self.arena.unload()
         self.hud.unload()
         self.vfx.unload()
+        self.skill.unload()
         self.sound.unload()
         self.combat.unload()
         if self._rt is not None:
@@ -246,6 +259,13 @@ class DuelScene(Scene):
         intent = sample_intent(self.camera, self.capture_mouse)
         if regrab:
             intent.light = False
+            intent.light_held = False
+        if self.scripted_hold is not None:
+            hi, left = self.scripted_hold
+            intent = Intent(move=hi.move, light_held=hi.light_held, face_yaw=self.camera.yaw, aim=hi.aim)
+            self.scripted_hold[1] = left - dt
+            if self.scripted_hold[1] <= 0.0:
+                self.scripted_hold = None
         if self.scripted_intent is not None:
             si = self.scripted_intent
             si.face_yaw = self.camera.yaw if si.face_yaw is None else si.face_yaw
@@ -260,6 +280,7 @@ class DuelScene(Scene):
             self._debug_keys()
 
         d.update(dt, intent)
+        self.skill.update(dt, self.sim.engine)
         self.sim.vfx.update(dt)
         for key, ok in d.accepted.items():
             self.hud.notify_pressed(key, ok)
@@ -332,16 +353,20 @@ class DuelScene(Scene):
         for f in (me, foe):
             f.velocity = (0.0, 0.0, 0.0)
             f.stun = f.hitstop = 0.0
-            f.enter(State.LIGHT_1)
+            f.combo_step, f.combo_timer = -1, 0.0
+            f._start_basic()
 
     # -- rendering -----------------------------------------------------------------
     def _layers(self):
         rigs = [f.rig for f in self.sim.fighters.values()]
 
+        skill, engine, terrain = self.skill, self.sim.engine, self.sim.terrain
+
         class _Rigs:
             def draw_depth(self_, assets):
                 for r in rigs:
                     r.draw_depth()
+                skill.draw_depth(engine, terrain, assets.depth_mat)
 
         return [self.arena, _Rigs()]
 
@@ -390,11 +415,14 @@ class DuelScene(Scene):
         rl.begin_mode_3d(self.camera.cam)
         light.bind()
         self.arena.draw_opaque(a)
+        self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
+        self.skill.draw_pickups(self.sim.state, t)
         for f in self.sim.fighters.values():
             f.rig.draw()
         draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
         rl.rl_disable_depth_mask()
         self.arena.draw_transparent(a, self.sim.state)
+        self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
         self.vfx.draw_ghosts()
         self.vfx.draw_world(self.camera.cam)
         if self.show_hitboxes:
@@ -420,6 +448,11 @@ class DuelScene(Scene):
         overlay = {"phase": d.phase, "countdown": d.countdown, "waiting": d.waiting, "waiting_text": d.waiting_text,
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
                    "forfeited": d.forfeited}
+        me = self.sim.local
+        from ..combat.fighter import CHARGE_MAX
+        overlay.update(charge=(me.charge / CHARGE_MAX) if me.state == State.AIM else 0.0,
+                       targeting=me.state == State.ULT_TARGET, target_left=me.timer,
+                       stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t)
         self.hud.draw(self.sim.state, self.app.time, overlay)
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
@@ -428,7 +461,7 @@ class DuelScene(Scene):
                  ("   ·   ESC AGAIN FOR MENU" if self.mode == "sandbox" else ""),
                  w / 2, h * 0.58, 16 * sc, UIC(config.CYAN_ACCENT), spacing=3, align="center")
         if self.show_help and d.phase not in ("result", "done"):
-            lines = ["MOUSE aim   ·   WASD move   ·   SPACE jump   ·   LMB basic   ·   E special   ·   Q ultimate   ·   SHIFT dash   ·   RMB block (soon)   ·   ESC mouse"]
+            lines = ["MOUSE aim   ·   WASD move   ·   SPACE jump   ·   LMB basic   ·   E special   ·   Q ultimate   ·   SHIFT dash   ·   2x SPACE double jump   ·   walk into walls to climb   ·   WHEEL zoom   ·   ESC mouse"]
             if self.mode == "sandbox":
                 lines.append("1 2 damage   ·   3 4 heal   ·   U ult   ·   O orb   ·   T -30s   ·   B sparring AI   ·   C clash test   ·   G hitboxes   ·   F1 hide")
             for i, line in enumerate(lines):

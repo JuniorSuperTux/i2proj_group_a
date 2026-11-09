@@ -1,11 +1,11 @@
 """
-Combat engine: weapon clash (CLAUDE.md 14.6), melee hits, the duel kits'
-shells / waves / flames (17), piece VFX hooks (14.7) and death shatter.
+Combat engine: weapon clash (CLAUDE.md 14.6), melee hits, the kits' skills
+(17, 19), statuses, skill entities and death shatter.
 
-Clash rule: both fighters inside their active hit frames AND any pair of weapon
-OBBs intersects (SAT) → instead of damage:
-    hit-stop 0.08 s on both · spark flash + flash light · camera shake A=0.12, k=25
-    · after the freeze, recoil v = -d_attack·3.5 + up·1.0 and a 0.15 s stun.
+Every hit goes through `damage()`: boost / dash multipliers, invulnerability, the
+ultimate gauge (only hits that land charge it, 19.1), knockback (ignored while
+dashing), stun and burn. Damage only lands on the authoritative side; the guest
+runs the same hooks for the visuals.
 """
 
 from __future__ import annotations
@@ -18,30 +18,31 @@ from ..battle import data
 from ..battle.state import BattleState
 from ..game.pieces import Kind, Side
 from ..render.combat_vfx import Particle, VFXSystem
+from . import entities as E
 from .fighter import ATTACK_STATES, Fighter, State
-from .mathx import add, dot, length, mul, norm, rand_unit, sub, xform_point
+from .mathx import add, length, mul, norm, rand_unit, sub, xform_point
 from .obb import contact_point, obb_intersect, obb_sphere
 
-HITSTOP_CLASH = 0.08          # 5 frames @ 60 fps
+HITSTOP_CLASH = 0.08
 HITSTOP_HIT = 0.045
 SHAKE_A, SHAKE_K = 0.12, 25.0
 ULT_GAIN_DEAL, ULT_GAIN_TAKE = 12.0, 6.0
-ULT_GAIN_SWING = 4.0      # every attack started charges the gauge a little (16.4)
-LAG_COMP_MAX = 0.200      # rolling hurtbox history (SPECS 3.3): rewind remote attacks by RTT
-SLICES = (State.LIGHT_1, State.LIGHT_2, State.LIGHT_3)
-ULT_AURA = {"sword": (190, 240, 255), "cannon": (255, 150, 40), "general": (255, 210, 90),
-            "queen": (255, 110, 20)}
+LAG_COMP_MAX = 0.200
+GHOST_TINTS = ((0.1, 1.0, 1.0), (1.0, 0.15, 0.85), (1.0, 0.9, 0.15))   # Sandevistan cyan / magenta / yellow
+PLUNGE_TICK, PLUNGE_HITS, PLUNGE_DMG = 0.15, 3, 16.0
+HELI_TICK, HELI_DMG, HELI_R = 0.15, 6.0, 2.6
 
 TRAIL_COLORS = {
-    Kind.GENERAL: (1.0, 0.55, 0.15), Kind.ADVISOR: (0.2, 1.0, 0.7), Kind.ELEPHANT: (0.8, 0.7, 0.55),
+    Kind.GENERAL: (1.0, 0.55, 0.15), Kind.ADVISOR: (0.95, 0.75, 0.35), Kind.ELEPHANT: (0.8, 0.7, 0.55),
     Kind.HORSE: (0.85, 0.95, 1.0), Kind.CHARIOT: (1.0, 0.3, 0.2), Kind.CANNON: (1.0, 0.6, 0.2),
     Kind.SOLDIER: (1.0, 0.95, 0.75), Kind.QUEEN: (1.0, 0.35, 0.05),
 }
+TEAM_RGB = {Side.RED: (255, 42, 75), Side.BLACK: (0, 229, 255)}
+ULT_AURA = {"pawn": (190, 240, 255), "cannon": (255, 150, 40), "chains": (255, 120, 30), "queen": (255, 110, 20),
+            "kanabo": (230, 200, 120), "spear": (200, 230, 255), "guandao": (255, 80, 60), "crossbow": (120, 255, 200)}
 
 
 class CameraShake:
-    """p_offset = n_random · A · e^(-k t)."""
-
     def __init__(self) -> None:
         self.t = 99.0
         self.amp = 0.0
@@ -59,12 +60,8 @@ class CameraShake:
 
 
 class CombatEngine:
-    """`authoritative=True` (host / sandbox) resolves clashes, hits, projectiles and
-    burns and records them in `net_events` for the client. The client runs it with
-    `authoritative=False`: animation-driven VFX only; damage arrives from the host."""
-
     def __init__(self, state: BattleState, fighters: dict, vfx: VFXSystem, shake: CameraShake, sound=None,
-                 authoritative: bool = True) -> None:
+                 authoritative: bool = True, terrain=None) -> None:
         self.state = state
         self.by_side = dict(fighters)
         self.fighters = [fighters[s] for s in sorted(fighters, key=int)]
@@ -74,37 +71,156 @@ class CombatEngine:
         self.shake = shake
         self.sound = sound
         self.authoritative = authoritative
+        self.terrain = terrain
         self.clash_count = 0
-        self._ghost_timer = 0.0
-        self._gale_timer = 0.0
         self.log: list[str] = []
-        self.net_events: list[dict] = []          # host -> client reliable events
-        self.lag_comp: dict[int, float] = {}       # id(attacker) -> seconds to rewind targets
+        self.net_events: list[dict] = []
+        self.lag_comp: dict[int, float] = {}
         self._clock = 0.0
         self._hurt_hist: dict[int, deque] = {id(f): deque() for f in self.fighters}
-        self._pending_shots: list[list] = []       # [delay, fighter, special] (cannon ult double shot)
+        self.entities: list[E.Ent] = []
+        self.marks: list[tuple] = []                 # lasting floor decals: (x, z, r, kind, owner)
+        self._once: dict = {}
+        self._ghost_t: dict[int, float] = {}
+        self._cast = 0
+        self._chain_burns: dict[int, list] = {}
+        self.rng = random.Random(1234)
 
+    # -- lookup helpers -------------------------------------------------------------------
     def ult_of(self, f: Fighter):
         return self.state.ults[self.side_of[id(f)]]
 
     def opponent(self, f: Fighter) -> Fighter:
         return self.fighters[1] if f is self.fighters[0] else self.fighters[0]
 
-    # ── Per-frame ───────────────────────────────────────────────────────────
+    def fighter_of(self, side) -> Fighter | None:
+        return self.by_side.get(Side(int(side)))
+
+    def enemies_of(self, side) -> list[Fighter]:
+        return [f for f in self.fighters if int(self.side_of[id(f)]) != int(side) and f.state != State.DEATH]
+
+    def all_fighters(self) -> list[Fighter]:
+        return [f for f in self.fighters if f.state != State.DEATH]
+
+    @staticmethod
+    def away(p, q):
+        d = (q[0] - p[0], 0.0, q[2] - p[2])
+        L = math.hypot(d[0], d[2])
+        return (d[0] / L, 0.0, d[2] / L) if L > 1e-4 else (1.0, 0.0, 0.0)
+
+    def once(self, key, f: Fighter) -> bool:
+        s = self._once.setdefault(key, set())
+        if id(f) in s:
+            return False
+        s.add(id(f))
+        return True
+
+    @property
+    def scoring(self) -> bool:
+        return self.authoritative and not self.state.finished
+
+    # -- damage pipeline (19.3) -----------------------------------------------------------------
+    def damage(self, atk: Fighter | None, tgt: Fighter, amount: float, *, point=None, knock=None,
+               controls: bool = True, stun: float = 0.0, burn=None, shake: float = 0.05) -> bool:
+        if not self.scoring or tgt.state == State.DEATH or tgt.invulnerable:
+            return False
+        if atk is not None and atk.buff_t > 0.0:
+            amount *= data.BOOST_DAMAGE
+        if tgt.buff_t > 0.0:
+            amount *= data.BOOST_DEFENSE
+        if tgt.dashing:
+            amount *= data.DASH_DAMAGE_TAKEN
+        self.status[id(tgt)].apply_damage(amount)
+        tgt.hit_flash = 1.0
+        hit_pt = point or tgt.rig.bone_world("Chest")
+        self.on_hit(tgt, hit_pt, False)
+        self.shake.kick(shake)
+        self.net_events.append({"e": "hit", "s": int(self.side_of[id(tgt)]), "p": [round(v, 3) for v in hit_pt],
+                                "b": False})
+        if atk is not None and atk is not tgt:
+            self.ult_of(atk).add(ULT_GAIN_DEAL)
+        self.ult_of(tgt).add(ULT_GAIN_TAKE)
+        if knock is not None:
+            tgt.knock(knock, controls)
+        if stun > 0.0:
+            tgt.apply_stun(stun)
+        if burn is not None:
+            tgt.apply_burn(burn[0], burn[1], int(self.side_of[id(atk)]) if atk else 0)
+        return True
+
+    def damage_side(self, owner, tgt: Fighter, amount: float, **kw) -> bool:
+        return self.damage(self.fighter_of(owner), tgt, amount, **kw)
+
+    def knock_side(self, owner, tgt: Fighter, vel) -> None:
+        if self.scoring:
+            tgt.knock(vel, True)
+
+    # -- entities, marks, impacts ----------------------------------------------------------------
+    def spawn(self, ent: E.Ent) -> None:
+        self.entities.append(ent)
+        if self.authoritative:
+            self.net_events.append(ent.net())
+
+    def add_mark(self, x: float, z: float, r: float, kind: str, owner) -> None:
+        self.marks.append((x, z, r, kind, int(owner)))
+        self.marks = self.marks[-60:]
+        if self.authoritative:
+            self.net_events.append({"e": "mark", "a": [round(x, 2), round(z, 2), round(r, 2), kind, int(owner)]})
+
+    def on_net_event(self, ev: dict) -> None:
+        """Guest: rebuild entities / marks the host spawned."""
+        if ev.get("e") == "ent":
+            a = ev.get("a")
+            if isinstance(a, list):
+                ent = E.make(str(ev.get("k")), int(ev.get("o", 0)), a)
+                if ent is not None:
+                    self.entities.append(ent)
+        elif ev.get("e") == "mark":
+            a = ev.get("a")
+            if isinstance(a, list) and len(a) == 5:
+                self.marks.append((float(a[0]), float(a[1]), float(a[2]), str(a[3]), int(a[4])))
+
+    def fx_impact(self, p, r: float, kind: str, owner=0) -> None:
+        v = self.vfx
+        col = TEAM_RGB[Side(int(owner))] if owner in (0, 1) else (255, 160, 60)
+        if kind == "meteor":
+            v.explosion(p, size=1.5)
+            v.shockwaves.append([(p[0], 0.02, p[2]), 0.0, 0.8, (255, 140, 40)])
+            self.shake.kick(0.08)
+        elif kind == "nuke":
+            v.nuke(p, r)
+            self.shake.kick(0.35)
+        elif kind == "bubble":
+            for _ in range(26):
+                v.particles.append(Particle(p, mul(rand_unit(), random.uniform(1.5, 4.0)), 0.5, 0.5, 0.05, col,
+                                            "spark", gravity=3.0))
+        elif kind == "field_push":
+            v.shockwaves.append([(p[0], 0.05, p[2]), 0.0, r / 4.0, col])
+            self.shake.kick(0.1)
+        elif kind == "bolt_hit":
+            v.clash(p)
+
+    # -- per frame -----------------------------------------------------------------------------
     def update(self, dt: float) -> None:
         a, b = self.fighters
         self._clock += dt
         for f in self.fighters:
-            self._piece_hooks(f, dt)
+            self._events(f)
+            self._continuous(f, dt)
             self._trails(f)
             self._record_hurtboxes(f)
-        self._delayed_shots(dt)
-        if not self.state.finished and self.authoritative:
+        if self.scoring:
             if not self._check_clash(a, b):
                 self._check_hit(a, b)
                 self._check_hit(b, a)
-            self._burns(dt)
-        self._projectiles()          # VFX everywhere; damage only on the authoritative side
+            for f in self.fighters:
+                self._kit_contacts(f, dt)
+            self._floor_damage(dt)
+        for ent in list(self.entities):
+            ent.update(dt, self)
+            if not ent.alive:
+                self.entities.remove(ent)
+        self._projectiles()
         for f in self.fighters:
             st = self.status[id(f)]
             f.rig.hp_ratio = st.hp_ratio
@@ -113,9 +229,11 @@ class CombatEngine:
             if f.state == State.DEATH:
                 self._death(f, dt)
 
-    # ── Clash / hits ────────────────────────────────────────────────────────
+    # -- clash / melee -------------------------------------------------------------------------------
     def _check_clash(self, a: Fighter, b: Fighter) -> bool:
         if not (a.active_window() and b.active_window() and a.melee() and b.melee()):
+            return False
+        if a.kit.kit == "chains" or b.kit.kit == "chains":
             return False
         if "clash" in a.hit_targets or "clash" in b.hit_targets:
             return False
@@ -123,7 +241,7 @@ class CombatEngine:
             for _pb, ob in b.rig.weapon_obbs(b.hit_scale()):
                 if obb_intersect(oa, ob):
                     p = contact_point(oa, ob)
-                    for f, other in ((a, b), (b, a)):
+                    for f in (a, b):
                         f.hitstop = HITSTOP_CLASH
                         f.pending_recoil = f.rig.forward()
                         f.hit_targets.add("clash")
@@ -134,7 +252,6 @@ class CombatEngine:
         return False
 
     def on_clash(self, p) -> None:
-        """Clash feedback (also replayed on the client from the host's event)."""
         self.vfx.clash(p)
         self.shake.kick(SHAKE_A)
         if self.sound:
@@ -144,12 +261,10 @@ class CombatEngine:
 
     def on_hit(self, tgt: Fighter, point, blocked: bool) -> None:
         tgt.hit_flash = 1.0
-        self.shake.kick(0.05 if not blocked else 0.03)
         for _ in range(10):
             self.vfx.particles.append(Particle(point, mul(rand_unit(), random.uniform(2, 5)), 0.3, 0.3, 0.03,
                                                (255, 255, 255) if blocked else (255, 120, 140), "spark", gravity=5.0))
 
-    # -- lag compensation (SPECS 3.3) -------------------------------------------
     def _record_hurtboxes(self, f: Fighter) -> None:
         if not self.authoritative or not self.lag_comp:
             return
@@ -164,138 +279,283 @@ class CombatEngine:
         if rewind <= 0.0 or not h:
             return tgt.rig.hurt_spheres()
         when = self._clock - rewind
-        best = min(h, key=lambda e: abs(e[0] - when))
-        return best[1]
+        return min(h, key=lambda e: abs(e[0] - when))[1]
 
     def _check_hit(self, atk: Fighter, tgt: Fighter) -> None:
         if not atk.active_window() or not atk.melee() or id(tgt) in atk.hit_targets or tgt.state == State.DEATH:
             return
         spheres = self._target_spheres(atk, tgt)
-        for _part, o in atk.rig.weapon_obbs(atk.hit_scale()):
-            if any(obb_sphere(o, c, r) for c, r in spheres):
-                atk.hit_targets.add(id(tgt))
-                self._apply_hit(atk, tgt, atk.hit_damage())
-                return
+        if atk.kit.kit == "chains":
+            hit = any(math.dist(c, p) < r + pr for c, r in spheres for p, pr in atk.rig.chain_spheres())
+        else:
+            hit = any(obb_sphere(o, c, r) for _part, o in atk.rig.weapon_obbs(atk.hit_scale()) for c, r in spheres)
+        if hit:
+            atk.hit_targets.add(id(tgt))
+            self._melee_hit(atk, tgt)
 
-    def _hurt(self, tgt: Fighter, damage: float) -> bool:
-        """Apply damage unless the target is invulnerable (General ult). True if it landed."""
-        if tgt.invulnerable or damage <= 0.0:
-            return False
-        self.status[id(tgt)].apply_damage(damage)
-        return True
-
-    def _hit_event(self, tgt: Fighter, point, blocked: bool = False) -> None:
-        self.net_events.append({"e": "hit", "s": int(self.side_of[id(tgt)]), "p": [round(v, 3) for v in point],
-                                "b": bool(blocked)})
-
-    def _apply_hit(self, atk: Fighter, tgt: Fighter, damage: float) -> None:
-        to_atk = norm(sub(atk.position, tgt.position))
-        blocking = tgt.state == State.BLOCK and dot(tgt.rig.forward(), to_atk) > 0.3
-        if blocking:
-            damage *= 1.0 - tgt.stats.block_reduction
-        landed = self._hurt(tgt, damage)
+    def _melee_hit(self, atk: Fighter, tgt: Fighter) -> None:
+        dmg = atk.hit_damage()
+        fwd = atk.rig.forward()
+        k = atk.kit.kit
+        if k == "kanabo" and atk.state == State.SPECIAL:            # upswing: launch + stun (19.5)
+            self.damage(atk, tgt, dmg, knock=(0.0, 13.0, 0.0), stun=1.6, shake=0.08)
+        else:
+            push = 6.0 if atk.is_finisher() else (4.0 if atk.state == State.SPECIAL else 2.0)
+            up = 3.0 if atk.is_finisher() else 0.0
+            self.damage(atk, tgt, dmg, knock=(fwd[0] * push, up, fwd[2] * push) if (push > 2.5) else None,
+                        shake=0.09 if atk.is_finisher() else 0.05)
+            if push <= 2.5:
+                tgt.velocity = add(tgt.velocity, mul(fwd, push))
         atk.hitstop = max(atk.hitstop, HITSTOP_HIT)
         tgt.hitstop = max(tgt.hitstop, HITSTOP_HIT)
-        hit_pt = tgt.rig.bone_world("Chest")
-        shielded = blocking or not landed
-        self.on_hit(tgt, hit_pt, shielded)
-        self._hit_event(tgt, hit_pt, shielded)
-        self.ult_of(atk).add(ULT_GAIN_DEAL)
-        if landed:
-            self.ult_of(tgt).add(ULT_GAIN_TAKE)
-            push = 4.0 if atk.state == State.SPECIAL else 2.0
-            tgt.velocity = add(tgt.velocity, mul(atk.rig.forward(), push))
 
-    # ── Piece-specific VFX hooks (CLAUDE.md 14.7) ──────────────────────────────────
-    def _socket_parts(self, f: Fighter):
-        return [p for p in f.rig.weapons if p.meta["attach_bone"].startswith("WeaponSocket") and p.dropped is None]
+    # -- kit contact skills (authoritative) --------------------------------------------------------------
+    def _kit_contacts(self, f: Fighter, dt: float) -> None:
+        opp = self.opponent(f)
+        if opp.state == State.DEATH:
+            return
+        if f.state == State.WHIRL:
+            if id(opp) not in f.hit_targets and any(
+                    math.dist(c, p) < r + pr for c, r in opp.rig.hurt_spheres() for p, pr in f.rig.chain_spheres()):
+                f.hit_targets.add(id(opp))
+                a = self.away(f.position, opp.position)
+                self.damage(f, opp, 16.0, knock=(a[0] * 9.0, 6.0, a[2] * 9.0), stun=1.0, burn=(8.0, 3.0), shake=0.1)
+        elif f.state == State.PLUNGE:
+            self._plunge(f, opp)
+        elif f.state == State.HELI:
+            tick = int(f.state_time / HELI_TICK)
+            if ("heli", tick) not in f.hit_targets and math.dist(f.position, opp.position) < HELI_R:
+                f.hit_targets.add(("heli", tick))
+                self.damage(f, opp, HELI_DMG, shake=0.03)
+        if f.kit.kit == "chains" and f.state in (State.ATTACK, State.AIR_ATTACK) and f.active_window():
+            self._chain_floor_burn(f)
 
+    def _plunge(self, f: Fighter, opp: Fighter) -> None:
+        """Horse special: the plunge pins whoever it catches; aim decides 1-3 hits (19.5)."""
+        if "released" in f.hit_targets:
+            return
+        d = f.plunge_dir
+        rel = sub(opp.position, f.position)
+        along = rel[0] * d[0] + rel[2] * d[2]
+        side = (-d[2], 0.0, d[0])
+        lat = rel[0] * side[0] + rel[2] * side[2]
+        if opp.position[1] - f.ground > 1.3:                        # double-jumped over the spear
+            return
+        caught = "pinned" in f.hit_targets
+        if not caught and not (0.0 < along < 2.4 and abs(lat) < 0.75):
+            return
+        f.hit_targets.add("pinned")
+        tick = int(f.state_time / PLUNGE_TICK)
+        hits = sum(1 for t in f.hit_targets if isinstance(t, tuple) and t[0] == "plunge")
+        if ("plunge", tick) not in f.hit_targets and hits < PLUNGE_HITS:
+            f.hit_targets.add(("plunge", tick))
+            self.damage(f, opp, PLUNGE_DMG, controls=False, shake=0.06)
+            if abs(lat) > 0.45:                                     # poor aim: knocked to the side
+                s = 1.0 if lat > 0 else -1.0
+                opp.knock((side[0] * s * 8.0, 3.0, side[2] * s * 8.0), controls=False)
+                f.hit_targets.add("released")
+                return
+        if opp.state != State.DEATH:                                # carried on the spear point
+            opp.position = (f.position[0] + d[0] * 1.6, opp.position[1], f.position[2] + d[2] * 1.6)
+            opp.velocity = (d[0] * 18.0, opp.velocity[1], d[2] * 18.0)
+
+    def _chain_floor_burn(self, f: Fighter) -> None:
+        """General basics: where the burning chains strike the floor it burns in his colour."""
+        lst = self._chain_burns.setdefault(id(f), [])
+        if f.state_time < 0.05:
+            lst.clear()
+        for tip in f.rig.chain_tips():
+            if tip[1] > 0.12:
+                continue
+            if all(math.hypot(tip[0] - x, tip[2] - z) > 1.1 for x, z in lst):
+                lst.append((tip[0], tip[2]))
+                owner = int(self.side_of[id(f)])
+                self.spawn(E.Zone(owner, [tip[0], tip[2], 1.0, 10.0, 3.0]))
+                self.add_mark(tip[0], tip[2], 0.8, "scorch", owner)
+
+    def _floor_damage(self, dt: float) -> None:
+        """Burning ground + body burns. Overlapping sources don't stack (strongest wins)."""
+        for f in self.fighters:
+            if f.state == State.DEATH:
+                continue
+            side = int(self.side_of[id(f)])
+            dps = 0.0
+            if f.position[1] - f.ground < 0.6:
+                for z in self.entities:
+                    if z.kind == "zone" and z.owner != side and math.hypot(f.position[0] - z.x, f.position[2] - z.z) < z.r:
+                        dps = max(dps, z.dps)
+                for b in self.vfx.burns:
+                    if b.owner != id(f) and math.hypot(f.position[0] - b.pos[0], f.position[2] - b.pos[2]) < b.radius:
+                        dps = max(dps, b.dps)
+            if f.burn_t > 0.0:
+                dps = max(dps, f.burn_dps)
+            if dps > 0.0 and not f.invulnerable:
+                mult = data.BOOST_DEFENSE if f.buff_t > 0 else 1.0
+                self.status[id(f)].apply_damage(dps * dt * mult)
+
+    # -- events from the fighters' animations --------------------------------------------------------------
     def aim_target(self, f: Fighter, src):
-        """Where f's projectiles go: the crosshair point for players (16.5); the AI
-        (no crosshair) aims at its opponent's chest."""
         if f.aim_point is not None:
             return f.aim_point
         return self.opponent(f).rig.bone_world("Chest")
 
-    def _piece_hooks(self, f: Fighter, dt: float) -> None:
+    def _socket_parts(self, f: Fighter):
+        return [p for p in f.rig.weapons if p.meta["attach_bone"].startswith("WeaponSocket") and p.dropped is None
+                and f.rig.part_visible(p)]
+
+    def _events(self, f: Fighter) -> None:
         k = f.kit.kit
-        for kind, st in f.events:
-            if kind == "enter" and f.piece == Kind.ADVISOR and st in (State.LIGHT_1, State.LIGHT_2):
-                self._ghost_timer = 0.0
-            if kind == "enter" and st in ATTACK_STATES and self.authoritative:
-                self.ult_of(f).add(ULT_GAIN_SWING)
+        owner = int(self.side_of[id(f)])
+        opp = self.opponent(f)
+        for kind, st, extra in f.events:
             if kind == "ult":
                 self._ult_burst(f)
-            if kind == "dash":
-                self._dash_puff(f)
-            if kind != "active_start":
+            elif kind == "dash":
+                self._ghost_t[id(f)] = 0.0
+                self._puff(f, (120, 115, 110))
+            elif kind == "double_jump":
+                self.vfx.shockwaves.append([(f.position[0], f.position[1] + 0.05, f.position[2]), 0.0, 0.35,
+                                            (220, 230, 255)])
+            elif kind == "climb":
+                self._dissolve_sparks(f)
+            elif kind == "release" and self.authoritative:
+                aim = extra or f.position
+                x, z = max(-14.5, min(14.5, aim[0])), max(-14.5, min(14.5, aim[2]))
+                self.spawn(E.Bomb(owner, [x, z]))
+            if kind != "active":
                 continue
             fwd = f.rig.forward()
             chest = add(f.position, (0, 1.1 * f.rig.scale, 0))
-            if k == "cannon":
+            if k == "cannon" and st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
                 self._fire(f, special=st == State.SPECIAL)
-                if f.ult_left > 0.0:                        # ult: every shot fires twice (17.5)
-                    self._pending_shots.append([data.CANNON_DOUBLE_SHOT_GAP, f, st == State.SPECIAL])
             elif k == "queen" and st == State.SPECIAL:
-                self._fire(f, special=True)                 # the cannon special, from her blade (17.7)
-            elif k == "general" and st == State.SPECIAL:
-                self.vfx.dragon_arc(chest, fwd, size=1.8, life=0.5)
-                src = add(f.position, (fwd[0], 1.0 * f.rig.scale, fwd[2]))
-                self.vfx.projectile(src, fwd, id(f), data.WAVE_DAMAGE, "wave",
-                                    big=1.0, speed=data.WAVE_SPEED, life=data.WAVE_RANGE / data.WAVE_SPEED)
-                self.shake.kick(0.08)
-            elif k in ("general", "queen") and st in SLICES:
-                self.vfx.dragon_arc(chest, fwd)
-            elif k == "sword" and st == State.SPECIAL:
-                self.vfx.dragon_arc(chest, fwd, size=1.6, life=0.4, speed=9.0)     # the bigger slice (17.2)
-                self.shake.kick(0.06)
-                if f.piece == Kind.ELEPHANT:
-                    self.vfx.shockwave(add(f.position, mul(fwd, 1.6 * f.rig.scale)))
-            if f.piece == Kind.SOLDIER and st in (State.LIGHT_2, State.SPECIAL):
-                spear = next((p for p in f.rig.weapons if p.key.endswith("spear")), None)
-                start = spear.tip if spear else f.rig.bone_world("Hand_L")
-                self.vfx.focus_cone(start, self.aim_target(f, start))
+                self._fire(f, special=True)
+            elif k == "crossbow" and st == State.SHOOT and self.authoritative:
+                self._bolts(f, owner)
+            elif st == State.ULT_CAST and self.authoritative:
+                self._cast_ult(f, owner, opp)
+            elif st == State.SPECIAL and self.authoritative:
+                if k == "guandao":
+                    self.spawn(E.Lasers(owner, [f.position[0], f.position[1], f.position[2]]))
+                elif k == "pawn" and extra == 1:
+                    self.spawn(E.Bubble(owner, [f.position[0] + fwd[0], f.position[2] + fwd[2], fwd[0], fwd[2]]))
+                elif k == "crossbow":
+                    self.spawn(E.PushField(owner, [f.position[0], f.position[2]]))
+            if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL) and f.melee():
+                big = f.is_finisher() or st == State.SPECIAL
+                self.vfx.dragon_arc(chest, fwd, size=1.6 if big else 1.0, life=0.4 if big else 0.3,
+                                    speed=9.0 if big else 14.0)
+                if big:
+                    self.shake.kick(0.06)
+            if k == "guandao" and st == State.SPECIAL:
+                self.shake.kick(0.12)
 
-        attacking = f.state in ATTACK_STATES
-        if f.piece == Kind.ADVISOR and f.state in (State.LIGHT_1, State.LIGHT_2):
-            self._ghost_timer -= dt
-            if self._ghost_timer <= 0.0:
-                self._ghost_timer = 0.045
-                self.vfx.ghost(f.rig, f.rig.position, f.rig.yaw)
-        if f.piece == Kind.HORSE and attacking and f.active_window():
-            self._gale_timer -= dt
-            if self._gale_timer <= 0.0:
-                self._gale_timer = 0.03
-                for p in self._socket_parts(f):
-                    self.vfx.gale(mul(add(p.tip, p.base), 0.5))
-        if f.piece == Kind.QUEEN and attacking:
-            flames = f.ult_left > 0.0 and f.state in SLICES and f.active_window()
-            for p in self._socket_parts(f):
-                if flames:                                      # ult: slices leave flames (17.7)
-                    self.vfx.burn((p.tip[0], 0.0, p.tip[2]), id(f), data.QUEEN_FLAME_SEC, data.QUEEN_FLAME_DPS)
-                if random.random() < 0.5:
-                    self.vfx.particles.append(Particle(p.tip, (0, 1.0, 0), 0.4, 0.4, 0.06, (255, 140, 30), "ember"))
-        if f.ult_left > 0.0 and f.state != State.DEATH and random.random() < dt * 30:
+    def _cast_ult(self, f: Fighter, owner: int, opp: Fighter) -> None:
+        k = f.kit.kit
+        self._cast += 1
+        if k == "chains":
+            for x, z, delay in E.meteor_shower(opp.position, self.rng):
+                self.spawn(E.Meteor(owner, [x, z, delay]))
+        elif k == "guandao":
+            for i in range(8):                                     # eight lanes through the enemy
+                self.spawn(E.ChariotRun(owner, [opp.position[0], opp.position[2], i * math.pi / 4 + 0.2,
+                                                self._cast]))
+        elif k == "pawn":
+            self.spawn(E.ForceField(owner, [E.FIELD_LIFE]))
+        elif k == "kanabo":
+            self.spawn(E.SpikeWave(owner, []))
+        elif k == "spear":
+            self.spawn(E.Spears(owner, [f.yaw]))
+
+    def _bolts(self, f: Fighter, owner: int) -> None:
+        part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
+        src = xform_point(part.matrix, part.meta["muzzle"]) if part else add(f.position, (0, 1.4, 0))
+        aim = norm(sub(self.aim_target(f, src), src))
+        dmg = 12.0 + 36.0 * f.shot_charge
+        ult = 1 if f.flying else 0
+        dirs = [aim]
+        if ult:                                                    # split into three (19.5)
+            for s in (-1, 1):
+                c, sn = math.cos(0.14 * s), math.sin(0.14 * s)
+                dirs.append((aim[0] * c - aim[2] * sn, aim[1], aim[0] * sn + aim[2] * c))
+        for d in dirs:
+            self.spawn(E.Bolt(owner, [src[0], src[1], src[2], d[0], d[1], d[2], dmg, ult]))
+        self.vfx.muzzle(src, aim)
+
+    # -- continuous per-frame visuals (both sides) -------------------------------------------------------
+    def _continuous(self, f: Fighter, dt: float) -> None:
+        v = self.vfx
+        k = f.kit.kit
+        if f.dashing:                                              # Sandevistan after-images (19.1)
+            t = self._ghost_t.get(id(f), 0.0) - dt
+            if t <= 0.0:
+                t = 0.022
+                n = len(v.ghosts)
+                v.ghost(f.rig, f.rig.position, f.rig.yaw, GHOST_TINTS[n % 3], life=0.45)
+            self._ghost_t[id(f)] = t
+        if f.state == State.STUN and random.random() < dt * data.STUN_GLITTER_RATE:
+            p = add(f.position, (random.uniform(-0.5, 0.5), random.uniform(0.3, 2.0) * f.rig.scale,
+                                 random.uniform(-0.5, 0.5)))
+            v.particles.append(Particle(p, (0, 0.4, 0), 0.6, 0.6, 0.05, (255, 240, 150), "glitter"))
+        if f.burn_t > 0.0 and random.random() < dt * 40:
+            p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.7) * f.rig.scale,
+                                 random.uniform(-0.3, 0.3)))
+            v.particles.append(Particle(p, (0, 1.6, 0), 0.5, 0.5, 0.09, (255, random.randint(90, 160), 20), "ember"))
+        if f.buff_t > 0.0 and random.random() < dt * 14:
+            p = add(f.position, (random.uniform(-0.5, 0.5), random.uniform(0.1, 1.4), random.uniform(-0.5, 0.5)))
+            v.particles.append(Particle(p, (0, 0.9, 0), 0.9, 0.9, 0.09, (80, 170, 255), "plus"))
+        if f.ult_left > 0.0 and f.state != State.DEATH and random.random() < dt * 24:
             p = add(f.position, (random.uniform(-0.4, 0.4), random.uniform(0.1, 1.8) * f.rig.scale,
                                  random.uniform(-0.4, 0.4)))
-            self.vfx.particles.append(Particle(p, (0, random.uniform(0.6, 1.4), 0), 0.6, 0.6, 0.06,
-                                               ULT_AURA[k], "ember"))
+            v.particles.append(Particle(p, (0, random.uniform(0.6, 1.4), 0), 0.6, 0.6, 0.06,
+                                        ULT_AURA.get(k, (255, 220, 120)), "ember"))
+        if k == "chains" and f.rig.war_chains and random.random() < dt * 30:
+            sim = random.choice(f.rig.war_chains)
+            p = random.choice(sim.pos[3:])
+            v.particles.append(Particle(p, (0, 0.8, 0), 0.4, 0.4, 0.06, (255, random.randint(110, 170), 30), "ember"))
+        if k == "queen" and f.state in ATTACK_STATES:
+            flames = f.ult_left > 0.0 and f.state == State.ATTACK and f.active_window()
+            for p in self._socket_parts(f):
+                if flames:
+                    v.burn((p.tip[0], 0.0, p.tip[2]), id(f), data.QUEEN_FLAME_SEC, data.QUEEN_FLAME_DPS)
+                if random.random() < 0.5:
+                    v.particles.append(Particle(p.tip, (0, 1.0, 0), 0.4, 0.4, 0.06, (255, 140, 30), "ember"))
+        if f.state == State.PLUNGE and random.random() < dt * 40:
+            self._puff(f, (200, 190, 170), n=1)
 
     def _ult_burst(self, f: Fighter) -> None:
+        col = ULT_AURA.get(f.kit.kit, (255, 220, 120))
         center = add(f.position, (0, 1.0 * f.rig.scale, 0))
-        self.vfx.flash(center, tuple(c / 255 for c in ULT_AURA[f.kit.kit]), 20.0, 0.25)
-        self.vfx.shockwaves.append([(f.position[0], 0.02, f.position[2]), 0.0, 0.6, ULT_AURA[f.kit.kit]])
+        self.vfx.flash(center, tuple(c / 255 for c in col), 20.0, 0.25)
+        self.vfx.shockwaves.append([(f.position[0], f.position[1] + 0.02, f.position[2]), 0.0, 0.6, col])
         for _ in range(30):
             self.vfx.particles.append(Particle(center, mul(rand_unit(), random.uniform(2.0, 5.0)), 0.5, 0.5, 0.06,
-                                               ULT_AURA[f.kit.kit], "ember", gravity=2.0))
+                                               col, "ember", gravity=2.0))
 
-    def _dash_puff(self, f: Fighter) -> None:
-        for _ in range(10):
+    def _puff(self, f: Fighter, col, n: int = 10) -> None:
+        for _ in range(n):
             p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.05, 0.4), random.uniform(-0.3, 0.3)))
             v = add(mul(f.dash_dir, -random.uniform(1.0, 3.0)), (0, random.uniform(0.2, 0.8), 0))
-            self.vfx.particles.append(Particle(p, v, 0.5, 0.5, 0.18, (120, 115, 110), "smoke", grow=0.8))
+            self.vfx.particles.append(Particle(p, v, 0.5, 0.5, 0.18, col, "smoke", grow=0.8))
 
-    # -- shells (cannon basic / special, queen special) ---------------------------
+    def _dissolve_sparks(self, f: Fighter) -> None:
+        col = TEAM_RGB[self.side_of[id(f)]]
+        for part in f.rig.weapons:
+            if part.matrix is None:
+                continue
+            for i in range(14):
+                u = i / 13
+                p = add(mul(part.base, 1 - u), mul(part.tip, u))
+                self.vfx.particles.append(Particle(p, mul(rand_unit(), random.uniform(0.4, 1.6)), 0.6, 0.6, 0.04,
+                                                   col, "glitter"))
+
+    def _trails(self, f: Fighter) -> None:
+        active = f.state in ATTACK_STATES and f.state_time > 0.05 and f.melee()
+        color = TRAIL_COLORS[f.piece]
+        for p in self._socket_parts(f):
+            self.vfx.trail((id(f), p.key, color), p.tip, p.base, active)
+
+    # -- shells (cannon basic / special, queen special) ------------------------------------------------------
     def _fire(self, f: Fighter, special: bool) -> None:
         if f.kit.kit == "cannon":
             part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
@@ -310,7 +570,7 @@ class CombatEngine:
         aim = norm(sub(self.aim_target(f, src), src))
         r_in, r_out = data.SHELL_INNER_R, data.SHELL_OUTER_R
         d_in, d_out = data.SHELL_INNER_DMG, data.SHELL_OUTER_DMG
-        if special:                                       # bigger blast, 1.5x damage (17.5)
+        if special:
             r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
             d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
         self.vfx.muzzle(src, aim)
@@ -318,103 +578,41 @@ class CombatEngine:
                             self_hit=f.kit.kit == "cannon", big=1.6 if special else 1.0)
         self.shake.kick(0.06 if special else 0.04)
 
-    def _delayed_shots(self, dt: float) -> None:
-        for s in list(self._pending_shots):
-            s[0] -= dt
-            if s[0] <= 0.0:
-                self._pending_shots.remove(s)
-                if s[1].state != State.DEATH:
-                    self._fire(s[1], s[2])
-
-    def _trails(self, f: Fighter) -> None:
-        active = f.state in ATTACK_STATES and f.state_time > 0.05
-        color = TRAIL_COLORS[f.piece]
-        for p in self._socket_parts(f):
-            self.vfx.trail((id(f), p.key, color), p.tip, p.base, active)
-
-    # ── Projectiles & burns ─────────────────────────────────────────────────
-    @property
-    def _scoring(self) -> bool:
-        return self.authoritative and not self.state.finished
-
     def _projectiles(self) -> None:
         for proj in list(self.vfx.projectiles):
             owner = next((x for x in self.fighters if id(x) == proj.owner), None)
             if proj.kind == "shell":
                 if not proj.done:
+                    if self.terrain is not None and self.terrain.blocks(proj.pos):
+                        proj.done = True
                     for f in self.fighters:
                         if id(f) == proj.owner or f.state == State.DEATH:
                             continue
                         if any(length(sub(c, proj.pos)) < r + proj.radius for c, r in f.rig.hurt_spheres()):
-                            proj.done = True                     # direct hit: blast right here
+                            proj.done = True
                             break
                 if proj.done:
                     self.vfx.projectiles.remove(proj)
                     self._detonate(proj, owner)
-            elif proj.kind == "wave":
-                for f in self.fighters:
-                    if id(f) == proj.owner or f.state == State.DEATH or id(f) in proj.hit:
-                        continue
-                    reach = data.WAVE_RADIUS * proj.big
-                    if any(length(sub(c, proj.pos)) < r + reach for c, r in f.rig.hurt_spheres()):
-                        proj.hit.add(id(f))                       # passes through, hits each fighter once
-                        self.vfx.clash(f.rig.bone_world("Chest"))
-                        if self._scoring and self._hurt(f, proj.damage):
-                            f.hit_flash = 1.0
-                            f.velocity = add(f.velocity, mul(norm(proj.vel), 3.0))
-                            self._hit_event(f, f.rig.bone_world("Chest"))
-                            if owner is not None:
-                                self.ult_of(owner).add(ULT_GAIN_DEAL)
-                            self.ult_of(f).add(ULT_GAIN_TAKE)
-            else:                                                 # bolt
-                for f in self.fighters:
-                    if id(f) == proj.owner or f.state == State.DEATH:
-                        continue
-                    if any(length(sub(c, proj.pos)) < r + proj.radius for c, r in f.rig.hurt_spheres()):
-                        self.vfx.clash(proj.pos)
-                        if self._scoring and self._hurt(f, proj.damage):
-                            f.hit_flash = 1.0
-                            self._hit_event(f, proj.pos)
-                        self.vfx.projectiles.remove(proj)
-                        break
 
     def _detonate(self, proj, owner) -> None:
-        """Shell blast (17.5): inner ring full damage, outer ring half; the Cannon
-        is caught by its own blast, the Queen is immune to hers."""
         r_in, r_out, d_in, d_out = proj.blast
         self.vfx.explosion(proj.pos, size=r_out / data.SHELL_OUTER_R * 1.4)
         self.shake.kick(0.06 * proj.big)
-        if not self._scoring:
+        if not self.scoring:
             return
         for f in self.fighters:
             if f.state == State.DEATH or (id(f) == proj.owner and not proj.self_hit):
                 continue
             d = max(0.0, min(length(sub(c, proj.pos)) - r for c, r in f.rig.hurt_spheres()))
             dmg = d_in if d <= r_in else (d_out if d <= r_out else 0.0)
-            if dmg <= 0.0 or not self._hurt(f, dmg):
+            if dmg <= 0.0:
                 continue
-            f.hit_flash = 1.0
             push = norm((f.position[0] - proj.pos[0], 0.0, f.position[2] - proj.pos[2]))
-            f.velocity = add(f.velocity, add(mul(push, 3.0), (0.0, 2.0, 0.0)))
-            self._hit_event(f, f.rig.bone_world("Chest"))
-            if id(f) != proj.owner:
-                if owner is not None:
-                    self.ult_of(owner).add(ULT_GAIN_DEAL)
-                self.ult_of(f).add(ULT_GAIN_TAKE)
+            self.damage(owner if id(f) != proj.owner else None, f, dmg,
+                        knock=add(mul(push, 3.0), (0.0, 2.0, 0.0)))
 
-    def _burns(self, dt: float) -> None:
-        # Overlapping flame patches don't stack: a fighter takes the strongest one (17.7).
-        for f in self.fighters:
-            if f.state == State.DEATH or f.position[1] >= 0.5:
-                continue
-            dps = max((b.dps for b in self.vfx.burns if b.owner != id(f)
-                       and math.hypot(f.position[0] - b.pos[0], f.position[2] - b.pos[2]) < b.radius), default=0.0)
-            if dps > 0.0 and self._hurt(f, dps * dt):
-                if random.random() < dt * 30:                              # burning aura
-                    p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.6), random.uniform(-0.3, 0.3)))
-                    self.vfx.particles.append(Particle(p, (0, 1.2, 0), 0.5, 0.5, 0.08, (255, 110, 20), "ember"))
-
-    # ── Death shatter ───────────────────────────────────────────────────────
+    # -- death shatter -------------------------------------------------------------------------------------
     def _death(self, f: Fighter, dt: float) -> None:
         rig = f.rig
         if rig.clip_time > 0.5 and rig.shatter == 0.0:

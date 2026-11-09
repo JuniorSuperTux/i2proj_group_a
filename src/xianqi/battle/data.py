@@ -16,14 +16,24 @@ from ..game.pieces import GLYPHS, NAMES, Kind, Side
 # -- Round rules (CLAUDE.md 13.3) -------------------------------------------
 ROUND_DURATION_SEC = 180.0          # attacker wins if the round is still open after this (17.1)
 LOW_HP_VIGNETTE_THRESHOLD = 0.30    # Section 13.2
-JADE_ORB_SPAWN_INTERVAL_SEC = 45.0
+JADE_ORB_SPAWN_INTERVAL_SEC = 45.0  # (legacy name) see PICKUPS below
 JADE_ORB_HEAL = 35
 JADE_ORB_MAX_ACTIVE = 3
 
+# Pickups (19.6): heal pill every 20 s (green), enhancement soda can every 15 s (blue).
+PILL_INTERVAL_SEC = 20.0
+CAN_INTERVAL_SEC = 15.0
+PICKUP_MAX_EACH = 2
+PILL_HEAL = 35.0
+BOOST_SEC = 7.0
+BOOST_DAMAGE = 1.3          # damage dealt x1.3
+BOOST_DEFENSE = 0.7         # damage taken x0.7
+BOOST_SPEED = 1.1           # a little extra run speed while boosted
+
 # Ability cooldowns (seconds), shared by every kit (CLAUDE.md 17.2).
-COOLDOWN_BASIC = 0.6
+COOLDOWN_BASIC = 0.35         # reduced (19.1)
 COOLDOWN_SPECIAL = 6.0
-COOLDOWN_DASH = 1.5          # 2.0 s minus 25 % (18.1)
+COOLDOWN_DASH = 1.0          # reduced again (19.1)
 
 # Dash (17.3): a 1.0x dash covers DASH_DISTANCE in DASH_TIME; no invulnerability.
 DASH_DISTANCE = 4.0
@@ -60,6 +70,11 @@ QUEEN_ULT_DAMAGE = 45.0
 # per-hit gains, so a full gauge takes ~40 s without landing anything.
 ULT_PASSIVE_PER_SEC = 2.5
 
+# Status effects (19.3).
+DASH_DAMAGE_TAKEN = 0.5     # a dashing fighter takes half damage and ignores forced movement
+DOUBLE_JUMP_VY = 10.0
+STUN_GLITTER_RATE = 40.0
+
 
 @dataclass(frozen=True)
 class FighterStats:
@@ -93,37 +108,50 @@ def stats(kind: Kind) -> FighterStats:
     return STATS[kind]
 
 
-# -- Duel kits (CLAUDE.md 17) -------------------------------------------------
+# -- Duel kits (CLAUDE.md 17, 19) ---------------------------------------------
 @dataclass(frozen=True)
 class DuelKit:
-    kit: str          # "sword" | "cannon" | "general" | "queen"
+    kit: str          # chains | spear | guandao | pawn | crossbow | cannon | kanabo | queen
     move: float       # x RUN_SPEED (ground and air control)
     dash: float       # x DASH_DISTANCE
-    damage: float     # per basic hit (cannon: inner-ring blast damage)
-
-    @property
-    def ult_time(self) -> float:
-        return {"sword": ULT_SWORD_SEC, "cannon": ULT_CANNON_SEC, "general": ULT_GENERAL_SEC,
-                "queen": ULT_QUEEN_SEC}[self.kit]
+    damage: float     # base damage per basic hit (tier, 19.4); cannon: inner-ring blast
+    ult_time: float   # seconds the ultimate effect lasts (HUD "ACTIVE")
 
     @property
     def ranged(self) -> bool:
         return self.kit == "cannon"
 
     @property
-    def triple_slice(self) -> bool:
-        return self.kit in ("general", "queen")
+    def family(self) -> str:
+        return {"chains": "chains", "spear": "polearm", "guandao": "polearm", "crossbow": "crossbow",
+                "cannon": "cannon"}.get(self.kit, "blade")
+
+    @property
+    def combo(self) -> tuple:
+        """Damage multipliers of the basic chain; the last step is the finisher."""
+        if self.kit == "chains":
+            return COMBO_MULT_3
+        if self.kit in ("cannon", "crossbow"):
+            return (1.0,)
+        return COMBO_MULT_4
 
 
+# Basic-attack chain (19.4): consecutive presses cycle the steps in order; a pause
+# longer than COMBO_RESET_SEC restarts at step 1. The finisher hits hardest.
+COMBO_MULT_4 = (1.0, 1.1, 1.25, 2.0)
+COMBO_MULT_3 = (1.0, 1.15, 2.0)
+COMBO_RESET_SEC = 0.8
+
+# Tier damage (19.4), roughly following xiangqi piece values.
 KIT: dict[Kind, DuelKit] = {
-    Kind.SOLDIER: DuelKit("sword", 1.0, 1.0, 20.0),
-    Kind.ADVISOR: DuelKit("sword", 1.0, 1.0, 20.0),
-    Kind.ELEPHANT: DuelKit("sword", 1.0, 0.6, 40.0),
-    Kind.HORSE: DuelKit("sword", 2.0, 1.5, 35.0),
-    Kind.CHARIOT: DuelKit("sword", 1.5, 1.5, 50.0),
-    Kind.CANNON: DuelKit("cannon", 1.0, 2.0, SHELL_INNER_DMG),
-    Kind.GENERAL: DuelKit("general", 1.2, 1.5, 30.0),
-    Kind.QUEEN: DuelKit("queen", 2.0, 1.75, 30.0),
+    Kind.SOLDIER: DuelKit("pawn", 1.0, 1.0, 12.0, 4.0),
+    Kind.ADVISOR: DuelKit("kanabo", 1.0, 1.0, 15.0, 2.4),
+    Kind.ELEPHANT: DuelKit("crossbow", 1.0, 0.6, 12.0, 6.0),
+    Kind.HORSE: DuelKit("spear", 2.0, 1.5, 18.0, 2.4),
+    Kind.CHARIOT: DuelKit("guandao", 1.5, 1.5, 22.0, 3.6),
+    Kind.CANNON: DuelKit("cannon", 1.0, 2.0, SHELL_INNER_DMG, 7.0),
+    Kind.GENERAL: DuelKit("chains", 1.2, 1.5, 20.0, 5.0),
+    Kind.QUEEN: DuelKit("queen", 2.0, 1.75, 20.0, ULT_QUEEN_SEC),
 }
 
 

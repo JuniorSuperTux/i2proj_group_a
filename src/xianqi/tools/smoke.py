@@ -93,6 +93,33 @@ def install(app, out_dir: str) -> None:
             state["battle"].scripted_intent = Intent(**kw)
         return f
 
+    def B():
+        return state["battle"]
+
+    def Intent_(**kw):
+        from ..combat.fighter import Intent
+        return Intent(**kw)
+
+    def climb_setup():
+        from ..combat.fighter import State
+        sc = B()
+        me = sc.sim.local
+        me.position, me.velocity = (0.0, 0.0, 9.8), (0.0, 0.0, 0.0)        # facing the front wall (z = 11.1)
+        me.enter(State.IDLE)
+        sc.camera.yaw = 0.0
+        sc.camera.pitch = 0.15
+        sc.sim.remote.position = (6.0, 0.0, 0.0)
+
+    def pickups_setup():
+        sc = B()
+        st = sc.sim.state
+        me = sc.sim.local
+        me.position, me.velocity = (0.0, 0.0, 3.0), (0.0, 0.0, 0.0)
+        from ..battle.state import Pickup
+        st.pickups = [Pickup(-0.6, 4.4, "heal", st.elapsed), Pickup(0.9, 5.6, "boost", st.elapsed)]
+        sc.camera.yaw = 0.0
+        sc.camera.pitch = 0.35
+
     timeline = [
         (2.5, shot("01_menu.png")),
         (2.6, go(lambda: RulesScene(app, page=6))),
@@ -129,28 +156,71 @@ def install(app, out_dir: str) -> None:
         (25.4, drown((8, 3), (11.0, -2.5))),
         (26.1, shot("13_lava_flare.png")),
         (27.0, shot("14_lava_smoke.png")),
-        # Arena duel sandbox, third person (CLAUDE.md 13-15). Each duel opens with a 3 s countdown.
+        # Arena duel sandbox, third person (CLAUDE.md 13-19). Each duel opens with a 3 s countdown.
         (27.2, sandbox("general:queen", "sea")),
         (28.4, shot("15_battle_countdown.png")),
         (30.6, shot("16_battle_third_person.png")),
         (30.7, lambda: state["battle"].clash_test()),
         (30.83, shot("17_battle_clash.png")),
-        (31.9, act(special=True)),                     # General: big slash + flying wave (17.6)
-        (32.3, shot("18_battle_dragon_arc.png")),
-        (32.6, sandbox("queen:horse", "lava")),
-        (35.7, lambda: state["battle"].sim.state.ult.add(100)),
-        (35.8, act(heavy=True)),                       # Queen ult: flaming triple slice (17.7)
-        (35.9, act(move=(1.0, 0.0))),
-        (36.0, act(light=True)),
-        (36.55, shot("19_battle_lava_burns.png")),
-        (36.7, sandbox("elephant:soldier", "sky")),
-        (40.0, act(special=True)),
-        (40.45, shot("20_battle_sky_shockwave.png")),
-        (40.6, lambda: state["battle"].sim.state.player.apply_damage(state["battle"].sim.state.player.max_hp * 0.86)),
-        (41.4, shot("21_battle_low_hp_blood.png")),
-        (41.5, lambda: state["battle"].sim.state.enemy.apply_damage(9999)),
-        (42.9, shot("22_battle_shatter_victory.png")),
-        (43.1, lambda: setattr(app, "quit_requested", True)),
+        (31.9, act(special=True)),                     # General: burning chain whirl (19.5)
+        (32.35, shot("18_general_whirl.png")),
+        (32.6, lambda: B().sim.state.ult.add(100)),
+        (32.7, act(heavy=True)),                       # General: meteor shower
+        (33.7, shot("19_meteor_warning.png")),
+        (34.6, shot("20_meteor_impact.png")),
+        (34.8, sandbox("chariot:soldier", "lava")),
+        (38.0, lambda: B().sim.state.ult.add(100)),
+        (38.1, act(heavy=True)),                       # Chariot: war chariots down 8 lanes
+        (38.8, shot("21_chariot_lanes.png")),
+        (40.0, shot("22_war_chariots.png")),
+        (40.2, sandbox("cannon:horse", "sky")),
+        (43.4, lambda: B().sim.state.ult.add(100)),
+        (43.5, act(heavy=True, aim=(2.2, 0.0, 0.0))),  # Cannon: nuke targeting (seen by both players)
+        (43.9, shot("23_nuke_target.png")),
+        (44.0, act(light=True, aim=(2.2, 0.0, 0.0))),
+        (45.2, shot("24_nuke_falling.png")),
+        (46.15, shot("25_nuke_blast.png")),
+        (46.4, sandbox("soldier:advisor", "sea")),
+        (49.7, act(special=True)),                     # Pawn: second sword + bouncing bubble
+        (50.1, shot("26_pawn_dual.png")),
+        (51.0, shot("27_pawn_bubble.png")),
+        (51.1, lambda: B().sim.state.ult.add(100)),
+        (51.2, act(heavy=True)),                       # Pawn: pull / push force field
+        (52.4, shot("28_force_field.png")),
+        (52.6, sandbox("advisor:horse", "lava")),
+        (55.9, act(special=True)),                     # Advisor: upswing launch + helicopter
+        (56.5, shot("29_advisor_heli.png")),
+        (57.0, lambda: B().sim.state.ult.add(100)),
+        (57.1, act(heavy=True)),                       # Advisor: spike wave
+        (57.9, shot("30_spike_wave.png")),
+        (58.2, sandbox("horse:elephant", "sky")),
+        (61.5, lambda: B().sim.state.ult.add(100)),
+        (61.6, act(heavy=True)),                       # Horse: boomerang spears
+        (62.3, shot("31_horse_spears.png")),
+        (63.2, act(dash=True, move=(0.0, -1.0))),      # dash after-images
+        (63.29, shot("32_dash_afterimage.png")),
+        (63.5, sandbox("elephant:chariot", "sea")),
+        (66.8, lambda: setattr(B(), "scripted_hold", [Intent_(light_held=True), 0.9])),
+        (66.85, act(light=True, light_held=True)),     # Elephant: charging the crossbow
+        (67.5, shot("33_crossbow_charge.png")),
+        (68.25, act(special=True)),                    # Elephant: push + watchtower
+        (68.45, lambda: setattr(B().camera, "zoom", 7.0)),
+        (69.0, shot("34_watchtower.png")),
+        (69.1, sandbox("queen:soldier", "sea")),
+        (72.3, lambda: climb_setup()),
+        (72.35, lambda: setattr(B(), "scripted_hold", [Intent_(move=(0.0, 1.0)), 1.6])),
+        (73.3, shot("35_climb_weapon_dissolved.png")),
+        (74.2, lambda: pickups_setup()),
+        (74.9, shot("36_pickups.png")),
+        (75.0, lambda: setattr(B(), "scripted_hold", [Intent_(move=(0.0, 1.0)), 0.9])),
+        (75.7, shot("37_pickup_glow.png")),
+        (75.9, lambda: B().sim.state.player.apply_damage(B().sim.state.player.max_hp * 0.55)),
+        (76.6, shot("38_battle_hurt_blood.png")),
+        (76.7, lambda: B().sim.state.player.apply_damage(B().sim.state.player.max_hp * 0.35)),
+        (77.4, shot("39_battle_low_hp_blood.png")),
+        (77.5, lambda: B().sim.state.enemy.apply_damage(9999)),
+        (78.9, shot("40_battle_shatter_victory.png")),
+        (79.1, lambda: setattr(app, "quit_requested", True)),
     ]
 
     def hook(app_, dt):

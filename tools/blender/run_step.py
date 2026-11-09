@@ -14,7 +14,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 _mods = {}
-for _name in ("xq_common", "xq_rig", "xq_body", "xq_anims", "xq_weapons", "xq_export"):
+for _name in ("xq_common", "xq_rig", "xq_body", "xq_anims", "xq_weapons", "xq_props", "xq_export"):
     _mods[_name] = importlib.reload(importlib.import_module(_name)) if _name in sys.modules         else importlib.import_module(_name)
 xq_common, xq_rig, xq_body = _mods["xq_common"], _mods["xq_rig"], _mods["xq_body"]
 xq_anims, xq_weapons, xq_export = _mods["xq_anims"], _mods["xq_weapons"], _mods["xq_export"]

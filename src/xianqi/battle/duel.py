@@ -32,7 +32,8 @@ from ..net import protocol as P
 from ..render.characters import CharacterRig
 from . import data
 from .arena_view import SPAWN_OFFSET
-from .state import BattleResult, BattleState, JadeOrb
+from .state import BattleResult, BattleState, Pickup
+from .terrain import Terrain
 
 SIM_HZ = 60.0
 SNAP_HZ = 30.0
@@ -43,7 +44,10 @@ DISCONNECT_LOSE_SEC = 10.0    # silent this long -> the silent side loses (15.4)
 RECONCILE_EPS = 0.05          # SPECS 3.3
 RECONCILE_ALPHA = 0.35
 ORB_PICKUP_RADIUS = 0.9
-FORCED_STATES = {State.RECOIL, State.DEATH}
+FORCED_STATES = {State.RECOIL, State.DEATH, State.STUN}
+PICKUP_RADIUS = 1.0
+PICKUP_KINDS = ("heal", "boost")
+PICKUP_RGB = {"heal": (60, 255, 120), "boost": (60, 150, 255)}
 
 
 @dataclass
@@ -69,16 +73,20 @@ class DuelSim:
         self.state = BattleState.create(setup.attacker_kind, setup.defender_kind, attacker_side=setup.attacker_side,
                                         local_side=setup.local_side, board_xy=setup.board_xy, seed=setup.seed)
         self.shake = CameraShake()
+        self.terrain = Terrain()
+        self.state.terrain = self.terrain
         self.fighters: dict[Side, Fighter] = {}
         for side in (Side.RED, Side.BLACK):
             kind = setup.kind_of(side)
             rig = CharacterRig(combat_assets, kind, side, data.PIECE_KEY[kind])
             pos, yaw = SPAWN[side]
             f = Fighter(rig, kind, position=pos, yaw=yaw)
+            f.terrain = self.terrain
             f.enter(State.IDLE)
             f._sync_rig(0.0)
             self.fighters[side] = f
-        self.engine = CombatEngine(self.state, self.fighters, vfx, self.shake, sound, authoritative=authoritative)
+        self.engine = CombatEngine(self.state, self.fighters, vfx, self.shake, sound, authoritative=authoritative,
+                                   terrain=self.terrain)
         self.vfx = vfx
 
     @property
@@ -93,22 +101,29 @@ class DuelSim:
         for f in self.fighters.values():
             f.rig.unload()
 
-    def step(self, dt: float, intents: dict[Side, Intent]) -> list[JadeOrb]:
-        """Authoritative step: both fighters, engine, round timer, orbs."""
+    def step(self, dt: float, intents: dict[Side, Intent]) -> list[Pickup]:
+        """Authoritative step: both fighters, engine, round timer, pickups."""
         for side, f in self.fighters.items():
             f.update(dt, intents.get(side, Intent()), self.fighters[side.opponent])
         self.engine.update(dt)
         spawned = self.state.update(dt)
-        self._collect_orbs()
+        self._collect_pickups()
         return spawned
 
-    def _collect_orbs(self) -> None:
-        for orb in list(self.state.orbs):
+    def _collect_pickups(self) -> None:
+        """Heal pill: +35 HP. Soda can: damage x1.3 / damage taken x0.7 for 7 s (19.6)."""
+        for pk in list(self.state.pickups):
             for side, f in self.fighters.items():
                 status = self.state.fighters[side]
-                if math.hypot(f.position[0] - orb.x, f.position[2] - orb.z) < ORB_PICKUP_RADIUS and status.alive:
-                    self.state.collect_orb(orb, status)
-                    self.engine.net_events.append({"e": "orb", "s": int(side)})
+                near = math.hypot(f.position[0] - pk.x, f.position[2] - pk.z) < PICKUP_RADIUS
+                if near and f.position[1] < 2.5 and status.alive:
+                    self.state.pickups.remove(pk)
+                    if pk.kind == "heal":
+                        status.heal(data.PILL_HEAL)
+                    else:
+                        f.buff_t = data.BOOST_SEC
+                    self.vfx.pickup(f.position, PICKUP_RGB[pk.kind])
+                    self.engine.net_events.append({"e": "orb", "s": int(side), "k": pk.kind})
                     break
 
     def idle_visuals(self, dt: float) -> None:
@@ -125,7 +140,8 @@ class DuelSim:
                 "f": [pack_fighter(self.fighters[s]) for s in (Side.RED, Side.BLACK)],
                 "hp": [round(st.fighters[s].hp, 2) for s in (Side.RED, Side.BLACK)],
                 "u": [round(st.ults[s].points, 1) for s in (Side.RED, Side.BLACK)],
-                "o": [[round(o.x, 2), round(o.z, 2), round(o.spawned_at, 2)] for o in st.orbs]}
+                "o": [[round(o.x, 2), round(o.z, 2), round(o.spawned_at, 2), PICKUP_KINDS.index(o.kind)]
+                      for o in st.pickups]}
 
     def apply_round(self, snap: dict) -> None:
         st = self.state
@@ -140,8 +156,8 @@ class DuelSim:
                 st.ults[s].points = P.finite(u[i], st.ults[s].points, 0, 1e4)
         orbs = snap.get("o")
         if isinstance(orbs, list):
-            st.orbs = [JadeOrb(P.finite(o[0]), P.finite(o[1]), P.finite(o[2])) for o in orbs[:6]
-                       if isinstance(o, list) and len(o) == 3]
+            st.pickups = [Pickup(P.finite(o[0]), P.finite(o[1]), PICKUP_KINDS[int(P.finite(o[3], 0, 0, 1))],
+                                 P.finite(o[2])) for o in orbs[:8] if isinstance(o, list) and len(o) == 4]
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +190,7 @@ class RemoteInput:
     yaw: Optional[float] = None
     aim: Optional[tuple] = None
     block: bool = False
+    held: bool = False
     counters: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
     consumed: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
 
@@ -189,6 +206,7 @@ class RemoteInput:
         y = msg.get("y")
         self.yaw = P.finite(y, 0.0, -1e3, 1e3) if isinstance(y, (int, float)) else None
         self.block = bool(msg.get("b"))
+        self.held = bool(msg.get("h"))
         a = msg.get("a")
         if isinstance(a, list) and len(a) == 3:
             self.aim = (P.finite(a[0], 0, -60, 60), P.finite(a[1], 0, -5, 60), P.finite(a[2], 0, -60, 60))
@@ -201,7 +219,12 @@ class RemoteInput:
         fresh = [n - u for n, u in zip(self.counters, self.consumed)]
         self.consumed = list(self.counters)
         return Intent(move=self.move, light=fresh[0] > 0, special=fresh[1] > 0, heavy=fresh[2] > 0,
-                      jump=fresh[3] > 0, dash=fresh[4] > 0, block=self.block, face_yaw=self.yaw, aim=self.aim)
+                      jump=fresh[3] > 0, dash=fresh[4] > 0, block=self.block, face_yaw=self.yaw, aim=self.aim,
+                      light_held=self.held)
+
+
+def _pickup_toast(kind) -> tuple:
+    return ("+35 HP", "heal pill") if kind != "boost" else ("BOOST", "damage & defense up 7 s")
 
 
 def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent, dict]:
@@ -212,20 +235,21 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
     a special resets the basic cooldown (CLAUDE.md 17.2 / 17.4)."""
     basic, special, _block, dash = state.side_abilities[side]
     acc = {}
-    haste = 0.5 if (f.kit.kit == "sword" and f.ult_left > 0.0) else 1.0
     if it.light:
-        it.light = f.free() and basic.try_trigger()                # one swing per press (18.2)
-        if it.light:
-            basic.remaining *= haste
+        if f.state == State.ULT_TARGET:
+            it.light = True                                         # drop the nuke (19.5)
+        else:
+            # Free, or late in a combo swing (queues the next step, 19.4).
+            it.light = (f.free() or f.can_buffer()) and basic.try_trigger()
         acc["BASIC"] = it.light
     if it.special:
         it.special = f.free() and special.try_trigger()
         if it.special:
-            special.remaining *= haste
             basic.remaining = 0.0                                   # special resets basic
         acc["SPECIAL"] = it.special
     if it.heavy:
-        it.heavy = f.state != State.DEATH and f.ult_left <= 0.0 and state.ults[side].try_fire()
+        it.heavy = (f.state not in (State.DEATH, State.STUN, State.ULT_TARGET, State.ULT_CAST)
+                    and f.ult_left <= 0.0 and state.ults[side].try_fire())
         acc["ULT"] = it.heavy
     if it.block:
         acc["BLOCK"] = False          # reserved (15.5)
@@ -268,7 +292,7 @@ class DuelDriver:
     def _drain_feedback(self) -> None:
         for ev in self.sim.engine.net_events:
             if ev.get("e") == "orb" and ev.get("s") == int(self.sim.setup.local_side):
-                self.toasts.append(("+35 HP", "jade orb"))
+                self.toasts.append(_pickup_toast(ev.get("k")))
 
     def _result_from_state(self) -> None:
         st = self.sim.state
@@ -479,8 +503,13 @@ class ClientDriver(DuelDriver):
                 f.hit_flash = max(f.hit_flash, 0.6)
         elif e == "hit" and point and ev.get("s") in (0, 1):
             self.sim.engine.on_hit(self.sim.fighters[Side(ev["s"])], point, bool(ev.get("b")))
-        elif e == "orb" and ev.get("s") == int(self.sim.setup.local_side):
-            self.toasts.append(("+35 HP", "jade orb"))
+        elif e == "orb" and ev.get("s") in (0, 1):
+            kind = ev.get("k") if ev.get("k") in PICKUP_RGB else "heal"
+            self.sim.vfx.pickup(self.sim.fighters[Side(ev["s"])].position, PICKUP_RGB[kind])
+            if ev.get("s") == int(self.sim.setup.local_side):
+                self.toasts.append(_pickup_toast(kind))
+        elif e in ("ent", "mark"):
+            self.sim.engine.on_net_event(ev)
 
     def _peer_silent(self) -> bool:
         now = time.monotonic()
@@ -536,7 +565,7 @@ class ClientDriver(DuelDriver):
         mx, mz = local.move
         self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [round(mx, 3), round(mz, 3)],
                     "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
-                    "c": self.counters.as_list(), "b": bool(local.block),
+                    "c": self.counters.as_list(), "b": bool(local.block), "h": bool(local.light_held),
                     "a": [round(v, 2) for v in local.aim] if local.aim is not None else None}, False)
         self._puppets(dt)
         for side in sim.state.side_abilities:
@@ -586,6 +615,7 @@ class ClientDriver(DuelDriver):
             self._correction = (0.0, 0.0, 0.0)
         me.hitstop = max(me.hitstop, mine["hitstop"])
         me.ult_left = mine.get("ult", me.ult_left)
+        me.stun_t, me.burn_t, me.buff_t = mine.get("stun_t", 0.0), mine.get("burn_t", 0.0), mine.get("buff_t", 0.0)
         me.hit_flash = max(me.hit_flash, mine["flash"])
         # Positional reconciliation against the prediction made for the acked input.
         ack = snap.get("a")

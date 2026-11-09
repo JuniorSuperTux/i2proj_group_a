@@ -28,23 +28,31 @@ from mathutils import Matrix, Quaternion, Vector
 from xq_common import FPS, collection, deselect_all, link, quat_from_axes
 from xq_rig import ARMATURE_NAME
 
-# Revision 7 (CLAUDE.md 18): every piece holds ONE weapon with BOTH hands.
-#   blade   — short two-handed grip, left hand stacked under the right
-#             (Soldier, Advisor, Elephant, Horse, Queen)
-#   polearm — long shaft, left hand 0.38 m down the shaft (General, Chariot)
-#   cannon  — mortar held still, left hand braced under the barrel (Cannon)
-FAMILIES = ("blade", "polearm", "cannon")
-COMMON_CLIPS = ["Anim_Idle", "Anim_Run", "Anim_Block_Hold", "Anim_HitStop_Recoil", "Anim_Shatter_Death",
-                "Anim_Air_Idle"]
+# Revision 8 (CLAUDE.md 19): five weapon families.
+#   blade    — two-handed blade / club, left hand stacked under the right
+#              (Pawn sword, Advisor kanabo, Queen broadsword); the Pawn's special
+#              swings two swords with independent hands
+#   polearm  — long shaft, left hand down the shaft (Chariot Guan Dao, Horse spear)
+#   chains   — two burning chains, one per hand, hands move independently (General)
+#   crossbow — heavy crossbow held at the shoulder (Elephant)
+#   cannon   — mortar held still, left hand braced under the barrel (Cannon)
+FAMILIES = ("blade", "polearm", "chains", "crossbow", "cannon")
+COMMON_CLIPS = ["Anim_Idle", "Anim_Run", "Anim_Dash", "Anim_Climb", "Anim_Block_Hold", "Anim_HitStop_Recoil",
+                "Anim_Shatter_Death", "Anim_Air_Idle", "Anim_Ult_Cast"]
+COMBO = ["Anim_Combo_1", "Anim_Combo_2", "Anim_Combo_3", "Anim_Combo_4"]
 FAMILY_CLIPS = {
-    "blade": COMMON_CLIPS + ["Anim_Attack_Swing", "Anim_Air_Swing"],
-    "polearm": COMMON_CLIPS + ["Anim_Attack_Swing", "Anim_Air_Swing"],
+    "blade": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Dual", "Anim_Special_Upswing", "Anim_Heli_Spin"],
+    "polearm": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Plant", "Anim_Special_Plunge"],
+    "chains": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Chain_Whirl"],
+    "crossbow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Bow_Shoot"],
     "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire"],
 }
 CLIP_NAMES = sorted({c for v in FAMILY_CLIPS.values() for c in v})
-LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Block_Hold", "Anim_Air_Idle"}
+LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Dash", "Anim_Climb", "Anim_Block_Hold", "Anim_Air_Idle", "Anim_Heli_Spin",
+           "Anim_Special_Plunge", "Anim_Chain_Whirl", "Anim_Aim_Hold"}
 # Left wrist along the weapon axis from the right wrist (negative = toward the pommel).
-LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "cannon": 0.24}
+# "chains" has no shared weapon: both hands are authored explicitly.
+LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "crossbow": 0.24, "cannon": 0.24, "chains": None}
 POLE_GRIP_SPACING = 0.38
 
 REST_FEET = {"L": (0.10, 0.02, 0.09), "R": (-0.10, 0.02, 0.09)}
@@ -69,9 +77,23 @@ def guard_blade():
 
 
 def guard_pole():
-    hR = (V(-0.20, -0.36, 1.26), V(0.05, -0.75, 0.66), V(1, 0, 0))
+    # Hands well in front of the chest: the left hand rides the shaft 0.38 m back
+    # and must stay outside the torso (it used to sink into it: the "one arm" bug).
+    hR = (V(-0.16, -0.56, 1.20), V(0.22, -0.80, 0.56), V(1, 0, 0))
     return dict(hips=(0, 0.02, -0.06), spine=[("X", 5)], chest=[("Z", -12)], head=[("Z", 10)],
                 hR=hR, fL=(0.16, -0.12, 0.09), fR=(-0.14, 0.14, 0.09), grip=1.0)
+
+
+def guard_chains():
+    hR = (V(-0.34, -0.16, 0.98), V(-0.25, -0.35, -0.90), V(1, 0, 0))
+    return dict(hips=(0, 0.02, -0.06), spine=[("X", 6)], chest=[("Z", 0)], head=[("Z", 0)],
+                hR=hR, hL=mirror_hand(hR), fL=(0.17, -0.12, 0.09), fR=(-0.15, 0.14, 0.09), grip=1.0)
+
+
+def guard_crossbow():
+    hR = (V(-0.10, -0.32, 1.18), V(0.0, -0.96, 0.25), V(1, 0, 0))
+    return dict(hips=(0, 0.02, -0.06), spine=[("X", 4)], chest=[("Z", -6)], head=[("Z", 4)],
+                hR=hR, fL=(0.16, -0.14, 0.09), fR=(-0.15, 0.16, 0.09), grip=1.0)
 
 
 def guard_cannon():
@@ -80,7 +102,8 @@ def guard_cannon():
                 hR=hR, fL=(0.16, -0.14, 0.09), fR=(-0.15, 0.16, 0.09), grip=1.0)
 
 
-GUARD = {"blade": guard_blade, "polearm": guard_pole, "cannon": guard_cannon}
+GUARD = {"blade": guard_blade, "polearm": guard_pole, "chains": guard_chains, "crossbow": guard_crossbow,
+         "cannon": guard_cannon}
 
 
 def P(base, **over):
@@ -89,20 +112,27 @@ def P(base, **over):
     return out
 
 
-def swing_pose(g, theta, lift=0.0, lunge=0.0, step=0.0, radius=0.42, height=1.12, air=False):
-    """One key of the two-handed forward sweep (CLAUDE.md 18.2).
-
-    theta: blade heading in degrees, 0 = straight ahead, negative = the fighter's
-    right, positive = left. The hands ride a smaller arc in front of the chest
-    and the chest turns with the blade, so the whole sweep stays in front of the
-    fighter instead of wrapping around it."""
+def _hand(theta, lift=0.0, radius=0.42, height=1.12, back=False, side="R"):
+    """Hand spec on the front sweep arc (theta 0 = ahead, - = right, + = left)."""
     t = math.radians(theta)
     d = V(math.sin(t), -math.cos(t), lift)
     th = math.radians(theta * 0.55)
     p = V(math.sin(th) * radius, -0.02 - math.cos(th) * radius, height + lift * 0.25)
-    pose = P(g, hR=(p, d, V(0, 0, -1)), chest=[("Z", max(-42.0, min(42.0, theta * 0.48)))],
+    n = V(0, 0, 1) if back else V(0, 0, -1)
+    h = (p, d, n)
+    return mirror_hand(h) if side == "L" else h
+
+
+def swing_pose(g, theta, lift=0.0, lunge=0.0, step=0.0, radius=0.42, height=1.12, air=False, back=False):
+    """One key of a two-handed sweep: the chest turns with the blade so the whole
+    sweep stays in front of the fighter (CLAUDE.md 18.3)."""
+    pose = P(g, hR=_hand(theta, lift, radius, height, back), chest=[("Z", max(-46.0, min(46.0, theta * 0.48)))],
              spine=[("X", 6 + 10 * lunge)], head=[("Z", -theta * 0.25)],
              hips=(0, 0.04 - 0.14 * lunge, -0.07 - 0.05 * lunge))
+    return _legs(pose, air, step)
+
+
+def _legs(pose, air, step=0.0):
     if air:
         pose.update(fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0))
     else:
@@ -110,26 +140,122 @@ def swing_pose(g, theta, lift=0.0, lunge=0.0, step=0.0, radius=0.42, height=1.12
     return pose
 
 
-def _swing_keys(g, air=False):
-    """Wind-up on the right, a flat sweep across the front, finish on the left."""
-    S = lambda th, **k: swing_pose(g, th, air=air, **k)
-    # theta is the arm/blade heading before the chest turn; with the chest the
-    # blade sweeps roughly -85..+80 degrees: a wide arc that stays in front.
-    if air:
-        return (32, [(0, P(g, fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0))),
-                     (5, S(-68, lift=0.20)), (8, S(-38, lift=0.02)), (10, S(-8, lift=-0.08)), (12, S(22, lift=-0.10)),
-                     (14, S(48, lift=-0.12)), (16, S(62, lift=-0.12)), (22, S(62, lift=-0.05)),
-                     (32, P(g, fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0)))])
-    return (36, [(0, g),
-                 (7, S(-70, lift=0.60, lunge=-0.3)),
-                 (10, S(-46, lift=0.42, lunge=0.2, step=0.3)),
-                 (12, S(-22, lift=0.33, lunge=0.6, step=0.7)),
-                 (14, S(0, lift=0.30, lunge=1.0, step=1.0)),
-                 (16, S(22, lift=0.29, lunge=1.0, step=1.0)),
-                 (18, S(44, lift=0.27, lunge=0.9, step=1.0)),
-                 (20, S(60, lift=0.25, lunge=0.8, step=1.0)),
-                 (26, S(62, lift=0.28, lunge=0.6, step=1.0)),
-                 (36, g)])
+def _sweep(g, th0, th1, lift0, lift1, wind_lift, length=36, t_wind=7, t0=10, t1=20, back=False, air=False,
+           lunge=1.0, radius=0.42, height=1.12, keys=6):
+    """Wind-up at th0, sweep to th1 between frames t0..t1, hold, recover to guard."""
+    S = lambda th, lf, ln, st: swing_pose(g, th, lift=lf, lunge=ln, step=st, radius=radius, height=height,
+                                          air=air, back=back)
+    out = [(0, g if not air else _legs(dict(g), True)),
+           (t_wind, S(th0 + (th0 - th1) * 0.12, wind_lift, -0.3 * lunge, 0.0))]
+    for i in range(keys + 1):
+        u = i / keys
+        f = round(t0 + (t1 - t0) * u)
+        out.append((f, S(th0 + (th1 - th0) * u, lift0 + (lift1 - lift0) * u, lunge * min(1.0, 0.2 + u * 1.4),
+                         min(1.0, u * 1.6))))
+    out.append((min(length - 6, t1 + 6), S(th1 + (th1 - th0) * 0.04, lift1 + 0.03, lunge * 0.6, 1.0)))
+    out.append((length, g if not air else _legs(dict(g), True)))
+    return (length, out)
+
+
+def _thrust(g, length=34):
+    S = lambda r, lf, ln, st: swing_pose(g, 0.0, lift=lf, lunge=ln, step=st, radius=r)
+    return (length, [(0, g), (7, S(0.18, 0.18, -0.4, 0.0)), (11, S(0.32, 0.12, 0.6, 0.6)),
+                     (14, S(0.62, 0.10, 1.3, 1.0)), (18, S(0.72, 0.10, 1.4, 1.0)), (26, S(0.55, 0.12, 0.8, 1.0)),
+                     (length, g)])
+
+
+def _melee_combo(g, family):
+    C = {}
+    C["Anim_Combo_1"] = _sweep(g, -70, 62, 0.42, 0.25, 0.60)                              # forehand R -> L
+    C["Anim_Combo_2"] = _sweep(g, 62, -70, 0.40, 0.28, 0.62, back=True)                   # backhand L -> R
+    C["Anim_Combo_3"] = _thrust(g) if family == "polearm" else \
+        _sweep(g, -55, 55, -0.05, 0.85, 0.0)                                              # thrust / rising cut
+    C["Anim_Combo_4"] = _sweep(g, -105, 100, 0.40, 0.30, 0.65, length=46, t_wind=9, t0=13, t1=27,
+                               lunge=1.4, keys=8)                                         # wide finisher
+    C["Anim_Air_Swing"] = _sweep(g, -68, 62, 0.0, -0.12, 0.2, length=32, t_wind=5, t0=8, t1=16, air=True,
+                                 lunge=0.0)
+    return C
+
+
+def _dual_swing(g):
+    """Pawn special: second sword drawn, two crossing double swings."""
+    def both(th, lift, back=False, step=1.0, lunge=1.0):
+        pose = P(g, hR=_hand(th, lift, back=back), hL=_hand(th, lift, back=back, side="L"),
+                 chest=[("Z", 0)], spine=[("X", 6 + 10 * lunge)], hips=(0, 0.04 - 0.12 * lunge, -0.08))
+        return _legs(pose, False, step)
+    k = [(0, g), (6, both(-80, 0.6, step=0.0, lunge=-0.2))]
+    for i, f in enumerate(range(12, 21, 2)):                     # cross: right sweeps left, left sweeps right
+        k.append((f, both(-80 + 150 * i / 4, 0.35)))
+    k.append((26, both(78, 0.62, back=True)))
+    for i, f in enumerate(range(32, 41, 2)):                     # uncross
+        k.append((f, both(78 - 150 * i / 4, 0.33, back=True)))
+    k += [(50, both(-75, 0.35, back=True, lunge=0.5)), (64, g)]
+    return (64, k)
+
+
+def _upswing(g):
+    S = lambda th, lf, ln, r=0.42, h=1.12: swing_pose(g, th, lift=lf, lunge=ln, step=0.6, radius=r, height=h)
+    return (40, [(0, g), (8, P(S(-40, -0.55, 0.3), hips=(0, 0.0, -0.30), spine=[("X", 24)])),
+                 (13, S(-15, 0.0, 0.8)), (16, S(0, 0.7, 0.6)), (19, S(5, 1.4, 0.2, 0.30, 1.35)),
+                 (24, S(5, 1.5, 0.0, 0.28, 1.40)), (40, g)])
+
+
+def _heli(g):
+    up = (V(0.0, -0.06, 1.88), V(1.0, 0.0, 0.05), V(0, 0, -1))
+    a = P(g, hR=up, spine=[("X", -4)], head=[("X", -10)])
+    return (20, [(0, _legs(a, True)), (10, _legs(P(a, spine=[("X", 0)]), True)), (20, None)])
+
+
+def _plant(g):
+    hi = (V(-0.08, -0.30, 1.75), V(0.0, -0.25, 0.97), V(1, 0, 0))
+    down = (V(-0.06, -0.55, 1.02), V(0.0, -0.18, -0.98), V(1, 0, 0))
+    return (52, [(0, g), (12, P(g, hR=hi, spine=[("X", -8)])),
+                 (20, P(g, hR=down, spine=[("X", 26)], hips=(0, -0.06, -0.22), fL=(0.18, -0.38, 0.09))),
+                 (40, P(g, hR=down, spine=[("X", 24)], hips=(0, -0.06, -0.22), fL=(0.18, -0.38, 0.09))), (52, g)])
+
+
+def _plunge(g):
+    hR = (V(-0.10, -0.56, 1.04), V(0.0, -1.0, 0.02), V(1, 0, 0))
+    a = P(g, hR=hR, spine=[("X", 26)], hips=(0, -0.10, -0.20), chest=[("Z", -10)])
+    return (20, [(0, P(a, fL=(0.15, -0.45, 0.12), fR=(-0.13, 0.30, 0.30))),
+                 (10, P(a, fL=(0.15, 0.10, 0.30), fR=(-0.13, -0.42, 0.12))), (20, None)])
+
+
+def _chain_keys(g, frames, poses):
+    return [(f, _legs(P(g, **p), p.pop("_air", False) if "_air" in p else False)) for f, p in zip(frames, poses)]
+
+
+def _chains(g):
+    wide = lambda z=1.30: dict(hR=(V(-0.66, -0.05, z), V(-0.95, -0.2, 0.2), V(0, 0, -1)),
+                               hL=mirror_hand((V(-0.66, -0.05, z), V(-0.95, -0.2, 0.2), V(0, 0, -1))))
+    cross = lambda z=1.05: dict(hR=(V(0.30, -0.46, z), V(0.8, -0.6, -0.1), V(0, 0, -1)),
+                                hL=mirror_hand((V(0.30, -0.46, z), V(0.8, -0.6, -0.1), V(0, 0, -1))))
+    mid = lambda z=1.10: dict(hR=(V(-0.20, -0.55, z), V(-0.2, -1.0, 0.0), V(0, 0, -1)),
+                              hL=mirror_hand((V(-0.20, -0.55, z), V(-0.2, -1.0, 0.0), V(0, 0, -1))))
+    lean = dict(spine=[("X", 14)], hips=(0, -0.08, -0.10))
+    C = {}
+    C["Anim_Combo_1"] = (36, [(0, g), (7, _legs(P(g, **wide()), False)), (11, _legs(P(g, **wide(1.2), **lean), False, 0.5)),
+                              (15, _legs(P(g, **mid(), **lean), False, 1.0)), (19, _legs(P(g, **cross(), **lean), False, 1.0)),
+                              (26, _legs(P(g, **cross(1.0)), False, 1.0)), (36, g)])
+    C["Anim_Combo_2"] = (36, [(0, g), (7, _legs(P(g, **cross(1.25)), False)), (11, _legs(P(g, **cross(1.15), **lean), False, 0.5)),
+                              (15, _legs(P(g, **mid(), **lean), False, 1.0)), (19, _legs(P(g, **wide(1.15), **lean), False, 1.0)),
+                              (26, _legs(P(g, **wide(1.1)), False, 1.0)), (36, g)])
+    over = dict(hR=(V(-0.20, 0.08, 1.92), V(-0.1, 0.4, 0.9), V(1, 0, 0)),
+                hL=mirror_hand((V(-0.20, 0.08, 1.92), V(-0.1, 0.4, 0.9), V(1, 0, 0))))
+    slam = dict(hR=(V(-0.22, -0.58, 0.80), V(0.0, -0.6, -0.8), V(1, 0, 0)),
+                hL=mirror_hand((V(-0.22, -0.58, 0.80), V(0.0, -0.6, -0.8), V(1, 0, 0))))
+    C["Anim_Combo_3"] = (44, [(0, g), (10, _legs(P(g, **over, spine=[("X", -12)]), False)),
+                              (16, _legs(P(g, **mid(1.3), spine=[("X", 10)]), False, 0.7)),
+                              (21, _legs(P(g, **slam, spine=[("X", 30)], hips=(0, -0.10, -0.22)), False, 1.0)),
+                              (32, _legs(P(g, **slam, spine=[("X", 26)], hips=(0, -0.10, -0.20)), False, 1.0)), (44, g)])
+    C["Anim_Air_Swing"] = (32, [(0, _legs(dict(g), True)), (5, _legs(P(g, **wide()), True)),
+                                (10, _legs(P(g, **mid()), True)), (14, _legs(P(g, **cross()), True)),
+                                (22, _legs(P(g, **cross()), True)), (32, _legs(dict(g), True))])
+    whirl = P(g, hR=(V(-0.72, -0.05, 1.32), V(-1.0, 0.0, 0.05), V(0, 0, -1)),
+              hL=mirror_hand((V(-0.72, -0.05, 1.32), V(-1.0, 0.0, 0.05), V(0, 0, -1))), spine=[("X", 2)])
+    C["Anim_Chain_Whirl"] = (20, [(0, _legs(P(whirl), False)), (10, _legs(P(whirl, hips=(0, 0.02, -0.04)), False)),
+                                  (20, None)])
+    return C
 
 
 def _cannon_fire_keys(g):
@@ -141,22 +267,52 @@ def _cannon_fire_keys(g):
     return (40, [(0, g), (6, aim), (10, aim), (13, kick), (22, aim), (28, aim), (40, g)])
 
 
-def _clips(family):
-    g = GUARD[family]()
+def _crossbow(g):
+    aim = P(g, hR=(V(-0.08, -0.36, 1.42), V(0.0, -1.0, 0.02), V(1, 0, 0)), chest=[("Z", -8)], head=[("Z", 6), ("X", 6)],
+            spine=[("X", 3)], hips=(0, 0.03, -0.08), fL=(0.17, -0.22, 0.09), fR=(-0.15, 0.18, 0.09))
+    kick = P(aim, hR=(V(-0.08, -0.28, 1.47), V(0.0, -0.94, 0.30), V(1, 0, 0)), spine=[("X", -5)])
+    return {"Anim_Aim_Hold": (40, [(0, aim), (20, P(aim, hips=(0, 0.03, -0.09))), (40, None)]),
+            "Anim_Bow_Shoot": (24, [(0, aim), (3, kick), (12, aim), (24, aim)])}
+
+
+def _common(g, family):
     C = {}
     C["Anim_Idle"] = (120, [(0, g), (60, P(g, hips=(0, 0.02, -0.075), spine=[("X", 7)])), (120, g)])
     lean = [("X", 16)]
-    run_h = (V(-0.25, -0.15, 1.00), V(0.30, -0.45, 0.84), V(1, 0, 0)) if family != "cannon" else \
-        (V(-0.16, -0.26, 1.00), V(0.0, -0.95, 0.28), V(1, 0, 0))
+    run_h = {"blade": (V(-0.25, -0.15, 1.00), V(0.30, -0.45, 0.84), V(1, 0, 0)),
+             "polearm": (V(-0.25, -0.30, 1.02), V(0.30, -0.55, 0.78), V(1, 0, 0)),
+             "cannon": (V(-0.16, -0.26, 1.00), V(0.0, -0.95, 0.28), V(1, 0, 0)),
+             "crossbow": (V(-0.14, -0.26, 1.06), V(0.0, -0.95, 0.28), V(1, 0, 0)),
+             "chains": None}[family]
+    hands = {} if run_h is None else dict(hR=run_h)
     C["Anim_Run"] = (40, [
-        (0,  P(g, hips=(0, -0.05, -0.07), spine=lean, hR=run_h, fL=(0.10, -0.32, 0.12), fR=(-0.10, 0.30, 0.26))),
-        (10, P(g, hips=(0, -0.05, -0.02), spine=lean, hR=run_h, fL=(0.10, -0.02, 0.09), fR=(-0.10, -0.05, 0.30))),
-        (20, P(g, hips=(0, -0.05, -0.07), spine=lean, hR=run_h, fL=(0.10, 0.30, 0.26), fR=(-0.10, -0.32, 0.12))),
-        (30, P(g, hips=(0, -0.05, -0.02), spine=lean, hR=run_h, fL=(0.10, -0.05, 0.30), fR=(-0.10, -0.02, 0.09))),
+        (0,  P(g, hips=(0, -0.05, -0.07), spine=lean, fL=(0.10, -0.32, 0.12), fR=(-0.10, 0.30, 0.26), **hands)),
+        (10, P(g, hips=(0, -0.05, -0.02), spine=lean, fL=(0.10, -0.02, 0.09), fR=(-0.10, -0.05, 0.30), **hands)),
+        (20, P(g, hips=(0, -0.05, -0.07), spine=lean, fL=(0.10, 0.30, 0.26), fR=(-0.10, -0.32, 0.12), **hands)),
+        (30, P(g, hips=(0, -0.05, -0.02), spine=lean, fL=(0.10, -0.05, 0.30), fR=(-0.10, -0.02, 0.09), **hands)),
         (40, None),
     ])
+    # Dash (19.1): crouched forward lean so the silhouette drops, fast long strides,
+    # weapon trailing low behind.
+    trail = (V(-0.26, 0.12, 0.92), V(-0.10, 0.75, -0.65), V(1, 0, 0))
+    dh = dict(hR=trail) if family != "chains" else dict(hR=trail, hL=mirror_hand(trail))
+    if family in ("cannon", "crossbow"):
+        dh = dict(hR=(V(-0.14, -0.22, 0.96), V(0.0, -0.9, -0.2), V(1, 0, 0)))
+    dl = [("X", 40)]
+    C["Anim_Dash"] = (16, [
+        (0, P(g, hips=(0, -0.10, -0.30), spine=dl, head=[("X", -24)], fL=(0.11, -0.50, 0.14), fR=(-0.11, 0.42, 0.34), **dh)),
+        (8, P(g, hips=(0, -0.10, -0.27), spine=dl, head=[("X", -24)], fL=(0.11, 0.42, 0.34), fR=(-0.11, -0.50, 0.14), **dh)),
+        (16, None)])
+    # Climb (19.2): facing the wall, hands reaching up alternately, legs pushing.
+    up = lambda x, z: (V(x, -0.30, z), V(0.0, -0.2, 1.0), V(0, -1, 0))
+    C["Anim_Climb"] = (40, [
+        (0, P(g, hR=up(-0.22, 1.90), hL=up(0.22, 1.55), spine=[("X", -4)], chest=[("Z", 0)], head=[("X", -14)],
+              fL=(0.15, -0.26, 0.55), fR=(-0.15, -0.26, 0.22), hips=(0, 0.0, -0.04))),
+        (20, P(g, hR=up(-0.22, 1.55), hL=up(0.22, 1.90), spine=[("X", -4)], chest=[("Z", 0)], head=[("X", -14)],
+               fL=(0.15, -0.26, 0.22), fR=(-0.15, -0.26, 0.55), hips=(0, 0.0, 0.02))),
+        (40, None)])
     blk = P(g, hips=(0, 0.04, -0.12), spine=[("X", 10)], chest=[("Z", 0)], head=[("X", 8)],
-            hR=(V(-0.22, -0.36, 1.25), V(-1.0, 0.0, 0.15), V(0, -1, 0)))
+            hR=(V(-0.22, -0.40, 1.25), V(-1.0, 0.0, 0.15), V(0, -1, 0)))
     C["Anim_Block_Hold"] = (30, [(0, blk), (15, P(blk, hips=(0, 0.04, -0.13))), (30, blk)])
     air = P(g, hips=(0, 0, 0.0), spine=[("X", 8)], fL=(0.12, -0.10, 0.46), fR=(-0.12, 0.10, 0.38))
     air2 = P(air, spine=[("X", 4)], fL=(0.12, -0.13, 0.42), fR=(-0.12, 0.13, 0.34))
@@ -164,23 +320,44 @@ def _clips(family):
     C["Anim_HitStop_Recoil"] = (16, [
         (0, g),
         (3, P(g, hips=(0, 0.12, -0.07), spine=[("X", -16)], head=[("X", -18)],
-              hR=(V(-0.25, -0.15, 1.20), V(0.05, -0.55, 0.83), V(1, 0, 0)))),
+              hR=(V(-0.25, -0.30, 1.20), V(0.05, -0.55, 0.83), V(1, 0, 0)))),
         (16, g),
     ])
     C["Anim_Shatter_Death"] = (72, [
         (0, g),
         (10, P(g, hips=(0, 0.16, -0.06), spine=[("X", -22)], head=[("X", -20)])),
         (30, P(g, hips=(0, 0.02, -0.42), spine=[("X", 30)], head=[("X", 10)], grip=0.4,
-               hR=(V(-0.22, -0.20, 0.80), V(0.1, -0.5, -0.85), V(1, 0, 0)))),
+               hR=(V(-0.22, -0.30, 0.80), V(0.1, -0.5, -0.85), V(1, 0, 0)))),
         (50, P(g, hips=(0, -0.15, -0.66), spine=[("X", 60)], head=[("X", 30)], grip=0.0,
                hR=(V(-0.20, -0.42, 0.45), V(0.2, -0.7, -0.7), V(1, 0, 0)))),
         (72, "hold"),
     ])
+    sky = (V(-0.10, -0.18, 1.95), V(0.0, -0.1, 1.0), V(1, 0, 0))
+    cast = P(g, hR=sky, spine=[("X", -10)], head=[("X", -22)], chest=[("Z", 0)])
+    if family == "chains":
+        cast["hL"] = mirror_hand(sky)
+    C["Anim_Ult_Cast"] = (48, [(0, g), (10, cast), (34, P(cast, hips=(0, 0.02, -0.03))), (48, g)])
+    return C
+
+
+def _clips(family):
+    g = GUARD[family]()
+    C = _common(g, family)
+    if family in ("blade", "polearm"):
+        C.update(_melee_combo(g, family))
+    if family == "blade":
+        C["Anim_Special_Dual"] = _dual_swing(g)
+        C["Anim_Special_Upswing"] = _upswing(g)
+        C["Anim_Heli_Spin"] = _heli(g)
+    if family == "polearm":
+        C["Anim_Special_Plant"] = _plant(g)
+        C["Anim_Special_Plunge"] = _plunge(g)
+    if family == "chains":
+        C.update(_chains(g))
+    if family == "crossbow":
+        C.update(_crossbow(g))
     if family == "cannon":
         C["Anim_Cannon_Fire"] = _cannon_fire_keys(g)
-    else:
-        C["Anim_Attack_Swing"] = _swing_keys(g)
-        C["Anim_Air_Swing"] = _swing_keys(g, air=True)
     return C
 
 
@@ -301,7 +478,7 @@ def apply_pose(arm, ctrls, pose, family):
     D = arm.pose.bones["Chest"].matrix @ arm.data.bones["Chest"].matrix_local.inverted()
     Dq = D.to_quaternion()
     hR = pose["hR"]
-    hL = left_hand(hR, family)
+    hL = pose["hL"] if "hL" in pose else left_hand(hR, family)
     for side, h in (("R", hR), ("L", hL)):
         p, d, n = h
         e = ctrls[f"IK_Hand_{side}"]

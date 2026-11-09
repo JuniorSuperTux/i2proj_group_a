@@ -297,23 +297,75 @@ def broadsword():
     return b, dict(base=(0, -0.06, 0), tip=(0, -0.86, 0), width=0.09, thick=0.02, chains=nodes)
 
 
+def long_spear():
+    """Horse: a long cavalry spear (two-handed, polearm grip)."""
+    b = Builder()
+    b.cyl("leather_straps", 0.70, -0.75, 0.017)
+    b.cyl("bronze", -0.72, -0.78, 0.024)
+    b.cyl("silk_red", -0.74, -0.80, 0.03, 0.02)
+    edge = [(-0.035 * math.sin(t * math.pi) - 0.004, -0.78 - 0.30 * t) for t in [i / 8 for i in range(9)]]
+    spine = [(0.035 * math.sin(t * math.pi) + 0.004, -0.78 - 0.30 * t) for t in [i / 8 for i in range(9)]]
+    edge[-1] = spine[-1] = (0.0, -1.08)
+    b.blade("damascus_steel", edge, spine, 0.016)
+    chains = [dict(name="Spear_Banner", count=3, anchor=(0.0, -0.74, -0.03), seg=0.08,
+                   behavior="wind_sway", color="silk_red")]
+    return b, dict(base=(0, -0.78, 0), tip=(0, -1.08, 0), width=0.08, thick=0.03, chains=chains)
+
+
+def kanabo():
+    """Advisor: a studded iron-bound war club, swung two-handed."""
+    b = Builder()
+    b.cyl("leather_straps", 0.14, -0.06, 0.020)
+    b.cyl("cast_iron", -0.06, -0.70, 0.030, 0.062, seg=16)
+    for i in range(6):
+        y = -0.18 - i * 0.095
+        r = 0.034 + 0.0045 * i
+        for k in range(8):
+            a = 2 * math.pi * (k + 0.5 * (i % 2)) / 8
+            b.sphere("brass_ornate", (math.cos(a) * r * 1.35, y, math.sin(a) * r * 1.35), 0.012)
+    b.cyl("brass_ornate", -0.70, -0.74, 0.064, 0.05)
+    return b, dict(base=(0, -0.10, 0), tip=(0, -0.74, 0), width=0.14, thick=0.14, chains=[])
+
+
+def arbalest():
+    """Elephant: a heavy two-handed crossbow (stock along -Y, limbs across the front)."""
+    b = Builder()
+    b.box("wood_lacquer", (0, 0.10, -0.02), (0.06, 0.30, 0.08))          # butt stock
+    b.box("wood_lacquer", (0, -0.22, 0.0), (0.05, 0.42, 0.05))           # tiller
+    b.box("rough_iron", (0, -0.40, 0.0), (0.09, 0.05, 0.07))             # bow mount
+    for s in (-1, 1):
+        b.box("dark_metal_scratched", (s * 0.20, -0.40 + 0.03, 0.0), (0.34, 0.035, 0.03), rot=(0, 0, s * 0.18))
+    b.cyl("leather_straps", -0.32, -0.32, 0.003)
+    b.box("steel_black", (0, -0.30, 0.035), (0.012, 0.40, 0.012))        # loaded bolt
+    b.cyl("worn_steel", -0.50, -0.56, 0.012, 0.0, seg=4)
+    return b, dict(base=(0, 0.0, 0), tip=(0, -0.56, 0), width=0.6, thick=0.1, chains=[],
+                   muzzle=(0, -0.58, 0.035))
+
+
 # piece -> list of (part_id, builder_fn, attach_bone, mirror_x, offset, rot_steps)
 # offset / rot_steps are in RAYLIB model axes (Y up, character faces +Z), applied
 # at the attach bone's bind-pose head: M = D_bone · T(head + offset) · R(steps).
 # Revision 7 (CLAUDE.md 18): one weapon per piece, held two-handed. It rides the
 # right socket; the left hand grips the same weapon (xq_anims.left_hand).
+# Revision 8 (CLAUDE.md 19): the General fights with two burning chains that are
+# simulated at runtime (no rigid part); the Pawn carries a second sword on its back
+# that only comes out for the special.
 WEAPON_KITS = {
-    "general":  [("guandao", guandao, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "advisor":  [("dagger", dagger, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "elephant": [("hammer", warhammer, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "horse":    [("scimitar", scimitar, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "chariot":  [("glaive", glaive, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "general":  [],
+    "advisor":  [("kanabo", kanabo, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "elephant": [("crossbow", arbalest, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "horse":    [("spear", long_spear, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "chariot":  [("guandao", guandao, "WeaponSocket_R", False, (0, 0, 0), [])],
     "cannon":   [("mortar", hand_mortar, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "soldier":  [("sabre", dao_sabre, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "soldier":  [("sword", dao_sabre, "WeaponSocket_R", False, (0, 0, 0), []),
+                 ("sword_L", dao_sabre, "WeaponSocket_L", True, (0, 0, 0), []),
+                 ("sword_back", dao_sabre, "Chest", False, (0.06, 0.05, -0.17), [("X", -90), ("Z", 200)])],
     "queen":    [("sword", broadsword, "WeaponSocket_R", False, (0, 0, 0), [])],
 }
-PIECE_FAMILY = {"general": "polearm", "chariot": "polearm", "cannon": "cannon",
-                "advisor": "blade", "elephant": "blade", "horse": "blade", "soldier": "blade", "queen": "blade"}
+# When a part is drawn: "special" = only during the special, "not_special" = otherwise.
+PART_SHOW = {"soldier/sword_L": "special", "soldier/sword_back": "not_special"}
+PIECE_FAMILY = {"general": "chains", "chariot": "polearm", "horse": "polearm", "cannon": "cannon",
+                "advisor": "blade", "soldier": "blade", "queen": "blade", "elephant": "crossbow"}
 
 
 def _mirror_pt(p, mirror):
@@ -347,6 +399,7 @@ def build_all():
                                        round(meta["width"] / 2 + 0.02, 4), round(meta["thick"] / 2 + 0.02, 4)]),
                 chains=chains,
                 muzzle=b2r(_mirror_pt(meta["muzzle"], mirror)) if "muzzle" in meta else None,
+                show=PART_SHOW.get(f"{piece}/{part_id}", "always"),
                 object=obj.name,
             )
     print("weapon parts:", len(parts))

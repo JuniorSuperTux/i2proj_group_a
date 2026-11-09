@@ -125,7 +125,8 @@ class VFXSystem:
         self.shockwaves: list[list] = []        # [pos, age]
         self.projectiles: list[Projectile] = []
         self.cones: list[list] = []             # [start, end, age]
-        self.ghosts: list[list] = []            # [rig, pos, yaw, age]
+        self.ghosts: list[list] = []            # [rig, pos, yaw, tint, life, age]
+        self.nukes: list[list] = []             # [pos, radius, age]
         self.gales: list[list] = []             # [world_pos, age]
         self.flashes: list[Flash] = []
         self.time = 0.0
@@ -160,7 +161,7 @@ class VFXSystem:
 
     def clear(self) -> None:
         for lst in (self.particles, self.sparks, self.burns, self.arcs, self.shockwaves, self.projectiles,
-                    self.cones, self.ghosts, self.gales, self.flashes):
+                    self.cones, self.ghosts, self.gales, self.flashes, self.nukes):
             lst.clear()
         self.trails.clear()
 
@@ -243,8 +244,32 @@ class VFXSystem:
     def focus_cone(self, start, end) -> None:
         self.cones.append([start, end, 0.0])
 
-    def ghost(self, rig, pos, yaw) -> None:
-        self.ghosts.append([rig, pos, yaw, 0.0])
+    def ghost(self, rig, pos, yaw, tint=(0.0, 0.0, 0.0), life: float = 0.3) -> None:
+        self.ghosts.append([rig, pos, yaw, tint, life, 0.0])
+        if len(self.ghosts) > 40:
+            self.ghosts.pop(0)
+
+    def nuke(self, pos, radius: float) -> None:
+        """Cannon ult blast (19.5): fireball, mushroom stem and cap, ground shock ring."""
+        self.nukes.append([(pos[0], 0.0, pos[2]), radius, 0.0])
+        self.flash((pos[0], 3.0, pos[2]), (1.0, 0.7, 0.3), 60.0, 0.6)
+        self.shockwaves.append([(pos[0], 0.04, pos[2]), 0.0, radius / 2.5, (255, 200, 120)])
+        for _ in range(70):
+            d = norm((random.uniform(-1, 1), random.uniform(0.0, 0.6), random.uniform(-1, 1)))
+            g = random.randint(60, 100)
+            self.particles.append(Particle(add(pos, (0, 0.5, 0)), mul(d, random.uniform(3, 10)), 2.4, 2.4,
+                                           random.uniform(0.5, 0.9), (g + 30, g, g - 10), "smoke", grow=1.6))
+        for _ in range(60):
+            self.particles.append(Particle(add(pos, (0, 1.0, 0)), mul(rand_unit(), random.uniform(6, 16)), 0.9, 0.9,
+                                           0.1, (255, random.randint(120, 200), 40), "ember", gravity=6.0))
+
+    def pickup(self, pos, color) -> None:
+        """Pickup feedback (19.6): a ring of glow and plus signs floating upward."""
+        self.shockwaves.append([(pos[0], pos[1] + 0.05, pos[2]), 0.0, 0.45, color])
+        self.flash(add(pos, (0, 1.0, 0)), tuple(c / 255 for c in color), 14.0, 0.4)
+        for _ in range(16):
+            p = add(pos, (random.uniform(-0.6, 0.6), random.uniform(0.2, 1.6), random.uniform(-0.6, 0.6)))
+            self.particles.append(Particle(p, (0, random.uniform(0.6, 1.3), 0), 1.2, 1.2, 0.11, color, "plus"))
 
     def gale(self, world_pos) -> None:
         self.gales.append([world_pos, 0.0])
@@ -264,7 +289,13 @@ class VFXSystem:
                 p.vel = (p.vel[0] * 0.5, -p.vel[1] * 0.3, p.vel[2] * 0.5)
             p.size += p.grow * dt
         self.particles = [p for p in self.particles if p.life > 0]
-        for lst, limit in ((self.sparks, 0.15), (self.cones, 0.6), (self.ghosts, 0.3), (self.gales, 0.4)):
+        for g in self.ghosts:
+            g[5] += dt
+        self.ghosts = [g for g in self.ghosts if g[5] < g[4]]
+        for n in self.nukes:
+            n[2] += dt
+        self.nukes = [n for n in self.nukes if n[2] < 3.0]
+        for lst, limit in ((self.sparks, 0.15), (self.cones, 0.6), (self.gales, 0.4)):
             for e in lst:
                 e[-1] += dt
             lst[:] = [e for e in lst if e[-1] < limit]
@@ -324,6 +355,7 @@ class VFXSystem:
 
         self._draw_burns()
         self._draw_shockwaves()
+        self._draw_nukes()
         self._draw_cones()
         C.BeginBlendMode(C.BLEND_ADDITIVE)
         self._draw_trails()
@@ -387,6 +419,29 @@ class VFXSystem:
         C.rlEnd()
         C.EndShaderMode()
         if additive:
+            C.rlBegin(rl.RL_QUADS)
+            for p in self.particles:
+                t = p.life / p.max_life
+                if p.kind == "plus":                  # floating plus signs (pickups, boost)
+                    s = p.size
+                    col = _c(p.color, 255 * min(1.0, t * 2.0))
+                    c = p.pos
+                    self._quad(add(sub(c, mul(right, s)), mul(up, s * 0.28)), add(add(c, mul(right, s)), mul(up, s * 0.28)),
+                               sub(add(c, mul(right, s)), mul(up, s * 0.28)), sub(sub(c, mul(right, s)), mul(up, s * 0.28)),
+                               color=col)
+                    self._quad(add(sub(c, mul(right, s * 0.28)), mul(up, s)), add(add(c, mul(right, s * 0.28)), mul(up, s)),
+                               sub(add(c, mul(right, s * 0.28)), mul(up, s)), sub(sub(c, mul(right, s * 0.28)), mul(up, s)),
+                               color=col)
+                elif p.kind == "glitter":             # twinkling four-point stars (stun, dissolve)
+                    tw = 0.5 + 0.5 * math.sin(self.time * 30.0 + p.pos[0] * 50.0)
+                    s = p.size * (0.6 + tw)
+                    col = _c(p.color, 255 * t * (0.4 + 0.6 * tw))
+                    c = p.pos
+                    self._quad(sub(c, mul(right, s * 2)), add(c, mul(up, s * 0.25)), add(c, mul(right, s * 2)),
+                               sub(c, mul(up, s * 0.25)), color=col)
+                    self._quad(sub(c, mul(up, s * 2)), add(c, mul(right, s * 0.25)), add(c, mul(up, s * 2)),
+                               sub(c, mul(right, s * 0.25)), color=col)
+            C.rlEnd()
             for p in self.particles:
                 if p.kind == "spark":
                     tail = sub(p.pos, mul(p.vel, 0.025))
@@ -514,11 +569,37 @@ class VFXSystem:
             C.EndShaderMode()
 
     def draw_ghosts(self) -> None:
-        """Advisor shadow-blur after-images: redraw the rig at recent transforms."""
-        for rig, pos, yaw, age in self.ghosts:
+        """After-images: redraw the rig at recent transforms. Tinted ghosts are the
+        dash trail (neon cyan / magenta / yellow, 19.1); untinted ones the Advisor blur."""
+        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+        for rig, pos, yaw, tint, life, age in self.ghosts:
             cur_pos, cur_yaw = rig.position, rig.yaw
             rig.set_transform(pos, yaw)
-            rig.assets.gel.set_float("u_ghost", 1.0 - age / 0.3 * 0.5)
-            rig.draw()
+            fade = 1.0 - age / life
+            rig.assets.gel.set_float("u_ghost", fade)
+            rig.assets.gel.set_vec("u_ghostTint", tint)
+            rig.model.transform = rig.world
+            C.DrawModel(rig.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
+            rig.model.transform = rl.matrix_identity()
             rig.set_transform(cur_pos, cur_yaw)
-            rig.assets.gel.set_float("u_ghost", 0.0)
+        rl.end_blend_mode()
+        if self.ghosts:
+            self.ghosts[0][0].assets.gel.set_float("u_ghost", 0.0)
+            self.ghosts[0][0].assets.gel.set_vec("u_ghostTint", (0.0, 0.0, 0.0))
+
+    def _draw_nukes(self) -> None:
+        C.BeginBlendMode(C.BLEND_ADDITIVE)
+        for pos, radius, age in self.nukes:
+            t = min(1.0, age / 0.8)
+            fade = max(0.0, 1.0 - age / 3.0)
+            fire = radius * (0.25 + 0.75 * t)
+            for k, a in ((1.0, 0.55), (0.75, 0.8), (0.45, 1.0)):
+                C.DrawSphere(add(pos, (0, fire * 0.5 * k, 0)), fire * k * 0.7,
+                             _c((255, int(140 + 100 * k), int(60 * k)), 120 * a * fade))
+            stem_h = 2.0 + 7.0 * t
+            C.DrawCylinderEx(pos, add(pos, (0, stem_h, 0)), radius * 0.22, radius * 0.16, 16,
+                             _c((255, 170, 90), 90 * fade))
+            cap = add(pos, (0, stem_h, 0))
+            C.DrawSphere(cap, radius * (0.35 + 0.25 * t), _c((255, 150, 70), 110 * fade))
+            C.DrawSphere(cap, radius * (0.5 + 0.3 * t), _c((255, 110, 40), 50 * fade))
+        C.EndBlendMode()

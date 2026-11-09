@@ -29,7 +29,7 @@ from ..battle.data import WEAPON_GIRTH, WEAPON_REACH
 from ..combat.mathx import (add, compose, invert, mul, norm, rot_axis, rot_y, scale, sub, transform_to_matrix,
                             translate, xform_dir, xform_point)
 from ..combat.obb import OBB
-from ..combat.verlet import VerletChain
+from ..combat.verlet import ChainBehavior, VerletChain
 from ..game.pieces import Kind, Side
 from .assets import SHADOW_SLOT
 from .gl import ShaderProgram
@@ -77,6 +77,7 @@ class CombatAssets:
             p.set_int("u_shadowMap", SHADOW_SLOT)
         self.gel.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_emblemTex")
         self._weapon_models: dict[str, object] = {}
+        self._props: dict[str, object] = {}
 
     @property
     def lit_programs(self):
@@ -89,6 +90,13 @@ class CombatAssets:
         if file not in self._weapon_models:
             self._weapon_models[file] = C.LoadModel(_p(file))
         return self._weapon_models[file]
+
+    def prop(self, name: str):
+        """Arena prop GLB (CLAUDE.md 19): pill, soda_can, meteor, atomic_bomb, war_chariot, ..."""
+        if name not in self._props:
+            f = self.manifest.get("props", {}).get(name)
+            self._props[name] = C.LoadModel(_p(f)) if f else None
+        return self._props[name]
 
     def apply_frame(self, view_pos, t: float, flash: FlashLight) -> None:
         """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light."""
@@ -106,6 +114,9 @@ class CombatAssets:
             C.UnloadModelAnimations(arr, n)
         for m in self._weapon_models.values():
             C.UnloadModel(m)
+        for m in self._props.values():
+            if m is not None:
+                C.UnloadModel(m)
         for p in (self.gel, self.armor, self.metal, self.depth_skinned):
             p.unload()
 
@@ -195,6 +206,15 @@ class CharacterRig:
             self.weapons.append(part)
         self.body_chains: list[BodyChain] = []
         self._chains_ready = False
+        # Revision 8 (19.2): weapon dissolve + parts shown only in / outside the special.
+        self.weapon_target = 1.0
+        self.weapon_alpha = 1.0
+        self.special_pose = False
+        self.speed_scale = 1.0
+        # The General's two burning chains, simulated from the hands (19.5).
+        self.chain_mode = "idle"
+        self.war_chains: list[VerletChain] = []
+        self._war_chains = piece_key == "general"
         self.update_pose(0.0)
 
     # -- setup -------------------------------------------------------------------
@@ -302,7 +322,19 @@ class CharacterRig:
         part.dropped = [pos, vel, axis, ang, spin, base]
         part.matrix = compose(base, C.MatrixRotate(norm(axis), ang), translate(pos))
 
+    def part_visible(self, part) -> bool:
+        show = part.meta.get("show", "always")
+        if show == "special" and not self.special_pose:
+            return False
+        if show == "not_special" and self.special_pose:
+            return False
+        return part.dropped is not None or self.weapon_alpha > 0.02
+
     def update_attachments(self, dt: float) -> None:
+        a = self.weapon_alpha
+        self.weapon_alpha = min(1.0, a + dt * 2.5) if self.weapon_target > a else max(0.0, a - dt * 2.5)
+        if self._war_chains:
+            self._step_war_chains(dt)
         for part in self.weapons:
             if part.dropped is not None:
                 self._update_dropped(part, dt)
@@ -335,6 +367,44 @@ class CharacterRig:
             self.body_chains.append(BodyChain(meta, idx, VerletChain(rest, meta["behavior"])))
         self._chains_ready = True
 
+    # -- the General's war chains -------------------------------------------------------
+    CHAIN_NODES, CHAIN_SEG = 15, 0.26
+    CHAIN_MODES = {
+        "idle": ChainBehavior(gravity=1.0, damping=0.05, stiffness=0.0, iterations=6),
+        "swing": ChainBehavior(gravity=0.7, damping=0.03, stiffness=0.045, iterations=6),
+        "whirl": ChainBehavior(gravity=0.15, damping=0.03, stiffness=0.22, iterations=6),
+    }
+
+    def _chain_rest(self, side: str):
+        hand = self.bone_world("Hand_" + side)
+        chest = self.bone_world("Chest")
+        out = sub(hand, chest)
+        out = norm((out[0], 0.0, out[2])) if abs(out[0]) + abs(out[2]) > 1e-4 else self.forward()
+        drop = -0.15 if self.chain_mode == "whirl" else -0.55
+        d = norm((out[0], drop, out[2]))
+        return [add(hand, mul(d, self.CHAIN_SEG * i)) for i in range(self.CHAIN_NODES)]
+
+    def _step_war_chains(self, dt: float) -> None:
+        if not self.war_chains:
+            self.war_chains = [VerletChain(self._chain_rest(s), "pendulum") for s in ("R", "L")]
+        b = self.CHAIN_MODES.get(self.chain_mode, self.CHAIN_MODES["idle"])
+        for sim, s in zip(self.war_chains, ("R", "L")):
+            sim.b = b
+            rest = self._chain_rest(s)
+            vel = sub(rest[0], sim.pos[0])
+            sim.step(dt, rest, mul(vel, 1.0 / max(dt, 1e-4)))
+
+    def chain_spheres(self):
+        """Hit volume of the war chains: the outer two thirds of each chain."""
+        out = []
+        for sim in self.war_chains:
+            for p in sim.pos[4:]:
+                out.append((p, 0.2))
+        return out
+
+    def chain_tips(self):
+        return [sim.pos[-1] for sim in self.war_chains]
+
     def weapon_obbs(self, hit_scale: float = 1.0) -> list[tuple[WeaponPart, OBB]]:
         """Weapon hit boxes. The part matrix already carries the blade stretch, so
         the box centre follows it; the extents are stretched to match. `hit_scale`
@@ -344,7 +414,7 @@ class CharacterRig:
         authored blade-only box would sail over an opponent standing close."""
         out = []
         for part in self.weapons:
-            if part.on_socket and part.dropped is None:
+            if part.on_socket and part.dropped is None and self.part_visible(part):
                 o = part.meta["obb"]
                 axis, c = tuple(o["axis"]), tuple(o["center"])
                 e0, e1, e2 = o["half_extents"]
@@ -387,6 +457,8 @@ class CharacterRig:
             self.model.materials[i].shader = prog.shader
         depth_mat = self.assets.render.depth_mat
         for part in self.weapons:
+            if not self.part_visible(part) or (part.dropped is None and self.weapon_alpha < 0.5):
+                continue
             m = part.model
             for i in range(m.meshCount):
                 C.DrawMesh(m.meshes[i], depth_mat, part.matrix)
@@ -407,12 +479,18 @@ class CharacterRig:
         self.model.transform = rl.matrix_identity()
         self.draw_weapons()
         self.draw_chains()
+        if self.war_chains and self.weapon_alpha > 0.3:
+            _draw_war_chains(self.war_chains, self.weapon_alpha)
 
     def draw_weapons(self) -> None:
         prog = self.assets.metal
         prog.set_float("u_hitFlash", self.hit_flash)
         prog.set_vec("u_emissiveColor", (1.0, 0.45, 0.08))
+        prog.set_vec("u_dissolveColor", TEAM_RGB[self.side])
         for part in self.weapons:
+            if not self.part_visible(part):
+                continue
+            prog.set_float("u_dissolve", 0.0 if part.dropped is not None else 1.0 - self.weapon_alpha)
             m = part.model
             for i in range(m.meshCount):
                 mi = m.meshMaterial[i]
@@ -422,6 +500,7 @@ class CharacterRig:
                 emissive = mi < len(part.emissive) and part.emissive[mi]
                 prog.set_float("u_emissive", 2.5 if emissive else 0.0)
                 C.DrawMesh(m.meshes[i], mat, part.matrix)
+        prog.set_float("u_dissolve", 0.0)
 
     def draw_chains(self) -> None:
         mats = self.assets.manifest["materials"]
@@ -431,6 +510,8 @@ class CharacterRig:
             return (int(c[0] * 255), int(c[1] * 255), int(c[2] * 255), a)
 
         for part in self.weapons:
+            if not self.part_visible(part) or self.weapon_alpha < 0.5:
+                continue
             for meta, sim in part.chains:
                 _draw_chain(sim, meta, col(meta["color"]), part)
         for ch in self.body_chains:
@@ -438,6 +519,21 @@ class CharacterRig:
 
     def unload(self) -> None:
         C.UnloadModel(self.model)
+
+
+def _draw_war_chains(chains, alpha: float) -> None:
+    """Heavy iron links with a burning glow (19.5)."""
+    for sim in chains:
+        pts = sim.pos
+        for i in range(len(pts) - 1):
+            C.DrawCylinderEx(pts[i], pts[i + 1], 0.045, 0.045, 6, (48, 44, 42, 255))
+            if i % 2 == 0:
+                C.DrawSphere(pts[i], 0.06, (70, 62, 58, 255))
+        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+        for i in range(2, len(pts) - 1):
+            heat = i / len(pts)
+            C.DrawCylinderEx(pts[i], pts[i + 1], 0.07, 0.07, 6, (255, int(90 + 80 * heat), 20, int(60 * alpha)))
+        rl.end_blend_mode()
 
 
 # ---------------------------------------------------------------------------

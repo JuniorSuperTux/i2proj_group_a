@@ -4,7 +4,9 @@
 // pulses at the edges, and blood splatters with running drips bleed onto the
 // lens from the borders - more and wetter as HP falls.
 // Drawn as a full-screen alpha-blended quad over the finished 3D frame.
-// u_intensity: 0.0 = off (HP >= 30%), 1.0 = near death.
+// u_intensity (19.9): ramps smoothly from 0 at full HP to 1 at death - no threshold.
+// The blood is a thin translucent film (lens-like, refractive tint) that stays at
+// the very edges, so it never sticks out into the view.
 in vec2 fragTexCoord;
 out vec4 finalColor;
 
@@ -76,7 +78,7 @@ void main() {
 
     // Dark corner vision: organic stain edge creeping inward as HP drops.
     float stain = fbm(nc * 3.5 + vec2(u_time * 0.05, -u_time * 0.03));
-    float reach = mix(1.0, 0.72, u_intensity);
+    float reach = mix(1.15, 0.74, u_intensity);
     float dark = smoothstep(reach - 0.30, reach + 0.18, d + (stain - 0.5) * 0.30);
 
     // Heartbeat pulse: faster and stronger near death.
@@ -93,33 +95,35 @@ void main() {
         float side = mod(fi, 4.0);
         float t = 0.15 + 0.85 * hash(vec2(fi, 4.2));
         vec2 centre;
-        if (side < 1.0)      centre = vec2(-0.5 * aspect + 0.05, -0.45 + 0.9 * t);   // left edge
-        else if (side < 2.0) centre = vec2( 0.5 * aspect - 0.05, -0.45 + 0.9 * t);   // right edge
-        else if (side < 3.0) centre = vec2((-0.45 + 0.9 * t) * aspect, 0.47);        // top edge
-        else                 centre = vec2((-0.45 + 0.9 * t) * aspect, -0.47);       // bottom edge
-        float threshold = 0.05 + 0.11 * fi;                 // splatters stack up as HP drains
-        float grow = clamp((u_intensity - threshold) / 0.3, 0.0, 1.0);
+        if (side < 1.0)      centre = vec2(-0.5 * aspect - 0.02, -0.45 + 0.9 * t);   // just past the left edge
+        else if (side < 2.0) centre = vec2( 0.5 * aspect + 0.02, -0.45 + 0.9 * t);   // right edge
+        else if (side < 3.0) centre = vec2((-0.45 + 0.9 * t) * aspect, 0.52);        // top edge
+        else                 centre = vec2((-0.45 + 0.9 * t) * aspect, -0.52);       // bottom edge
+        float threshold = 0.10 + 0.10 * fi;                 // splatters build up gradually as HP drains
+        float grow = clamp((u_intensity - threshold) / 0.35, 0.0, 1.0);
         if (grow <= 0.0) continue;
-        float radius = 0.07 + 0.07 * hash(vec2(fi, 1.3));
+        float radius = 0.05 + 0.05 * hash(vec2(fi, 1.3));
         float wet;
         float cov = splatter(nc, centre, radius, fi + 1.0, grow, wet);
         blood = max(blood, cov * (0.55 + 0.45 * grow));
         gloss = max(gloss, wet * grow);
     }
-    blood *= smoothstep(0.25, 0.55, d);                     // keep the aiming area clear
+    blood *= smoothstep(0.45, 0.75, d);                     // stays at the borders, centre stays clear
 
     vec3 stainColor = vec3(0.02, 0.0, 0.005);
     vec3 pulseColor = vec3(0.85, 0.03, 0.08);
     vec3 bloodColor = mix(vec3(0.22, 0.0, 0.01), vec3(0.45, 0.01, 0.03), 0.5 + 0.5 * beat);
 
-    float darkA = dark * 0.88 * u_intensity;
-    float redA = redBand * 0.55 * u_intensity;
+    float darkA = dark * 0.80 * u_intensity * u_intensity;  // eases in: barely there when lightly hurt
+    float redA = redBand * 0.45 * u_intensity * u_intensity;
     float alpha = clamp(darkA + redA * (1.0 - darkA * 0.6), 0.0, 0.95);
     vec3 color = mix(stainColor, pulseColor, clamp(redA / (darkA + redA + 1e-4), 0.0, 1.0));
 
-    float bloodA = clamp(blood * 0.92, 0.0, 0.92);
-    color = mix(color, bloodColor + vec3(0.35, 0.12, 0.12) * gloss, bloodA);
-    alpha = max(alpha, bloodA);
+    // Thin film: translucent dark red with a glossy rim and a little density noise.
+    float film = 0.55 + 0.45 * fbm(nc * 22.0);
+    float bloodA = clamp(blood * 0.42 * film, 0.0, 0.42);
+    color = mix(color, bloodColor + vec3(0.30, 0.10, 0.10) * gloss, bloodA / max(alpha + bloodA, 1e-4));
+    alpha = clamp(alpha + bloodA * (1.0 - alpha) + gloss * 0.12, 0.0, 0.9);
 
     finalColor = vec4(color, alpha);
 }

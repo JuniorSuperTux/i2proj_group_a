@@ -1222,3 +1222,143 @@ Three families, every one two-handed. The `blade` / `polearm` families have 8 cl
 * **Families:** `xq_anims.FAMILY_CLIPS` lists the clips per family, and `xq_export` exports exactly those.
 * **Reference file:** `assets/blender/xianqi_characters.blend` is re-saved with the new clips.
 
+---
+
+## 19. Revision 8 — Unique Kits, Climbing, Statuses, Pickups & Visual Overhaul
+
+All earlier sections stay as specified; this section adds/overrides the following. It replaces the kits of Section 17 and the weapons of Section 18.2. Numbers live in `battle/data.py`, `combat/fighter.py` and `combat/entities.py`.
+
+### 19.1 Movement & Camera
+
+* **Cooldowns:** dash 1.0 s, basic 0.35 s, special 6 s.
+* **Double jump:** every piece gets one extra jump in the air (10 m/s). Space presses up to 0.2 s before landing are buffered.
+* **Dash:** works on the ground and in the air.
+  * Dash pose: crouched forward lean with fast strides (`Anim_Dash`).
+  * Neon after-images: cyan, magenta and yellow scanline ghosts (`u_ghostTint` in `gel_character.fs`).
+  * While dashing you take **half damage** and **ignore forced movement** (knockbacks, pulls). The Pawn's pull is only reduced to 20%.
+* **Camera:**
+  * 3.6 m behind the fighter by default.
+  * The **mouse wheel** zooms between 1.8 and 9 m.
+  * Pitch runs from -1.15 to 1.25 rad, so you can aim at the sky or the floor; the camera looks along the aim.
+* **Ultimate gauge:** charges only on **hits that land** (+12 dealt, +6 taken), plus the passive 2.5 points/s. Attacks that miss give nothing.
+
+### 19.2 Terrain & Climbing (`battle/terrain.py`)
+
+* **Layout:** the arena has 4 pillars (5 m tall), 2 long walls (3.5 m) and 2 side walls (3 m). Each is an axis-aligned box drawn in the arena wood.
+  * Fighters are pushed out of the sides and can stand on top.
+  * Projectiles are blocked by them.
+* **Climbing:** walk into any wall to climb it (`CLIMB`, `Anim_Climb`).
+  * Push toward the wall to go up, away to go down; A/D move sideways.
+  * At the top you step onto it. Space kicks off the wall.
+  * The weapon **dissolves away** while climbing and back when you stop. `metal_aniso.fs` `u_dissolve` makes blocky cells blink out with team-coloured burning edges, with glitter sparks along the blade.
+* **Watchtowers:** the Elephant's special adds a 2.4 m x 3.25 m watchtower. Towers are permanent for the round (at most 4; the oldest goes) and climbable by both sides.
+
+### 19.3 Statuses & Damage
+
+* **One damage path:** every hit goes through `CombatEngine.damage()`.
+  * Multipliers: boost (x1.3 dealt / x0.7 taken) and dash (x0.5 taken).
+  * Invulnerability is checked here.
+  * Then knockback (`Fighter.knock`, ignored while dashing), stun and burn are applied.
+* **Stun** (`STUN`): the pose freezes, no input, gravity only. The piece shakes and twinkling gold glitter surrounds it. HUD badge: `STUNNED x.x`.
+* **Burn:** damage per second on the body for a few seconds, with flame particles. HUD badge: `BURNING`.
+* **Map burn** (`entities.Zone`): burning ground in the caster's team colour (`ground_fx.fs`, mode 0).
+  * Floor burns and body burns **don't stack**: you take the strongest one.
+  * Burn marks and stains stay for the round (`engine.marks`).
+
+### 19.4 Basic Combos & Tiers
+
+* **Combo chain:** basics cycle through 3-4 different swings while you keep pressing.
+  * A press near the end of a swing queues the next one.
+  * If you pause longer than **0.8 s**, the chain restarts at swing 1.
+  * The **finisher** does x2.0 damage with a bigger hit box and a knockback.
+* **Swings:**
+  * Blade / polearm: forehand -> backhand -> rising cut (polearm: thrust) -> wide finisher.
+  * Chains: cross -> uncross -> overhead slam.
+* **Multipliers:** 1.0 / 1.1 / 1.25 / 2.0 (chains 1.0 / 1.15 / 2.0).
+* **Base damage per hit (tier):**
+
+  | Piece | Base dmg |
+  | --- | --- |
+  | Pawn | 12 |
+  | Advisor | 15 |
+  | Elephant crossbow | 12-48 (charged) |
+  | Horse | 18 |
+  | General | 20 |
+  | Queen | 20 |
+  | Chariot | 22 |
+  | Cannon | 50 / 25 (shells) |
+
+* **Stats:** HP, move and dash values are unchanged from 17.4.
+
+### 19.5 Kits
+
+| Piece | Weapon (two-handed) | Basic | Special (E) | Ultimate (Q) |
+| --- | --- | --- | --- | --- |
+| **General** | two burning chains (Verlet, 3.6 m, drag on the floor) | chains swing and cross; where they strike the floor it burns in his team colour (10 DPS, 3 s) and leaves scorch marks | **Whirl:** spins twice, chains flung out at ~1 m height. Each rotation can hit once for 16, with knockback back+up, 1 s stun and burn 8 DPS x 3 s. Dash or double jump to avoid a rotation. | **Meteors:** 16 across the map, 4 near the enemy. Warning rings, then they drop 1.4-3.2 s later: 30 damage, knockback, a burning crater (12 DPS, 3.5 s) and a scorch mark. |
+| **Horse** | long spear | spear combo | **Plunge:** charges ~11 m. A caught enemy is pinned on the spear point and takes up to 3 hits (16, every 0.15 s). Off-centre aim knocks them sideways after one hit. Dodge with a double jump (feet > 1.3 m). | **Boomerang spears:** 8 spinning spears spiral out like a windmill (fast -> slow), hold 0.4 s, then come back (slow -> fast). Each pass hits for 16, stuns 0.8 s and knocks up, so a target can be hit twice. |
+| **Chariot** | Guan Dao | wide combo; the finisher sweeps 180+ degrees | **Plant:** drives the Guan Dao into the ground and fires lasers along +-x / +-z across the map. Instant 40 damage within 0.7 m of a beam; jump over it to dodge. | **War chariots:** 8 lanes through the enemy at 45 degree steps. Warning lanes show for 1.6 s, then chariots charge edge to edge at 26 m/s. One hit per cast (55, knockback back+up). Only dodgeable by leaving the lane. |
+| **Pawn** | sword + a second sword on the back | sword combo | draws the back sword and swings both, twice (two hit windows), then sends a translucent team-coloured **bubble** that rolls and bounces off walls. It pops on hit (20) or after 5 s and leaves a stain. | **Force field** (R 6 m, 3.5 s): pulls enemies in (dash resists it), then pushes them out at 14 m/s. You can keep attacking during it. |
+| **Elephant** | heavy crossbow | **hold LMB to charge** (HUD charge ring), release to fire: 12 + 36 x charge | push field (R 5.5 m, no damage), then a **watchtower** rises underneath and the Elephant stands on top | **Flight**, 6 s: hover, Space to rise, up to 9 m. Every bolt splits into 3, pierces, burns the target and sets the floor alight where it lands. |
+| **Cannon** | hand mortar | shell (unchanged) | big shell (unchanged) | **Nuke**, 7 s targeting: invincible while the cursor picks a 6.5 m circle that **the opponent also sees**. LMB drops the bomb (or it drops when time runs out). It lands 2 s later: 80 damage + burn 12 DPS x 4 s, pushed out of the zone horizontally, burning ground and a big scorch mark. |
+| **Advisor** | kanabo | club combo | **Upswing:** launches the enemy (13 m/s up) and stuns 1.6 s, then jumps after them into a **helicopter spin** (1.3 s) that hits every 0.15 s for 6 within 2.6 m | **Spike wave:** a band of ground spikes sweeps top -> bottom, then left -> right. 30 damage + 1.2 s stun per sweep (grounded only). |
+| **Queen** | flaming broadsword | combo | cannon special shell from the blade (unchanged) | flaming blades (unchanged, 17.7) |
+
+### 19.6 Pickups
+
+* **Heal pill:** green, every **20 s**. +35 HP.
+* **Enhancement soda can:** blue, every **15 s**. Damage x1.3 and damage taken x0.7 for **7 s**.
+* **Limits:** at most 2 of each at once.
+* **Look:** both float, spin slowly and glow, with a glowing ground indicator.
+* **On pickup:** a transient glow ring around the character and floating plus signs in the pickup's colour. The boost keeps emitting blue plus signs while it lasts. The jade orbs of 13.3 are replaced.
+
+### 19.7 Models & Animation (Blender pipeline)
+
+* **Families** (`xq_anims.FAMILY_CLIPS`, 68 clips in total):
+
+  | Family | Pieces | Hands |
+  | --- | --- | --- |
+  | `blade` | Pawn, Advisor, Queen | stacked two-handed |
+  | `polearm` | Chariot, Horse | left hand 0.38 m down the shaft |
+  | `chains` | General | independent |
+  | `crossbow` | Elephant | shoulder aim |
+  | `cannon` | Cannon | held still |
+
+* **Clips:**
+  * Common to all families: Idle, Run, **Dash**, **Climb**, Block, Recoil, Death, Air Idle, **Ult Cast**.
+  * Melee families: **Combo 1-4** and Air Swing.
+  * Specials: Dual swing (Pawn), Upswing and Heli Spin (Advisor), Plant and Plunge (polearm), Chain Whirl (General).
+  * Crossbow: Aim Hold, Bow Shoot.
+* **Polearm grip fix:** the polearm guard was moved forward, so the left hand no longer sinks into the torso (that was the "single arm" bug).
+* **Weapons:** long spear, kanabo, arbalest, Pawn sword + back sword. The back sword shows only outside the special and the left-hand sword only during it (`part.meta["show"]`).
+* **Props** (`xq_props.py` -> `assets/models/props/*.glb`, `manifest["props"]`): pill, soda can, meteor, atomic bomb, war chariot + wheel (spun at runtime), watchtower.
+* **Western chess queen** (`render/assets.build_queen_mesh`): a turned foot, waist, collar and a crown of balls in the same wood shader. It replaces the disc for the promoted Soldier on the board, menu and splash. `ui/miniboard.draw_queen_icon` draws its silhouette on the Rules pages.
+
+### 19.8 Netcode
+
+* **Entities and marks:** the host spawns every skill entity and mark and sends `{"e": "ent", "k", "o", "a"}` / `{"e": "mark", "a"}` on the reliable channel. The guest rebuilds them (`entities.make`) for the visuals; damage only lands on the host.
+* **Snapshot additions:** fighter records carry stun / burn / boost time, crossbow charge, combo step and the kit timer. Pickups are sent as `[x, z, t, kind]`.
+* **Input:** `d_in` adds `h` (LMB held), for the crossbow charge.
+* **Forced states:** `STUN` joins the authoritative interrupt states.
+
+### 19.9 HUD & Screen
+
+* **Low-HP screen** (`low_hp_vignette.fs`): the dimming and blood build up **gradually from full HP** (intensity = 1 - HP ratio, eased) instead of switching on at 30%. The blood is a thin translucent film that stays at the edges.
+* **Overlays:**
+  * crossbow charge ring and percentage around the reticle;
+  * Cannon targeting prompt with the time left;
+  * STUNNED / BURNING / BOOST badges under the HP bar.
+
+### 19.10 Background & Skill Visuals
+
+* **Background:** `dark_void.fs` is now a domain-warped **cosmic nebula** (violet / teal clouds tinted by the battlefield glow, dust lanes, two twinkling star layers). It is used by the board, menu and duel.
+* **`render/skill_fx.py` draws:**
+  * floor effects (`ground_fx.fs`: fire zones, scorch, stains, warning circles, hazard-chevron lanes);
+  * props: meteors with fire trails, war chariots with spinning wheels and dust, the falling bomb, watchtowers, spinning spears;
+  * lasers, the force-field dome, rock spike bands, bubbles and bolt trails.
+* **Nuke blast** (`VFXSystem.nuke`): fireball, mushroom stem and cap, shock ring and debris.
+
+### 19.11 Tests & Tools
+
+* **`tests/test_kits.py`:** entity network round trips, chariot lanes, boomerang timing, the meteor spread, terrain push-out / standing / climbing, the tower cap, pickup timers and the kit table.
+* **Smoke tour:** shots `18`-`40` show every kit, plus dash after-images, the crossbow charge, the watchtower, climbing with the weapon dissolved, pickups and the gradual blood.
+* **`DuelScene.scripted_hold`:** drives held input (charging, climbing) for tools.

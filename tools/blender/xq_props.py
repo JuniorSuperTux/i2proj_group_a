@@ -1,0 +1,165 @@
+"""
+Arena props for the duel kits and pickups (CLAUDE.md 19).
+
+Authored in Blender space (Z up, forward -Y) and exported as rigid GLBs to
+assets/models/props/<name>.glb; the glTF exporter turns them Y-up for raylib.
+
+    pill            heal pickup (green capsule)
+    soda_can        enhancement pickup (blue can)
+    meteor          General ultimate (rock with molten cracks)
+    atomic_bomb     Cannon ultimate (fat bomb, nose down)
+    war_chariot     Chariot ultimate (body + shafts + scythes; wheels separate)
+    chariot_wheel   spun at runtime
+    watchtower      Elephant special structure (2.4 m square, 3.25 m deck)
+"""
+
+from __future__ import annotations
+
+import math
+import random
+
+import bmesh
+from mathutils import Matrix, Vector
+
+from xq_common import collection
+from xq_weapons import Builder
+
+PROP_MATS = {
+    "pill_green":   dict(color=(0.15, 0.95, 0.35), metallic=0.0, roughness=0.15),
+    "pill_white":   dict(color=(0.92, 0.95, 0.92), metallic=0.0, roughness=0.20),
+    "can_blue":     dict(color=(0.10, 0.45, 1.00), metallic=0.8, roughness=0.25),
+    "can_silver":   dict(color=(0.80, 0.82, 0.86), metallic=1.0, roughness=0.20),
+    "meteor_rock":  dict(color=(0.16, 0.13, 0.12), metallic=0.0, roughness=0.90),
+    "bomb_olive":   dict(color=(0.30, 0.34, 0.18), metallic=0.6, roughness=0.45),
+    "bomb_yellow":  dict(color=(0.95, 0.80, 0.10), metallic=0.3, roughness=0.40),
+    "chariot_wood": dict(color=(0.36, 0.12, 0.05), metallic=0.0, roughness=0.55),
+}
+
+
+def _cylz(b: Builder, m, z0, z1, r0, r1=None, seg=24, x=0.0, y=0.0):
+    r1 = r0 if r1 is None else r1
+    tmp = bmesh.new()
+    bmesh.ops.create_cone(tmp, cap_ends=True, segments=seg, radius1=r0, radius2=r1, depth=abs(z1 - z0))
+    flip = Matrix.Identity(4) if z1 > z0 else Matrix.Rotation(math.pi, 4, "X")
+    b._merge(tmp, m, Matrix.Translation((x, y, (z0 + z1) / 2)) @ flip)
+
+
+def _cylx(b: Builder, m, x0, x1, r, seg=20, y=0.0, z=0.0):
+    tmp = bmesh.new()
+    bmesh.ops.create_cone(tmp, cap_ends=True, segments=seg, radius1=r, radius2=r, depth=abs(x1 - x0))
+    b._merge(tmp, m, Matrix.Translation(((x0 + x1) / 2, y, z)) @ Matrix.Rotation(math.radians(90), 4, "Y"))
+
+
+def pill():
+    b = Builder()
+    r, half = 0.16, 0.16
+    _cylx(b, "pill_green", -half, 0.0, r)
+    _cylx(b, "pill_white", 0.0, half, r)
+    b.sphere("pill_green", (-half, 0, 0), r)
+    b.sphere("pill_white", (half, 0, 0), r)
+    return b
+
+
+def soda_can():
+    b = Builder()
+    _cylz(b, "can_blue", 0.03, 0.42, 0.15)
+    _cylz(b, "can_silver", 0.0, 0.03, 0.13, 0.15)
+    _cylz(b, "can_silver", 0.42, 0.46, 0.15, 0.12)
+    _cylz(b, "can_silver", 0.46, 0.475, 0.12)
+    b.box("can_silver", (0.0, 0.03, 0.482), (0.05, 0.08, 0.01))          # ring pull
+    _cylz(b, "pill_white", 0.17, 0.27, 0.152)                             # label band
+    return b
+
+
+def meteor():
+    b = Builder()
+    tmp = bmesh.new()
+    bmesh.ops.create_icosphere(tmp, subdivisions=3, radius=0.7)
+    rnd = random.Random(7)
+    bumps = [(Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))).normalized(),
+              rnd.uniform(0.06, 0.18)) for _ in range(14)]
+    for v in tmp.verts:
+        n = v.co.normalized()
+        dent = sum(h * max(0.0, n.dot(d)) ** 6 for d, h in bumps)
+        v.co = n * (0.7 + 0.08 * math.sin(n.x * 9) * math.cos(n.y * 7) - dent)
+    b._merge(tmp, "meteor_rock", Matrix.Identity(4))
+    for d, h in bumps[:6]:
+        b.sphere("emissive_lava", tuple(d * (0.7 - h * 0.6)), 0.08 + h * 0.4, (1.0, 1.0, 0.5))
+    return b
+
+
+def atomic_bomb():
+    b = Builder()
+    b.sphere("bomb_olive", (0, 0, 0.0), 0.75, (1.0, 1.0, 1.25))
+    b.torus("bomb_yellow", (0, 0, 0.15), 0.74, 0.04, axis="Z", seg=32)
+    _cylz(b, "bomb_olive", 0.85, 1.55, 0.35, 0.28)
+    for k in range(4):
+        a = k * math.pi / 2
+        b.box("bomb_olive", (math.cos(a) * 0.38, math.sin(a) * 0.38, 1.40), (0.04, 0.60, 0.5),
+              rot=(0, 0, a + math.pi / 2))
+    b.box("bomb_olive", (0, 0, 1.62), (0.82, 0.82, 0.05))
+    return b
+
+
+def war_chariot():
+    b = Builder()
+    b.box("chariot_wood", (0, 0.2, 0.75), (1.6, 1.3, 0.12))               # floor
+    b.box("chariot_wood", (0, -0.42, 1.05), (1.6, 0.08, 0.6))             # front guard
+    for s in (-1, 1):
+        b.box("chariot_wood", (s * 0.78, 0.2, 1.0), (0.06, 1.3, 0.45))    # side rails
+        b.box("engraved_gold", (s * 0.80, 0.2, 1.24), (0.08, 1.35, 0.05))
+        b.cyl("chariot_wood", 0.0, -2.4, 0.05, x=s * 0.45, z=0.85)        # draft shafts (forward -Y)
+    _cylx(b, "rough_iron", -1.15, 1.15, 0.06, z=0.55)                     # axle
+    for s in (-1, 1):                                                      # hub scythes
+        b.box("worn_steel", (s * 1.35, 0.0, 0.55), (0.45, 0.06, 0.03))
+    _cylz(b, "chariot_wood", 1.2, 3.0, 0.03, x=0.6, y=0.65)              # banner pole
+    b.box("silk_red", (0.6, 0.98, 2.65), (0.02, 0.65, 0.6))
+    return b
+
+
+def chariot_wheel():
+    b = Builder()
+    b.torus("chariot_wood", (0, 0, 0), 0.55, 0.05, axis="X", seg=28, side=8)
+    _cylx(b, "bronze", -0.10, 0.10, 0.09)
+    for k in range(8):
+        a = k * math.pi / 4
+        b.box("chariot_wood", (0, math.cos(a) * 0.27, math.sin(a) * 0.27), (0.04, 0.03, 0.54), rot=(a, 0, 0))
+    return b
+
+
+def watchtower():
+    b = Builder()
+    h, s = 3.25, 1.2
+    for x in (-1, 1):
+        for y in (-1, 1):
+            b.box("chariot_wood", (x * (s - 0.1), y * (s - 0.1), h / 2), (0.2, 0.2, h))
+    b.box("chariot_wood", (0, 0, h - 0.12), (2 * s, 2 * s, 0.25))         # deck
+    for z in (0.9, 1.9):                                                  # cross braces
+        for y in (-1, 1):
+            b.box("leather_straps", (0, y * (s - 0.1), z), (2 * s, 0.08, 0.08))
+        for x in (-1, 1):
+            b.box("leather_straps", (x * (s - 0.1), 0, z), (0.08, 2 * s, 0.08))
+    for x in (-1, 1):                                                     # railing
+        b.box("engraved_gold", (x * (s - 0.05), 0, h + 0.35), (0.06, 2 * s, 0.06))
+    for y in (-1, 1):
+        b.box("engraved_gold", (0, y * (s - 0.05), h + 0.35), (2 * s, 0.06, 0.06))
+    for k in range(9):                                                    # ladder rungs (front)
+        b.box("bronze", (0, -s - 0.02, 0.3 + k * 0.33), (0.6, 0.05, 0.05))
+    _cylz(b, "chariot_wood", h, h + 1.6, 0.03, x=s - 0.1, y=s - 0.1)
+    b.box("silk_red", (s - 0.1, s - 0.45, h + 1.3), (0.02, 0.6, 0.45))
+    return b
+
+
+PROPS = {"pill": pill, "soda_can": soda_can, "meteor": meteor, "atomic_bomb": atomic_bomb,
+         "war_chariot": war_chariot, "chariot_wheel": chariot_wheel, "watchtower": watchtower}
+
+
+def build_all():
+    import xq_weapons
+    xq_weapons.MATS.update(PROP_MATS)
+    col = collection("XQ_Props", clear=True)
+    out = {}
+    for name, fn in PROPS.items():
+        out[name] = fn().to_object(f"P_{name}", col)
+    print("props:", len(out))
+    return out

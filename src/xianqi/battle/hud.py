@@ -27,7 +27,6 @@ from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD
 from ..render.gl import ShaderProgram, draw_fullscreen_quad
 from ..ui.widgets import C, Toasts, glow_line, glow_text, measure, text, ui_scale
-from . import data
 from .state import AbilitySlot, BattleResult, BattleState, FighterStatus, UltGauge
 
 # Gel colour sets per side: (deep, base, highlight, rim)
@@ -100,12 +99,9 @@ class BattleHUD:
                 if d[k] <= 0.0:
                     del d[k]
         self.toasts.update(dt)
-        target = 0.0
-        if state.player.is_low_hp:
-            target = 0.45 + 0.55 * (1.0 - state.player.hp_ratio / data.LOW_HP_VIGNETTE_THRESHOLD)
-        elif not state.player.alive:
-            target = 1.0
-        self._vig = damp(self._vig, target, 4.0, dt)
+        # Gradual (19.9): dimming and blood build up continuously as HP drains.
+        target = 1.0 if not state.player.alive else (1.0 - state.player.hp_ratio)
+        self._vig = damp(self._vig, target, 3.0, dt)
 
     # -- draw ----------------------------------------------------------------------
     def draw(self, state: BattleState, t: float, overlay: dict | None = None) -> None:
@@ -119,6 +115,7 @@ class BattleHUD:
         self._draw_bottom(state, w, h, sc, t)
         if phase == "fight" and ov.get("waiting") is None:
             self._reticle(w, h, sc)
+            self._kit_overlay(w, h, sc, t, ov)
         self.toasts.draw(self.fonts.ui, w / 2, h * 0.30)
         if phase == "connecting":
             self._banner(w, h, sc, t, "PREPARING THE ARENA", "waiting for your opponent", config.CYAN_ACCENT)
@@ -135,6 +132,32 @@ class BattleHUD:
                          dim=True)
         if phase in ("result", "done") or (state.finished and not ov):
             self._draw_result(state, w, h, sc, t, ov)
+
+    def _kit_overlay(self, w: int, h: int, sc: float, t: float, ov: dict) -> None:
+        """Crossbow charge ring, cannon targeting prompt and status badges (19.9)."""
+        cx, cy = w / 2, h * 0.46
+        charge = ov.get("charge", 0.0)
+        if charge > 0.0:
+            c = rl.Vector2(cx, cy)
+            full = charge >= 0.999
+            col = config.GOLD if full else config.CYAN_ACCENT
+            rl.draw_ring(c, 26 * sc, 30 * sc, 0, 360, 64, _rgba(config.TEXT_FAINT, 90))
+            rl.draw_ring(c, 26 * sc, 30 * sc, -90, -90 + 360 * charge, 64, _rgba(col, 255))
+            if full:
+                rl.draw_ring(c, 33 * sc, 35 * sc, 0, 360, 64, _rgba(config.GOLD, 120 + 120 * math.sin(t * 12)))
+            text(self.fonts.ui, f"{int(charge * 100)}%", cx, cy + 40 * sc, 13 * sc, C(col), spacing=2, align="center")
+        if ov.get("targeting"):
+            glow_text(self.fonts.title, "SELECT THE BLAST ZONE", cx, h * 0.62, 30 * sc, C(config.TEXT),
+                      C(config.GOLD), spacing=4, strength=0.7)
+            text(self.fonts.ui, f"LMB  DROP THE BOMB   ·   {ov.get('target_left', 0.0):.1f} s   ·   INVINCIBLE",
+                 cx, h * 0.62 + 40 * sc, 14 * sc, C(config.TEXT_DIM), spacing=3, align="center")
+        badges = [(lbl, col, v) for lbl, col, v in (("STUNNED", config.GOLD, ov.get("stun", 0.0)),
+                                                     ("BURNING", (255, 120, 40), ov.get("burn", 0.0)),
+                                                     ("BOOST", (80, 160, 255), ov.get("buff", 0.0))) if v > 0.0]
+        y = 104 * sc
+        for lbl, col, v in badges:
+            text(self.fonts.ui, f"{lbl}  {v:.1f}", 34 * sc, y, 15 * sc, C(col), spacing=3)
+            y += 22 * sc
 
     def _draw_vignette(self, w: int, h: int, t: float) -> None:
         if self._vig < 0.005:
