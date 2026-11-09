@@ -49,7 +49,7 @@ SPECIAL_DAMAGE_SCALE = 1.5
 ULT_SWORD_SEC = 6.0         # sword kit: BASIC and SPECIAL cooldowns halved
 ULT_CANNON_SEC = 5.0        # cannon: every shot fires twice
 ULT_GENERAL_SEC = 5.0       # general: invulnerable
-ULT_QUEEN_SEC = 6.5         # queen: 45-damage slices that leave flames
+ULT_QUEEN_SEC = 10.0        # Dragon (22): 10 s - basic cooldown halved, slices leave flames
 CANNON_DOUBLE_SHOT_GAP = 0.12
 
 # Cannon shells (17.5): two damage rings around the blast centre.
@@ -62,7 +62,7 @@ WAVE_DAMAGE = 30.0
 WAVE_SPEED = 20.0
 WAVE_RANGE = 20.0
 WAVE_RADIUS = 1.8
-QUEEN_FLAME_SEC = 2.0
+QUEEN_FLAME_SEC = 3.0
 QUEEN_FLAME_DPS = 15.0
 QUEEN_ULT_DAMAGE = 45.0
 
@@ -124,12 +124,12 @@ class DuelKit:
     @property
     def family(self) -> str:
         return {"chains": "chains", "spear": "polearm", "guandao": "polearm", "crossbow": "crossbow",
-                "cannon": "cannon"}.get(self.kit, "blade")
+                "cannon": "cannon", "pawn": "sword", "queen": "csword"}.get(self.kit, "blade")
 
     @property
     def combo(self) -> tuple:
         """Damage multipliers of the basic chain; the last step is the finisher."""
-        if self.kit == "chains":
+        if self.kit in ("chains", "pawn", "queen"):  # 3-swing chains (22)
             return COMBO_MULT_3
         if self.kit in ("cannon", "crossbow"):
             return (1.0,)
@@ -144,8 +144,8 @@ COMBO_RESET_SEC = 0.8
 
 # Tier damage (19.4), roughly following xiangqi piece values.
 KIT: dict[Kind, DuelKit] = {
-    Kind.SOLDIER: DuelKit("pawn", 1.0, 1.0, 12.0, 4.0),
-    Kind.ADVISOR: DuelKit("kanabo", 1.0, 1.0, 15.0, 2.4),
+    Kind.SOLDIER: DuelKit("pawn", 1.5, 1.0, 12.0, 0.8),
+    Kind.ADVISOR: DuelKit("pawn", 1.0, 1.0, 18.0, 0.8),       # Soldier's kit at 1.5x damage (22)
     Kind.ELEPHANT: DuelKit("crossbow", 1.0, 0.6, 12.0, 6.0),
     Kind.HORSE: DuelKit("spear", 2.0, 1.5, 18.0, 2.4),
     Kind.CHARIOT: DuelKit("guandao", 1.5, 1.5, 22.0, 3.6),
@@ -157,6 +157,40 @@ KIT: dict[Kind, DuelKit] = {
 
 def kit(kind: Kind) -> DuelKit:
     return KIT[kind]
+
+
+# Pawn kit (22): the special's three spiral slashes and the ultimate's huge slice hit
+# everyone inside their slice zone; the cuts linger as glowing residue with smoke.
+PAWN_SLICE_REACH = 2.5        # m: the basic slash's reach (18.4 measured ~2.2 + body)
+PAWN_SLICE_HALF = 80.0        # deg either side of the facing
+PAWN_SPECIAL_MULT = 1.5       # x base damage per spiral slash (3 slashes)
+PAWN_ULT_REACH = 2.0 * PAWN_SLICE_REACH
+PAWN_ULT_HALF = 100.0         # a 200 degree slice
+PAWN_ULT_MULT = 3.0
+RESIDUE_BASIC, RESIDUE_SPECIAL, RESIDUE_ULT = 0.45, 1.8, 3.6      # s the cut lingers
+# Swing playback speed per piece (Advisor: much snappier than the Soldier, 22).
+PAWN_SWING_SPEED = {Kind.SOLDIER: 0.75, Kind.ADVISOR: 1.2}
+PAWN_SKILL_SPEED = {Kind.SOLDIER: 1.0, Kind.ADVISOR: 1.25}
+BASIC_CD_OVERRIDE = {Kind.ADVISOR: 0.24}      # s: the Advisor's quicker swings can chain
+# Dragon / Queen (22): the gold blade extends - basics hit a long zone in front.
+DRAGON_REACH = 5.75           # m: basic swing zone (the extended blade, x1.25)
+DRAGON_SWINGS = ((-120.0, 105.0, 1.40, 1.25, 80.0), (105.0, -115.0, 0.70, 1.85, 80.0),
+                 (0.0, 0.0, 2.30, 0.15, 22.0))      # (from, to, h0, h1, half-angle) per combo swing
+DRAGON_EXTEND = 5.6           # m of extra cable at full extension (shared between the plate gaps)
+DRAGON_PLATES, DRAGON_PLATE_LEN = 6, 0.26       # the blade's plates (tools/blender/xq_weapons.py)
+DRAGON_SPECIAL_JUMP = 8.5     # m/s: the cartwheel special leaps first
+DRAGON_SWING_SPEED = 0.75     # basic / air swings play 25% slower
+# Horse "Dragon Flurry" (22): rapid stabs into a cone; every stab hits whoever is in it.
+FLURRY_REACH = 3.5
+FLURRY_HALF = 28.0
+FLURRY_DMG = 7.0
+# Ult wind charge (22): a smoky crescent of wind leaves the slice's outer edge, keeps the
+# slice's arc length (so its angle narrows as it flies out) in a thinner band, flies half
+# the slice's length further, and hits each enemy it passes once for half the ult damage.
+PAWN_WAVE_SPEED = 12.0        # m/s
+PAWN_WAVE_RANGE = 0.5 * PAWN_ULT_REACH
+PAWN_WAVE_BAND = 0.8          # m thick
+PAWN_WAVE_MULT = PAWN_ULT_MULT * 0.5
 
 
 # Asset-pipeline piece keys (tools/blender, assets/models/manifest.json).

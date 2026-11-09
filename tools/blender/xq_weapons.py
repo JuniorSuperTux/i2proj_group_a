@@ -44,6 +44,8 @@ MATS = {
                                  emission=(1.0, 0.4, 0.05), emission_strength=4.0),
     "engraved_gold":        dict(color=(1.00, 0.76, 0.30), metallic=1.0, roughness=0.20),
     "silk_red":             dict(color=(0.80, 0.05, 0.08), metallic=0.0, roughness=0.60),
+    "mirror_steel":         dict(color=(0.86, 0.88, 0.92), metallic=1.0, roughness=0.06),
+    "polished_gold":        dict(color=(1.00, 0.70, 0.18), metallic=1.0, roughness=0.10),
 }
 
 
@@ -275,6 +277,57 @@ def dao_sabre():
     return b, dict(base=(0, -0.05, 0), tip=(0.07, -0.65, 0), width=0.07, thick=0.02, chains=[])
 
 
+def jian():
+    """Advisor (22): a slim straight jian - long needle point, mirror steel, jade guard."""
+    b = Builder()
+    b.cyl("silk_red", 0.13, -0.02, 0.014)
+    b.sphere("jade_ornament", (0, 0.145, 0), 0.02)
+    b.box("jade_ornament", (0, -0.035, 0), (0.11, 0.02, 0.026))
+    n = 14
+    edge, spine = [], []
+    for i in range(n + 1):
+        t = i / n
+        w = 0.034 * (1.0 - t ** 2.2) + 0.002            # straight, then a long tapering needle point
+        y = -0.05 - 0.78 * t
+        edge.append((-w * 0.5, y))
+        spine.append((w * 0.5, y))
+    edge[-1] = spine[-1] = (0.0, -0.83)
+    b.blade("mirror_steel", edge, spine, 0.008)
+    b.blade("mirror_steel", spine, edge, 0.008)         # double-edged
+    return b, dict(base=(0, -0.05, 0), tip=(0, -0.83, 0), width=0.04, thick=0.012, chains=[])
+
+
+def _gold_plate(b, y0, length, w0, w1):
+    """One segment of the Dragon's blade: a gold plate with a hooked barb at its tip."""
+    edge = [(-w0 * 0.5, y0), (-w1 * 0.5, y0 - length * 0.75), (-w1 * 0.75, y0 - length * 0.92), (0.0, y0 - length)]
+    spine = [(w0 * 0.5, y0), (w1 * 0.5, y0 - length * 0.75), (w1 * 0.35, y0 - length * 0.92), (0.0, y0 - length)]
+    b.blade("polished_gold", edge, spine, 0.022)
+    b.blade("polished_gold", spine, edge, 0.022)
+
+
+DRAGON_PLATES, DRAGON_PLATE_LEN = 6, 0.26
+
+
+def gold_chainblade():
+    """Dragon / Queen (22): the hilt of an original segmented gold sword. Its blade is six
+    barbed plates on a cable, drawn at runtime (gold_segment): touching at rest, flying apart
+    on a lengthening cable when it extends - the plates never change size."""
+    b = Builder()
+    b.cyl("leather_straps", 0.24, -0.02, 0.019)
+    b.sphere("polished_gold", (0, 0.255, 0), 0.032)
+    b.box("polished_gold", (0, -0.045, 0), (0.24, 0.035, 0.045))
+    b.cyl("polished_gold", -0.02, -0.08, 0.028, 0.02)
+    tip = -0.08 - DRAGON_PLATES * (DRAGON_PLATE_LEN + 0.01)
+    return b, dict(base=(0, -0.08, 0), tip=(0, tip, 0), width=0.12, thick=0.03, chains=[])
+
+
+def gold_segment():
+    """One blade plate (the blade is DRAGON_PLATES of these)."""
+    b = Builder()
+    _gold_plate(b, 0.0, DRAGON_PLATE_LEN, 0.12, 0.095)
+    return b, dict(base=(0, 0.0, 0), tip=(0, -DRAGON_PLATE_LEN, 0), width=0.12, thick=0.03, chains=[])
+
+
 def short_spear():
     b = Builder()
     b.cyl("bamboo_wood", 0.55, -0.60, 0.016)
@@ -378,20 +431,19 @@ def longbow():
 # that only comes out for the special.
 WEAPON_KITS = {
     "general":  [],
-    "advisor":  [("kanabo", kanabo, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "advisor":  [("sword", jian, "WeaponSocket_R", False, (0, 0, 0), [])],             # sharp jian (22)
     "elephant": [("bow", longbow, "WeaponSocket_L", False, (0, 0, 0), [])],
     "horse":    [("spear", long_spear, "WeaponSocket_R", False, (0, 0, 0), [])],
     "chariot":  [("guandao", guandao, "WeaponSocket_R", False, (0, 0, 0), [])],
     "cannon":   [("mortar", hand_mortar, "WeaponSocket_R", False, (0, 0, 0), [])],
-    "soldier":  [("sword", dao_sabre, "WeaponSocket_R", False, (0, 0, 0), []),
-                 ("sword_L", dao_sabre, "WeaponSocket_L", True, (0, 0, 0), []),
-                 ("sword_back", dao_sabre, "Chest", False, (0.06, 0.05, -0.17), [("X", -90), ("Z", 200)])],
-    "queen":    [("sword", broadsword, "WeaponSocket_R", False, (0, 0, 0), [])],
+    "soldier":  [("sword", dao_sabre, "WeaponSocket_R", False, (0, 0, 0), [])],      # one-handed (22)
+    "queen":    [("sword", gold_chainblade, "WeaponSocket_R", False, (0, 0, 0), []),     # extending gold blade (22)
+                 ("segment", gold_segment, "WeaponSocket_R", False, (0, 0, 0), [])],
 }
 # When a part is drawn: "special" = only during the special, "not_special" = otherwise.
-PART_SHOW = {"soldier/sword_L": "special", "soldier/sword_back": "not_special"}
+PART_SHOW = {"soldier/sword_L": "special", "soldier/sword_back": "not_special", "queen/segment": "never"}
 PIECE_FAMILY = {"general": "chains", "chariot": "polearm", "horse": "polearm", "cannon": "cannon",
-                "advisor": "blade", "soldier": "blade", "queen": "blade", "elephant": "bow"}
+                "advisor": "sword", "soldier": "sword", "queen": "csword", "elephant": "bow"}
 
 
 def _mirror_pt(p, mirror):

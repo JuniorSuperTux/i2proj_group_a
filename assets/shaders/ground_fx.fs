@@ -33,8 +33,11 @@ void main() {
     float ang = atan(c.y, c.x);
     vec4 col = vec4(0.0);
     if (u_mode == 0) {
-        float edge = 0.82 + 0.18 * fbm(vec2(ang * 2.0 + u_seed, u_time * 0.6));
-        float body = 1.0 - smoothstep(edge - 0.25, edge, r);
+        // irregular, lobed burning patch (22): outline from seamless angular noise + dents
+        vec2 dir = vec2(cos(ang), sin(ang));
+        float edge = 0.5 + 0.45 * fbm(dir * 1.6 + vec2(u_seed * 3.1, u_seed * 1.7))
+                   + 0.12 * fbm(dir * 4.0 + vec2(u_time * 0.4, u_seed));
+        float body = 1.0 - smoothstep(edge - 0.22, edge, r);
         float fl = fbm(c * 6.0 + vec2(u_seed, -u_time * 1.6));
         float lick = smoothstep(0.35, 0.9, fl + 0.25 * (1.0 - r));
         vec3 fire = mix(u_color, vec3(1.0, 0.55, 0.15), 0.35);       // team colour, but reads as fire

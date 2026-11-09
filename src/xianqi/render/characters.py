@@ -165,6 +165,39 @@ class CharacterRig:
         self.bone_names = [ffi.string(sk.bones[i].name).decode() for i in range(sk.boneCount)]
         self.bone_index = {n: i for i, n in enumerate(self.bone_names)}
         self.bind_inv = [invert(transform_to_matrix(sk.bindPose[i])) for i in range(sk.boneCount)]
+        # Upper body = Spine_02 and everything below it in the hierarchy: tilted by the
+        # aim pitch during swings so the slash plane follows where the fighter looks (22).
+        parents = [sk.bones[i].parent for i in range(sk.boneCount)]
+        root = self.bone_index.get("Spine_02", 0)
+        self._upper = []
+        for i in range(sk.boneCount):
+            j = i
+            while j >= 0 and j != root:
+                j = parents[j]
+            if j == root:
+                self._upper.append(i)
+        self._pivot_bone = root
+        self.aim_pitch = 0.0          # rad, + = looking down
+        self.pitch_w = 0.0            # 0..1 blend of the tilt
+        # Leg layer (22): while attacking on the move, the legs play the walk / run cycle
+        # re-attached to the attacking pelvis, so the fighter steps instead of sliding.
+        self._hips_bone = self.bone_index.get("Hips", 0)
+        self._legs = []
+        for i in range(sk.boneCount):
+            j = i
+            while j >= 0 and self.bone_names[j] not in ("Thigh_L", "Thigh_R"):
+                j = parents[j]
+            if j >= 0:
+                self._legs.append(i)
+        self.extend = 0.0             # Dragon: 0 = sword, 1 = blade flown out (22)
+        self.roll = 0.0               # rad: whole-body roll about the forward axis (cartwheel)
+        self.ext_tip = None
+        self._ext_lag = None
+        self._ext_mats: list = []
+        self.leg_w = 0.0
+        self.leg_clip = "Anim_Walk"
+        self.leg_time = 0.0
+        self.leg_speed = 1.0
         self.rest = assets.manifest["bone_rest"]
         self._assign_materials()
 
@@ -194,7 +227,8 @@ class CharacterRig:
             steps = [rot_axis(ax, deg) for ax, deg in meta["rot_steps"]] or [rl.matrix_identity()]
             # Melee reach x2.2 (CLAUDE.md 17.2): stretch socket blades along their
             # length (weapon-local +Z, grip at the origin) and thicken them a little.
-            melee = meta["attach_bone"].startswith("WeaponSocket") and not meta.get("muzzle")
+            # (the Dragon's blade is plates on a cable drawn at real size - never stretched)
+            melee = meta["attach_bone"].startswith("WeaponSocket") and not meta.get("muzzle") and piece_key != "queen"
             reach = (WEAPON_GIRTH, WEAPON_GIRTH, WEAPON_REACH) if melee else (1.0, 1.0, 1.0)
             if melee:
                 steps = [scale(reach)] + steps
@@ -247,6 +281,17 @@ class CharacterRig:
         self.speed = speed
         self.fade = 0.0
 
+    def blend_loop(self, clip: str) -> None:
+        """Cross-fade to another loop at the same phase (walk <-> run keeps the step)."""
+        if clip == self.clip:
+            return
+        length = self.clip_length()
+        phase = (self.clip_time / length) % 1.0 if length > 0 else 0.0
+        speed = self.speed
+        self.play(clip)
+        self.clip_time = phase * self.clip_length()
+        self.speed = speed
+
     def clip_length(self, clip: str | None = None) -> float:
         meta = self.assets.clip_meta(self.family, clip or self.clip)
         return (meta["frames"] - 1) / meta["fps"]
@@ -272,19 +317,75 @@ class CharacterRig:
             self.fade = min(1.0, self.fade + dt / CROSSFADE_SEC)
         clips = self.assets.clips[self.family]
         cur = clips[self.clip]
+        legs_local = None
+        if self.leg_w > 1e-3 and self.leg_clip in clips:
+            if not self.frozen:
+                self.leg_time += dt * self.leg_speed
+            C.UpdateModelAnimation(self.model, clips[self.leg_clip], self._frame_of(self.leg_clip, self.leg_time))
+            pose = self.model.currentPose
+            hip_inv = invert(transform_to_matrix(pose[self._hips_bone]))
+            legs_local = [(b, compose(transform_to_matrix(pose[b]), hip_inv)) for b in self._legs]
         if self.prev_clip and self.fade < 1.0:
             prev = clips[self.prev_clip]
             C.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),
                                      cur, self._frame_of(self.clip, self.clip_time), self.fade)
         else:
             C.UpdateModelAnimation(self.model, cur, self._frame_of(self.clip, self.clip_time))
+        if legs_local is not None:
+            self._apply_legs(legs_local)
+        a = self.aim_pitch * self.pitch_w
+        if abs(a) > 1e-3:
+            self._tilt_upper(a)
         self._deltas.clear()
+
+    def _apply_legs(self, legs_local) -> None:
+        """Hang the walk-cycle legs (pelvis-relative) from the attack's pelvis, blended by leg_w."""
+        pose = self.model.currentPose
+        hips = transform_to_matrix(pose[self._hips_bone])
+        mats = self.model.boneMatrices
+        w = self.leg_w
+        for b, local in legs_local:
+            m = compose(local, hips)
+            t = pose[b]
+            p = xform_point(m, (0.0, 0.0, 0.0))
+            q = C.QuaternionFromMatrix(m)
+            if w < 0.999:
+                q = C.QuaternionSlerp(t.rotation, q, w)
+                p = (t.translation.x + (p[0] - t.translation.x) * w, t.translation.y + (p[1] - t.translation.y) * w,
+                     t.translation.z + (p[2] - t.translation.z) * w)
+            t.translation.x, t.translation.y, t.translation.z = p
+            t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w = q.x, q.y, q.z, q.w
+            mats[b] = compose(self.bind_inv[b], transform_to_matrix(t))
+
+    def _tilt_upper(self, a: float) -> None:
+        """Rotate the upper body about the Spine_02 joint around the model's lateral
+        axis (+X; + = forward/down), then rebuild those bones' skinning matrices."""
+        pose = self.model.currentPose
+        pv = pose[self._pivot_bone].translation
+        piv = (pv.x, pv.y, pv.z)
+        q = C.QuaternionFromAxisAngle((1.0, 0.0, 0.0), a)
+        ca, sa = math.cos(a), math.sin(a)
+        mats = self.model.boneMatrices
+        for b in self._upper:
+            t = pose[b]
+            y, z = t.translation.y - piv[1], t.translation.z - piv[2]
+            t.translation.y = piv[1] + y * ca - z * sa
+            t.translation.z = piv[2] + y * sa + z * ca
+            r = C.QuaternionMultiply(q, t.rotation)
+            t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w = r.x, r.y, r.z, r.w
+            m = compose(self.bind_inv[b], transform_to_matrix(t))
+            mats[b] = m
 
     # -- transforms ----------------------------------------------------------------
     def set_transform(self, position, yaw: float) -> None:
         self.position = tuple(position)
         self.yaw = yaw
-        self.world = compose(scale(self.scale), rot_y(yaw), translate(self.position))
+        if abs(self.roll) > 1e-4:     # cartwheel: roll about the chest, along the facing axis
+            pv = 1.0 * self.scale
+            self.world = compose(scale(self.scale), translate((0.0, -pv, 0.0)), C.MatrixRotateZ(self.roll),
+                                 translate((0.0, pv, 0.0)), rot_y(yaw), translate(self.position))
+        else:
+            self.world = compose(scale(self.scale), rot_y(yaw), translate(self.position))
 
     def bone_delta(self, idx: int):
         d = self._deltas.get(idx)
@@ -325,6 +426,8 @@ class CharacterRig:
 
     def part_visible(self, part) -> bool:
         show = part.meta.get("show", "always")
+        if show == "never":                           # drawn by code only (Dragon blade segments)
+            return False
         if show == "special" and not self.special_pose:
             return False
         if show == "not_special" and self.special_pose:
@@ -343,6 +446,7 @@ class CharacterRig:
             part.matrix = compose(part.local, self.bone_delta(part.bone_index), self.world)
             part.tip = xform_point(part.matrix, part.meta["blade_tip"])
             part.base = xform_point(part.matrix, part.meta["blade_base"])
+        self._update_extension(dt)
         if not self._chains_ready:
             self._init_chains()
         for part in self.weapons:
@@ -355,6 +459,58 @@ class CharacterRig:
             rest = [xform_point(m, n) for n in ch.meta["nodes"]]
             vel = sub(rest[0], ch.sim.pos[0])
             ch.sim.step(dt, rest, mul(vel, 1.0 / max(dt, 1e-4)))
+
+    def _update_extension(self, dt: float) -> None:
+        """Dragon's gold blade (22): its plates fly out along a whip curve that trails the
+        swing (a lagged blade direction), strung on a glowing cable."""
+        self._ext_mats = []
+        self.ext_tip = None
+        sword = next((p for p in self.weapons if p.key.endswith("/sword")), None)
+        seg = next((p for p in self.weapons if p.key.endswith("/segment")), None)
+        if sword is None or seg is None or sword.matrix is None or sword.dropped is not None:
+            return
+        d = norm(sub(sword.tip, sword.base))
+        if self._ext_lag is None:
+            self._ext_lag = d
+        k = min(1.0, dt * 4.5)                     # slow lag: the chain trails the swing in a big arc
+        self._ext_lag = norm(add(mul(self._ext_lag, 1.0 - k), mul(d, k)))
+        from ..battle.data import DRAGON_EXTEND, DRAGON_PLATE_LEN, DRAGON_PLATES
+        # The blade IS the plates: at rest they touch; extending only lengthens the cable
+        # between them (each gap grows), the plates keep their size.
+        gap = 0.01 + self.extend * DRAGON_EXTEND / DRAGON_PLATES
+        rot = compose(sword.matrix, translate(mul(xform_point(sword.matrix, (0.0, 0.0, 0.0)), -1.0)))
+        p = sword.base
+        for i in range(DRAGON_PLATES):
+            w = min(1.0, 1.1 * (i + 1) / DRAGON_PLATES) ** 1.3 * min(1.0, self.extend * 1.5)
+            di = norm(add(mul(d, 1.0 - w), mul(self._ext_lag, w)))
+            if i > 0:
+                p = add(p, mul(di, gap))           # cable
+            axis = (d[1] * di[2] - d[2] * di[1], d[2] * di[0] - d[0] * di[2], d[0] * di[1] - d[1] * di[0])
+            s = math.sqrt(axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2)
+            ang = math.atan2(s, d[0] * di[0] + d[1] * di[1] + d[2] * di[2])
+            m = rot if s < 1e-5 else compose(rot, C.MatrixRotate((axis[0] / s, axis[1] / s, axis[2] / s), ang))
+            root = p
+            p = add(p, mul(di, DRAGON_PLATE_LEN))  # plate
+            self._ext_mats.append((compose(m, translate(root)), root, p))
+        self.ext_tip = p
+
+    def _draw_extension(self) -> None:
+        seg = next((p for p in self.weapons if p.key.endswith("/segment")), None)
+        if seg is None or not self._ext_mats or self.weapon_alpha < 0.5:
+            return
+        prog = self.assets.metal
+        prev = None
+        for m, root, tip in self._ext_mats:
+            for i in range(seg.model.meshCount):
+                mat = seg.model.materials[seg.model.meshMaterial[i]]
+                mat.shader = prog.shader
+                prog.set_float("u_metallic", float(mat.maps[rl.MATERIAL_MAP_METALNESS].value))
+                prog.set_float("u_emissive", 0.0)
+                C.DrawMesh(seg.model.meshes[i], mat, m)
+            if prev is not None and math.dist(prev, root) > 0.03:     # glowing cable between plates
+                C.DrawCylinderEx(prev, root, 0.016, 0.016, 6, (255, 215, 110, 255))
+                C.DrawCylinderEx(prev, root, 0.04, 0.04, 6, (255, 150, 40, 60))
+            prev = tip
 
     def _init_chains(self) -> None:
         for part in self.weapons:
@@ -482,6 +638,7 @@ class CharacterRig:
         C.DrawModel(self.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
         self.model.transform = rl.matrix_identity()
         self.draw_weapons()
+        self._draw_extension()
         self.draw_chains()
         if self.war_chains and self.weapon_alpha > 0.3:
             _draw_war_chains(self.war_chains, self.weapon_alpha)

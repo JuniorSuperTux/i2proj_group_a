@@ -717,8 +717,26 @@
     "fps": 60,
     "loop": true
    },
+   "Anim_Walk": {
+    "file": "anims/blade/Anim_Walk.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
    "Anim_Run": {
     "file": "anims/blade/Anim_Run.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Jump": {
+    "file": "anims/blade/Anim_Jump.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Fall": {
+    "file": "anims/blade/Anim_Fall.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
@@ -727,11 +745,17 @@
     "file": "anims/blade/Anim_Dash.glb",
     "frames": 17,
     "fps": 60,
-    "loop": true
+    "loop": false
    },
    "Anim_Climb": {
     "file": "anims/blade/Anim_Climb.glb",
-    "frames": 41,
+    "frames": 73,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Climb_Top": {
+    "file": "anims/blade/Anim_Climb_Top.glb",
+    "frames": 57,
     "fps": 60,
     "loop": true
    },
@@ -821,8 +845,26 @@
     "fps": 60,
     "loop": true
    },
+   "Anim_Walk": {
+    "file": "anims/polearm/Anim_Walk.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
    "Anim_Run": {
     "file": "anims/polearm/Anim_Run.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Jump": {
+    "file": "anims/polearm/Anim_Jump.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Fall": {
+    "file": "anims/polearm/Anim_Fall.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
@@ -831,11 +873,17 @@
     "file": "anims/polearm/Anim_Dash.glb",
     "frames": 17,
     "fps": 60,
-    "loop": true
+    "loop": false
    },
    "Anim_Climb": {
     "file": "anims/polearm/Anim_Climb.glb",
-    "frames": 41,
+    "frames": 73,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Climb_Top": {
+    "file": "anims/polearm/Anim_Climb_Top.glb",
+    "frames": 57,
     "fps": 60,
     "loop": true
    },
@@ -910,6 +958,12 @@
     "frames": 21,
     "fps": 60,
     "loop": true
+   },
+   "Anim_Special_Flurry": {
+    "file": "anims/polearm/Anim_Special_Flurry.glb",
+    "frames": 79,
+    "fps": 60,
+    "loop": false
    }
   },
   "chains": {
@@ -919,8 +973,26 @@
     "fps": 60,
     "loop": true
    },
+   "Anim_Walk": {
+    "file": "anims/chains/Anim_Walk.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
    "Anim_Run": {
     "file": "anims/chains/Anim_Run.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Jump": {
+    "file": "anims/chains/Anim_Jump.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Fall": {
+    "file": "anims/chains/Anim_Fall.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
@@ -929,11 +1001,17 @@
     "file": "anims/chains/Anim_Dash.glb",
     "frames": 17,
     "fps": 60,
-    "loop": true
+    "loop": false
    },
    "Anim_Climb": {
     "file": "anims/chains/Anim_Climb.glb",
-    "frames": 41,
+    "frames": 73,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Climb_Top": {
+    "file": "anims/chains/Anim_Climb_Top.glb",
+    "frames": 57,
     "fps": 60,
     "loop": true
    },
@@ -1005,8 +1083,26 @@
     "fps": 60,
     "loop": true
    },
+   "Anim_Walk": {
+    "file": "anims/bow/Anim_Walk.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
    "Anim_Run": {
     "file": "anims/bow/Anim_Run.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Jump": {
+    "file": "anims/bow/Anim_Jump.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Fall": {
+    "file": "anims/bow/Anim_Fall.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
@@ -1015,11 +1111,17 @@
     "file": "anims/bow/Anim_Dash.glb",
     "frames": 17,
     "fps": 60,
-    "loop": true
+    "loop": false
    },
    "Anim_Climb": {
     "file": "anims/bow/Anim_Climb.glb",
-    "frames": 41,
+    "frames": 73,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Climb_Top": {
+    "file": "anims/bow/Anim_Climb_Top.glb",
+    "frames": 57,
     "fps": 60,
     "loop": true
    },
@@ -1079,8 +1181,26 @@
     "fps": 60,
     "loop": true
    },
+   "Anim_Walk": {
+    "file": "anims/cannon/Anim_Walk.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
    "Anim_Run": {
     "file": "anims/cannon/Anim_Run.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Jump": {
+    "file": "anims/cannon/Anim_Jump.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Fall": {
+    "file": "anims/cannon/Anim_Fall.glb",
     "frames": 41,
     "fps": 60,
     "loop": true
@@ -1089,11 +1209,17 @@
     "file": "anims/cannon/Anim_Dash.glb",
     "frames": 17,
     "fps": 60,
-    "loop": true
+    "loop": false
    },
    "Anim_Climb": {
     "file": "anims/cannon/Anim_Climb.glb",
-    "frames": 41,
+    "frames": 73,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Climb_Top": {
+    "file": "anims/cannon/Anim_Climb_Top.glb",
+    "frames": 57,
     "fps": 60,
     "loop": true
    },
@@ -1133,26 +1259,244 @@
     "fps": 60,
     "loop": false
    }
+  },
+  "sword": {
+   "Anim_Idle": {
+    "file": "anims/sword/Anim_Idle.glb",
+    "frames": 121,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Walk": {
+    "file": "anims/sword/Anim_Walk.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Run": {
+    "file": "anims/sword/Anim_Run.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Jump": {
+    "file": "anims/sword/Anim_Jump.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Fall": {
+    "file": "anims/sword/Anim_Fall.glb",
+    "frames": 41,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Dash": {
+    "file": "anims/sword/Anim_Dash.glb",
+    "frames": 17,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Climb": {
+    "file": "anims/sword/Anim_Climb.glb",
+    "frames": 73,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Climb_Top": {
+    "file": "anims/sword/Anim_Climb_Top.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Block_Hold": {
+    "file": "anims/sword/Anim_Block_Hold.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_HitStop_Recoil": {
+    "file": "anims/sword/Anim_HitStop_Recoil.glb",
+    "frames": 17,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Shatter_Death": {
+    "file": "anims/sword/Anim_Shatter_Death.glb",
+    "frames": 73,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Air_Idle": {
+    "file": "anims/sword/Anim_Air_Idle.glb",
+    "frames": 61,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Ult_Cast": {
+    "file": "anims/sword/Anim_Ult_Cast.glb",
+    "frames": 61,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Combo_1": {
+    "file": "anims/sword/Anim_Combo_1.glb",
+    "frames": 23,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Combo_2": {
+    "file": "anims/sword/Anim_Combo_2.glb",
+    "frames": 23,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Combo_3": {
+    "file": "anims/sword/Anim_Combo_3.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Air_Swing": {
+    "file": "anims/sword/Anim_Air_Swing.glb",
+    "frames": 25,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Special_Spiral": {
+    "file": "anims/sword/Anim_Special_Spiral.glb",
+    "frames": 55,
+    "fps": 60,
+    "loop": false
+   }
+  },
+  "csword": {
+   "Anim_Idle": {
+    "file": "anims/csword/Anim_Idle.glb",
+    "frames": 121,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Walk": {
+    "file": "anims/csword/Anim_Walk.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Run": {
+    "file": "anims/csword/Anim_Run.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Jump": {
+    "file": "anims/csword/Anim_Jump.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Fall": {
+    "file": "anims/csword/Anim_Fall.glb",
+    "frames": 41,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Dash": {
+    "file": "anims/csword/Anim_Dash.glb",
+    "frames": 17,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Climb": {
+    "file": "anims/csword/Anim_Climb.glb",
+    "frames": 73,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Climb_Top": {
+    "file": "anims/csword/Anim_Climb_Top.glb",
+    "frames": 57,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Block_Hold": {
+    "file": "anims/csword/Anim_Block_Hold.glb",
+    "frames": 31,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_HitStop_Recoil": {
+    "file": "anims/csword/Anim_HitStop_Recoil.glb",
+    "frames": 17,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Shatter_Death": {
+    "file": "anims/csword/Anim_Shatter_Death.glb",
+    "frames": 73,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Air_Idle": {
+    "file": "anims/csword/Anim_Air_Idle.glb",
+    "frames": 61,
+    "fps": 60,
+    "loop": true
+   },
+   "Anim_Ult_Cast": {
+    "file": "anims/csword/Anim_Ult_Cast.glb",
+    "frames": 49,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Combo_1": {
+    "file": "anims/csword/Anim_Combo_1.glb",
+    "frames": 27,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Combo_2": {
+    "file": "anims/csword/Anim_Combo_2.glb",
+    "frames": 27,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Combo_3": {
+    "file": "anims/csword/Anim_Combo_3.glb",
+    "frames": 33,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Air_Swing": {
+    "file": "anims/csword/Anim_Air_Swing.glb",
+    "frames": 25,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Special_Spin": {
+    "file": "anims/csword/Anim_Special_Spin.glb",
+    "frames": 59,
+    "fps": 60,
+    "loop": false
+   }
   }
  },
  "pieces": {
   "soldier": {
    "model": "models/characters/character_soldier.glb",
-   "family": "blade",
+   "family": "sword",
    "model_scale": 1.0,
    "weapons": [
-    "soldier/sword",
-    "soldier/sword_L",
-    "soldier/sword_back"
+    "soldier/sword"
    ],
    "chains": []
   },
   "advisor": {
    "model": "models/characters/character_advisor.glb",
-   "family": "blade",
+   "family": "sword",
    "model_scale": 1.0,
    "weapons": [
-    "advisor/kanabo"
+    "advisor/sword"
    ],
    "chains": [
     {
@@ -1350,10 +1694,11 @@
   },
   "queen": {
    "model": "models/characters/character_queen.glb",
-   "family": "blade",
+   "family": "csword",
    "model_scale": 1.0,
    "weapons": [
-    "queen/sword"
+    "queen/sword",
+    "queen/segment"
    ],
    "chains": [
     {
@@ -1439,10 +1784,10 @@
   "watchtower": "models/props/watchtower.glb"
  },
  "weapons": {
-  "advisor/kanabo": {
+  "advisor/sword": {
    "piece": "advisor",
-   "part": "kanabo",
-   "file": "models/weapons/W_advisor_kanabo.glb",
+   "part": "sword",
+   "file": "models/weapons/W_advisor_sword.glb",
    "attach_bone": "WeaponSocket_R",
    "offset": [
     0,
@@ -1453,18 +1798,18 @@
    "blade_base": [
     0.0,
     0.0,
-    0.1
+    0.05
    ],
    "blade_tip": [
     0.0,
     0.0,
-    0.74
+    0.83
    ],
    "obb": {
     "center": [
      0.0,
      0.0,
-     0.42
+     0.44
     ],
     "axis": [
      0.0,
@@ -1472,9 +1817,9 @@
      1.0
     ],
     "half_extents": [
-     0.35,
-     0.09,
-     0.09
+     0.42,
+     0.04,
+     0.026
     ]
    },
    "chains": [],
@@ -1818,101 +2163,6 @@
    "show": "always",
    "bow_tips": null
   },
-  "soldier/sword_L": {
-   "piece": "soldier",
-   "part": "sword_L",
-   "file": "models/weapons/W_soldier_sword_L.glb",
-   "attach_bone": "WeaponSocket_L",
-   "offset": [
-    0,
-    0,
-    0
-   ],
-   "rot_steps": [],
-   "blade_base": [
-    0.0,
-    0.0,
-    0.05
-   ],
-   "blade_tip": [
-    -0.07,
-    0.0,
-    0.65
-   ],
-   "obb": {
-    "center": [
-     -0.035,
-     0.0,
-     0.35
-    ],
-    "axis": [
-     -0.11588,
-     0.0,
-     0.99326
-    ],
-    "half_extents": [
-     0.332,
-     0.055,
-     0.03
-    ]
-   },
-   "chains": [],
-   "muzzle": null,
-   "show": "special",
-   "bow_tips": null
-  },
-  "soldier/sword_back": {
-   "piece": "soldier",
-   "part": "sword_back",
-   "file": "models/weapons/W_soldier_sword_back.glb",
-   "attach_bone": "Chest",
-   "offset": [
-    0.06,
-    0.05,
-    -0.17
-   ],
-   "rot_steps": [
-    [
-     "X",
-     -90
-    ],
-    [
-     "Z",
-     200
-    ]
-   ],
-   "blade_base": [
-    0.0,
-    0.0,
-    0.05
-   ],
-   "blade_tip": [
-    0.07,
-    0.0,
-    0.65
-   ],
-   "obb": {
-    "center": [
-     0.035,
-     0.0,
-     0.35
-    ],
-    "axis": [
-     0.11588,
-     0.0,
-     0.99326
-    ],
-    "half_extents": [
-     0.332,
-     0.055,
-     0.03
-    ]
-   },
-   "chains": [],
-   "muzzle": null,
-   "show": "not_special",
-   "bow_tips": null
-  },
   "queen/sword": {
    "piece": "queen",
    "part": "sword",
@@ -1927,18 +2177,18 @@
    "blade_base": [
     0.0,
     0.0,
-    0.06
+    0.08
    ],
    "blade_tip": [
     0.0,
     0.0,
-    0.86
+    1.7
    ],
    "obb": {
     "center": [
      0.0,
      0.0,
-     0.46
+     0.89
     ],
     "axis": [
      0.0,
@@ -1946,66 +2196,57 @@
      1.0
     ],
     "half_extents": [
-     0.43,
-     0.065,
-     0.03
+     0.84,
+     0.08,
+     0.035
     ]
    },
-   "chains": [
-    {
-     "name": "Blade_Flame_Nodes",
-     "bones": [
-      "Blade_Flame_Nodes_01",
-      "Blade_Flame_Nodes_02",
-      "Blade_Flame_Nodes_03",
-      "Blade_Flame_Nodes_04",
-      "Blade_Flame_Nodes_05",
-      "Blade_Flame_Nodes_06"
-     ],
-     "behavior": "flame",
-     "color": "emissive_lava",
-     "segment": 0.12,
-     "nodes": [
-      [
-       0.0,
-       0.0,
-       0.12
-      ],
-      [
-       0.0,
-       0.0,
-       0.24
-      ],
-      [
-       0.0,
-       0.0,
-       0.36
-      ],
-      [
-       0.0,
-       0.0,
-       0.48
-      ],
-      [
-       0.0,
-       0.0,
-       0.6
-      ],
-      [
-       0.0,
-       0.0,
-       0.72
-      ],
-      [
-       0.0,
-       0.0,
-       0.84
-      ]
-     ]
-    }
-   ],
+   "chains": [],
    "muzzle": null,
    "show": "always",
+   "bow_tips": null
+  },
+  "queen/segment": {
+   "piece": "queen",
+   "part": "segment",
+   "file": "models/weapons/W_queen_segment.glb",
+   "attach_bone": "WeaponSocket_R",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "rot_steps": [],
+   "blade_base": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "blade_tip": [
+    0.0,
+    0.0,
+    0.26
+   ],
+   "obb": {
+    "center": [
+     0.0,
+     0.0,
+     0.13
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "half_extents": [
+     0.16,
+     0.08,
+     0.035
+    ]
+   },
+   "chains": [],
+   "muzzle": null,
+   "show": "never",
    "bow_tips": null
   }
  },
@@ -2178,6 +2419,26 @@
    ],
    "metallic": 0.0,
    "roughness": 0.6,
+   "emissive": false
+  },
+  "mirror_steel": {
+   "color": [
+    0.86,
+    0.88,
+    0.92
+   ],
+   "metallic": 1.0,
+   "roughness": 0.06,
+   "emissive": false
+  },
+  "polished_gold": {
+   "color": [
+    1.0,
+    0.7,
+    0.18
+   ],
+   "metallic": 1.0,
+   "roughness": 0.1,
    "emissive": false
   },
   "pill_green": {

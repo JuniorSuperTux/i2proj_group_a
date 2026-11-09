@@ -46,6 +46,7 @@ RECONCILE_RATE = 14.0         # /s: own-fighter error bleeds off frame-rate inde
 RECONCILE_SNAP = 1.5          # m: errors this large are applied at once (teleport-size mispredictions)
 PUPPET_RATE = 22.0            # /s: remote fighter follows its extrapolated snapshot
 ORB_PICKUP_RADIUS = 0.9
+PRESS_HOLD = 0.35             # s a guest attack press is retried on the host before it lapses (22)
 INPUT_SEND_DT = 1.0 / 60.0    # guest input packets: 60 /s whatever the frame rate (20.12)
 FORCED_STATES = {State.RECOIL, State.DEATH, State.STUN}
 PICKUP_RADIUS = 1.0
@@ -246,6 +247,10 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
             it.light = (f.free() or f.can_buffer()) and basic.try_trigger()
             if it.light and f.flying:
                 basic.remaining *= 0.35                             # elephant ult: rapid split shots (20.4)
+            if it.light and f.piece in data.BASIC_CD_OVERRIDE:
+                basic.remaining = min(basic.remaining, data.BASIC_CD_OVERRIDE[f.piece])   # Advisor: snappier (22)
+            if it.light and f.kit.kit == "queen" and f.ult_left > 0.0:
+                basic.remaining *= 0.5                              # Dragon ult: basic cooldown halved (22)
         acc["BASIC"] = it.light
     if it.special:
         it.special = f.free() and special.try_trigger()
@@ -360,6 +365,8 @@ class HostDriver(DuelDriver):
         self.remote_in = RemoteInput()
         self.tick = 0
         self._snap_acc = 0.0
+        self._hold_light = 0.0
+        self._hold_special = 0.0
         self._last_rx = time.monotonic()
         self._silent_since: Optional[float] = None
         self.phase = "connecting"
@@ -421,7 +428,24 @@ class HostDriver(DuelDriver):
         # fight
         ls, rs = sim.setup.local_side, sim.setup.local_side.opponent
         local, self.accepted = gate(sim.state, ls, sim.local, local)
-        remote, _ = gate(sim.state, rs, sim.remote, self.remote_in.take_intent())
+        remote = self.remote_in.take_intent()
+        # The guest's presses reach us a little late: one that lands just before our copy
+        # of their fighter can chain is held and retried instead of dropped (22).
+        if remote.light:
+            self._hold_light = PRESS_HOLD
+        elif self._hold_light > 0.0:
+            remote.light = True
+        if remote.special:
+            self._hold_special = PRESS_HOLD
+        elif self._hold_special > 0.0:
+            remote.special = True
+        remote, acc = gate(sim.state, rs, sim.remote, remote)
+        if acc.get("BASIC"):
+            self._hold_light = 0.0
+        if acc.get("SPECIAL"):
+            self._hold_special = 0.0
+        self._hold_light = max(0.0, self._hold_light - dt)
+        self._hold_special = max(0.0, self._hold_special - dt)
         sim.engine.lag_comp[id(sim.remote)] = max(0.0, self.link.ping_ms) / 1000.0
         sim.step(dt, {ls: local, rs: remote})
         self._drain_feedback()

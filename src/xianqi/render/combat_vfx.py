@@ -34,6 +34,12 @@ ARC_SPEED = 18.0
 MAX_PARTICLES = 1000
 
 
+def _taper(u: float) -> float:
+    """Ribbon alpha along a slash (0 = start, 1 = end): smooth fall-off over the last 35%."""
+    t = max(0.0, min(1.0, (1.0 - u) / 0.35))
+    return t * t * (3.0 - 2.0 * t)
+
+
 def _c(rgb, a=255):
     return (int(rgb[0]), int(rgb[1]), int(rgb[2]), int(max(0, min(255, a))))
 
@@ -123,6 +129,8 @@ class VFXSystem:
         self.sparks: list[list] = []            # [pos, age]
         self.burns: list[BurnDecal] = []
         self.arcs: list[list] = []              # [origin, forward, age, life]
+        self.slashes: list[list] = []           # lingering slash residue ribbons (22)
+        self.stabs: list[list] = []             # faint spear after-images: [a, b, width, age, life, color]
         self.shockwaves: list[list] = []        # [pos, age]
         self.projectiles: list[Projectile] = []
         self.cones: list[list] = []             # [start, end, age]
@@ -161,7 +169,8 @@ class VFXSystem:
         C.UnloadTexture(self.normal_tex)
 
     def clear(self) -> None:
-        for lst in (self.particles, self.sparks, self.burns, self.arcs, self.shockwaves, self.projectiles,
+        for lst in (self.particles, self.sparks, self.burns, self.arcs, self.slashes, self.stabs, self.shockwaves,
+                    self.projectiles,
                     self.cones, self.ghosts, self.gales, self.flashes, self.nukes):
             lst.clear()
         self.trails.clear()
@@ -208,6 +217,30 @@ class VFXSystem:
     def dragon_arc(self, origin, forward, size: float = 1.0, life: float = 0.45, speed: float = ARC_SPEED) -> None:
         f = norm((forward[0], 0.0, forward[2]))
         self.arcs.append([origin, f, 0.0, life, size, speed])
+
+    def slash_residue(self, center, forward, a0: float, a1: float, r_in: float, r_out: float, h0: float, h1: float,
+                      life: float, color=(1.0, 0.85, 0.6), smoke: int = 0, smoke_rgb=(225, 225, 235),
+                      glow: float = 1.0) -> None:
+        """A cut that lingers (22): a glowing ribbon along the slash arc (a0 -> a1 degrees
+        from the facing, + = left, height h0 -> h1) that fades over `life`, with smoke
+        drifting off it."""
+        f = norm((forward[0], 0.0, forward[2]))
+        self.slashes.append([center, f, a0, a1, r_in, r_out, h0, h1, 0.0, life, color, glow])
+        left = (f[2], 0.0, -f[0])
+        for i in range(smoke):
+            u = random.random()
+            a = math.radians(a0 + (a1 - a0) * u)
+            d = add(mul(f, math.cos(a)), mul(left, math.sin(a)))
+            r = r_in + (r_out - r_in) * random.uniform(0.35, 1.0)
+            p = (center[0] + d[0] * r, h0 + (h1 - h0) * u + random.uniform(-0.1, 0.1), center[2] + d[2] * r)
+            v = (d[0] * random.uniform(0.05, 0.25), random.uniform(0.08, 0.3), d[2] * random.uniform(0.05, 0.25))
+            lf = life * random.uniform(0.6, 1.0)
+            self.particles.append(Particle(p, v, lf, lf, random.uniform(0.10, 0.20), smoke_rgb, "smoke",
+                                           grow=random.uniform(0.05, 0.14)))
+
+    def stab_residue(self, a, b, life: float, color=(1.0, 1.0, 1.0), width: float = 0.14) -> None:
+        """A faint spear after-image from a to b that fades out (Horse flurry, 22)."""
+        self.stabs.append([a, b, width, 0.0, life, color])
 
     def shockwave(self, pos) -> None:
         self.shockwaves.append([(pos[0], 0.02, pos[2]), 0.0, 1.0, (200, 170, 130)])
@@ -308,6 +341,12 @@ class VFXSystem:
         for a in self.arcs:
             a[2] += dt
         self.arcs = [a for a in self.arcs if a[2] < a[3]]
+        for sl in self.slashes:
+            sl[8] += dt
+        self.slashes = [sl for sl in self.slashes if sl[8] < sl[9]]
+        for st in self.stabs:
+            st[3] += dt
+        self.stabs = [st for st in self.stabs if st[3] < st[4]]
         for b in self.burns:
             b.life -= dt
             if random.random() < dt * 14:
@@ -362,6 +401,8 @@ class VFXSystem:
         self._draw_cones()
         C.BeginBlendMode(C.BLEND_ADDITIVE)
         self._draw_trails()
+        self._draw_slashes()
+        self._draw_stabs(up)
         self._draw_arcs()
         self._draw_projectiles()
         self._draw_particles(right, up, additive=True)
@@ -392,6 +433,64 @@ class VFXSystem:
                 (t0, b0), (t1, b1) = s[i], s[i + 1]
                 x0, x1 = i / n, (i + 1) / n
                 self._quad(t0, t1, b1, b0, ((x0, 0), (x1, 0), (x1, 1), (x0, 1)))
+            C.rlEnd()
+            C.EndShaderMode()
+
+    def _draw_slashes(self) -> None:
+        """Residue ribbons: brightest at the end of the sweep, thinning toward its start,
+        flaring briefly then fading out over their life."""
+        for center, f, a0, a1, r_in, r_out, h0, h1, age, life, color, gain in self.slashes:
+            t = age / life
+            glow = (1.0 - t) ** 1.4 * (1.0 + 1.5 * max(0.0, 0.12 - age) / 0.12)
+            self.trail_sh.set_vec("u_trailColor", color)
+            self.trail_sh.set_float("u_intensity", 0.9 * glow * gain)
+            left = (f[2], 0.0, -f[0])
+            C.BeginShaderMode(self.trail_sh.shader)
+            C.rlBegin(rl.RL_QUADS)
+            n = 24
+            pts = []
+            for j in range(n + 1):
+                u = j / n
+                a = math.radians(a0 + (a1 - a0) * u)
+                d = add(mul(f, math.cos(a)), mul(left, math.sin(a)))
+                h = h0 + (h1 - h0) * u
+                pts.append(((center[0] + d[0] * r_out, h, center[2] + d[2] * r_out),
+                            (center[0] + d[0] * r_in, h, center[2] + d[2] * r_in)))
+            for j in range(n):
+                (o0, i0), (o1, i1) = pts[j], pts[j + 1]
+                x0, x1 = 1.0 - j / n, 1.0 - (j + 1) / n          # 0 = end of the sweep (brightest)
+                # Soft end (22): the bright end tapers out over its last ~35% instead of
+                # stopping dead; the start already fades via the shader.
+                a0, a1 = _taper(j / n), _taper((j + 1) / n)
+                for (p, uv, al) in ((o0, (x0, 0), a0), (o1, (x1, 0), a1), (i1, (x1, 1), a1), (i0, (x0, 1), a0)):
+                    C.rlColor4ub(255, 255, 255, int(255 * al))
+                    C.rlTexCoord2f(*uv)
+                    C.rlVertex3f(*p)
+            C.rlEnd()
+            C.EndShaderMode()
+
+    def _draw_stabs(self, up) -> None:
+        for a, b, width, age, life, color in self.stabs:
+            t = age / life
+            self.trail_sh.set_vec("u_trailColor", color)
+            self.trail_sh.set_float("u_intensity", 0.45 * (1.0 - t) ** 1.5)
+            d = norm(sub(b, a))
+            side = norm(cross(d, up))
+            if length(side) < 1e-4:
+                side = (1.0, 0.0, 0.0)
+            w = mul(side, width * (1.0 + 0.6 * t))
+            C.BeginShaderMode(self.trail_sh.shader)
+            C.rlBegin(rl.RL_QUADS)
+            n = 8
+            for j in range(n):
+                u0, u1 = j / n, (j + 1) / n
+                p0, p1 = add(a, mul(sub(b, a), u0)), add(a, mul(sub(b, a), u1))
+                al0, al1 = min(1.0, u0 * 4.0) * _taper(u0), min(1.0, u1 * 4.0) * _taper(u1)
+                for (p, uv, al) in ((add(p0, w), (1.0 - u0, 0), al0), (add(p1, w), (1.0 - u1, 0), al1),
+                                    (sub(p1, w), (1.0 - u1, 1), al1), (sub(p0, w), (1.0 - u0, 1), al0)):
+                    C.rlColor4ub(255, 255, 255, int(255 * al))
+                    C.rlTexCoord2f(*uv)
+                    C.rlVertex3f(*p)
             C.rlEnd()
             C.EndShaderMode()
 
@@ -459,6 +558,7 @@ class VFXSystem:
         C.rlSetTexture(self.noise_tex.id)
         for b in self.burns:
             self.burn_sh.set_float("u_lifeTime", 3.0 * b.life / max(b.max_life, 1e-3))   # shader fades over 3 s
+            self.burn_sh.set_float("u_seed", (math.sin(b.pos[0] * 12.9898 + b.pos[2] * 78.233) * 43758.5453) % 1.0)
             C.BeginShaderMode(self.burn_sh.shader)
             C.rlSetTexture(self.noise_tex.id)
             C.rlBegin(rl.RL_QUADS)

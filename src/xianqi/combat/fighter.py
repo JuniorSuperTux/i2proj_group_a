@@ -42,8 +42,15 @@ AIR_SPEED = 3.8
 AIR_CONTROL = 5.0
 GROUND_CONTROL = 12.0
 ARENA_HALF = 15.4
-CLIMB_UP = 3.2               # m/s up/down a wall
-CLIMB_SIDE = 2.2
+CLIMB_UP = 1.8               # m/s up/down a wall
+CLIMB_SIDE = 1.4
+CLIMB_REF = 1.18             # m/s the climb clip covers at 1x: 0.85 m per reach (hands stay planted)
+CLIMB_REF_TOP = 0.54         # m/s for the near-the-top loop (shorter, bent-arm reaches)
+CLIMB_TOP_AT = 2.00          # m below the wall top: switch to the bent-arm loop (hands never above the edge)
+WALK_REF, RUN_REF = 1.07, 6.0    # m/s the walk / mocap sprint cycles cover at 1x (no foot sliding)
+WALK_TO_RUN = 0.42           # fraction of full speed where the walk becomes a run
+BACKPEDAL_FACTOR = 0.6       # moving backwards tops out at this fraction of the run speed
+RUN_ACCEL_TIME = 0.5         # s from standing to full speed: walk -> jog -> run (22)
 PLUNGE_SEC, PLUNGE_SPEED = 0.6, 18.0
 WHIRL_SEC = 1.1              # two full turns
 HELI_SEC, HELI_SPIN = 1.3, 16.0
@@ -86,8 +93,8 @@ BASE_CLIP = {
     State.HELI: "Anim_Heli_Spin", State.WHIRL: "Anim_Chain_Whirl", State.BLOCK: "Anim_Block_Hold",
     State.RECOIL: "Anim_HitStop_Recoil", State.DEATH: "Anim_Shatter_Death",
 }
-SPECIAL_CLIP = {"pawn": "Anim_Special_Dual", "kanabo": "Anim_Special_Upswing", "guandao": "Anim_Special_Plant",
-                "crossbow": "Anim_Ult_Cast", "cannon": "Anim_Cannon_Fire", "queen": "Anim_Combo_1"}
+SPECIAL_CLIP = {"pawn": "Anim_Special_Spiral", "spear": "Anim_Special_Flurry", "kanabo": "Anim_Special_Upswing", "guandao": "Anim_Special_Plant",
+                "crossbow": "Anim_Ult_Cast", "cannon": "Anim_Cannon_Fire", "queen": "Anim_Special_Spin"}
 # Active frames per clip (authored in tools/blender/xq_anims.py). For cast / shot
 # clips the window marks the frame the effect is released.
 WINDOWS = {
@@ -96,14 +103,31 @@ WINDOWS = {
     "Anim_Special_Dual": ((12, 20), (32, 40)), "Anim_Special_Upswing": ((12, 22),),
     "Anim_Special_Plant": ((20, 23),), "Anim_Cannon_Fire": ((10, 12),), "Anim_Bow_Shoot": ((0, 2),),
     "Anim_Ult_Cast": ((10, 12),),
+    "Anim_Special_Flurry": tuple((6 + 8 * i, 9 + 8 * i) for i in range(8)),     # Horse: 8 stabs (22)
 }
+# Dragon / Queen csword family (22). Mirrors tools/blender/xq_motion.py CSWORD_WINDOWS.
+CSWORD_WINDOWS = {"Anim_Combo_1": ((6, 13),), "Anim_Combo_2": ((6, 13),), "Anim_Combo_3": ((9, 16),),
+                  "Anim_Air_Swing": ((5, 11),), "Anim_Special_Spin": ((36, 42),)}
+SPIN_FRAMES = (8, 34)          # Dragon special: the body turns a full circle in these frames
 CHAIN_WINDOWS = {"Anim_Combo_1": ((11, 19),), "Anim_Combo_2": ((11, 19),), "Anim_Combo_3": ((15, 23),),
                  "Anim_Air_Swing": ((5, 14),), "Anim_Ult_Cast": ((10, 12),)}
 POLE_THRUST = ((11, 19),)
+# One-handed sword family (Soldier, 22): faster, whole-body swings. Mirrors tools/blender/xq_motion.py.
+SWORD_WINDOWS = {
+    "Anim_Combo_1": ((5, 10),), "Anim_Combo_2": ((5, 10),), "Anim_Combo_3": ((8, 14),),
+    "Anim_Air_Swing": ((5, 10),),
+    "Anim_Special_Spiral": ((6, 11), (17, 22), (29, 36)),
+    "Anim_Ult_Cast": ((22, 29),),
+}
 ATTACK_STATES = {State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST, State.SHOOT}
 FREE_STATES = {State.IDLE, State.RUN, State.AIRBORNE}
 NO_INPUT = {State.STUN, State.DEATH, State.RECOIL, State.ULT_CAST}
 SPECIAL_SLASH_SPEED = 0.8
+AIM_TILT_MAX = 0.75            # rad: swings tilt with the aim at most this far (22)
+SOFT_LOCK_RANGE = 4.2          # m: an enemy this close in front sets the swing plane instead of the crosshair
+ATTACK_STEP = 1.2              # m/s forward step when a ground swing starts (kills leftover backpedal momentum)
+TILT_FAMILIES = {"sword", "blade", "polearm", "chains"}
+PAWN_SWING_SPEED = 0.75       # Soldier basic / air swings play 25% slower (22)
 
 
 @dataclass
@@ -170,6 +194,7 @@ class Fighter:
     view_yaw: float | None = None   # camera yaw: climbing controls are camera-relative (20.6)
     climb_sign: float = 1.0
     fly_extra: float = 0.0
+    opponent_ref: object = None     # for the swing soft lock (22)
 
     # -- identity -------------------------------------------------------------------
     @property
@@ -234,12 +259,21 @@ class Fighter:
             return "Anim_Cannon_Fire" if k == "cannon" else "Anim_Air_Swing"
         if st == State.SPECIAL:
             return SPECIAL_CLIP.get(k, "Anim_Combo_1")
+        if st == State.AIRBORNE:                     # rising jump / falling (22)
+            want = "Anim_Jump" if self.velocity[1] > 0.5 else "Anim_Fall"
+            return want if want in self.rig.assets.clips[self.family] else "Anim_Air_Idle"
+        if st == State.RUN:
+            return "Anim_Walk" if "Anim_Walk" in self.rig.assets.clips[self.family] else "Anim_Run"
         return BASE_CLIP[st]
 
     def windows(self) -> tuple:
         clip = self.rig.clip
         if self.kit.kit == "chains":
             return CHAIN_WINDOWS.get(clip, ())
+        if self.family == "sword":
+            return SWORD_WINDOWS.get(clip, ())
+        if self.family == "csword":
+            return CSWORD_WINDOWS.get(clip, ())
         if self.family == "polearm" and clip == "Anim_Combo_3":
             return POLE_THRUST
         return WINDOWS.get(clip, ())
@@ -253,10 +287,10 @@ class Fighter:
     def melee(self) -> bool:
         """Does the current attack hit with the weapon itself?"""
         k = self.kit.kit
-        if k in ("cannon", "crossbow"):
+        if k in ("cannon", "crossbow", "queen"):        # Dragon: extended-blade zone hits (22)
             return False
         if self.state == State.SPECIAL:
-            return k in ("pawn", "kanabo")
+            return k == "kanabo"                     # the Pawn's spiral slashes hit a zone (22)
         return self.state in (State.ATTACK, State.AIR_ATTACK)
 
     def is_finisher(self) -> bool:
@@ -270,8 +304,6 @@ class Fighter:
     def hit_damage(self) -> float:
         k = self.kit
         base = k.damage
-        if k.kit == "queen" and self.ult_left > 0.0:
-            base = data.QUEEN_ULT_DAMAGE
         if self.state == State.ATTACK:
             mult = k.combo
             return base * mult[max(0, min(self.combo_step, len(mult) - 1))]
@@ -293,7 +325,21 @@ class Fighter:
         if st == State.STUN:                         # freeze the current pose (19.3)
             self.events.append(("enter", st, None))
             return
-        speed = SPECIAL_SLASH_SPEED if (st == State.SPECIAL and self.kit.kit == "queen") else 1.0
+        speed = 1.0
+        if self.kit.kit == "queen" and st in (State.ATTACK, State.AIR_ATTACK):
+            speed = data.DRAGON_SWING_SPEED            # heavy, deliberate whip-swings (22)
+        if st == State.SPECIAL and self.kit.kit == "queen":
+            # Dragon special: leap into a cartwheel (22)
+            self.velocity = (self.velocity[0] * 0.3, data.DRAGON_SPECIAL_JUMP, self.velocity[2] * 0.3)
+            self.position = (self.position[0], max(self.position[1], self.ground + 0.02), self.position[2])
+        if self.kit.kit == "pawn":
+            if st in (State.ATTACK, State.AIR_ATTACK):
+                speed = data.PAWN_SWING_SPEED.get(self.piece, 0.75)
+            elif st in (State.SPECIAL, State.ULT_CAST):
+                speed = data.PAWN_SKILL_SPEED.get(self.piece, 1.0)
+        if st in (State.ATTACK, State.SPECIAL) and self.family in TILT_FAMILIES and not self.airborne:
+            fw = self.rig.forward()                 # step into the swing (22)
+            self.velocity = (fw[0] * ATTACK_STEP, self.velocity[1], fw[2] * ATTACK_STEP)
         self.rig.play(self.clip_for(st), restart=True, speed=speed)
         self.events.append(("enter", st, None))
 
@@ -394,6 +440,7 @@ class Fighter:
         if intent.aim is not None:
             self.aim_point = intent.aim
         self.view_yaw = intent.face_yaw
+        self.opponent_ref = opponent
         self._face(dt, intent, opponent)
         self._think(dt, intent)
         self._physics(dt, intent)
@@ -582,12 +629,7 @@ class Fighter:
 
     def _start_special(self) -> None:
         k = self.kit.kit
-        if k == "spear":
-            self.plunge_dir = self.rig.forward()
-            self.timer = PLUNGE_SEC
-            self.enter(State.PLUNGE)
-            self.events.append(("plunge", State.PLUNGE, None))
-        elif k == "chains":
+        if k == "chains":
             self.timer = WHIRL_SEC
             self.enter(State.WHIRL)
             self.events.append(("whirl", State.WHIRL, None))
@@ -646,7 +688,12 @@ class Fighter:
         self.climb_n = n
         self.position = (x, max(0.0, min(y, b.top - 0.45)), z)
         self.velocity = (0.0, 0.0, 0.0)
-        self.rig.speed = 1.0 if abs(into) + abs(lat) > 0.1 else 0.0     # the climb loop pauses when still
+        ref = CLIMB_REF_TOP if self.rig.clip == "Anim_Climb_Top" else CLIMB_REF
+        if abs(into) > 0.1:                                    # loop rate follows the climb speed (22):
+            rate = into * CLIMB_UP / ref                       # backwards when climbing down
+        else:
+            rate = abs(lat) * CLIMB_SIDE / ref
+        self.rig.speed += (rate - self.rig.speed) * min(1.0, dt * 10.0)
 
     def _leave_climb(self, st: State) -> None:
         self.rig.speed = 1.0
@@ -683,7 +730,23 @@ class Fighter:
             if st == State.WHIRL:
                 run *= 0.35
             if st == State.RUN:
-                vx, vz = m[0] * run, m[2] * run
+                # Build up speed (22): a few walking steps, then a jog, then a full run.
+                s = math.hypot(vx, vz)
+                if moving:
+                    if s > 0.3:
+                        cd = (vx / s, 0.0, vz / s)
+                        if cd[0] * m[0] + cd[2] * m[2] < -0.2:        # sharp reversal bleeds speed
+                            s *= math.exp(-dt * 7.0)
+                        k = min(1.0, dt * 14.0)
+                        d = norm((cd[0] + (m[0] - cd[0]) * k, 0.0, cd[2] + (m[2] - cd[2]) * k))
+                        if length(d) < 0.5:
+                            d = m
+                    else:
+                        d = m
+                    fw = self.rig.forward()
+                    cap = run * (BACKPEDAL_FACTOR if d[0] * fw[0] + d[2] * fw[2] < -0.35 else 1.0)
+                    s = min(cap, s + run / RUN_ACCEL_TIME * dt) if s < cap else max(cap, s - run * 4.0 * dt)
+                    vx, vz = d[0] * s, d[2] * s
             elif self.airborne:
                 if moving and controllable:
                     k = min(1.0, dt * AIR_CONTROL)
@@ -741,15 +804,145 @@ class Fighter:
             t = self.state_time * 60.0
             x += 0.035 * math.sin(t * 1.7)
             z += 0.035 * math.cos(t * 2.3)
+        if self.kit.kit == "queen" and self.state != State.SPECIAL:
+            self.rig.roll = 0.0
+        if self.kit.kit == "queen" and self.state == State.SPECIAL:
+            f0, f1 = SPIN_FRAMES
+            u = max(0.0, min(1.0, (self.frame - f0) / (f1 - f0)))
+            self.rig.roll = 2.0 * math.pi * u * u * (3.0 - 2.0 * u)
         self.rig.set_transform((x, y, z), self.yaw)
         self.rig.hit_flash = self.hit_flash
         self.rig.weapon_target = 0.0 if self.state == State.CLIMB else 1.0
         self.rig.special_pose = self.state == State.SPECIAL
         self.rig.bow_drawn = self.state == State.AIM
+        self._locomotion_clip()
+        self._leg_layer(dt)
+        self._aim_tilt(dt)
+        if self.kit.kit == "queen":                   # extending gold blade (22)
+            self.rig.extend += (self._extend_target() - self.rig.extend) * min(1.0, dt * 30.0)
+            if self.state == State.SPECIAL:            # cartwheel: one full roll over the spin frames
+                f0, f1 = SPIN_FRAMES
+                u = max(0.0, min(1.0, (self.frame - f0) / (f1 - f0)))
+                self.rig.roll = 2.0 * math.pi * u * u * (3.0 - 2.0 * u)
+            else:
+                self.rig.roll = 0.0
         self.rig.chain_mode = "whirl" if self.state == State.WHIRL else (
             "swing" if self.state in (State.ATTACK, State.AIR_ATTACK, State.ULT_CAST) else "idle")
         self.rig.update_pose(dt)
         self.rig.update_attachments(dt)
+
+
+    def _aim_tilt(self, dt: float) -> None:
+        """Swings follow the look direction (22): while attacking, the upper body pitches
+        toward the aim point, so looking down slashes down and looking up slashes up."""
+        rig = self.rig
+        swinging = (self.state in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST)
+                    and self.family in TILT_FAMILIES and self.aim_point is not None)
+        target = self.aim_point
+        opp = self.opponent_ref
+        if opp is not None and opp.state != State.DEATH and self.family in TILT_FAMILIES:
+            # Soft lock: an enemy within melee reach in front takes over the swing plane, so
+            # a crosshair resting on the floor ahead never makes the blade miss them.
+            rel = (opp.position[0] - self.position[0], opp.position[2] - self.position[2])
+            d = math.hypot(*rel)
+            fw = rig.forward()
+            if d < SOFT_LOCK_RANGE * rig.scale and (d < 0.5 or (rel[0] * fw[0] + rel[1] * fw[2]) / d > 0.35):
+                target = (opp.position[0], opp.position[1] + 1.1 * opp.rig.scale, opp.position[2])
+        if target is not None and self.family in TILT_FAMILIES:     # tracked always: no lag at swing start
+            chest_y = self.position[1] + 1.3 * rig.scale
+            dx, dz = target[0] - self.position[0], target[2] - self.position[2]
+            want = math.atan2(chest_y - target[1], max(0.5, math.hypot(dx, dz)))
+            want = max(-AIM_TILT_MAX, min(AIM_TILT_MAX, want))
+            rig.aim_pitch += (want - rig.aim_pitch) * min(1.0, dt * 14.0)
+        k = min(1.0, dt * 10.0)
+        rig.pitch_w += ((1.0 if swinging else 0.0) - rig.pitch_w) * k
+
+    def _leg_layer(self, dt: float) -> None:
+        """Attacking while moving on the ground (22): the legs walk / run / backpedal at the
+        actual speed under the swinging upper body instead of sliding in the swing stance."""
+        rig = self.rig
+        s = math.hypot(self.velocity[0], self.velocity[2])
+        on = (self.state in (State.ATTACK, State.SPECIAL, State.SHOOT) and not self.airborne and s > 1.6
+              and "Anim_Walk" in rig.assets.clips[self.family])
+        if on:
+            fw = rig.forward()
+            along = (self.velocity[0] * fw[0] + self.velocity[2] * fw[2]) / max(s, 1e-4)
+            full = max(0.1, RUN_SPEED * self.kit.move)
+            # Low, grounded steps (22): always the walk cycle (feet stay near the floor),
+            # rate stretched to the attack-move speed; backwards = backpedal.
+            rate = max(0.45, min(2.6, s / (WALK_REF * 1.5)))
+            clip, speed = "Anim_Walk", (-rate if along < -0.35 else rate)
+            if clip != rig.leg_clip:
+                # keep the step phase when switching walk <-> run
+                old = rig.clip_length(rig.leg_clip)
+                ph = (rig.leg_time / old) % 1.0 if old > 0 else 0.0
+                rig.leg_clip = clip
+                rig.leg_time = ph * rig.clip_length(clip)
+            rig.leg_speed = speed
+        elif rig.leg_w <= 1e-3 and self.state in (State.RUN,):
+            rig.leg_clip, rig.leg_time = rig.clip, rig.clip_time      # start in step with the run
+        rig.leg_w += ((1.0 if on else 0.0) - rig.leg_w) * min(1.0, dt * 12.0)
+
+    def _extend_target(self) -> float:
+        """Dragon blade extension over the swing (22): it visibly shoots out during the
+        wind-up, holds through the hit, then reels back in plate by plate."""
+        if self.state not in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
+            return 0.0
+        w = self.windows()
+        if not w:
+            return 0.0
+        f = self.frame
+        if self.state == State.SPECIAL:
+            a, b = SPIN_FRAMES[0], w[-1][1]
+        else:
+            a, b = w[0][0], w[-1][1]
+        sm = lambda e0, e1, x: max(0.0, min(1.0, (x - e0) / (e1 - e0))) ** 2 * (3.0 - 2.0 * max(0.0, min(1.0, (x - e0) / (e1 - e0))))
+        return sm(a - 7.0, a + 1.0, f) * (1.0 - sm(b + 1.0, b + 15.0, f))
+
+    def _climb_top(self):
+        """Top of the wall being climbed (also works for a remote puppet: nearest box)."""
+        if self.climb_box is not None:
+            return self.climb_box.top
+        if self.terrain is None:
+            return None
+        x, z = self.position[0], self.position[2]
+        tops = [b.top for b in self.terrain.boxes if b.contains_xz(x, z, 0.6)]
+        return max(tops) if tops else None
+
+    def _locomotion_clip(self) -> None:
+        """Walk -> run by actual speed with the gait phase kept, play rate matched to the
+        ground speed so feet don't slide; jump switches to the fall at the apex (22)."""
+        rig = self.rig
+        clips = rig.assets.clips[self.family]
+        if self.state == State.CLIMB and "Anim_Climb_Top" in clips:
+            top = self._climb_top()
+            if top is not None:
+                left = top - self.position[1]
+                near = rig.clip == "Anim_Climb_Top"
+                want = "Anim_Climb_Top" if left < CLIMB_TOP_AT * rig.scale + (0.05 if near else -0.05) else "Anim_Climb"
+                if rig.clip != want:
+                    sp = rig.speed
+                    rig.blend_loop(want)
+                    rig.speed = sp
+            return
+        if self.state == State.RUN and "Anim_Walk" in clips:
+            s = math.hypot(self.velocity[0], self.velocity[2])
+            full = max(0.1, RUN_SPEED * self.kit.move)
+            fw = rig.forward()
+            along = (self.velocity[0] * fw[0] + self.velocity[2] * fw[2]) / max(s, 1e-4)
+            if along < -0.35:
+                # Moving backwards (22): backpedal = the walk cycle played in reverse.
+                if rig.clip != "Anim_Walk":
+                    rig.blend_loop("Anim_Walk")
+                rig.speed = -max(0.45, min(2.4, s / (WALK_REF * 1.6)))
+                return
+            running = rig.clip == "Anim_Run"
+            want = "Anim_Run" if s > full * (WALK_TO_RUN - (0.08 if running else 0.0)) else "Anim_Walk"
+            if rig.clip != want:
+                rig.blend_loop(want)
+            rig.speed = max(0.45, min(2.6, s / (RUN_REF if want == "Anim_Run" else WALK_REF)))
+        elif self.state == State.AIRBORNE and rig.clip == "Anim_Jump" and self.velocity[1] < -0.5                 and "Anim_Fall" in clips:
+            rig.play("Anim_Fall")
 
 
 def dot2(a, b) -> float:
@@ -823,6 +1016,7 @@ def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter |
     """Remote fighter on the client: follow the host's snapshots smoothly and derive
     the animation events the local VFX hooks need."""
     f.events.clear()
+    f.opponent_ref = opponent
     if target is not None:
         if f.state != target["state"]:
             apply_state(f, target)

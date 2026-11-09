@@ -78,6 +78,8 @@ class CombatEngine:
         self.lag_comp: dict[int, float] = {}
         self._clock = 0.0
         self._hurt_hist: dict[int, deque] = {id(f): deque() for f in self.fighters}
+        self._blade_prev: dict[int, list] = {}         # last frame's blade segments (swept hits, 22)
+        self._waves: list[list] = []                   # Pawn ult wind charges: [f, origin, fwd, r, r_end, hit, smoke_at]
         self.entities: list[E.Ent] = []
         self.marks: list[tuple] = []                 # lasting floor decals: (x, z, r, kind, owner)
         self._once: dict = {}
@@ -216,11 +218,14 @@ class CombatEngine:
             for f in self.fighters:
                 self._kit_contacts(f, dt)
             self._floor_damage(dt)
+        self._update_waves(dt)
         for ent in list(self.entities):
             ent.update(dt, self)
             if not ent.alive:
                 self.entities.remove(ent)
         self._projectiles()
+        for f in self.fighters:                        # blade positions for next frame's swept test
+            self._blade_prev[id(f)] = [(p.base, p.tip) for p in self._socket_parts(f) if p.matrix is not None]
         for f in self.fighters:
             st = self.status[id(f)]
             f.rig.hp_ratio = st.hp_ratio
@@ -279,7 +284,12 @@ class CombatEngine:
         if rewind <= 0.0 or not h:
             return tgt.rig.hurt_spheres()
         when = self._clock - rewind
-        return min(h, key=lambda e: abs(e[0] - when))[1]
+        past = min(h, key=lambda e: abs(e[0] - when))[1]
+        # Remote attacker (22): accept both where the target was when they swung and where it
+        # is now, each a little larger, so hits that clearly connected on their screen count.
+        v = math.hypot(tgt.velocity[0], tgt.velocity[2])
+        pad = 0.15 + min(0.35, v * rewind)
+        return [(c, r + pad) for c, r in past] + [(c, r + pad) for c, r in tgt.rig.hurt_spheres()]
 
     def _check_hit(self, atk: Fighter, tgt: Fighter) -> None:
         if not atk.active_window() or not atk.melee() or id(tgt) in atk.hit_targets or tgt.state == State.DEATH:
@@ -290,9 +300,34 @@ class CombatEngine:
                 math.dist(c, p) < r + pr for c, r in spheres for p, pr in atk.rig.chain_spheres())
         else:
             hit = any(obb_sphere(o, c, r) for _part, o in atk.rig.weapon_obbs(atk.hit_scale()) for c, r in spheres)
+            if not hit:
+                hit = self._swept_hit(atk, spheres)
         if hit:
             atk.hit_targets.add(id(tgt))
             self._melee_hit(atk, tgt)
+
+    def _swept_hit(self, atk: Fighter, spheres) -> bool:
+        """Fast swings move the blade a metre between frames (22): test the blade at
+        in-between positions from last frame's pose to this one so it can't tunnel."""
+        prev = self._blade_prev.get(id(atk))
+        cur = [(p.base, p.tip) for p in self._socket_parts(atk) if p.matrix is not None]
+        if not prev or len(prev) != len(cur):
+            return False
+        rad = 0.07 * atk.rig.scale * atk.hit_scale()
+        for (b0, t0), (b1, t1) in zip(prev, cur):
+            for i in range(1, 6):
+                u = i / 6
+                b = add(mul(b0, 1 - u), mul(b1, u))
+                t = add(mul(t0, 1 - u), mul(t1, u))
+                seg = sub(t, b)
+                L2 = seg[0] ** 2 + seg[1] ** 2 + seg[2] ** 2
+                for c, r in spheres:
+                    w = sub(c, b)
+                    k = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, (w[0] * seg[0] + w[1] * seg[1] + w[2] * seg[2]) / L2))
+                    q = add(b, mul(seg, k))
+                    if math.dist(q, c) < r + rad:
+                        return True
+        return False
 
     @staticmethod
     def _whip_arc(atk: Fighter, tgt: Fighter) -> bool:
@@ -453,19 +488,25 @@ class CombatEngine:
             chest = add(f.position, (0, 1.1 * f.rig.scale, 0))
             if k == "cannon" and st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
                 self._fire(f, special=st == State.SPECIAL)
-            elif k == "queen" and st == State.SPECIAL:
-                self._fire(f, special=True)
             elif k == "crossbow" and st == State.SHOOT and self.authoritative:
                 self._bolts(f, owner)
+            elif k == "pawn" and st in (State.SPECIAL, State.ULT_CAST):
+                self._pawn_slice(f, opp, st, extra or 0)          # zone slices (22), visuals on both sides
+            elif k == "queen" and st == State.SPECIAL:
+                self._pawn_slice(f, opp, State.ULT_CAST, 0)       # Dragon special = the Soldier's ult (22)
+            elif k == "queen" and st in (State.ATTACK, State.AIR_ATTACK):
+                self._dragon_swing(f, opp)
+            elif k == "spear" and st == State.SPECIAL:
+                self._flurry_stab(f, opp, extra or 0)
             elif st == State.ULT_CAST and self.authoritative:
                 self._cast_ult(f, owner, opp)
             elif st == State.SPECIAL and self.authoritative:
                 if k == "guandao":
                     self.spawn(E.Lasers(owner, [f.position[0], f.position[1], f.position[2]]))
-                elif k == "pawn" and extra == 1:
-                    self.spawn(E.Bubble(owner, [f.position[0] + fwd[0], f.position[2] + fwd[2], fwd[0], fwd[2]]))
                 elif k == "crossbow":
                     self.spawn(E.PushField(owner, [f.position[0], f.position[2]]))
+            if k == "pawn" and st in (State.ATTACK, State.AIR_ATTACK):
+                self._pawn_basic_residue(f)
             if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL) and f.melee():
                 big = f.is_finisher() or st == State.SPECIAL
                 self.vfx.dragon_arc(chest, fwd, size=1.6 if big else 1.0, life=0.4 if big else 0.3,
@@ -485,12 +526,139 @@ class CombatEngine:
             for i in range(8):                                     # eight lanes through the enemy
                 self.spawn(E.ChariotRun(owner, [opp.position[0], opp.position[2], i * math.pi / 4 + 0.2,
                                                 self._cast]))
-        elif k == "pawn":
-            self.spawn(E.ForceField(owner, [E.FIELD_LIFE]))
         elif k == "kanabo":
             self.spawn(E.SpikeWave(owner, []))
         elif k == "spear":
             self.spawn(E.Spears(owner, [f.yaw]))
+
+    # -- Pawn (22): spiral-cloud slashes and the 200 degree ultimate ------------------------------------
+    # (sweep start, sweep end, height start, height end) per slash, angles + = left of the facing
+    _SPIRAL = ((-115.0, 90.0, 0.55, 1.75), (100.0, -95.0, 1.75, 0.55), (-120.0, 110.0, 1.15, 1.05))
+    _BASIC = ((-95.0, 80.0, 1.45, 0.85), (90.0, -95.0, 1.10, 1.35), (-105.0, 90.0, 1.85, 0.55))
+
+    @staticmethod
+    def _in_slice(f: Fighter, tgt: Fighter, reach: float, half: float) -> bool:
+        rel = (tgt.position[0] - f.position[0], tgt.position[2] - f.position[2])
+        d = math.hypot(*rel)
+        if d > reach * f.rig.scale + 0.35 or not -1.2 < tgt.position[1] - f.position[1] < 2.2:
+            return False
+        if d < 0.6:
+            return True
+        fw = f.rig.forward()
+        return (rel[0] * fw[0] + rel[1] * fw[2]) / d >= math.cos(math.radians(half))
+
+    def _residue_style(self, f: Fighter):
+        """(colour, inner-radius share, glow): the Advisor's cuts are thin, bright and razor
+        sharp; the Soldier's broad and soft (22)."""
+        if f.piece == Kind.ADVISOR:
+            return (0.78, 0.95, 1.0), 0.84, 1.7
+        return TRAIL_COLORS[f.piece], 0.0, 1.0
+
+    def _pawn_slice(self, f: Fighter, opp: Fighter, st, idx: int) -> None:
+        fwd = f.rig.forward()
+        ult = st == State.ULT_CAST
+        base = (f.position[0], 0.0, f.position[2])
+        rgb, sharp, glow = self._residue_style(f)
+        if ult:
+            reach, half, mult, life = data.PAWN_ULT_REACH, data.PAWN_ULT_HALF, data.PAWN_ULT_MULT, data.RESIDUE_ULT
+            a0, a1, h0, h1 = -half, half, 1.15, 1.0
+            self.vfx.slash_residue(base, fwd, a0, a1, max(0.9, reach * sharp), reach, h0 + f.position[1],
+                                   h1 + f.position[1], life, rgb, smoke=12 if sharp else 36, glow=glow)
+            self.vfx.slash_residue(base, fwd, a0, a1, reach * 0.55, reach * 1.06, h0 + 0.12 + f.position[1],
+                                   h1 + 0.1 + f.position[1], life * 0.7, (1.0, 1.0, 1.0), smoke=0)
+            self.shake.kick(0.16)
+            # wind charge leaves the slice's outer edge (22)
+            self._waves.append([f, (base[0], f.position[1], base[2]), fwd, reach, reach + data.PAWN_WAVE_RANGE,
+                                False, reach])
+        else:
+            reach, half, mult, life = (data.PAWN_SLICE_REACH, data.PAWN_SLICE_HALF, data.PAWN_SPECIAL_MULT,
+                                       data.RESIDUE_SPECIAL)
+            a0, a1, h0, h1 = self._SPIRAL[min(idx, 2)]
+            self.vfx.slash_residue(base, fwd, a0, a1, max(0.7, reach * sharp), reach, h0 + f.position[1],
+                                   h1 + f.position[1], life, rgb, smoke=6 if sharp else 16, glow=glow)
+            self.shake.kick(0.07)
+        if opp.state != State.DEATH and self._in_slice(f, opp, reach, half):
+            a = self.away(f.position, opp.position)
+            if ult or idx >= 2:                 # the last spiral slash and the ult throw the target back
+                push = 7.0 if ult else 5.0
+                self.damage(f, opp, f.kit.damage * mult, knock=(a[0] * push, 3.5 if ult else 1.5, a[2] * push),
+                            shake=0.12 if ult else 0.08)
+            else:                               # first two slashes keep the target inside the zone
+                if self.damage(f, opp, f.kit.damage * mult, shake=0.06):
+                    opp.velocity = add(opp.velocity, mul(a, 0.8))
+
+    def _update_waves(self, dt: float) -> None:
+        """Pawn ult wind charge: an expanding smoky arc band (constant arc length)."""
+        alive = []
+        for w in self._waves:
+            f, base, fwd, r, r_end, hit, smoke_at = w
+            r += data.PAWN_WAVE_SPEED * dt
+            half = min(data.PAWN_ULT_HALF, data.PAWN_ULT_HALF * data.PAWN_ULT_REACH / max(r, 1e-3))
+            y = base[1] + 1.05
+            while smoke_at + 0.25 <= r:                    # smoke + a fading wind band every 25 cm
+                smoke_at += 0.25
+                self.vfx.slash_residue(base, fwd, -half, half, smoke_at - data.PAWN_WAVE_BAND * 0.5,
+                                       smoke_at + data.PAWN_WAVE_BAND * 0.5, y, y, 0.45, (0.78, 0.82, 0.86),
+                                       smoke=9, smoke_rgb=(205, 208, 214))
+            opp = self.opponent(f)
+            if not hit and opp.state != State.DEATH and self.scoring:
+                rel = (opp.position[0] - base[0], opp.position[2] - base[2])
+                d = math.hypot(*rel)
+                cos = (rel[0] * fwd[0] + rel[1] * fwd[2]) / max(d, 1e-4)
+                if (abs(d - r) < data.PAWN_WAVE_BAND * 0.5 + 0.35 and cos >= math.cos(math.radians(half))
+                        and -1.2 < opp.position[1] - base[1] < 2.2):
+                    hit = True
+                    a = self.away(base, opp.position)
+                    self.damage(f, opp, f.kit.damage * data.PAWN_WAVE_MULT, knock=(a[0] * 4.0, 1.5, a[2] * 4.0),
+                                shake=0.07)
+            if r < r_end:
+                alive.append([f, base, fwd, r, r_end, hit, smoke_at])
+        self._waves = alive
+
+    def _pawn_basic_residue(self, f: Fighter) -> None:
+        step = max(0, min(f.combo_step, 2)) if f.state == State.ATTACK else 0
+        a0, a1, h0, h1 = self._BASIC[step]
+        rgb, sharp, glow = self._residue_style(f)
+        y = f.position[1]
+        r_out = data.PAWN_SLICE_REACH * 0.9
+        self.vfx.slash_residue((f.position[0], 0.0, f.position[2]), f.rig.forward(), a0, a1, max(0.6, r_out * sharp),
+                               r_out, h0 + y, h1 + y, data.RESIDUE_BASIC, rgb, smoke=0 if sharp else 4, glow=glow)
+
+    def _dragon_swing(self, f: Fighter, opp: Fighter) -> None:
+        """Dragon basic (22): the Soldier's chain, but the gold blade flies out - each swing
+        sweeps a long zone in front (horizontal, rising, then a straight overhead slam)."""
+        step = max(0, min(f.combo_step, 2)) if f.state == State.ATTACK else 0
+        a0, a1, h0, h1, half = data.DRAGON_SWINGS[step]
+        reach = data.DRAGON_REACH
+        y = f.position[1]
+        base = (f.position[0], 0.0, f.position[2])
+        if step == 2:                                   # slam: a narrow vertical sheet straight ahead
+            a0, a1 = -6.0, 6.0
+        self.vfx.slash_residue(base, f.rig.forward(), a0, a1, 1.0, reach, h0 + y, h1 + y, 0.7,
+                               (1.0, 0.78, 0.30), smoke=5)
+        if step == 2:
+            self.shake.kick(0.08)
+        if opp.state != State.DEATH and self._in_slice(f, opp, reach, half):
+            fw = f.rig.forward()
+            push = 6.0 if step == 2 else 2.5
+            self.damage(f, opp, f.hit_damage(), knock=(fw[0] * push, 3.0 if step == 2 else 0.0, fw[2] * push),
+                        shake=0.09 if step == 2 else 0.05)
+
+    def _flurry_stab(self, f: Fighter, opp: Fighter, idx: int) -> None:
+        """Horse "Dragon Flurry" (22): each stab hits whoever is inside the cone; faint spear
+        after-images fan across (a little beyond) the cone so its edge can't be read."""
+        fw = f.rig.forward()
+        y = f.position[1] + 1.1 * f.rig.scale
+        reach = data.FLURRY_REACH * f.rig.scale
+        for _ in range(2):
+            ang = math.radians(random.uniform(-1.25, 1.25) * data.FLURRY_HALF)
+            d = (fw[0] * math.cos(ang) + fw[2] * math.sin(ang), 0.0, fw[2] * math.cos(ang) - fw[0] * math.sin(ang))
+            s0 = (f.position[0] + d[0] * 0.5, y + random.uniform(-0.15, 0.2), f.position[2] + d[2] * 0.5)
+            ln = reach * random.uniform(0.9, 1.15)
+            s1 = (f.position[0] + d[0] * ln, s0[1] + random.uniform(-0.25, 0.25), f.position[2] + d[2] * ln)
+            self.vfx.stab_residue(s0, s1, 0.6, TRAIL_COLORS[f.piece], width=0.16)
+        if opp.state != State.DEATH and self._in_slice(f, opp, data.FLURRY_REACH, data.FLURRY_HALF):
+            self.damage(f, opp, data.FLURRY_DMG, shake=0.03)
 
     def _bolts(self, f: Fighter, owner: int) -> None:
         """Bow arrows (20.3): leave from the bow grip toward the crosshair."""
@@ -577,15 +745,25 @@ class CombatEngine:
                                                    col, "glitter"))
 
     def _trails(self, f: Fighter) -> None:
-        active = f.state in ATTACK_STATES and f.state_time > 0.05 and f.melee()
+        active = f.state in ATTACK_STATES and f.state_time > 0.05 and (
+            f.melee() or (f.kit.kit == "pawn" and f.state in (State.SPECIAL, State.ULT_CAST))
+            or f.kit.kit == "queen" or (f.kit.kit == "spear" and f.state == State.SPECIAL))
         color = TRAIL_COLORS[f.piece]
+        if f.kit.kit == "queen":
+            # Dragon (22): one trail per blade plate, root to tip, so each flown-out plate
+            # leaves its own streak instead of one ribbon for the whole chain.
+            shown = f.rig.weapon_alpha > 0.5
+            for i, (_m, root, tip) in enumerate(f.rig._ext_mats):
+                self.vfx.trail((id(f), f"plate{i}", color), tip, root, active and shown)
+            return
         # Every socket part is sampled, hidden ones as inactive: a trail of a part that
         # was put away (the Pawn's second sword) must fade instead of freezing in mid-air.
         for p in f.rig.weapons:
             if not p.meta["attach_bone"].startswith("WeaponSocket") or p.dropped is not None:
                 continue
             vis = f.rig.part_visible(p)
-            self.vfx.trail((id(f), p.key, color), p.tip, p.base, active and vis)
+            tip = f.rig.ext_tip if f.rig.ext_tip is not None else p.tip
+            self.vfx.trail((id(f), p.key, color), tip, p.base, active and vis)
 
     # -- shells (cannon basic / special, queen special) ------------------------------------------------------
     def _fire(self, f: Fighter, special: bool) -> None:

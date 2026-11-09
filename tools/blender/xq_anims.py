@@ -25,6 +25,7 @@ import math
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
+import xq_motion
 from xq_common import FPS, collection, deselect_all, link, quat_from_axes
 from xq_rig import ARMATURE_NAME
 
@@ -36,23 +37,27 @@ from xq_rig import ARMATURE_NAME
 #   chains   — two burning chains, one per hand, hands move independently (General)
 #   bow      — longbow in the left hand, right hand draws the string (Elephant, 20.3)
 #   cannon   — mortar held still, left hand braced under the barrel (Cannon)
-FAMILIES = ("blade", "polearm", "chains", "bow", "cannon")
-COMMON_CLIPS = ["Anim_Idle", "Anim_Run", "Anim_Dash", "Anim_Climb", "Anim_Block_Hold", "Anim_HitStop_Recoil",
-                "Anim_Shatter_Death", "Anim_Air_Idle", "Anim_Ult_Cast"]
+#   sword    — one-handed sabre, free left hand (Soldier, CLAUDE.md 22)
+FAMILIES = ("blade", "polearm", "chains", "bow", "cannon", "sword", "csword")
+COMMON_CLIPS = ["Anim_Idle", "Anim_Walk", "Anim_Run", "Anim_Jump", "Anim_Fall", "Anim_Dash", "Anim_Climb",
+                "Anim_Climb_Top", "Anim_Block_Hold", "Anim_HitStop_Recoil", "Anim_Shatter_Death", "Anim_Air_Idle", "Anim_Ult_Cast"]
 COMBO = ["Anim_Combo_1", "Anim_Combo_2", "Anim_Combo_3", "Anim_Combo_4"]
 FAMILY_CLIPS = {
     "blade": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Dual", "Anim_Special_Upswing", "Anim_Heli_Spin"],
-    "polearm": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Plant", "Anim_Special_Plunge"],
+    "polearm": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Plant", "Anim_Special_Plunge",
+                                       "Anim_Special_Flurry"],
     "chains": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Chain_Whirl"],
     "bow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Aim_Walk", "Anim_Bow_Shoot"],
     "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire"],
+    "sword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spiral"],
+    "csword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spin"],
 }
 CLIP_NAMES = sorted({c for v in FAMILY_CLIPS.values() for c in v})
-LOOPING = {"Anim_Idle", "Anim_Run", "Anim_Dash", "Anim_Climb", "Anim_Block_Hold", "Anim_Air_Idle", "Anim_Heli_Spin",
+LOOPING = {"Anim_Idle", "Anim_Walk", "Anim_Run", "Anim_Fall", "Anim_Climb", "Anim_Climb_Top", "Anim_Block_Hold", "Anim_Air_Idle", "Anim_Heli_Spin",
            "Anim_Special_Plunge", "Anim_Chain_Whirl", "Anim_Aim_Hold", "Anim_Aim_Walk"}
 # Left wrist along the weapon axis from the right wrist (negative = toward the pommel).
 # "chains" has no shared weapon: both hands are authored explicitly.
-LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "bow": None, "cannon": 0.24, "chains": None}
+LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "bow": None, "cannon": 0.24, "chains": None, "sword": None, "csword": None}
 POLE_GRIP_SPACING = 0.38
 
 REST_FEET = {"L": (0.10, 0.02, 0.09), "R": (-0.10, 0.02, 0.09)}
@@ -105,7 +110,7 @@ def guard_cannon():
 
 
 GUARD = {"blade": guard_blade, "polearm": guard_pole, "chains": guard_chains, "bow": guard_bow,
-         "cannon": guard_cannon}
+         "cannon": guard_cannon, "sword": xq_motion.guard_sword, "csword": xq_motion.guard_csword}
 
 
 def P(base, **over):
@@ -216,6 +221,23 @@ def _plant(g):
                  (40, P(g, hR=down, spine=[("X", 24)], hips=(0, -0.06, -0.22), fL=(0.18, -0.38, 0.09))), (52, g)])
 
 
+def _flurry(g, stabs=8, every=8):
+    """Horse "Dragon Flurry" (22): braced lunge stance, the spear stabs in and out of a
+    cone in front, each stab fanned to a slightly different angle."""
+    fan = [0, -14, 12, -6, 16, -16, 6, -10]
+    keys = [(0, g), (4, swing_pose(g, 0.0, lift=0.12, lunge=0.4, step=1.0, radius=0.20))]
+    for i in range(stabs):
+        f0 = 4 + i * every
+        th = fan[i % len(fan)]
+        lf = 0.10 + 0.06 * ((i * 37) % 3 - 1)
+        keys.append((f0 + 1, swing_pose(g, th, lift=lf, lunge=0.6, step=1.0, radius=0.18)))
+        keys.append((f0 + 4, swing_pose(g, th, lift=lf, lunge=1.4, step=1.0, radius=0.70)))
+        keys.append((f0 + 6, swing_pose(g, th, lift=lf, lunge=1.1, step=1.0, radius=0.40)))
+    end = 4 + stabs * every + 10
+    keys.append((end, g))
+    return (end, keys)
+
+
 def _plunge(g):
     hR = (V(-0.10, -0.56, 1.04), V(0.0, -1.0, 0.02), V(1, 0, 0))
     a = P(g, hR=hR, spine=[("X", 26)], hips=(0, -0.10, -0.20), chest=[("Z", -10)])
@@ -299,7 +321,9 @@ def _common(g, family):
              "polearm": (V(-0.25, -0.30, 1.02), V(0.30, -0.55, 0.78), V(1, 0, 0)),
              "cannon": (V(-0.16, -0.26, 1.00), V(0.0, -0.95, 0.28), V(1, 0, 0)),
              "bow": None,
-             "chains": None}[family]
+             "chains": None,
+             "sword": None,
+             "csword": None}[family]
     hands = {} if run_h is None else dict(hR=run_h)
     C["Anim_Run"] = (40, [
         (0,  P(g, hips=(0, -0.05, -0.07), spine=lean, fL=(0.10, -0.32, 0.12), fR=(-0.10, 0.30, 0.26), **hands)),
@@ -356,7 +380,7 @@ def _common(g, family):
     ])
     sky = (V(-0.10, -0.18, 1.95), V(0.0, -0.1, 1.0), V(1, 0, 0))
     cast = P(g, hR=sky, spine=[("X", -10)], head=[("X", -22)], chest=[("Z", 0)])
-    if family == "chains":
+    if family in ("chains", "sword", "csword"):
         cast["hL"] = mirror_hand(sky)
     if family == "bow":
         cast["hL"] = (V(0.14, -0.20, 1.95), V(0.0, -0.1, 1.0), V(0, -1, 0))
@@ -367,6 +391,12 @@ def _common(g, family):
 def _clips(family):
     g = GUARD[family]()
     C = _common(g, family)
+    # Fluid locomotion, jump / fall, dash and climbing for every family (22).
+    C.update(xq_motion.locomotion(g, family))
+    if family == "sword":
+        C.update(xq_motion.sword_clips(g))
+    if family == "csword":
+        C.update(xq_motion.csword_clips(g))
     if family in ("blade", "polearm"):
         C.update(_melee_combo(g, family))
     if family == "blade":
@@ -376,6 +406,7 @@ def _clips(family):
     if family == "polearm":
         C["Anim_Special_Plant"] = _plant(g)
         C["Anim_Special_Plunge"] = _plunge(g)
+        C["Anim_Special_Flurry"] = _flurry(g)
     if family == "chains":
         C.update(_chains(g))
     if family == "bow":
@@ -488,6 +519,8 @@ def apply_pose(arm, ctrls, pose, family):
         b.location = (0, 0, 0)
     hips = Vector(pose.get("hips", (0, 0, 0)))
     pb["Hips"].location = _rest_rot(arm, "Hips").inverted() @ hips
+    if pose.get("hipsrot"):                      # pelvis twist / tilt: the whole body turns (22)
+        pb["Hips"].rotation_quaternion = _local_rot(arm, "Hips", pose["hipsrot"])
     spine = pose.get("spine", [])
     half = [(ax, deg * 0.5) for ax, deg in spine]
     pb["Spine_01"].rotation_quaternion = _local_rot(arm, "Spine_01", half)
@@ -497,6 +530,10 @@ def apply_pose(arm, ctrls, pose, family):
     pb["Neck"].rotation_quaternion = _local_rot(arm, "Neck", [(a, d * 0.4) for a, d in head])
     pb["Head"].rotation_quaternion = _local_rot(arm, "Head", [(a, d * 0.6) for a, d in head])
 
+    # Mocap (22): raw armature-space rotation deltas per bone override the vocabulary.
+    for bone, q in pose.get("rawrot", {}).items():
+        r = _rest_rot(arm, bone)
+        pb[bone].rotation_quaternion = r.inverted() @ Quaternion(q) @ r
     # Hand targets are authored chest-relative: carry them with the posed chest.
     bpy.context.view_layer.update()
     D = arm.pose.bones["Chest"].matrix @ arm.data.bones["Chest"].matrix_local.inverted()
@@ -509,12 +546,24 @@ def apply_pose(arm, ctrls, pose, family):
         e.location = D @ Vector(p)
         e.rotation_quaternion = Dq @ _hand_target_rot(arm, side, d, n)
         ctrls[f"Pole_Arm_{side}"].location = D @ Vector(pose.get(f"pole_{side}", POLE_ARM_REST[side]))
-    for side in ("L", "R"):
+        ah = pose.get(f"ah{side}")                 # absolute (mocap) hand target
+        if ah is not None:
+            e.location = Vector(ah[0])
+            if len(ah) == 2:                        # mocap rotation delta
+                e.rotation_quaternion = Quaternion(ah[1]) @ _rest_rot(arm, f"Hand_{side}")
+            else:                                   # weapon orientation, chest-relative
+                e.rotation_quaternion = Dq @ _hand_target_rot(arm, side, ah[1], ah[2])
+        if f"apole_{side}" in pose:
+            ctrls[f"Pole_Arm_{side}"].location = Vector(pose[f"apole_{side}"])
+    for side, sx in (("L", 1), ("R", -1)):
         e = ctrls[f"IK_Foot_{side}"]
         e.location = Vector(pose.get(f"f{side}", REST_FEET[side]))
         e.rotation_quaternion = _rest_rot(arm, f"Foot_{side}")
-    g = pose.get("grip", 1.0)
+        if f"rf{side}" in pose:                    # mocap foot roll (heel strike / toe-off)
+            e.rotation_quaternion = Quaternion(pose[f"rf{side}"]) @ _rest_rot(arm, f"Foot_{side}")
+        ctrls[f"Pole_Leg_{side}"].location = Vector(pose.get(f"lpole_{side}", (sx * 0.12, -0.70, 0.55)))
     for side in ("L", "R"):
+        g = pose.get(f"grip{side}", pose.get("grip", 1.0))
         for finger, steps in GRIP_CURL.items():
             n = 3 if finger != "Pinky" else 2
             for i in range(1, n + 1):
