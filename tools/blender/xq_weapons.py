@@ -365,6 +365,24 @@ def long_spear():
     return b, dict(base=(0, -0.78, 0), tip=(0, -1.08, 0), width=0.08, thick=0.03, chains=chains)
 
 
+def war_spear():
+    """General (23): a heavy gold-fitted war spear with a broad leaf blade and a red tassel."""
+    b = Builder()
+    b.cyl("wood_lacquer", 0.78, -0.78, 0.02)
+    b.cyl("engraved_gold", 0.84, 0.76, 0.012, 0.03)
+    b.cyl("engraved_gold", -0.74, -0.84, 0.03, 0.026)
+    b.sphere("engraved_gold", (0, -0.86, 0), 0.042)
+    n = 10
+    edge = [(-0.06 * math.sin((i / n) ** 0.7 * math.pi) - 0.004, -0.86 - 0.44 * i / n) for i in range(n + 1)]
+    spine = [(0.06 * math.sin((i / n) ** 0.7 * math.pi) + 0.004, -0.86 - 0.44 * i / n) for i in range(n + 1)]
+    edge[-1] = spine[-1] = (0.0, -1.30)
+    b.blade("metal_plate_02", edge, spine, 0.018)
+    b.blade("metal_plate_02", spine, edge, 0.018)
+    chains = [dict(name="GuanDao_Tassel", count=3, anchor=(0.0, -0.82, -0.04), seg=0.08,
+                   behavior="spring_damper", color="silk_red")]
+    return b, dict(base=(0, -0.86, 0), tip=(0, -1.30, 0), width=0.13, thick=0.03, chains=chains)
+
+
 def kanabo():
     """Advisor: a studded iron-bound war club, swung two-handed."""
     b = Builder()
@@ -430,7 +448,7 @@ def longbow():
 # simulated at runtime (no rigid part); the Pawn carries a second sword on its back
 # that only comes out for the special.
 WEAPON_KITS = {
-    "general":  [],
+    "general":  [("spear", war_spear, "WeaponSocket_R", False, (0, 0, 0), [])],          # spear (23)
     "advisor":  [("sword", jian, "WeaponSocket_R", False, (0, 0, 0), [])],             # sharp jian (22)
     "elephant": [("bow", longbow, "WeaponSocket_L", False, (0, 0, 0), [])],
     "horse":    [("spear", long_spear, "WeaponSocket_R", False, (0, 0, 0), [])],
@@ -442,7 +460,7 @@ WEAPON_KITS = {
 }
 # When a part is drawn: "special" = only during the special, "not_special" = otherwise.
 PART_SHOW = {"soldier/sword_L": "special", "soldier/sword_back": "not_special", "queen/segment": "never"}
-PIECE_FAMILY = {"general": "chains", "chariot": "polearm", "horse": "polearm", "cannon": "cannon",
+PIECE_FAMILY = {"general": "polearm", "chariot": "polearm", "horse": "polearm", "cannon": "cannon",
                 "advisor": "sword", "soldier": "sword", "queen": "csword", "elephant": "bow"}
 
 

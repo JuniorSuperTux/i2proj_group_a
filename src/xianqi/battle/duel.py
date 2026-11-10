@@ -249,8 +249,8 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
                 basic.remaining *= 0.35                             # elephant ult: rapid split shots (20.4)
             if it.light and f.piece in data.BASIC_CD_OVERRIDE:
                 basic.remaining = min(basic.remaining, data.BASIC_CD_OVERRIDE[f.piece])   # Advisor: snappier (22)
-            if it.light and f.kit.kit == "queen" and f.ult_left > 0.0:
-                basic.remaining *= 0.5                              # Dragon ult: basic cooldown halved (22)
+            if it.light and f.blades_left > 0 and f.ult_left > 0.0:
+                basic.remaining = min(basic.remaining, 0.22)        # Advisor blades: quick throws (23)
         acc["BASIC"] = it.light
     if it.special:
         it.special = f.free() and special.try_trigger()
@@ -265,6 +265,8 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         acc["BLOCK"] = False          # reserved (15.5)
     if it.dash:
         it.dash = f.can_dash() and dash.try_trigger()
+        if it.dash and f.mounted:
+            dash.remaining *= data.MOUNT_DASH_CD                    # war horse: dash cooldown -25% (23)
         acc["DASH"] = it.dash
     return it, acc
 

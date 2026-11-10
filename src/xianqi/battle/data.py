@@ -49,7 +49,7 @@ SPECIAL_DAMAGE_SCALE = 1.5
 ULT_SWORD_SEC = 6.0         # sword kit: BASIC and SPECIAL cooldowns halved
 ULT_CANNON_SEC = 5.0        # cannon: every shot fires twice
 ULT_GENERAL_SEC = 5.0       # general: invulnerable
-ULT_QUEEN_SEC = 10.0        # Dragon (22): 10 s - basic cooldown halved, slices leave flames
+ULT_QUEEN_SEC = 6.5         # Dragon (23): 6.5 s of flame breath
 CANNON_DOUBLE_SHOT_GAP = 0.12
 
 # Cannon shells (17.5): two damage rings around the blast centre.
@@ -124,12 +124,12 @@ class DuelKit:
     @property
     def family(self) -> str:
         return {"chains": "chains", "spear": "polearm", "guandao": "polearm", "crossbow": "crossbow",
-                "cannon": "cannon", "pawn": "sword", "queen": "csword"}.get(self.kit, "blade")
+                "cannon": "cannon", "pawn": "sword", "queen": "csword", "gspear": "polearm"}.get(self.kit, "blade")
 
     @property
     def combo(self) -> tuple:
         """Damage multipliers of the basic chain; the last step is the finisher."""
-        if self.kit in ("chains", "pawn", "queen"):  # 3-swing chains (22)
+        if self.kit in ("chains", "pawn", "queen") or self.kit in SPEAR_KITS:  # 3-step chains (22, 23)
             return COMBO_MULT_3
         if self.kit in ("cannon", "crossbow"):
             return (1.0,)
@@ -145,12 +145,12 @@ COMBO_RESET_SEC = 0.8
 # Tier damage (19.4), roughly following xiangqi piece values.
 KIT: dict[Kind, DuelKit] = {
     Kind.SOLDIER: DuelKit("pawn", 1.5, 1.0, 12.0, 0.8),
-    Kind.ADVISOR: DuelKit("pawn", 1.0, 1.0, 18.0, 0.8),       # Soldier's kit at 1.5x damage (22)
+    Kind.ADVISOR: DuelKit("pawn", 1.0, 1.0, 18.0, 12.0),      # Soldier's kit at 1.5x; ult = 6 blades (23)
     Kind.ELEPHANT: DuelKit("crossbow", 1.0, 0.6, 12.0, 6.0),
-    Kind.HORSE: DuelKit("spear", 2.0, 1.5, 18.0, 2.4),
+    Kind.HORSE: DuelKit("spear", 2.0, 1.5, 18.0, 6.0),          # ult: ride a war horse for 6 s (23)
     Kind.CHARIOT: DuelKit("guandao", 1.5, 1.5, 22.0, 3.6),
     Kind.CANNON: DuelKit("cannon", 1.0, 2.0, SHELL_INNER_DMG, 7.0),
-    Kind.GENERAL: DuelKit("chains", 1.2, 1.5, 20.0, 5.0),
+    Kind.GENERAL: DuelKit("gspear", 1.2, 1.5, 20.0, 5.0),       # spear (23); ult: aimed meteor rain
     Kind.QUEEN: DuelKit("queen", 2.0, 1.75, 20.0, ULT_QUEEN_SEC),
 }
 
@@ -178,7 +178,25 @@ DRAGON_SWINGS = ((-120.0, 105.0, 1.40, 1.25, 80.0), (105.0, -115.0, 0.70, 1.85, 
                  (0.0, 0.0, 2.30, 0.15, 22.0))      # (from, to, h0, h1, half-angle) per combo swing
 DRAGON_EXTEND = 5.6           # m of extra cable at full extension (shared between the plate gaps)
 DRAGON_PLATES, DRAGON_PLATE_LEN = 6, 0.26       # the blade's plates (tools/blender/xq_weapons.py)
-DRAGON_SPECIAL_JUMP = 8.5     # m/s: the cartwheel special leaps first
+DRAGON_SPECIAL_JUMP = 4.5     # m/s: a small hop into the slanted spin (23)
+DRAGON_HOLD = 0.45            # s the flown-out blade rests before it reels in (23)
+DRAGON_RETRACT = 1.3          # /s reel-in rate (slow, readable)
+DRAGON_BREATH_RANGE = 6.5     # m: ult flame breath cone
+DRAGON_BREATH_HALF = 22.0     # deg
+DRAGON_BREATH_TICK, DRAGON_BREATH_DMG = 0.2, 6.0     # 30 DPS while inside
+# Advisor ult (23): six floating blades, LMB throws one at the crosshair.
+ADVISOR_BLADES = 6
+KUNAI_SPEED, KUNAI_DMG = 48.0, 34.0
+# Spear kits (23): left, right, then a Dragon Flurry of stabs as the third basic.
+SPEAR_KITS = ("gspear", "guandao", "spear")
+FLURRY_COMBO_MULT = 0.5       # x base damage per stab in the combo flurry (6 stabs)
+GENERAL_SPECIAL_REACH, GENERAL_SPECIAL_HALF, GENERAL_SPECIAL_MULT = 7.0, 100.0, 4.0
+MINI_METEOR_EVERY = 0.22      # s between aimed meteors during the General's ult
+CHARIOT_SLAM_REACH, CHARIOT_SLAM_HALF, CHARIOT_SLAM_MULT, CHARIOT_LUNGE = 6.0, 16.0, 2.2, 13.0
+RIPTIDE_SEC, RIPTIDE_SPEED, RIPTIDE_UP, RIPTIDE_DMG = 0.65, 12.0, 6.5, 32.0
+MOUNT_SPEED = 1.3             # Horse ult: faster on horseback
+MOUNT_DASH_CD = 0.75          # dash cooldown x0.75 while mounted
+MOUNT_SEAT = 0.62             # m the rider is lifted onto the saddle
 DRAGON_SWING_SPEED = 0.75     # basic / air swings play 25% slower
 # Horse "Dragon Flurry" (22): rapid stabs into a cone; every stab hits whoever is in it.
 FLURRY_REACH = 3.5

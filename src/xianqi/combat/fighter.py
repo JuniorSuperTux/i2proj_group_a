@@ -93,7 +93,7 @@ BASE_CLIP = {
     State.HELI: "Anim_Heli_Spin", State.WHIRL: "Anim_Chain_Whirl", State.BLOCK: "Anim_Block_Hold",
     State.RECOIL: "Anim_HitStop_Recoil", State.DEATH: "Anim_Shatter_Death",
 }
-SPECIAL_CLIP = {"pawn": "Anim_Special_Spiral", "spear": "Anim_Special_Flurry", "kanabo": "Anim_Special_Upswing", "guandao": "Anim_Special_Plant",
+SPECIAL_CLIP = {"pawn": "Anim_Special_Spiral", "spear": "Anim_Special_Plunge", "gspear": "Anim_Combo_4", "kanabo": "Anim_Special_Upswing", "guandao": "Anim_Special_Slam",
                 "crossbow": "Anim_Ult_Cast", "cannon": "Anim_Cannon_Fire", "queen": "Anim_Special_Spin"}
 # Active frames per clip (authored in tools/blender/xq_anims.py). For cast / shot
 # clips the window marks the frame the effect is released.
@@ -103,7 +103,8 @@ WINDOWS = {
     "Anim_Special_Dual": ((12, 20), (32, 40)), "Anim_Special_Upswing": ((12, 22),),
     "Anim_Special_Plant": ((20, 23),), "Anim_Cannon_Fire": ((10, 12),), "Anim_Bow_Shoot": ((0, 2),),
     "Anim_Ult_Cast": ((10, 12),),
-    "Anim_Special_Flurry": tuple((6 + 8 * i, 9 + 8 * i) for i in range(8)),     # Horse: 8 stabs (22)
+    "Anim_Special_Flurry": tuple((6 + 8 * i, 9 + 8 * i) for i in range(6)),     # spear combo 3rd: 6 stabs (23)
+    "Anim_Special_Slam": ((14, 21),),                                            # Chariot special (23)
 }
 # Dragon / Queen csword family (22). Mirrors tools/blender/xq_motion.py CSWORD_WINDOWS.
 CSWORD_WINDOWS = {"Anim_Combo_1": ((6, 13),), "Anim_Combo_2": ((6, 13),), "Anim_Combo_3": ((9, 16),),
@@ -195,6 +196,9 @@ class Fighter:
     climb_sign: float = 1.0
     fly_extra: float = 0.0
     opponent_ref: object = None     # for the swing soft lock (22)
+    blades_left: int = 0            # Advisor ult blades (23)
+    ext_hold: float = 0.0           # Dragon: blade rests extended (23)
+    gallop: float = 0.0             # Horse mount: distance travelled (leg swing)
 
     # -- identity -------------------------------------------------------------------
     @property
@@ -226,6 +230,10 @@ class Fighter:
         return self.kit.kit == "crossbow" and self.ult_left > 0.0
 
     @property
+    def mounted(self) -> bool:
+        return self.kit.kit == "spear" and self.ult_left > 0.0 and self.state != State.DEATH
+
+    @property
     def invulnerable(self) -> bool:
         return self.state == State.ULT_TARGET           # cannon nuke targeting (19.5)
 
@@ -254,6 +262,8 @@ class Fighter:
         if st == State.ATTACK:
             if k == "cannon":
                 return "Anim_Cannon_Fire"
+            if k in data.SPEAR_KITS and self.combo_step >= 2:
+                return "Anim_Special_Flurry"              # left, right, then the Dragon Flurry (23)
             return f"Anim_Combo_{self.combo_step + 1}"
         if st == State.AIR_ATTACK:
             return "Anim_Cannon_Fire" if k == "cannon" else "Anim_Air_Swing"
@@ -289,6 +299,8 @@ class Fighter:
         k = self.kit.kit
         if k in ("cannon", "crossbow", "queen"):        # Dragon: extended-blade zone hits (22)
             return False
+        if k in data.SPEAR_KITS and self.state == State.ATTACK and self.combo_step >= 2:
+            return False                                 # flurry stabs hit a cone (23)
         if self.state == State.SPECIAL:
             return k == "kanabo"                     # the Pawn's spiral slashes hit a zone (22)
         return self.state in (State.ATTACK, State.AIR_ATTACK)
@@ -328,8 +340,11 @@ class Fighter:
         speed = 1.0
         if self.kit.kit == "queen" and st in (State.ATTACK, State.AIR_ATTACK):
             speed = data.DRAGON_SWING_SPEED            # heavy, deliberate whip-swings (22)
+        if st == State.SPECIAL and self.kit.kit == "guandao":
+            fw = self.rig.forward()                    # Chariot special: lunge into the slam (23)
+            self.velocity = (fw[0] * data.CHARIOT_LUNGE, self.velocity[1], fw[2] * data.CHARIOT_LUNGE)
         if st == State.SPECIAL and self.kit.kit == "queen":
-            # Dragon special: leap into a cartwheel (22)
+            # Dragon special: a small hop into the slanted spin (23)
             self.velocity = (self.velocity[0] * 0.3, data.DRAGON_SPECIAL_JUMP, self.velocity[2] * 0.3)
             self.position = (self.position[0], max(self.position[1], self.ground + 0.02), self.position[2])
         if self.kit.kit == "pawn":
@@ -404,9 +419,11 @@ class Fighter:
             self.position = (self.position[0], max(self.position[1], self.ground + 0.05), self.position[2])
             if self.state in (State.IDLE, State.RUN):
                 self.enter(State.AIRBORNE)
-        elif k in ("chains", "guandao", "pawn", "kanabo", "spear"):
+        elif k == "pawn" and self.piece == Kind.ADVISOR:
+            self.blades_left = data.ADVISOR_BLADES      # six blades float in front (23)
+        elif k in ("chains", "guandao", "pawn", "kanabo"):
             self.enter(State.ULT_CAST)
-        # queen (flaming blades) and crossbow (flight + split bolts) are pure buffs
+        # buffs: queen (flame breath), crossbow (flight), gspear (meteor rain), spear (war horse)
 
     # -- per frame -------------------------------------------------------------------------------
     def update(self, dt: float, intent: Intent, opponent: "Fighter | None") -> None:
@@ -547,6 +564,8 @@ class Fighter:
             if it.light and self.can_buffer():
                 self.buffered_light = True
             self._event_windows()
+            if st == State.ULT_CAST and k == "guandao":
+                self.rig.speed = 0.28 if self.frame < 11 else 1.4    # mist gathers, then release (23)
             if st == State.SPECIAL and k == "kanabo" and self.frame >= 22:
                 self.jump(13.0)                              # rise after the launched target (19.5)
                 self.timer = HELI_SEC
@@ -581,6 +600,12 @@ class Fighter:
         if it.special:
             self._start_special()
             return
+        if it.light and self.blades_left > 0 and self.ult_left > 0.0:
+            self.blades_left -= 1                       # Advisor ult: throw a blade at the crosshair (23)
+            self.events.append(("blade", st, self.aim_point))
+            if self.blades_left <= 0:
+                self.ult_left = 0.0
+            return
         if it.light:
             if k == "crossbow":
                 self.charge = 0.0
@@ -600,7 +625,7 @@ class Fighter:
             if self.flying:
                 self.fly_extra = min(FLIGHT_MAX_Y - FLIGHT_ALT, self.fly_extra + 1.5)   # SPACE climbs higher
                 return
-            if self.air_jumps < 1 and it.jump:             # double jump for every piece (19.1)
+            if self.air_jumps < (2 if self.mounted else 1) and it.jump:   # double (mounted: triple) jump
                 self.air_jumps += 1
                 self.jump(data.DOUBLE_JUMP_VY)
                 self.events.append(("double_jump", st, None))
@@ -633,6 +658,19 @@ class Fighter:
             self.timer = WHIRL_SEC
             self.enter(State.WHIRL)
             self.events.append(("whirl", State.WHIRL, None))
+        elif k == "spear":
+            # Horse "riptide" (23): launches forward spinning around the spear.
+            fw = self.rig.forward()
+            if self.aim_point is not None:
+                d = norm((self.aim_point[0] - self.position[0], 0.0, self.aim_point[2] - self.position[2]))
+                if length(d) > 0.5:
+                    fw = d
+            self.plunge_dir = fw
+            self.timer = data.RIPTIDE_SEC
+            self.velocity = (self.velocity[0], data.RIPTIDE_UP, self.velocity[2])
+            self.position = (self.position[0], max(self.position[1], self.ground + 0.02), self.position[2])
+            self.enter(State.PLUNGE)
+            self.events.append(("plunge", State.PLUNGE, None))
         else:
             self.enter(State.SPECIAL)
 
@@ -717,8 +755,12 @@ class Fighter:
             speed = peak * math.sqrt(max(0.0, math.sin(math.pi * min(1.0, u))))
             vx, vy, vz = self.dash_dir[0] * speed, 0.0, self.dash_dir[2] * speed
             self.dash_left -= dt
+        elif st == State.SPECIAL and self.kit.kit == "guandao" and self.frame < 20.0:
+            fw = self.rig.forward()                     # Chariot lunge into the slam (23)
+            sp = data.CHARIOT_LUNGE * (1.0 - self.frame / 20.0)
+            vx, vz = fw[0] * sp, fw[2] * sp
         elif st == State.PLUNGE:
-            vx, vz = self.plunge_dir[0] * PLUNGE_SPEED, self.plunge_dir[2] * PLUNGE_SPEED
+            vx, vz = self.plunge_dir[0] * data.RIPTIDE_SPEED, self.plunge_dir[2] * data.RIPTIDE_SPEED
         elif st == State.ULT_TARGET:
             vx = vz = 0.0
         else:
@@ -727,6 +769,8 @@ class Fighter:
             controllable = st not in (State.RECOIL, State.DEATH, State.BLOCK) and self.stun <= 0.0 \
                 and self.knock_t <= 0.0
             run = RUN_SPEED * self.kit.move * (data.BOOST_SPEED if self.buff_t > 0 else 1.0)
+            if self.mounted:
+                run *= data.MOUNT_SPEED                 # war horse (23)
             if st == State.WHIRL:
                 run *= 0.35
             if st == State.RUN:
@@ -804,12 +848,10 @@ class Fighter:
             t = self.state_time * 60.0
             x += 0.035 * math.sin(t * 1.7)
             z += 0.035 * math.cos(t * 2.3)
-        if self.kit.kit == "queen" and self.state != State.SPECIAL:
-            self.rig.roll = 0.0
-        if self.kit.kit == "queen" and self.state == State.SPECIAL:
-            f0, f1 = SPIN_FRAMES
-            u = max(0.0, min(1.0, (self.frame - f0) / (f1 - f0)))
-            self.rig.roll = 2.0 * math.pi * u * u * (3.0 - 2.0 * u)
+        self._body_spin()
+        if self.mounted:
+            y += data.MOUNT_SEAT * self.rig.scale
+            self.gallop += math.hypot(self.velocity[0], self.velocity[2]) * dt
         self.rig.set_transform((x, y, z), self.yaw)
         self.rig.hit_flash = self.hit_flash
         self.rig.weapon_target = 0.0 if self.state == State.CLIMB else 1.0
@@ -818,14 +860,8 @@ class Fighter:
         self._locomotion_clip()
         self._leg_layer(dt)
         self._aim_tilt(dt)
-        if self.kit.kit == "queen":                   # extending gold blade (22)
-            self.rig.extend += (self._extend_target() - self.rig.extend) * min(1.0, dt * 30.0)
-            if self.state == State.SPECIAL:            # cartwheel: one full roll over the spin frames
-                f0, f1 = SPIN_FRAMES
-                u = max(0.0, min(1.0, (self.frame - f0) / (f1 - f0)))
-                self.rig.roll = 2.0 * math.pi * u * u * (3.0 - 2.0 * u)
-            else:
-                self.rig.roll = 0.0
+        if self.kit.kit == "queen":                   # extending gold blade (22, 23)
+            self._dragon_blade(dt)
         self.rig.chain_mode = "whirl" if self.state == State.WHIRL else (
             "swing" if self.state in (State.ATTACK, State.AIR_ATTACK, State.ULT_CAST) else "idle")
         self.rig.update_pose(dt)
@@ -862,6 +898,10 @@ class Fighter:
         actual speed under the swinging upper body instead of sliding in the swing stance."""
         rig = self.rig
         s = math.hypot(self.velocity[0], self.velocity[2])
+        if self.mounted:                               # rider's legs stay seated whatever the arms do
+            rig.leg_clip, rig.leg_speed = "Anim_Air_Idle", 1.0
+            rig.leg_w += (1.0 - rig.leg_w) * min(1.0, dt * 12.0)
+            return
         on = (self.state in (State.ATTACK, State.SPECIAL, State.SHOOT) and not self.airborne and s > 1.6
               and "Anim_Walk" in rig.assets.clips[self.family])
         if on:
@@ -882,6 +922,43 @@ class Fighter:
         elif rig.leg_w <= 1e-3 and self.state in (State.RUN,):
             rig.leg_clip, rig.leg_time = rig.clip, rig.clip_time      # start in step with the run
         rig.leg_w += ((1.0 if on else 0.0) - rig.leg_w) * min(1.0, dt * 12.0)
+
+    def _body_spin(self) -> None:
+        """Whole-body rotations driven by the state (23): the Dragon's slanted spin and the
+        Horse's riptide drill."""
+        rig = self.rig
+        if self.kit.kit == "queen" and self.state == State.SPECIAL:
+            f0, f1 = SPIN_FRAMES
+            u = max(0.0, min(1.0, (self.frame - f0) / (f1 - f0)))
+            rig.roll = 2.0 * math.pi * u * u * (3.0 - 2.0 * u)
+            rig.spin_axis = (0.38, 0.92, -0.10)          # a spin, tilted: momentum into the slash
+        elif self.kit.kit == "spear" and self.state == State.PLUNGE:
+            rig.roll = self.state_time * 24.0
+            rig.spin_axis = (0.0, 0.0, 1.0)              # drill around the spear
+        else:
+            rig.roll = 0.0
+
+    def _dragon_blade(self, dt: float) -> None:
+        """Dragon blade (23): shoots out on the wind-up, then rests extended on the floor for
+        a moment and reels in slowly - unless a new attack starts, which takes over at once."""
+        rig = self.rig
+        target = self._extend_target()
+        winding = (self.state in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL) and 0.0 < target < 0.98
+                   and self.windows() and self.frame < self.windows()[0][0])
+        if target >= 0.98:
+            self.ext_hold = data.DRAGON_HOLD
+        elif winding:
+            self.ext_hold = 0.0
+        else:
+            self.ext_hold = max(0.0, self.ext_hold - dt)
+        want = max(target, 1.0 if self.ext_hold > 0.0 else 0.0)
+        if want > rig.extend:
+            rig.extend += (want - rig.extend) * min(1.0, dt * 30.0)
+        else:
+            rate = 14.0 if winding else data.DRAGON_RETRACT
+            rig.extend = max(want, rig.extend - rate * dt)
+        resting = self.ext_hold > 0.0 and target < 0.98 or (want < rig.extend and not winding)
+        rig.ext_droop += ((1.0 if resting else 0.0) - rig.ext_droop) * min(1.0, dt * 6.0)
 
     def _extend_target(self) -> float:
         """Dragon blade extension over the swing (22): it visibly shoots out during the
@@ -914,6 +991,11 @@ class Fighter:
         ground speed so feet don't slide; jump switches to the fall at the apex (22)."""
         rig = self.rig
         clips = rig.assets.clips[self.family]
+        if self.mounted and self.state in (State.IDLE, State.RUN, State.AIRBORNE, State.DASH):
+            if rig.clip != "Anim_Air_Idle":
+                rig.play("Anim_Air_Idle")              # seated on the horse (23)
+            rig.speed = 1.0
+            return
         if self.state == State.CLIMB and "Anim_Climb_Top" in clips:
             top = self._climb_top()
             if top is not None:
@@ -960,7 +1042,7 @@ def pack_fighter(f: Fighter) -> list:
     return [r(x), r(y), r(z), r(vx), r(vy), r(vz), r(f.yaw), STATE_LIST.index(f.state), r(f.state_time),
             r(f.rig.clip_time), r(f.hover_left), r(f.hitstop), r(f.stun), r(f.hit_flash),
             r(aim[0]), r(aim[1]), r(aim[2]), r(f.ult_left),
-            r(f.stun_t), r(f.burn_t), r(f.buff_t), r(f.charge), f.combo_step, r(f.timer)]
+            r(f.stun_t), r(f.burn_t), r(f.buff_t), r(f.charge), f.combo_step, r(f.timer), f.blades_left]
 
 
 def unpack_fighter(v) -> dict | None:
@@ -976,7 +1058,7 @@ def unpack_fighter(v) -> dict | None:
                 stun=finite(v[12], 0, 0, 5), flash=finite(v[13], 0, 0, 1),
                 aim=unpack_aim(v[14:17]) if len(v) >= 17 else None, ult=g(17),
                 stun_t=g(18), burn_t=g(19), buff_t=g(20), charge=g(21, 0.0, 0.0, 5.0),
-                combo=int(g(22, -1.0, -1.0, 8.0)), timer=g(23))
+                combo=int(g(22, -1.0, -1.0, 8.0)), timer=g(23), blades=int(g(24, 0.0, 0.0, 6.0)))
 
 
 def unpack_aim(v) -> tuple | None:
@@ -1009,6 +1091,7 @@ def _statuses(f: Fighter, s: dict) -> None:
     f.buff_t = s.get("buff_t", f.buff_t)
     f.charge = s.get("charge", f.charge)
     f.timer = s.get("timer", f.timer)
+    f.blades_left = s.get("blades", f.blades_left)
 
 
 def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter | None",

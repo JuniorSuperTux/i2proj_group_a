@@ -35,6 +35,8 @@ class SkillRenderer:
         self.time = 0.0
         spear = combat_assets.manifest["weapons"].get("horse/spear")
         self.spear_model = combat_assets.weapon_model(spear["file"]) if spear else None
+        jian = combat_assets.manifest["weapons"].get("advisor/sword")
+        self.blade_model = combat_assets.weapon_model(jian["file"]) if jian else None
 
     def unload(self) -> None:
         self.ground.unload()
@@ -113,7 +115,13 @@ class SkillRenderer:
                 v.particles.append(Particle(p, (random.uniform(-1, 1), 2.0, random.uniform(-1, 1)), 0.5, 0.5, 0.35,
                                             (255, random.randint(100, 170), 30), "ember", grow=0.5))
                 v.particles.append(Particle(p, (0, 1.0, 0), 1.0, 1.0, 0.4, (70, 60, 55), "smoke", grow=1.0))
-            elif e.kind == "chariot" and e.age >= E.CHARIOT_DELAY and random.random() < 0.8:
+            elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL:
+                p = self._mini_pos(e)
+                v.particles.append(Particle(p, (random.uniform(-0.5, 0.5), 1.0, random.uniform(-0.5, 0.5)), 0.3, 0.3,
+                                            0.18, (255, random.randint(110, 180), 30), "ember", grow=0.4))
+            elif e.kind == "kunai" and random.random() < 0.6:
+                v.particles.append(Particle(e.p, (0, 0.3, 0), 0.25, 0.25, 0.04, (190, 240, 255), "spark"))
+            elif e.kind in ("chariot", "achariot") and e.age >= e.delay_t and random.random() < 0.8:
                 p = e.pos()
                 v.particles.append(Particle(add(p, (random.uniform(-1, 1), 0.1, random.uniform(-1, 1))),
                                             (0, 0.8, 0), 0.9, 0.9, 0.45, (150, 130, 105), "smoke", grow=1.2))
@@ -132,6 +140,59 @@ class SkillRenderer:
                 vel = ((c[0] - p[0]) * 1.4, 0.0, (c[2] - p[2]) * 1.4)
                 v.particles.append(Particle(p, vel, 0.7, 0.7, 0.05, TEAM8[e.owner], "spark"))
 
+    def _mini_pos(self, e):
+        u = min(1.0, max(0.0, e.age / E.MiniMeteor.FALL))
+        return (e.x - 2.0 * (1 - u), 12.0 * (1 - u) + 0.3, e.z - 1.5 * (1 - u))
+
+    def _model(self, model, m, emissive=0.0, col=(1.0, 0.45, 0.08)) -> None:
+        prog = self.ca.metal
+        prog.set_float("u_hitFlash", 0.0)
+        prog.set_float("u_dissolve", 0.0)
+        prog.set_vec("u_emissiveColor", col)
+        for i in range(model.meshCount):
+            mat = model.materials[model.meshMaterial[i]]
+            mat.shader = prog.shader
+            prog.set_float("u_metallic", float(mat.maps[rl.MATERIAL_MAP_METALNESS].value))
+            prog.set_float("u_emissive", emissive)
+            C.DrawMesh(model.meshes[i], mat, m)
+        prog.set_float("u_emissive", 0.0)
+
+    @staticmethod
+    def _aim_matrix(d, pos, s=1.0):
+        """Model +Z (blade axis) pointed along d, placed at pos."""
+        yaw = math.atan2(d[0], d[2])
+        pitch = -math.degrees(math.asin(max(-1.0, min(1.0, d[1]))))
+        return compose(scale((s, s, s)), rot_axis("X", pitch), rot_y(yaw), translate(pos))
+
+    def _draw_rider_props(self, engine) -> None:
+        """Advisor's floating blades and the Horse's war horse (23)."""
+        t = self.time
+        for f in engine.fighters:
+            if f.state == State.DEATH:
+                continue
+            if f.blades_left > 0 and f.ult_left > 0.0 and self.blade_model is not None:
+                n = f.blades_left
+                team = TEAM[0 if f.rig.side is Side.RED else 1]
+                for k in range(n):
+                    spread = math.radians((k - (n - 1) / 2) * 17.0)
+                    a = f.yaw + spread
+                    base = (f.position[0] + math.sin(a) * 0.75, f.position[1] + 1.55 * f.rig.scale
+                            + 0.07 * math.sin(t * 3.0 + k), f.position[2] + math.cos(a) * 0.75)
+                    d = (math.sin(a) * 0.93, 0.36, math.cos(a) * 0.93)
+                    self._model(self.blade_model, self._aim_matrix(d, base, 0.85), emissive=0.6, col=team)
+            if f.mounted:
+                self._draw_horse(f)
+
+    def _draw_horse(self, f) -> None:
+        body = compose(rot_y(f.yaw), translate((f.position[0], f.position[1], f.position[2])))
+        self.prop("horse", body)
+        g = f.gallop * 2.6
+        run = min(1.0, math.hypot(f.velocity[0], f.velocity[2]) / 3.0)
+        for (x, z), ph in (((0.19, 0.62), 0.0), ((-0.19, 0.62), math.pi), ((0.19, -0.60), math.pi * 0.5),
+                           ((-0.19, -0.60), math.pi * 1.5)):
+            swing = 38.0 * run * math.sin(g + ph)
+            self.prop("horse_leg", compose(rot_axis("X", swing), translate((x, 0.98, z)), body))
+
     def _meteor_pos(self, e):
         u = min(1.0, max(0.0, (e.age - e.delay) / E.METEOR_FALL))
         return (e.x - 6.0 * (1 - u), 28.0 * (1 - u) + 0.4, e.z - 4.0 * (1 - u))
@@ -148,7 +209,13 @@ class SkillRenderer:
                 spin = e.age * 5.0
                 self.prop("meteor", compose(rot_axis("X", math.degrees(spin)), rot_y(spin * 0.7), translate(p)),
                           emissive=1.2)
-            elif e.kind == "chariot" and e.age >= E.CHARIOT_DELAY:
+            elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL + 0.02:
+                p = self._mini_pos(e)
+                self.prop("meteor", compose(scale(0.42), rot_axis("X", e.age * 600.0), translate(p)), emissive=1.4)
+            elif e.kind == "kunai" and self.blade_model is not None:
+                team = TEAM.get(e.owner, (0.8, 0.95, 1.0))
+                self._model(self.blade_model, self._aim_matrix(e.d, e.p, 0.85), emissive=0.8, col=team)
+            elif e.kind in ("chariot", "achariot") and e.age >= e.delay_t:
                 p = e.pos()
                 yaw = math.atan2(-e.d[0], -e.d[2])                     # model faces -Z (Blender -Y)
                 base = compose(rot_y(yaw), translate(p))
@@ -170,13 +237,14 @@ class SkillRenderer:
                         mat = self.spear_model.materials[self.spear_model.meshMaterial[i]]
                         mat.shader = self.ca.metal.shader
                         C.DrawMesh(self.spear_model.meshes[i], mat, m)
+        self._draw_rider_props(engine)
 
     def draw_depth(self, engine, terrain, depth_mat) -> None:
         for b in terrain.towers() if terrain else ():
             cx, cz = b.center
             self.prop_depth("watchtower", translate((cx, 0.0, cz)), depth_mat)
         for e in engine.entities:
-            if e.kind == "chariot" and e.age >= E.CHARIOT_DELAY:
+            if e.kind in ("chariot", "achariot") and e.age >= e.delay_t:
                 yaw = math.atan2(-e.d[0], -e.d[2])
                 self.prop_depth("war_chariot", compose(rot_y(yaw), translate(e.pos())), depth_mat)
 
@@ -214,6 +282,14 @@ class SkillRenderer:
                                 life=1.0 if e.age < E.CHARIOT_DELAY else max(0.0, 1.0 - (e.age - E.CHARIOT_DELAY) / 0.6))
             elif e.kind == "bomb":
                 self._floor_quad(e.x, e.z, E.BOMB_R, 3, (1.0, 0.85, 0.2), fill=min(1.0, e.age / E.BOMB_DELAY))
+            elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL:
+                self._floor_quad(e.x, e.z, E.MiniMeteor.R, 3, (1.0, 0.45, 0.1), fill=e.age / E.MiniMeteor.FALL)
+            elif e.kind == "achariot" and e.age < 0.5:
+                self._lane_quad(e.start, e.d, e.length, E.CHARIOT_HALF_W, col, life=1.0 - e.age / 0.5)
+            elif e.kind == "kunai":
+                tr = e.trail
+                for i in range(len(tr) - 1):
+                    C.DrawLine3D(tr[i], tr[i + 1], _c([v * 255 for v in col], 230 * (1 - i / 10)))
             elif e.kind == "lasers":
                 self._draw_lasers(e, col)
             elif e.kind == "bubble":

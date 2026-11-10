@@ -33,6 +33,8 @@ PROP_MATS = {
     "bomb_olive":   dict(color=(0.30, 0.34, 0.18), metallic=0.6, roughness=0.45),
     "bomb_yellow":  dict(color=(0.95, 0.80, 0.10), metallic=0.3, roughness=0.40),
     "chariot_wood": dict(color=(0.36, 0.12, 0.05), metallic=0.0, roughness=0.55),
+    "horse_coat":   dict(color=(0.30, 0.17, 0.09), metallic=0.0, roughness=0.60),
+    "horse_mane":   dict(color=(0.05, 0.04, 0.04), metallic=0.0, roughness=0.70),
 }
 
 
@@ -152,6 +154,37 @@ def watchtower():
 
 PROPS = {"pill": pill, "soda_can": soda_can, "meteor": meteor, "atomic_bomb": atomic_bomb,
          "war_chariot": war_chariot, "chariot_wheel": chariot_wheel, "watchtower": watchtower}
+
+
+def horse():
+    """War horse the Horse piece rides during its ultimate (23). Faces -Y; legs are a
+    separate prop (horse_leg) swung at runtime."""
+    b = Builder()
+    b.sphere("horse_coat", (0, 0.0, 1.15), 0.34, (0.95, 2.3, 1.0))                              # barrel
+    b.sphere("horse_coat", (0, -0.62, 1.22), 0.30, (0.9, 1.1, 1.05))                            # chest
+    b.sphere("horse_coat", (0, 0.62, 1.20), 0.31, (0.95, 1.1, 1.05))                            # hindquarters
+    b.box("horse_coat", (0, -0.95, 1.62), (0.22, 0.30, 0.80), rot=(math.radians(32), 0, 0))     # neck
+    b.box("horse_coat", (0, -1.30, 1.98), (0.20, 0.52, 0.24), rot=(math.radians(22), 0, 0))     # head
+    for s in (-1, 1):
+        b.box("horse_coat", (s * 0.07, -1.10, 2.16), (0.05, 0.05, 0.14))                        # ears
+    b.box("horse_mane", (0, -0.84, 1.80), (0.06, 0.20, 0.75), rot=(math.radians(32), 0, 0))     # mane
+    b.box("horse_mane", (0, 1.04, 1.05), (0.10, 0.12, 0.70), rot=(math.radians(18), 0, 0))      # tail
+    b.box("silk_red", (0, 0.05, 1.47), (0.66, 0.80, 0.04))                                      # saddle cloth
+    b.box("leather_straps", (0, 0.05, 1.52), (0.50, 0.58, 0.08))                                # saddle
+    b.box("engraved_gold", (0, -1.48, 1.90), (0.22, 0.04, 0.10), rot=(math.radians(22), 0, 0))  # bridle band
+    return b
+
+
+def horse_leg():
+    """One leg, pivot (hip / shoulder) at the origin, hanging down -Z."""
+    b = Builder()
+    _cylz(b, "horse_coat", -0.50, 0.0, 0.065, 0.095, seg=10)
+    _cylz(b, "horse_coat", -0.92, -0.50, 0.045, 0.06, seg=10)
+    _cylz(b, "horse_mane", -1.0, -0.92, 0.065, 0.06, seg=10)
+    return b
+
+
+PROPS.update({"horse": horse, "horse_leg": horse_leg})
 
 
 def build_all():

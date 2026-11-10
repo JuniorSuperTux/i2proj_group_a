@@ -45,7 +45,7 @@ COMBO = ["Anim_Combo_1", "Anim_Combo_2", "Anim_Combo_3", "Anim_Combo_4"]
 FAMILY_CLIPS = {
     "blade": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Dual", "Anim_Special_Upswing", "Anim_Heli_Spin"],
     "polearm": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Plant", "Anim_Special_Plunge",
-                                       "Anim_Special_Flurry"],
+                                       "Anim_Special_Flurry", "Anim_Special_Slam"],
     "chains": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Chain_Whirl"],
     "bow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Aim_Walk", "Anim_Bow_Shoot"],
     "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire"],
@@ -221,7 +221,7 @@ def _plant(g):
                  (40, P(g, hR=down, spine=[("X", 24)], hips=(0, -0.06, -0.22), fL=(0.18, -0.38, 0.09))), (52, g)])
 
 
-def _flurry(g, stabs=8, every=8):
+def _flurry(g, stabs=6, every=8):
     """Horse "Dragon Flurry" (22): braced lunge stance, the spear stabs in and out of a
     cone in front, each stab fanned to a slightly different angle."""
     fan = [0, -14, 12, -6, 16, -16, 6, -10]
@@ -407,6 +407,9 @@ def _clips(family):
         C["Anim_Special_Plant"] = _plant(g)
         C["Anim_Special_Plunge"] = _plunge(g)
         C["Anim_Special_Flurry"] = _flurry(g)
+        # Chariot special (23): spear raised overhead, then a straight vertical slam while lunging.
+        C["Anim_Special_Slam"] = _sweep(g, -6, 6, 2.6, -0.9, 3.0, length=46, t_wind=10, t0=14, t1=21,
+                                        lunge=1.5, radius=0.5)
     if family == "chains":
         C.update(_chains(g))
     if family == "bow":

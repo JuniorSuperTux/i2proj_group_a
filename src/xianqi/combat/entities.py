@@ -102,6 +102,7 @@ class Meteor(Ent):
 class ChariotRun(Ent):
     """Chariot ult: one lane through the enemy along one of 8 axes; a war chariot thunders down it."""
     kind = "chariot"
+    delay_t = CHARIOT_DELAY
 
     def __init__(self, owner, args):            # cx, cz (point on the lane), angle, cast_id
         super().__init__(owner, args)
@@ -414,8 +415,104 @@ class PushField(Ent):
             self.alive = False
 
 
+class Kunai(Ent):
+    """Advisor ult blade (23): flies straight at the crosshair, one hit."""
+    kind = "kunai"
+
+    def __init__(self, owner, args):            # x, y, z, dx, dy, dz
+        super().__init__(owner, args)
+        x, y, z, dx, dy, dz = args
+        from ..battle.data import KUNAI_SPEED
+        L = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+        self.d = (dx / L, dy / L, dz / L)
+        self.p = (x, y, z)
+        self.v = tuple(c * KUNAI_SPEED for c in self.d)
+        self.trail = [self.p]
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        from ..battle.data import KUNAI_DMG
+        p = self.p
+        self.p = (p[0] + self.v[0] * dt, p[1] + self.v[1] * dt, p[2] + self.v[2] * dt)
+        self.trail = ([self.p] + self.trail)[:10]
+        for f in eng.enemies_of(self.owner):
+            if any(_seg_dist(c, p, self.p) < r + 0.3 for c, r in f.rig.hurt_spheres()):
+                eng.damage_side(self.owner, f, KUNAI_DMG, point=self.p, shake=0.05)
+                eng.fx_impact(self.p, 0.3, "bolt_hit", self.owner)
+                self.alive = False
+                return
+        blocked = eng.terrain is not None and eng.terrain.blocks(self.p)
+        if self.p[1] <= 0.02 or blocked or self.age > 1.2 or max(abs(self.p[0]), abs(self.p[2])) > ARENA + 2:
+            eng.fx_impact(self.p, 0.3, "bolt_hit", self.owner)
+            self.alive = False
+
+
+class MiniMeteor(Ent):
+    """General ult (23): a small, fast meteor dropped at the crosshair."""
+    kind = "mmeteor"
+    FALL, R, DMG = 0.32, 1.3, 12.0
+
+    def __init__(self, owner, args):            # x, z
+        super().__init__(owner, args)
+        self.x, self.z = args
+        self.done = False
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if not self.done and self.age >= self.FALL:
+            self.done = True
+            p = (self.x, 0.0, self.z)
+            eng.vfx.explosion(p, size=0.6)
+            eng.vfx.shockwaves.append([(p[0], 0.02, p[2]), 0.0, 0.35, (255, 140, 40)])
+            eng.shake.kick(0.03)
+            for f in eng.enemies_of(self.owner):
+                if _planar(f.position, p) < self.R + 0.3 and f.position[1] < 2.5:
+                    away = eng.away(p, f.position)
+                    eng.damage_side(self.owner, f, self.DMG, knock=(away[0] * 4, 3.5, away[2] * 4), shake=0.03)
+            if eng.authoritative:
+                eng.add_mark(self.x, self.z, self.R * 0.7, "scorch", self.owner)
+        if self.age > self.FALL + 0.1:
+            self.alive = False
+
+
+class AimedChariot(Ent):
+    """Chariot ult (23): one war chariot launched from the Chariot toward the crosshair."""
+    kind = "achariot"
+    delay_t = 0.0
+
+    def __init__(self, owner, args):            # sx, sz, angle, cast_id
+        super().__init__(owner, args)
+        sx, sz, ang, self.cast = args
+        self.d = (math.cos(ang), 0.0, math.sin(ang))
+        self.start = (sx, 0.0, sz)
+        ts = []
+        for v, d in ((sx, self.d[0]), (sz, self.d[2])):
+            if abs(d) > 1e-6:
+                ts.append(((ARENA if d > 0 else -ARENA) - v) / d)
+        self.length = max(1.0, min(ts)) if ts else ARENA
+        self.prog = 0.0
+
+    def pos(self):
+        return (self.start[0] + self.d[0] * self.prog, 0.0, self.start[2] + self.d[2] * self.prog)
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        self.prog += CHARIOT_SPEED * dt
+        p = self.pos()
+        side = (-self.d[2], 0.0, self.d[0])
+        for f in eng.enemies_of(self.owner):
+            rel = (f.position[0] - p[0], 0.0, f.position[2] - p[2])
+            along = rel[0] * self.d[0] + rel[2] * self.d[2]
+            lat = rel[0] * side[0] + rel[2] * side[2]
+            if abs(along) < 1.4 and abs(lat) < CHARIOT_HALF_W + 0.3 and eng.once(("achariot", self.cast), f):
+                eng.damage_side(self.owner, f, CHARIOT_DMG, controls=False,
+                                knock=(self.d[0] * 9, 7.5, self.d[2] * 9))
+        if self.prog > self.length + 1.0:
+            self.alive = False
+
+
 KINDS = {c.kind: c for c in (Zone, Meteor, ChariotRun, Lasers, Bubble, ForceField, SpikeWave, Spears, Bomb, Bolt,
-                             PushField)}
+                             PushField, Kunai, MiniMeteor, AimedChariot)}
 
 
 def make(kind: str, owner: int, args: list) -> Ent | None:

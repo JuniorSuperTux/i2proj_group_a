@@ -190,7 +190,9 @@ class CharacterRig:
             if j >= 0:
                 self._legs.append(i)
         self.extend = 0.0             # Dragon: 0 = sword, 1 = blade flown out (22)
-        self.roll = 0.0               # rad: whole-body roll about the forward axis (cartwheel)
+        self.roll = 0.0               # rad: whole-body rotation about spin_axis (model space)
+        self.spin_axis = (0.0, 0.0, 1.0)
+        self.ext_droop = 0.0          # Dragon: extended plates sag onto the floor while resting
         self.ext_tip = None
         self._ext_lag = None
         self._ext_mats: list = []
@@ -249,7 +251,7 @@ class CharacterRig:
         self.chain_mode = "idle"
         self.bow_drawn = False
         self.war_chains: list[VerletChain] = []
-        self._war_chains = piece_key == "general"
+        self._war_chains = False             # the General now fights with a spear (23)
         self.update_pose(0.0)
 
     # -- setup -------------------------------------------------------------------
@@ -382,7 +384,7 @@ class CharacterRig:
         self.yaw = yaw
         if abs(self.roll) > 1e-4:     # cartwheel: roll about the chest, along the facing axis
             pv = 1.0 * self.scale
-            self.world = compose(scale(self.scale), translate((0.0, -pv, 0.0)), C.MatrixRotateZ(self.roll),
+            self.world = compose(scale(self.scale), translate((0.0, -pv, 0.0)), C.MatrixRotate(self.spin_axis, self.roll),
                                  translate((0.0, pv, 0.0)), rot_y(yaw), translate(self.position))
         else:
             self.world = compose(scale(self.scale), rot_y(yaw), translate(self.position))
@@ -393,6 +395,10 @@ class CharacterRig:
             d = compose(self.bind_inv[idx], transform_to_matrix(self.model.currentPose[idx]))
             self._deltas[idx] = d
         return d
+
+    def point_on_bone(self, name: str, p):
+        """A bind-pose model-space point carried by a bone, in world space."""
+        return xform_point(compose(self.bone_delta(self.bone_index[name]), self.world), p)
 
     def bone_world(self, name: str):
         t = self.model.currentPose[self.bone_index[name]].translation
@@ -491,6 +497,11 @@ class CharacterRig:
             m = rot if s < 1e-5 else compose(rot, C.MatrixRotate((axis[0] / s, axis[1] / s, axis[2] / s), ang))
             root = p
             p = add(p, mul(di, DRAGON_PLATE_LEN))  # plate
+            if self.ext_droop > 0.01 and i > 0:     # resting: the far plates lie on the floor
+                k = self.ext_droop * min(1.0, i / 2.5)
+                floor = self.position[1] + 0.05
+                root = (root[0], root[1] + (floor - root[1]) * k, root[2])
+                p = (p[0], p[1] + (floor + 0.02 - p[1]) * k, p[2])
             self._ext_mats.append((compose(m, translate(root)), root, p))
         self.ext_tip = p
 

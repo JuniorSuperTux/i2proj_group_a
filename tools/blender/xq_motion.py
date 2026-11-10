@@ -488,9 +488,8 @@ def csword_clips(g):
                                  reach=0.50)
     S = lambda th, lf, **kw: slash(g, th, lf, **kw)
     out = P(S(-100, 0.12, lunge=0.0, air=True), spine=[("X", 2)], head=[("X", -8)],
-            hL=fist_L((0.62, -0.05, 1.45)),
-            fL=(0.42, -0.02, 0.32), fR=(-0.42, 0.02, 0.32),               # star shape for the cartwheel
-            lpole_L=(0.6, -0.6, 0.6), lpole_R=(-0.6, -0.6, 0.6))
+            hL=fist_L((0.50, 0.10, 1.25)),
+            fL=(0.20, -0.14, 0.26), fR=(-0.18, 0.12, 0.22))             # compact spin: knees bent, arm trailing
     k = [(0, g), (6, out)]
     for f in range(10, 34, 6):
         bob = out["hips"]
