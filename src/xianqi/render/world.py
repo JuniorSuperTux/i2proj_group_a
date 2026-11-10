@@ -22,7 +22,7 @@ def v3(x, y, z):
 
 
 class OrbitCamera:
-    def __init__(self, target=(layout.CENTER_X, 0.0, layout.CENTER_Z), yaw=0.0, pitch=0.95, dist=15.5, fovy=42.0) -> None:
+    def __init__(self, target=(layout.CENTER_X, -1.0, layout.CENTER_Z), yaw=0.0, pitch=1.05, dist=17.5, fovy=42.0) -> None:
         self.target = list(target)
         self.yaw = self.goal_yaw = yaw
         self.pitch = self.goal_pitch = pitch
