@@ -251,6 +251,12 @@ class BoardView:
         self.splash.draw_depth(assets)
 
     def draw_opaque(self, assets) -> None:
+        r = config.PIECE_RADIUS
+        discs = [
+            (v.pos[0], v.pos[1] + v.lift, v.pos[2], r if v.piece.side is Side.RED else -r)
+            for v in self.visuals
+        ]
+        assets.set_sdf_scene(discs=discs)
         w = assets.wood
         ident = rl.matrix_identity()
         w.set_float("u_overlayEmissive", 0.30)

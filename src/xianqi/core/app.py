@@ -9,8 +9,8 @@ from typing import Callable, Optional
 import pyray as rl
 
 from .. import config
-from ..render.assets import RenderAssets
-from ..render.gl import draw_fullscreen_quad
+from ..render.assets import DEPTH_SLOT, RenderAssets
+from ..render.gl import draw_fullscreen_quad, load_post_target, unload_post_target
 from ..render.menu_world import MenuWorld
 from ..ui.fonts import load_fonts
 from .profile import Profile
@@ -36,11 +36,13 @@ class App:
         self.profile = Profile.load()
         self.fonts = load_fonts()
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
+        self.assets.ray_tracing = self.profile.ray_tracing
         self.booted = False
         self.menu_world = MenuWorld()
         self.scenes = SceneManager()
         self.time = 0.0
         self.fxaa = self.profile.fxaa
+        self.ray_tracing = self.profile.ray_tracing
         self.show_fps = False
         self.quit_requested = False
         self._post_rt = None
@@ -84,6 +86,17 @@ class App:
         self.profile.env = env.value
         self.profile.save()
 
+    def set_fxaa(self, enabled: bool) -> None:
+        self.fxaa = bool(enabled)
+        self.profile.fxaa = self.fxaa
+        self.profile.save()
+
+    def set_ray_tracing(self, enabled: bool) -> None:
+        self.ray_tracing = bool(enabled)
+        self.profile.ray_tracing = self.ray_tracing
+        self.assets.set_ray_tracing(self.ray_tracing)
+        self.profile.save()
+
     def go(self, scene: Scene, instant: bool = False) -> None:
         self.scenes.switch(scene, instant)
 
@@ -97,20 +110,19 @@ class App:
         w, h = rl.get_screen_width(), rl.get_screen_height()
         if self._post_rt is None or self._post_size != (w, h):
             if self._post_rt is not None:
-                rl.unload_render_texture(self._post_rt)
-            self._post_rt = rl.load_render_texture(w, h)
-            rl.set_texture_filter(self._post_rt.texture, rl.TEXTURE_FILTER_BILINEAR)
+                unload_post_target(self._post_rt)
+            self._post_rt = load_post_target(w, h)
             self._post_size = (w, h)
         return self._post_rt
 
     def frame(self, dt: float) -> None:
         self.time += dt
         if rl.is_key_pressed(rl.KEY_F2):
-            self.fxaa = not self.fxaa
-            self.profile.fxaa = self.fxaa
-            self.profile.save()
+            self.set_fxaa(not self.fxaa)
         if rl.is_key_pressed(rl.KEY_F3):
             self.show_fps = not self.show_fps
+        if rl.is_key_pressed(rl.KEY_F4):
+            self.set_ray_tracing(not self.ray_tracing)
         if rl.is_key_pressed(rl.KEY_F11):
             rl.toggle_borderless_windowed()
         self.scenes.update(dt)
@@ -120,15 +132,25 @@ class App:
         rl.clear_background(rl.Color(*config.VOID_BG))
         if scene is not None:
             scene.prepare_world()
-            if self.fxaa and self.assets.ready:
+            if (self.fxaa or self.ray_tracing) and self.assets.ready:
                 rt = self._post_target()
-                rl.begin_texture_mode(rt)
+                rl.begin_texture_mode(rt[0])
                 rl.clear_background(rl.Color(*config.VOID_BG))
                 scene.draw_world()
                 rl.end_texture_mode()
                 w, h = rt.texture.width, rt.texture.height
-                self.assets.fxaa.set_vec("u_resolution", (float(w), float(h)))
-                rl.begin_shader_mode(self.assets.fxaa.shader)
+                sh = self.assets.raytrace
+                sh.set_vec("u_resolution", (float(w), float(h)))
+                sh.set_mat("u_vp", self.assets.cam_vp)
+                sh.set_mat("u_invVP", self.assets.cam_inv_vp)
+                sh.set_vec("u_viewPos", self.assets.cam_view_pos)
+                sh.set_vec("u_lightPos", self.assets.light.pos)
+                sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
+                sh.set_int("u_fxaa", 1 if self.fxaa else 0)
+                rl.rl_active_texture_slot(DEPTH_SLOT)
+                rl.rl_enable_texture(rt.depth.id)
+                rl.rl_active_texture_slot(0)
+                rl.begin_shader_mode(sh.shader)
                 rl.draw_texture_rec(rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
                 rl.end_shader_mode()
             else:
@@ -136,7 +158,8 @@ class App:
             scene.draw_ui()
         self.scenes.draw_fade()
         if self.show_fps:
-            rl.draw_text_ex(self.font, f"{rl.get_fps()} FPS{'  FXAA' if self.fxaa else ''}",
+            tags = f"{'  RT' if self.ray_tracing else ''}{'  FXAA' if self.fxaa else ''}"
+            rl.draw_text_ex(self.font, f"{rl.get_fps()} FPS{tags}",
                             rl.Vector2(10, rl.get_screen_height() - 26), 18, 1, rl.Color(120, 200, 220, 200))
         if self.screenshot_request:
             rl.rl_draw_render_batch_active()     # flush pending 2D draws, or they miss the capture
@@ -171,7 +194,7 @@ class App:
                 log.exception("scene exit failed")
         self.profile.save()
         if self._post_rt is not None:
-            rl.unload_render_texture(self._post_rt)
+            unload_post_target(self._post_rt)
         self.assets.unload()
         self.fonts.unload()
         if rl.is_audio_device_ready():

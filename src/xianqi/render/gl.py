@@ -33,6 +33,7 @@ class ShaderProgram:
             log.error("shader %s failed to compile; falling back to default", self.name)
         self._locs: dict[str, int] = {}
         self._buf_f = ffi.new("float[4]")
+        self._buf_fv = ffi.new("float[128]")  # up to 32 vec4 elements
         self._buf_i = ffi.new("int[1]")
 
     @property
@@ -65,6 +66,25 @@ class ShaderProgram:
             self._buf_f[i] = v[i]
         kind = (rl.SHADER_UNIFORM_VEC2, rl.SHADER_UNIFORM_VEC3, rl.SHADER_UNIFORM_VEC4)[n - 2]
         C.SetShaderValue(self.shader, l, self._buf_f, kind)
+
+    def set_vec4_array(self, name: str, values: Sequence[Sequence[float]], max_count: int = 32) -> None:
+        l = self.loc(name)
+        if l < 0:
+            l = self.loc(f"{name}[0]")
+        if l < 0:
+            return
+        n = min(len(values), max_count)
+        if n <= 0:
+            return
+        buf = self._buf_fv
+        for i in range(n):
+            v = values[i]
+            base = i * 4
+            buf[base] = v[0]
+            buf[base + 1] = v[1]
+            buf[base + 2] = v[2]
+            buf[base + 3] = v[3]
+        C.SetShaderValueV(self.shader, l, buf, rl.SHADER_UNIFORM_VEC4, n)
 
     def set_int(self, name: str, v: int) -> None:
         l = self.loc(name)
@@ -232,6 +252,47 @@ def load_depth_target(size: int):
 def unload_depth_target(target) -> None:
     if target.id > 0:
         C.rlUnloadFramebuffer(target.id)
+    if target.depth.id > 0:
+        C.rlUnloadTexture(target.depth.id)
+
+
+def load_post_target(w: int, h: int):
+    """Colour + sampleable depth texture framebuffer for post-processing & screen-space ray tracing."""
+    target = ffi.new("RenderTexture2D *")
+    fbo = C.rlLoadFramebuffer()
+    target.id = fbo
+    target.texture.width = w
+    target.texture.height = h
+    if fbo > 0:
+        C.rlEnableFramebuffer(fbo)
+        col_id = C.rlLoadTexture(ffi.NULL, w, h, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1)
+        target.texture.id = col_id
+        target.texture.width = w
+        target.texture.height = h
+        target.texture.format = rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+        target.texture.mipmaps = 1
+        depth_id = C.rlLoadTextureDepth(w, h, False)
+        target.depth.id = depth_id
+        target.depth.width = w
+        target.depth.height = h
+        target.depth.format = 19
+        target.depth.mipmaps = 1
+        C.rlFramebufferAttach(fbo, col_id, rl.RL_ATTACHMENT_COLOR_CHANNEL0, rl.RL_ATTACHMENT_TEXTURE2D, 0)
+        C.rlFramebufferAttach(fbo, depth_id, rl.RL_ATTACHMENT_DEPTH, rl.RL_ATTACHMENT_TEXTURE2D, 0)
+        if not C.rlFramebufferComplete(fbo):
+            log.error("post framebuffer incomplete")
+        C.rlDisableFramebuffer()
+        rl.set_texture_filter(target.texture, rl.TEXTURE_FILTER_BILINEAR)
+    return target
+
+
+def unload_post_target(target) -> None:
+    if target is None:
+        return
+    if target.id > 0:
+        C.rlUnloadFramebuffer(target.id)
+    if target.texture.id > 0:
+        C.rlUnloadTexture(target.texture.id)
     if target.depth.id > 0:
         C.rlUnloadTexture(target.depth.id)
 

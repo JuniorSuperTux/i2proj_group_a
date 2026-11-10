@@ -1,7 +1,6 @@
 #version 330
 // Metallic Anisotropic Shader — weapons and armor plates (CLAUDE.md Section 5,
-// Domain 4). Shares the board spotlight cone, PCF shadows and bounce light with
-// wood_pbr.fs so steel, brass and lacquer sit in the same scene light.
+// Domain 4). Upgraded with PCSS Contact-Hardening Shadows and Crisp Specular Reflections.
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 fragTexCoord;
@@ -24,8 +23,24 @@ uniform float u_emissive;        // >0 for the Queen's lava blades
 uniform vec3 u_emissiveColor;
 uniform float u_time;
 uniform float u_hitFlash;
-uniform float u_dissolve;         // 0 = solid, 1 = gone (weapon vanish / appear, 19.2)
-uniform vec3 u_dissolveColor;     // glowing edge colour (team)
+uniform float u_dissolve;        // 0 = solid, 1 = gone (weapon vanish / appear, 19.2)
+uniform vec3 u_dissolveColor;    // glowing edge colour (team)
+uniform int u_rayTracing;
+
+uniform vec3 u_flashPos;
+uniform vec3 u_flashColor;
+uniform float u_flashIntensity;
+
+const vec2 POISSON[12] = vec2[12](
+    vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
+    vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
+    vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2( 0.507,  0.064),
+    vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598)
+);
+
+float ign(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
 
 float dhash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
 float dnoise(vec3 p) {
@@ -35,20 +50,42 @@ float dnoise(vec3 p) {
     float b = mix(mix(dhash(i + vec3(0, 0, 1)), dhash(i + vec3(1, 0, 1)), f.x), mix(dhash(i + vec3(0, 1, 1)), dhash(i + vec3(1, 1, 1)), f.x), f.y);
     return mix(a, b, f.z);
 }
-uniform vec3 u_flashPos;
-uniform vec3 u_flashColor;
-uniform float u_flashIntensity;
 
 float shadowAt(vec4 ls, vec3 N, vec3 L) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
-    float bias = max(0.0015 * (1.0 - dot(N, L)), 0.0005);
-    float s = 0.0;
+    float bias = max(0.0014 * (1.0 - dot(N, L)), 0.00045);
     vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
-    for (int x = -1; x <= 1; ++x)
-        for (int y = -1; y <= 1; ++y)
-            s += p.z - bias > texture(u_shadowMap, p.xy + vec2(x, y) * texel).r ? 1.0 : 0.0;
-    return s / 9.0;
+
+    if (u_rayTracing == 0) {
+        float s = 0.0;
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                s += p.z - bias > texture(u_shadowMap, p.xy + vec2(x, y) * texel).r ? 1.0 : 0.0;
+        return s / 9.0;
+    }
+
+    float ang = ign(gl_FragCoord.xy) * 6.2831853;
+    float ca = cos(ang), sa = sin(ang);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+
+    float blockerSum = 0.0;
+    int blockers = 0;
+    for (int i = 0; i < 6; ++i) {
+        float d = texture(u_shadowMap, p.xy + rot * POISSON[i * 2] * texel * 2.2).r;
+        if (p.z - bias > d) {
+            blockerSum += d;
+            blockers++;
+        }
+    }
+    if (blockers == 0) return 0.0;
+    float avgBlocker = blockerSum / float(blockers);
+    float penumbra = clamp((p.z - avgBlocker) * 30.0 / max(avgBlocker, 0.05), 0.7, 2.6);
+
+    float s = 0.0;
+    for (int i = 0; i < 12; ++i)
+        s += p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r ? 1.0 : 0.0;
+    return s / 12.0;
 }
 
 void main() {
@@ -70,17 +107,21 @@ void main() {
     float aniso = pow(sqrt(max(1.0 - TdotH * TdotH, 0.0)), 64.0);
     float coat = pow(max(dot(N, H), 0.0), 140.0);
 
-    vec3 specColor = mix(vec3(0.04), albedo, u_metallic);
-    vec3 diffuse = albedo * (1.0 - u_metallic * 0.8) * diff * u_lightColor * 1.35;
-    vec3 specular = u_lightColor * specColor * (aniso * 1.4 + coat * 1.2);
+    float NdotV = max(dot(N, V), 0.0);
+    vec3 F0 = mix(vec3(0.04), albedo, u_metallic);
+    vec3 fresnel = F0 + (vec3(1.0) - F0) * pow(1.0 - NdotV, 5.0);
+
+    vec3 diffuse = albedo * (1.0 - u_metallic * 0.8) * diff * u_lightColor * 1.4;
+    vec3 specular = u_lightColor * fresnel * (aniso * 1.5 + coat * 1.2);
+
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
     vec3 ambient = albedo * vec3(0.08, 0.06, 0.12)
                  + albedo * u_bounceColor * (0.9 + 1.6 * side)
-                 + mix(albedo, vec3(1.0), 0.3) * u_bounceColor * pow(1.0 - max(dot(N, V), 0.0), 3.0) * (0.6 + u_metallic);
+                 + mix(albedo, vec3(1.0), 0.3) * u_bounceColor * pow(1.0 - NdotV, 3.0) * (0.6 + u_metallic);
 
     // Soft spot fill so side-on plates read under the overhead spotlight.
-    vec3 fill = albedo * u_lightColor * spot * (0.28 + 0.22 * max(dot(N, V), 0.0)) * (1.0 - 0.5 * u_metallic)
-              + specColor * u_lightColor * spot * 0.35 * pow(1.0 - max(dot(N, V), 0.0), 2.0);
+    vec3 fill = albedo * u_lightColor * spot * (0.28 + 0.22 * NdotV) * (1.0 - 0.5 * u_metallic)
+              + F0 * u_lightColor * spot * 0.35 * pow(1.0 - NdotV, 2.0);
     vec3 color = ambient * 0.6 + fill + lit * (diffuse + specular);
     if (u_emissive > 0.0) {
         float flicker = 0.85 + 0.15 * sin(u_time * 17.0 + fragPosition.y * 9.0);
@@ -88,13 +129,11 @@ void main() {
     }
     if (u_flashIntensity > 0.0) {
         vec3 d = u_flashPos - fragPosition;
-        float dist = length(d);
-        float att = clamp(1.0 - dist / 4.0, 0.0, 1.0);
-        color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, d / max(dist, 1e-4)), 0.0);
+        float att = clamp(1.0 - length(d) / 4.5, 0.0, 1.0);
+        color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, normalize(d)), 0.0);
     }
     color = mix(color, vec3(1.5), u_hitFlash * 0.6);
     if (u_dissolve > 0.0) {
-        // Digital dissolve: blocky cells blink out from the tip, edges burn in the team colour.
         float n = 0.65 * dnoise(fragPosition * 14.0) + 0.35 * dhash(floor(fragPosition * 40.0));
         if (n < u_dissolve) discard;
         float edge = 1.0 - smoothstep(u_dissolve, u_dissolve + 0.12, n);

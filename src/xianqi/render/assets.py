@@ -24,6 +24,7 @@ from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad
 
 log = logging.getLogger("xianqi.render")
 
+DEPTH_SLOT = 13    # texture unit reserved for the post-process scene depth texture
 SHADOW_SLOT = 14   # texture unit reserved for the spotlight depth map
 
 GL_SRC_ALPHA = 0x0302
@@ -269,7 +270,11 @@ class RenderAssets:
         self._programs: list[ShaderProgram] = []
         self.ready = False
         self.env = Env.SEA
+        self.ray_tracing = True
         self.camera = None   # the camera of the frame being drawn (for billboards)
+        self.cam_vp = rl.matrix_identity()
+        self.cam_inv_vp = rl.matrix_identity()
+        self.cam_view_pos = (0.0, 5.0, 5.0)
         if not deferred:
             for _label, fn in self.steps():
                 fn()
@@ -314,6 +319,8 @@ class RenderAssets:
             self.void = self._prog(None, "dark_void.fs")
             self.gradient = self._prog(None, "ui_gradient.fs")
             self.fxaa = self._prog(None, "fxaa.fs")
+            self.raytrace = self._prog(None, "raytrace.fs")
+            self.raytrace.set_int("u_depthTex", DEPTH_SLOT)
 
         out += [("Compiling wood PBR + shadow shaders", shaders_wood),
                 ("Compiling sea, sky, lava, droplet & ripple shaders", shaders_water),
@@ -389,6 +396,8 @@ class RenderAssets:
             self.ready = True
             self.set_env(self.env)
             self.set_calm_rects(self.board_calm_rects())
+            self.set_sdf_scene()
+            self.set_ray_tracing(self.ray_tracing)
 
         out += [("Baking tileable sea normals", bake_water),
                 ("Engraving piece glyphs", glyphs),
@@ -428,6 +437,42 @@ class RenderAssets:
 
     def board_calm_rects(self):
         return [layout.RED_PLATEAU, layout.BLACK_PLATEAU]
+
+    def set_sdf_scene(self, discs=(), boxes=(), spheres=(), flash=None) -> None:
+        """Upload analytic SDF primitives (pieces, arena boxes) for
+        ray-marched glossy reflections, soft shadows and ambient occlusion."""
+        discs = list(discs)[:32]
+        boxes = list(boxes)[:12]
+        for prog in (self.wood, self.water):
+            prog.set_int("u_discCount", len(discs))
+            if discs:
+                prog.set_vec4_array("u_discs", discs, 32)
+        self.wood.set_int("u_boxCount", len(boxes))
+        if boxes:
+            self.wood.set_vec4_array("u_boxMin", [b[0] for b in boxes], 12)
+            self.wood.set_vec4_array("u_boxMax", [b[1] for b in boxes], 12)
+        if flash is not None:
+            self.wood.set_vec("u_flashPos", flash.pos)
+            self.wood.set_vec("u_flashColor", flash.color)
+            self.wood.set_float("u_flashIntensity", flash.intensity)
+        else:
+            self.wood.set_float("u_flashIntensity", 0.0)
+
+    def set_ray_tracing(self, enabled: bool) -> None:
+        self.ray_tracing = bool(enabled)
+        if not self.ready:
+            return
+        flag = 1 if self.ray_tracing else 0
+        for prog in (self.wood, self.water, self.sky_clouds, self.lava):
+            prog.set_int("u_rayTracing", flag)
+
+    def capture_camera(self, view_pos) -> None:
+        """Capture the active 3D camera's view-projection and inverse matrices for screen-space ray tracing."""
+        view = rl.rl_get_matrix_modelview()
+        proj = rl.rl_get_matrix_projection()
+        self.cam_vp = rl.matrix_multiply(view, proj)
+        self.cam_inv_vp = rl.matrix_invert(self.cam_vp)
+        self.cam_view_pos = tuple(view_pos)
 
     @property
     def surface_y(self) -> float:

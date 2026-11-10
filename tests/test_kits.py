@@ -88,5 +88,115 @@ class TestPickupsAndKits(unittest.TestCase):
         self.assertGreater(data.kit(Kind.CHARIOT).damage, data.kit(Kind.SOLDIER).damage)
 
 
+class _DummyAssets:
+    def __init__(self):
+        self.manifest = {"fps": 30.0}
+        self.clips = {"polearm": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
+                                  "Anim_Combo_1": None, "Anim_Air_Idle": None},
+                      "crossbow": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
+                                   "Anim_Aim_Hold": None, "Anim_Aim_Walk": None, "Anim_Shoot": None}}
+
+
+class _DummyRig:
+    def __init__(self, family: str):
+        import math
+        self.family = family
+        self.assets = _DummyAssets()
+        self.scale = 1.0
+        self.yaw = 0.0
+        self.position = (0.0, 0.0, 0.0)
+        self.clip = "Anim_Idle"
+        self.clip_time = 0.0
+        self.speed = 1.0
+        self.frozen = False
+        self.hit_flash = 0.0
+        self.weapon_target = 1.0
+        self.special_pose = False
+        self.bow_drawn = False
+        self.leg_clip = "Anim_Walk"
+        self.leg_time = 0.0
+        self.leg_speed = 1.0
+        self.leg_w = 0.0
+        self.aim_pitch = 0.0
+        self.pitch_w = 0.0
+        self.roll = 0.0
+        self.spin_axis = (0.0, 1.0, 0.0)
+        self.extend = 0.0
+        self.ext_droop = 0.0
+        self.chain_mode = "idle"
+        self._math = math
+
+    def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
+        self.clip = clip
+        if restart:
+            self.clip_time = 0.0
+        self.speed = speed
+
+    def blend_loop(self, clip: str) -> None:
+        self.clip = clip
+
+    def clip_frame(self) -> float:
+        return self.clip_time * 30.0
+
+    def clip_length(self, clip: str | None = None) -> float:
+        return 1.0
+
+    def clip_done(self) -> bool:
+        return self.clip_time >= 1.0
+
+    def set_transform(self, pos, yaw: float) -> None:
+        self.position = pos
+        self.yaw = yaw
+
+    def forward(self):
+        return (self._math.sin(self.yaw), 0.0, self._math.cos(self.yaw))
+
+    def update_pose(self, dt: float) -> None:
+        if not self.frozen:
+            self.clip_time += dt * self.speed
+
+    def update_attachments(self, dt: float) -> None:
+        pass
+
+
+class TestFighterFacingAndRayTracing(unittest.TestCase):
+    def test_sideways_walk_turns_toward_side_and_attack_snaps_straight(self):
+        import math
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        f = Fighter(_DummyRig("polearm"), Kind.GENERAL)
+        # Walk sideways (+X) while camera faces straight (+Z, face_yaw = 0.0)
+        for _ in range(15):
+            f.update(1 / 60, Intent(move=(1.0, 0.0), face_yaw=0.0), None)
+        self.assertEqual(f.state, State.RUN)
+        self.assertAlmostEqual(f.yaw, math.pi / 2, delta=0.05)
+
+        # Attacking immediately turns back straight toward camera facing (0.0)
+        f.update(1 / 60, Intent(move=(1.0, 0.0), light=True, face_yaw=0.0), None)
+        self.assertEqual(f.state, State.ATTACK)
+        self.assertAlmostEqual(f.yaw, 0.0, places=5)
+        self.assertAlmostEqual(f.rig.yaw, 0.0, places=5)
+
+    def test_elephant_bow_aim_turns_back_straight(self):
+        import math
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        f = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT)
+        for _ in range(15):
+            f.update(1 / 60, Intent(move=(-1.0, 0.0), face_yaw=0.0), None)
+        self.assertAlmostEqual(f.yaw, -math.pi / 2, delta=0.05)
+
+        # Aiming bow with Elephant snaps back straight
+        f.update(1 / 60, Intent(move=(-1.0, 0.0), light_held=True, face_yaw=0.0), None)
+        self.assertEqual(f.state, State.AIM)
+        self.assertAlmostEqual(f.yaw, 0.0, places=5)
+        self.assertAlmostEqual(f.rig.yaw, 0.0, places=5)
+
+    def test_profile_ray_tracing_default(self):
+        from xianqi.core.profile import Profile
+        p = Profile()
+        self.assertTrue(p.ray_tracing)
+
+
 if __name__ == "__main__":
     unittest.main()

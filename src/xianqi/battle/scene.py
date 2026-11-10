@@ -204,6 +204,7 @@ class DuelScene(Scene):
             rl.unload_render_texture(self._rt)
         a.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         a.set_calm_rects(a.board_calm_rects())
+        a.set_sdf_scene()
         a.set_env(self._prev_env)
 
     def restart(self) -> None:
@@ -433,9 +434,15 @@ class DuelScene(Scene):
         for prog in (a.wood, a.water, a.sky_clouds, a.lava):
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
+        boxes = [
+            ((b.x0, 0.0, b.z0, 0.0), (b.x1, b.top, b.z1, 1.0 if (b.x0 + b.x1) < 0 else -1.0))
+            for b in self.sim.terrain.boxes[:12]
+        ]
+        a.set_sdf_scene(boxes=boxes, flash=self.flash)
         self.combat.apply_frame(view_pos, t, self.flash)
 
         rl.begin_mode_3d(self.camera.cam)
+        a.capture_camera(view_pos)
         light.bind()
         self.arena.draw_opaque(a)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)

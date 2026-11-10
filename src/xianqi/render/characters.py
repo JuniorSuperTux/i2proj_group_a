@@ -98,9 +98,10 @@ class CombatAssets:
             self._props[name] = C.LoadModel(_p(f)) if f else None
         return self._props[name]
 
-    def apply_frame(self, view_pos, t: float, flash: FlashLight) -> None:
+    def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=()) -> None:
         """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light."""
         light = self.render.light
+        rt_flag = 1 if getattr(self.render, "ray_tracing", True) else 0
         for prog in self.lit_programs:
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
@@ -108,6 +109,7 @@ class CombatAssets:
             prog.set_vec("u_flashPos", flash.pos)
             prog.set_vec("u_flashColor", flash.color)
             prog.set_float("u_flashIntensity", flash.intensity)
+            prog.set_int("u_rayTracing", rt_flag)
 
     def unload(self) -> None:
         for arr, n in self._clip_arrays:
