@@ -119,6 +119,10 @@ class SkillRenderer:
                 p = self._mini_pos(e)
                 v.particles.append(Particle(p, (random.uniform(-0.5, 0.5), 1.0, random.uniform(-0.5, 0.5)), 0.3, 0.3,
                                             0.18, (255, random.randint(110, 180), 30), "ember", grow=0.4))
+            elif e.kind == "nuke" and not e.done:
+                v.particles.append(Particle(e.p, (random.uniform(-0.4, 0.4), 0.6, random.uniform(-0.4, 0.4)), 0.9, 0.9,
+                                            0.3, (110, 105, 100), "smoke", grow=1.0))
+                v.particles.append(Particle(e.p, mul(e.d, -4.0), 0.25, 0.25, 0.14, (255, 160, 50), "ember"))
             elif e.kind == "kunai" and random.random() < 0.6:
                 v.particles.append(Particle(e.p, (0, 0.3, 0), 0.25, 0.25, 0.04, (190, 240, 255), "spark"))
             elif e.kind in ("chariot", "achariot") and e.age >= e.delay_t and random.random() < 0.8:
@@ -182,6 +186,24 @@ class SkillRenderer:
                     self._model(self.blade_model, self._aim_matrix(d, base, 0.85), emissive=0.6, col=team)
             if f.mounted:
                 self._draw_horse(f)
+            if f.state == State.ULT_TARGET and f.kit.kit == "cannon":
+                self._draw_cannon_nuke(f)
+
+    def _draw_cannon_nuke(self, f) -> None:
+        """Cannon ult (24): the nuke is carried from the off hand into the mortar's mouth."""
+        from ..battle.data import NUKE_LOAD
+        part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
+        if part is None or part.matrix is None:
+            return
+        from ..combat.mathx import xform_point
+        muzzle = xform_point(part.matrix, part.meta["muzzle"])
+        hand = f.rig.bone_world("Hand_L")
+        u = min(1.0, f.state_time / NUKE_LOAD)
+        e = u * u * (3.0 - 2.0 * u)
+        lift = 0.35 * math.sin(math.pi * e)                 # arcs up and over into the barrel
+        p = (hand[0] + (muzzle[0] - hand[0]) * e, hand[1] + (muzzle[1] - hand[1]) * e + lift,
+             hand[2] + (muzzle[2] - hand[2]) * e)
+        self.prop("atomic_bomb", compose(scale(0.38), rot_y(f.yaw), translate(p)), emissive=0.3 * e)
 
     def _draw_horse(self, f) -> None:
         body = compose(rot_y(f.yaw), translate((f.position[0], f.position[1], f.position[2])))
@@ -212,6 +234,8 @@ class SkillRenderer:
             elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL + 0.02:
                 p = self._mini_pos(e)
                 self.prop("meteor", compose(scale(0.42), rot_axis("X", e.age * 600.0), translate(p)), emissive=1.4)
+            elif e.kind == "nuke" and not e.done:
+                self.prop("atomic_bomb", compose(scale(0.55), rot_axis("X", 90.0), self._aim_matrix(e.d, e.p)))
             elif e.kind == "kunai" and self.blade_model is not None:
                 team = TEAM.get(e.owner, (0.8, 0.95, 1.0))
                 self._model(self.blade_model, self._aim_matrix(e.d, e.p, 0.85), emissive=0.8, col=team)
@@ -286,6 +310,8 @@ class SkillRenderer:
                 self._floor_quad(e.x, e.z, E.MiniMeteor.R, 3, (1.0, 0.45, 0.1), fill=e.age / E.MiniMeteor.FALL)
             elif e.kind == "achariot" and e.age < 0.5:
                 self._lane_quad(e.start, e.d, e.length, E.CHARIOT_HALF_W, col, life=1.0 - e.age / 0.5)
+            elif e.kind == "net":
+                self._draw_net(e, col)
             elif e.kind == "kunai":
                 tr = e.trail
                 for i in range(len(tr) - 1):
@@ -310,7 +336,7 @@ class SkillRenderer:
                 spikes.append(e)
             elif e.kind == "bolt":                          # arrows (20.3)
                 tr = e.trail
-                glow = (120, 255, 200) if e.ult else (255, 240, 210)
+                glow = TEAM8.get(e.owner, (255, 255, 255)) if e.ult else (255, 240, 210)   # ult: team trail (24)
                 for i in range(len(tr) - 1):
                     C.DrawLine3D(tr[i], tr[i + 1], _c(glow, 200 * (1 - i / 8)))
                 L = math.sqrt(sum(v * v for v in e.v)) or 1.0
@@ -320,11 +346,21 @@ class SkillRenderer:
             elif e.kind == "push" and e.age < 0.6:
                 rr = 5.5 * e.age / 0.6
                 C.DrawCircle3D((e.x, 0.1, e.z), rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 255 * (1 - e.age / 0.6)))
-        for f in fighters:                                         # nuke targeting circle, seen by both players
+        for f in fighters:                                         # nuke laser sight, seen by both players (24)
             if f.state == State.ULT_TARGET and f.aim_point is not None:
+                from ..battle.data import NUKE_LOAD
                 ax, az = max(-14.5, min(14.5, f.aim_point[0])), max(-14.5, min(14.5, f.aim_point[2]))
-                owner = 0 if f.rig.side is Side.RED else 1
-                self._floor_quad(ax, az, E.BOMB_R, 3, TEAM[owner], fill=0.25 + 0.15 * math.sin(t * 6.0))
+                ready = f.state_time >= NUKE_LOAD
+                self._floor_quad(ax, az, E.BOMB_R, 3, (1.0, 0.08, 0.05),
+                                 fill=(0.3 + 0.15 * math.sin(t * 8.0)) if ready else 0.1, life=1.0 if ready else 0.4)
+                part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
+                if ready and part is not None and part.matrix is not None:
+                    from ..combat.mathx import xform_point
+                    m = xform_point(part.matrix, part.meta["muzzle"])
+                    tgt = (ax, max(0.03, f.aim_point[1]), az)
+                    C.DrawCylinderEx(m, tgt, 0.012, 0.012, 6, (255, 30, 20, 255))
+                    C.DrawCylinderEx(m, tgt, 0.04, 0.04, 6, (255, 40, 30, 70))
+                    C.DrawSphere(tgt, 0.12 + 0.03 * math.sin(t * 12.0), (255, 40, 30, 220))
         C.EndBlendMode()
         C.rlEnableDepthMask()
         for e in spikes:                                           # solid rock spikes
@@ -336,6 +372,31 @@ class SkillRenderer:
             for k in (-1, 1):
                 C.DrawCylinderEx(tail, (tail[0] + d[0] * 0.16, tail[1] + d[1] * 0.16 + 0.03 * k, tail[2] + d[2] * 0.16),
                                  0.004, 0.03, 3, (90, 255, 190, 255) if ult else (220, 40, 50, 255))
+
+    def _draw_net(self, e, col) -> None:
+        """Elephant net (24): a rope mesh in flight / on the ground, wrapped round whoever it caught."""
+        rope = (230, 205, 140, 230)
+        if e.caught is not None:
+            c = e.p
+            for k in range(5):                                 # rings around the body
+                y = c[1] - 0.8 + k * 0.4
+                C.DrawCircle3D((c[0], y, c[2]), 0.45, (1, 0, 0), 90.0, rope)
+            for k in range(8):                                 # vertical ropes
+                a = k * math.pi / 4
+                x, z = c[0] + math.cos(a) * 0.45, c[2] + math.sin(a) * 0.45
+                C.DrawLine3D((x, c[1] - 0.85, z), (x, c[1] + 0.9, z), rope)
+            return
+        r = e.radius()
+        p = e.p
+        n = 6
+        for i in range(n + 1):                                 # square rope grid, flat
+            o = -r + 2 * r * i / n
+            sag = 0.0 if e.landed else -0.15 * (1 - (o / r) ** 2)
+            C.DrawLine3D((p[0] + o, p[1] + sag, p[2] - r), (p[0] + o, p[1] + sag, p[2] + r), rope)
+            C.DrawLine3D((p[0] - r, p[1] + sag, p[2] + o), (p[0] + r, p[1] + sag, p[2] + o), rope)
+        for sx in (-1, 1):                                     # weights at the corners
+            for sz in (-1, 1):
+                C.DrawSphere((p[0] + sx * r, p[1], p[2] + sz * r), 0.06, (90, 80, 70, 255))
 
     def _draw_lasers(self, e, col) -> None:
         fade = max(0.0, 1.0 - e.age / E.LASER_LIFE)

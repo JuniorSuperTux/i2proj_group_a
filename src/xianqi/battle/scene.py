@@ -259,7 +259,7 @@ class DuelScene(Scene):
 
         self._keep_captured()
         me = self.sim.local
-        targeting = me.state == State.ULT_TARGET
+        targeting = False                                 # the nuke now aims with the normal crosshair (24)
         self.camera.freeze_look = targeting
         if targeting:                                     # nuke: the mouse slides the blast circle (20.5)
             if self._nuke_aim is None:

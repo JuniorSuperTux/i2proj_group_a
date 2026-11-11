@@ -49,7 +49,7 @@ FAMILY_CLIPS = {
     "chains": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Chain_Whirl"],
     "bow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Aim_Walk", "Anim_Bow_Shoot"],
     "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire"],
-    "sword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spiral"],
+    "sword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spiral", "Anim_Throw"],
     "csword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spin"],
 }
 CLIP_NAMES = sorted({c for v in FAMILY_CLIPS.values() for c in v})
@@ -221,7 +221,7 @@ def _plant(g):
                  (40, P(g, hR=down, spine=[("X", 24)], hips=(0, -0.06, -0.22), fL=(0.18, -0.38, 0.09))), (52, g)])
 
 
-def _flurry(g, stabs=6, every=8):
+def _flurry(g, stabs=4, every=8):
     """Horse "Dragon Flurry" (22): braced lunge stance, the spear stabs in and out of a
     cone in front, each stab fanned to a slightly different angle."""
     fan = [0, -14, 12, -6, 16, -16, 6, -10]

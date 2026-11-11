@@ -371,20 +371,13 @@ class Bolt(Ent):
                 continue
             if any(math.dist(c, self.p) < r + 0.35 for c, r in f.rig.hurt_spheres()):   # bigger arrow hitbox (20.3)
                 self.hit.add(id(f))
-                eng.damage_side(self.owner, f, self.dmg, burn=(8.0, 3.0) if self.ult else None,
-                                point=self.p)
+                eng.damage_side(self.owner, f, self.dmg, point=self.p)
                 eng.fx_impact(self.p, 0.3, "bolt_hit", self.owner)
-                if self.ult and eng.authoritative:
-                    eng.spawn(Zone(self.owner, [f.position[0], f.position[2], 1.4, 10.0, 3.0]))
-                if not self.ult:
-                    self.alive = False
-                    return
+                self.alive = False
+                return
         blocked = eng.terrain is not None and eng.terrain.blocks(self.p)
         if self.p[1] <= 0.02 or blocked or self.age > 1.4 or max(abs(self.p[0]), abs(self.p[2])) > ARENA + 2:
             self.alive = False
-            if self.ult and eng.authoritative and self.p[1] <= 0.3:
-                eng.spawn(Zone(self.owner, [self.p[0], self.p[2], 1.4, 10.0, 3.0]))
-                eng.add_mark(self.p[0], self.p[2], 1.0, "scorch", self.owner)
 
 
 class PushField(Ent):
@@ -499,6 +492,11 @@ class AimedChariot(Ent):
         super().update(dt, eng)
         self.prog += CHARIOT_SPEED * dt
         p = self.pos()
+        front = (p[0] + self.d[0] * 1.4, 0.8, p[2] + self.d[2] * 1.4)
+        if (eng.terrain is not None and eng.terrain.blocks(front)) or self.prog > self.length:
+            eng.fx_impact((front[0], 0.8, front[2]), 1.5, "chariot_break", self.owner)   # shatters (24)
+            self.alive = False
+            return
         side = (-self.d[2], 0.0, self.d[0])
         for f in eng.enemies_of(self.owner):
             rel = (f.position[0] - p[0], 0.0, f.position[2] - p[2])
@@ -511,8 +509,135 @@ class AimedChariot(Ent):
             self.alive = False
 
 
+def nuke_blast(eng, owner, x, z) -> None:
+    """Cannon nuke detonation (shared by the old drop and the fired shell)."""
+    p = (x, 0.0, z)
+    eng.fx_impact(p, BOMB_R, "nuke", owner)
+    for f in eng.all_fighters():
+        if f is eng.fighter_of(owner):
+            continue
+        if _planar(f.position, p) < BOMB_R:
+            away = eng.away(p, f.position)
+            eng.damage_side(owner, f, BOMB_DMG, burn=(12.0, 4.0), knock=(away[0] * 16.0, 0.0, away[2] * 16.0))
+    if eng.authoritative:
+        eng.spawn(Zone(owner, [x, z, BOMB_R * 0.7, 10.0, 4.0]))
+        eng.add_mark(x, z, BOMB_R, "scorch", owner)
+
+
+class NukeShell(Ent):
+    """Cannon ult (24): the loaded nuke, fired at the laser point; detonates on arrival or impact."""
+    kind = "nuke"
+
+    def __init__(self, owner, args):            # sx, sy, sz, tx, ty, tz
+        super().__init__(owner, args)
+        sx, sy, sz, tx, ty, tz = args
+        from ..battle.data import NUKE_SPEED
+        self.p = (sx, sy, sz)
+        self.t = (tx, max(0.0, ty), tz)
+        d = (tx - sx, self.t[1] - sy, tz - sz)
+        L = math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2) or 1.0
+        self.d = (d[0] / L, d[1] / L, d[2] / L)
+        self.left = L
+        self.speed = NUKE_SPEED
+        self.done = False
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        if self.done:
+            self.alive = False
+            return
+        step = self.speed * dt
+        nxt = (self.p[0] + self.d[0] * step, self.p[1] + self.d[1] * step, self.p[2] + self.d[2] * step)
+        hit_wall = eng.terrain is not None and eng.terrain.blocks(nxt)
+        self.left -= step
+        if self.left <= 0.0 or hit_wall or nxt[1] <= 0.02 or self.age > 4.0:
+            at = self.t if self.left <= 0.0 else self.p
+            nuke_blast(eng, self.owner, at[0], at[2])
+            self.done = True
+        self.p = nxt
+
+
+class Net(Ent):
+    """Elephant special (24): a thrown net; whoever it catches (or lands close to) is held
+    still, then slowed."""
+    kind = "net"
+
+    def __init__(self, owner, args):            # x, y, z, dx, dy, dz
+        super().__init__(owner, args)
+        x, y, z, dx, dy, dz = args
+        from ..battle.data import NET_SPEED
+        L = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+        self.p = (x, y, z)
+        self.v = (dx / L * NET_SPEED, dy / L * NET_SPEED + 2.5, dz / L * NET_SPEED)
+        self.caught = None                     # fighter it wraps
+        self.landed = False
+        self.hold = 0.0
+
+    def radius(self) -> float:
+        from ..battle.data import NET_R
+        return NET_R * min(1.0, 0.35 + self.age * 2.5)
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        from ..battle.data import NET_SLOW, NET_STUN
+        if self.caught is not None:
+            self.hold -= dt
+            f = self.caught
+            self.p = (f.position[0], f.position[1] + 0.9, f.position[2])
+            if self.hold <= 0.0 or f.state.name == "DEATH":
+                self.alive = False
+            return
+        if not self.landed:
+            p = self.p
+            self.v = (self.v[0], self.v[1] - 9.0 * dt, self.v[2])
+            self.p = (p[0] + self.v[0] * dt, p[1] + self.v[1] * dt, p[2] + self.v[2] * dt)
+            if self.p[1] <= 0.05 or (eng.terrain is not None and eng.terrain.blocks(self.p)):
+                self.landed = True
+                self.p = (self.p[0], 0.05, self.p[2])
+        reach = self.radius() + (0.6 if self.landed else 0.4)
+        for f in eng.enemies_of(self.owner):
+            c = (f.position[0], f.position[1] + 0.9, f.position[2])
+            if math.dist(c, self.p) < reach + 0.5 and f.state.name != "DEATH":
+                self.caught = f
+                self.hold = NET_STUN
+                if eng.scoring:
+                    f.apply_stun(NET_STUN)
+                    f.slow_t = max(f.slow_t, NET_STUN + NET_SLOW)
+                eng.fx_impact(c, 1.0, "net", self.owner)
+                return
+        if self.landed and self.age > 0.6 or self.age > 2.0:
+            self.alive = False
+
+
+class Blast(Ent):
+    """Chariot missile explosion (24); the caster is immune."""
+    kind = "blast"
+
+    def __init__(self, owner, args):            # x, y, z
+        super().__init__(owner, args)
+        self.p = tuple(args)
+        self.done = False
+
+    def update(self, dt, eng):
+        super().update(dt, eng)
+        from ..battle.data import MISSILE_DMG, MISSILE_R
+        if not self.done:
+            self.done = True
+            eng.fx_impact(self.p, MISSILE_R, "missile", self.owner)
+            for f in eng.enemies_of(self.owner):
+                c = (f.position[0], f.position[1] + 0.9, f.position[2])
+                if math.dist(c, self.p) < MISSILE_R + 0.4:
+                    away = eng.away(self.p, f.position)
+                    eng.damage_side(self.owner, f, MISSILE_DMG, knock=(away[0] * 12.0, 7.0, away[2] * 12.0),
+                                    burn=(8.0, 2.5))
+            if eng.authoritative:
+                eng.add_mark(self.p[0], self.p[2], MISSILE_R * 0.8, "scorch", self.owner)
+        if self.age > 0.2:
+            self.alive = False
+
+
 KINDS = {c.kind: c for c in (Zone, Meteor, ChariotRun, Lasers, Bubble, ForceField, SpikeWave, Spears, Bomb, Bolt,
-                             PushField, Kunai, MiniMeteor, AimedChariot)}
+                             PushField, Kunai, MiniMeteor, AimedChariot, NukeShell, Net, Blast)}
 
 
 def make(kind: str, owner: int, args: list) -> Ent | None:

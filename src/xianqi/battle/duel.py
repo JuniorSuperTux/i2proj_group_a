@@ -265,8 +265,8 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         acc["BLOCK"] = False          # reserved (15.5)
     if it.dash:
         it.dash = f.can_dash() and dash.try_trigger()
-        if it.dash and f.mounted:
-            dash.remaining *= data.MOUNT_DASH_CD                    # war horse: dash cooldown -25% (23)
+        if it.dash and f.horse_buff:
+            dash.remaining *= data.HORSE_BUFF_CD                    # Horse ult: dash cooldown x0.25 (24)
         acc["DASH"] = it.dash
     return it, acc
 

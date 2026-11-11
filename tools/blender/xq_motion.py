@@ -543,6 +543,13 @@ def sword_clips(g):
     k.append((54, g))
     C["Anim_Special_Spiral"] = (54, k)
 
+    # Advisor ult throw (23): the free left hand flicks a blade forward.
+    cock = P(g, hL=(V(0.06, -0.02, 1.42), V(0.0, -0.3, 0.95), V(0, 0, -1)), chest=[("Z", 14)],
+             hipsrot=[("Z", 6)], head=[("Z", -10)])
+    flick = P(g, hL=(V(0.10, -0.56, 1.42), V(0.0, -1.0, 0.1), V(0, 0, -1)), chest=[("Z", -16)],
+              hipsrot=[("Z", -8)], spine=[("X", 10)], head=[("Z", 12)], gripL=0.2)
+    C["Anim_Throw"] = (18, [(0, g), (4, cock), (8, flick), (11, flick), (18, g)])
+
     # Ultimate: one huge ~200 degree slice - deep coil, a held beat, then an explosive sweep.
     coil = S(-125, 0.05, lunge=-0.4, crouch=1.4)
     coil["hL"] = fist_L((0.30, -0.42, 1.30))           # free hand aims at the enemy

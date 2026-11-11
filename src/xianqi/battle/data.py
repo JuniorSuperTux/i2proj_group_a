@@ -147,7 +147,7 @@ KIT: dict[Kind, DuelKit] = {
     Kind.SOLDIER: DuelKit("pawn", 1.5, 1.0, 12.0, 0.8),
     Kind.ADVISOR: DuelKit("pawn", 1.0, 1.0, 18.0, 12.0),      # Soldier's kit at 1.5x; ult = 6 blades (23)
     Kind.ELEPHANT: DuelKit("crossbow", 1.0, 0.6, 12.0, 6.0),
-    Kind.HORSE: DuelKit("spear", 2.0, 1.5, 18.0, 6.0),          # ult: ride a war horse for 6 s (23)
+    Kind.HORSE: DuelKit("spear", 2.0, 1.5, 18.0, 7.5),          # ult: 7.5 s movement buff (24)
     Kind.CHARIOT: DuelKit("guandao", 1.5, 1.5, 22.0, 3.6),
     Kind.CANNON: DuelKit("cannon", 1.0, 2.0, SHELL_INNER_DMG, 7.0),
     Kind.GENERAL: DuelKit("gspear", 1.2, 1.5, 20.0, 5.0),       # spear (23); ult: aimed meteor rain
@@ -186,15 +186,24 @@ DRAGON_BREATH_HALF = 22.0     # deg
 DRAGON_BREATH_TICK, DRAGON_BREATH_DMG = 0.2, 6.0     # 30 DPS while inside
 # Advisor ult (23): six floating blades, LMB throws one at the crosshair.
 ADVISOR_BLADES = 6
-KUNAI_SPEED, KUNAI_DMG = 48.0, 34.0
+KUNAI_SPEED, KUNAI_DMG = 24.0, 34.0         # slow enough to see each blade fly (24)
 # Spear kits (23): left, right, then a Dragon Flurry of stabs as the third basic.
 SPEAR_KITS = ("gspear", "guandao", "spear")
 FLURRY_COMBO_MULT = 0.5       # x base damage per stab in the combo flurry (6 stabs)
 GENERAL_SPECIAL_REACH, GENERAL_SPECIAL_HALF, GENERAL_SPECIAL_MULT = 7.0, 100.0, 4.0
 MINI_METEOR_EVERY = 0.22      # s between aimed meteors during the General's ult
 CHARIOT_SLAM_REACH, CHARIOT_SLAM_HALF, CHARIOT_SLAM_MULT, CHARIOT_LUNGE = 6.0, 16.0, 2.2, 13.0
-RIPTIDE_SEC, RIPTIDE_SPEED, RIPTIDE_UP, RIPTIDE_DMG = 0.65, 12.0, 6.5, 32.0
-MOUNT_SPEED = 1.3             # Horse ult: faster on horseback
+RIPTIDE_SEC, RIPTIDE_SPEED, RIPTIDE_UP, RIPTIDE_DMG = 0.40, 24.0, 4.5, 32.0   # much faster (24)
+MOUNT_SPEED = 1.3             # (war horse retired in 24)
+HORSE_BUFF_SPEED = 1.35       # Horse ult (24): faster ...
+HORSE_BUFF_CD = 0.25          # ... and dash cooldown x0.25
+CHARIOT_CHARGE_RATE = 0.6     # Chariot special: clip rate while the mist gathers (quick, 24)
+MISSILE_SPEED, MISSILE_TURN, MISSILE_MAX = 20.0, 3.2, 5.0     # Chariot ult: steerable missile
+MISSILE_R, MISSILE_DMG = 4.5, 75.0
+NET_SPEED, NET_R, NET_STUN, NET_SLOW = 17.0, 1.4, 1.5, 1.5   # Elephant special (24)
+SLOW_FACTOR = 0.45            # movement while slowed
+BOW_ULT_CHARGE, BOW_ULT_MULT = 0.3, 2.0      # Elephant ult: full charge in 0.3 s, double damage
+NUKE_LOAD, NUKE_SPEED = 0.65, 34.0           # Cannon ult: load time, shell speed (24)
 MOUNT_DASH_CD = 0.75          # dash cooldown x0.75 while mounted
 MOUNT_SEAT = 0.62             # m the rider is lifted onto the saddle
 DRAGON_SWING_SPEED = 0.75     # basic / air swings play 25% slower

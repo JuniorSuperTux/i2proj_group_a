@@ -961,7 +961,7 @@
    },
    "Anim_Special_Flurry": {
     "file": "anims/polearm/Anim_Special_Flurry.glb",
-    "frames": 63,
+    "frames": 47,
     "fps": 60,
     "loop": false
    },
@@ -1372,6 +1372,12 @@
    "Anim_Special_Spiral": {
     "file": "anims/sword/Anim_Special_Spiral.glb",
     "frames": 55,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Throw": {
+    "file": "anims/sword/Anim_Throw.glb",
+    "frames": 19,
     "fps": 60,
     "loop": false
    }
