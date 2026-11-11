@@ -16,7 +16,25 @@ RED_BOTTOM = (0.92, 0.12, 0.20)
 
 def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0.0, size: float = 96.0, text: str = TITLE) -> float:
     font = rl.get_font_default()
-    s = size * ui_scale() * 1.25  # 96pt @ 1080p-equivalent
+    w = float(rl.get_screen_width())
+    h = float(rl.get_screen_height())
+    base_s = size * ui_scale() * 1.25  # 96pt @ 1080p-equivalent
+    aspect = w / max(1.0, h)
+
+    # In tall and thin windows (aspect < 1.6), allow the title banner to take up
+    # more screen space horizontally (up to ~85% of screen width), bounded by vertical headroom.
+    if aspect < 1.6 and size >= 80.0:
+        m_test = measure(font, text, 100.0, 100.0 * 0.06)
+        ratio = (m_test.x / 100.0) if m_test.x > 0 else 7.12
+        target_w = w * 0.85 * (size / 96.0)
+        w_driven_s = target_w / ratio
+        h_cap = h * 0.18 * 1.25 * (size / 96.0)
+        target_s = min(w_driven_s, h_cap)
+        t_blend = max(0.0, min(1.0, (1.6 - aspect) / 0.8))
+        s = max(base_s, base_s + (target_s - base_s) * t_blend)
+    else:
+        s = base_s
+
     spacing = s * 0.06
     m = measure(font, text, s, spacing)
     x, y = cx - m.x / 2, cy - m.y / 2

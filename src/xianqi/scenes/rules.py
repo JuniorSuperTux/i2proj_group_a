@@ -9,7 +9,7 @@ from ..game import Board, Kind, Piece, Side, rules
 from ..game.kits import KITS, MOVE_RULES
 from ..game.pieces import GLYPHS, NAMES
 from ..ui.miniboard import board_height, draw_mini_board
-from ..ui.widgets import C, TextButton, glow_text, measure, text, ui_scale
+from ..ui.widgets import C, TextButton, button_scale, glow_text, measure, text, ui_scale
 from .backdrop import BackdropScene
 
 EMPTY = "9/9/9/9/9/9/9/9/9/9 r"
@@ -143,9 +143,9 @@ class RulesScene(BackdropScene):
         super().__init__(app)
         self.dim = 0.55
         self.page = page
-        self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=24)
-        self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=24)
-        self.back_btn = TextButton("BACK", self.back, size=24)
+        self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=26)
+        self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=26)
+        self.back_btn = TextButton("BACK", self.back, size=26)
         self.fade = 1.0
         self.scroll = 0.0              # body scroll offset in px (21.3)
         self._scroll_max = 0.0
@@ -163,6 +163,13 @@ class RulesScene(BackdropScene):
     def update(self, dt: float) -> None:
         super().update(dt)
         self.fade = min(1.0, self.fade + dt * 4.0)
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        bsc = button_scale()
+        by = h * 0.92
+        btn_spacing = min(220.0 * bsc, w * 0.32)
+        self.prev_btn.layout(w / 2 - btn_spacing, by)
+        self.next_btn.layout(w / 2, by)
+        self.back_btn.layout(w / 2 + btn_spacing, by)
         if self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
@@ -269,9 +276,11 @@ class RulesScene(BackdropScene):
 
         text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.865, 14 * sc, C(config.TEXT_DIM), spacing=2,
              align="center")
+        bsc = button_scale()
         by = h * 0.92
-        self.prev_btn.layout(w / 2 - 220 * sc, by)
+        btn_spacing = min(220.0 * bsc, w * 0.32)
+        self.prev_btn.layout(w / 2 - btn_spacing, by)
         self.next_btn.layout(w / 2, by)
-        self.back_btn.layout(w / 2 + 220 * sc, by)
+        self.back_btn.layout(w / 2 + btn_spacing, by)
         for b in (self.prev_btn, self.next_btn, self.back_btn):
             b.draw(f)

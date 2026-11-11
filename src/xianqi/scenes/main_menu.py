@@ -50,10 +50,10 @@ class MainMenuScene(BackdropScene):
     def update(self, dt: float) -> None:
         super().update(dt)
         self.t += dt
-        if self.app.scenes.transitioning:
-            return
         w, h = rl.get_screen_width(), rl.get_screen_height()
         self.column.layout(w / 2, h * 0.44)
+        if self.app.scenes.transitioning:
+            return
         mouse, clicked = self.mouse()
         self.column.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_ESCAPE):
@@ -68,9 +68,11 @@ class MainMenuScene(BackdropScene):
         sc = ui_scale()
         # soft dark vignette band behind the title for legibility (no frame)
         rl.draw_rectangle_gradient_v(0, 0, w, int(h * 0.42), rl.Color(3, 3, 5, 170), rl.Color(3, 3, 5, 0))
-        draw_title(self.app.assets, self.app.fonts.title, w / 2, h * 0.22, self.app.time)
-        text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, h * 0.22 + 70 * sc,
+        title_h = draw_title(self.app.assets, self.app.fonts.title, w / 2, h * 0.22, self.app.time)
+        sub_y = h * 0.22 + title_h * 0.52 + 14 * sc
+        text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, sub_y,
              12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+        self.column.layout(w / 2, h * 0.44)
         self.column.draw(self.app.font)
         foot = 10 * sc
         rt_tag = "ON" if self.app.ray_tracing else "OFF"

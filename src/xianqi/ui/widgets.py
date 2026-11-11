@@ -28,6 +28,27 @@ def ui_scale() -> float:
     return max(0.6, min(rl.get_screen_height() / 900.0, rl.get_screen_width() / 1600.0 * 1.15))
 
 
+def button_scale() -> float:
+    """Scale factor for buttons and button columns.
+
+    In standard landscape / widescreen (aspect >= 1.6), matches ui_scale().
+    In tall and thin windows (aspect < 1.6, e.g. portrait or narrow windows),
+    scales buttons up based on available height instead of letting narrow width
+    clamp them to the minimum size, while ensuring buttons fit within screen width.
+    """
+    w = float(rl.get_screen_width())
+    h = float(rl.get_screen_height())
+    base = ui_scale()
+    aspect = w / max(1.0, h)
+    if aspect < 1.6:
+        h_target = max(0.9, min(1.5, h / 900.0))
+        w_cap = max(0.75, (w - 60.0) / 480.0)
+        target = min(h_target, w_cap)
+        t = max(0.0, min(1.0, (1.6 - aspect) / 0.8))
+        return max(base, base + (target - base) * t)
+    return base
+
+
 _CJK_FONT = None
 _UI_FONT = None          # Press Start 2P: pixel font, drawn on whole pixels with an outline (21.3)
 OUTLINE_RGB = (6, 5, 10)
@@ -220,9 +241,10 @@ class TextButton:
     def update(self, font, dt: float, mouse, clicked: bool) -> bool:
         btn_font = rl.get_font_default()
         lbl = self._display_label()
-        s = self.size * ui_scale()
+        bsc = button_scale()
+        s = self.size * bsc
         m = rl.measure_text_ex(btn_font, lbl, s, 3)
-        pad = 14 * ui_scale()
+        pad = 14 * bsc
         self.rect = rl.Rectangle(self.cx - m.x / 2 - pad, self.cy - m.y / 2 - pad * 0.5, m.x + pad * 2, m.y + pad)
         self.hovered = self.enabled and rl.check_collision_point_rec(mouse, self.rect)
         active = self.hovered or (self.focused and self.enabled)
@@ -240,7 +262,8 @@ class TextButton:
     def draw(self, font, draw_hint: bool = True) -> None:
         btn_font = rl.get_font_default()
         lbl = self._display_label()
-        s = self.size * ui_scale() * self.scale
+        bsc = button_scale()
+        s = self.size * bsc * self.scale
         m = rl.measure_text_ex(btn_font, lbl, s, 3)
         x, y = self.cx - m.x / 2, self.cy - m.y / 2
         if not self.enabled:
@@ -258,11 +281,11 @@ class TextButton:
             rl.end_blend_mode()
         rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, 160))
         rl.draw_text_ex(btn_font, lbl, rl.Vector2(x, y), s, 3, col)
-        glow_line(self.cx, y + m.y + 6 * ui_scale(), (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
+        glow_line(self.cx, y + m.y + 6 * bsc, (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
                   0.25 + 0.75 * self.glow if self.enabled else 0.0)
         if draw_hint and self.hint and self.glow > 0.05:
-            hs = 10 * ui_scale()
-            text(font, self.hint, self.cx, y + m.y + 12 * ui_scale(), hs, C(config.TEXT_DIM, self.glow), align="center")
+            hs = 10 * bsc
+            text(font, self.hint, self.cx, y + m.y + 12 * bsc, hs, C(config.TEXT_DIM, self.glow), align="center")
 
 
 class ButtonColumn:
@@ -274,7 +297,7 @@ class ButtonColumn:
         self.focus = -1
 
     def layout(self, cx: float, top: float) -> None:
-        sp = self.spacing * ui_scale()
+        sp = self.spacing * button_scale()
         for i, b in enumerate(self.buttons):
             b.layout(cx, top + i * sp)
 
@@ -306,8 +329,9 @@ class ButtonColumn:
                 active_glow = b.glow
         if active_hint and active_glow > 0.05:
             last_b = self.buttons[-1]
-            hy = last_b.cy + 38 * ui_scale()
-            hs = 10 * ui_scale()
+            bsc = button_scale()
+            hy = last_b.cy + 38 * bsc
+            hs = 10 * bsc
             text(font, active_hint, last_b.cx, hy, hs, C(config.TEXT_DIM, active_glow), align="center")
 
 

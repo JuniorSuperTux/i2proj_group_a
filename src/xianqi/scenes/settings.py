@@ -69,11 +69,11 @@ class SettingsScene(BackdropScene):
 
     def update(self, dt: float) -> None:
         super().update(dt)
-        if self.app.scenes.transitioning:
-            return
         self._refresh_labels()
         w, h = rl.get_screen_width(), rl.get_screen_height()
         self.column.layout(w / 2, h * 0.34)
+        if self.app.scenes.transitioning:
+            return
         mouse, clicked = self.mouse()
         self.column.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_ESCAPE):
@@ -88,6 +88,7 @@ class SettingsScene(BackdropScene):
                   C(config.TEXT), C(config.RED_ACCENT), align="center")
         text(self.app.font, "GRAPHICS  ·  RAY-TRACED LIGHTING & REFLECTIONS  ·  ENVIRONMENT",
              w / 2, h * 0.14 + 54 * sc, 12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+        self.column.layout(w / 2, h * 0.34)
         self.column.draw(self.app.font)
         text(self.app.font, "ESC BACK   ·   F4 RAY TRACING   ·   F2 FXAA   ·   B BATTLEFIELD",
              w / 2, h - 28 * sc, 10 * sc, C(config.TEXT_FAINT), spacing=1, align="center")

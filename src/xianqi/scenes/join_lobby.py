@@ -47,9 +47,9 @@ class JoinLobbyScene(BackdropScene):
                                     allowed="0123456789.:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-",
                                     placeholder=f"192.168.1.20:{config.GAME_PORT}")
         self.addr_input.on_submit = lambda v: self.connect_manual()
-        self.connect_btn = TextButton("CONNECT", self.connect_manual, size=24, accent=config.CYAN_ACCENT,
+        self.connect_btn = TextButton("CONNECT", self.connect_manual, size=28, accent=config.CYAN_ACCENT,
                                       accent2=config.RED_ACCENT)
-        self.back_btn = TextButton("BACK", self.back, size=26)
+        self.back_btn = TextButton("BACK", self.back, size=28)
 
     def enter(self) -> None:
         self.browser = LobbyBrowser()
@@ -131,6 +131,20 @@ class JoinLobbyScene(BackdropScene):
                 elif ev.kind == "message" and ev.msg.get("t") == P.T.START:
                     self._start_game(ev.msg, events[i + 1:])
                     return
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sc = ui_scale()
+        col_gap = 40 * sc
+        total_cols_w = (540 + 440) * sc + col_gap
+        if w < total_cols_w + 40:
+            margin = max(16.0, (w - total_cols_w) / 2)
+            left = margin
+            right = left + 540 * sc + col_gap
+        else:
+            left = w / 2 - 540 * sc
+            right = w / 2 + 80 * sc
+        top = h * 0.23
+        self.connect_btn.layout(right + 220 * sc, top + 195 * sc)
+        self.back_btn.layout(w / 2, h * 0.88)
         if self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
@@ -157,8 +171,15 @@ class JoinLobbyScene(BackdropScene):
         text(f, "YOU COMMAND BLACK  ·  將", w / 2, h * 0.08 + 50 * sc, 13 * sc, C(config.CYAN_ACCENT), spacing=2,
              align="center")
 
-        left = w / 2 - 540 * sc
-        right = w / 2 + 80 * sc
+        col_gap = 40 * sc
+        total_cols_w = (540 + 440) * sc + col_gap
+        if w < total_cols_w + 40:
+            margin = max(16.0, (w - total_cols_w) / 2)
+            left = margin
+            right = left + 540 * sc + col_gap
+        else:
+            left = w / 2 - 540 * sc
+            right = w / 2 + 80 * sc
         top = h * 0.23
 
         # -- lobby list -----------------------------------------------------

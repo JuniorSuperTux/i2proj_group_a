@@ -9,7 +9,7 @@ import pyray as rl
 from .. import config
 from ..game import Side
 from ..net import HostLink, HostSession, LobbyBeacon, local_ipv4_addresses
-from ..ui.widgets import ButtonColumn, C, TextButton, TextInput, glow_text, text, ui_scale
+from ..ui.widgets import ButtonColumn, C, TextButton, TextInput, button_scale, glow_text, text, ui_scale
 from ..render.environment import Env
 from ..render.environment import spec as env_spec
 from .backdrop import BackdropScene
@@ -33,7 +33,7 @@ class HostLobbyScene(BackdropScene):
         self.begin_btn = TextButton("BEGIN MATCH", self.begin, enabled=False)
         self.env_prev = TextButton("‹", lambda: self._cycle_env(-1), size=34)
         self.env_next = TextButton("›", lambda: self._cycle_env(1), size=34)
-        self.column = ButtonColumn([self.begin_btn, TextButton("BACK", self.back, size=26)], spacing=70)
+        self.column = ButtonColumn([self.begin_btn, TextButton("BACK", self.back, size=28)], spacing=70)
         self.t = 0.0
         self.log: list[str] = []
 
@@ -106,18 +106,20 @@ class HostLobbyScene(BackdropScene):
                 self.beacon.state = "full" if self.session.has_guest else "open"
                 self.beacon.update()
         self.begin_btn.enabled = self.session is not None and self.session.has_guest
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sc = ui_scale()
+        bsc = button_scale()
+        self.column.layout(w / 2, h * 0.77)
+        env_offset = max(160.0 * sc, 140.0 * bsc)
+        self.env_prev.layout(w / 2 - env_offset, h * 0.61)
+        self.env_next.layout(w / 2 + env_offset, h * 0.61)
         if self.app.scenes.transitioning:
             return
-        w, h = rl.get_screen_width(), rl.get_screen_height()
         mouse, clicked = self.mouse()
         self.name_input.update(dt, mouse, clicked)
         if not self.name_input.active and self.name_input.value != self.app.profile.name and clicked:
             self._rename(self.name_input.value)
-        self.column.layout(w / 2, h * 0.77)
         self.column.update(self.app.font, dt, mouse, clicked)
-        sc = ui_scale()
-        self.env_prev.layout(w / 2 - 150 * sc, h * 0.63)
-        self.env_next.layout(w / 2 + 150 * sc, h * 0.63)
         self.env_prev.update(self.app.font, dt, mouse, clicked)
         self.env_next.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_ESCAPE) and not self.name_input.active:
@@ -160,6 +162,11 @@ class HostLobbyScene(BackdropScene):
         text(f, "BATTLEFIELD", w / 2, h * 0.58, 11 * sc, C(config.TEXT_DIM), spacing=2, align="center")
         glow_text(f, env.title, w / 2, h * 0.61, 24 * sc, C(config.TEXT), C(ENV_ACCENT[env]), spacing=4)
         text(f, env_spec(env).blurb, w / 2, h * 0.61 + 32 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1, align="center")
+        bsc = button_scale()
+        env_offset = max(160.0 * sc, 140.0 * bsc)
+        self.env_prev.layout(w / 2 - env_offset, h * 0.61)
+        self.env_next.layout(w / 2 + env_offset, h * 0.61)
         self.env_prev.draw(f)
         self.env_next.draw(f)
+        self.column.layout(w / 2, h * 0.77)
         self.column.draw(f)
