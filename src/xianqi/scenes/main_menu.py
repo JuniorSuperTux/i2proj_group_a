@@ -11,8 +11,14 @@ from .backdrop import BackdropScene
 
 
 class MainMenuScene(BackdropScene):
-    def __init__(self, app) -> None:
+    def __init__(self, app, intro: bool = False) -> None:
         super().__init__(app)
+        self.intro = intro
+        self.bg_fade = 1.0 if not intro else 0.0
+        self.ui_fade = 1.0 if not intro else 0.0
+        if intro:
+            self.dim = 1.0
+            BackdropScene.shared_dim = 1.0
         self.column = ButtonColumn([
             TextButton("START LOBBY", self.start_lobby, hint="Host a LAN match on your network"),
             TextButton("JOIN LOBBY", self.join_lobby, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
@@ -52,6 +58,27 @@ class MainMenuScene(BackdropScene):
         self.t += dt
         w, h = rl.get_screen_width(), rl.get_screen_height()
         self.column.layout(w / 2, h * 0.44)
+
+        if self.intro:
+            mouse, clicked = self.mouse()
+            if clicked or rl.is_key_pressed(rl.KEY_SPACE) or rl.is_key_pressed(rl.KEY_ENTER):
+                self.bg_fade = 1.0
+                self.ui_fade = 1.0
+                self.dim = 0.0
+                self.intro = False
+            elif self.bg_fade < 1.0:
+                self.bg_fade = min(1.0, self.bg_fade + dt / 0.55)
+                self.dim = max(0.0, 1.0 - self.bg_fade)
+                return
+            elif self.ui_fade < 1.0:
+                self.ui_fade = min(1.0, self.ui_fade + dt / 0.38)
+                self.dim = 0.0
+                if self.ui_fade < 0.6:
+                    return
+            else:
+                self.dim = 0.0
+                self.intro = False
+
         if self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
@@ -72,17 +99,19 @@ class MainMenuScene(BackdropScene):
         sub_y = h * 0.22 + title_h * 0.52 + 14 * sc
         text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, sub_y,
              12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
-        self.column.layout(w / 2, h * 0.44)
-        self.column.draw(self.app.font)
-        foot = 10 * sc
-        rt_tag = "ON" if self.app.ray_tracing else "OFF"
-        binds = [f"F4  GLOBAL ILLUMINATION ({rt_tag})", "F2  FXAA", "F3  FPS", "F11  FULLSCREEN"]
-        line_h = 16 * sc
-        base_y = h - 28 * sc
-        for i, ln in enumerate(reversed(binds)):
-            text(self.app.font, ln, 24 * sc, base_y - line_h * (i + 1) - 4 * sc, foot, C(config.TEXT_FAINT), spacing=1)
-        text(self.app.font, f"v{__version__}", 24 * sc, base_y, foot, C(config.TEXT_FAINT), spacing=1)
-        env_label = f"BACKDROP < {self.app.env.title} > (B)"
-        text(self.app.font, env_label, w / 2, h - 28 * sc, foot, C(config.TEXT_DIM), spacing=1, align="center")
-        text(self.app.font, f"PLAYING AS {self.app.profile.name.upper()}", w - 24 * sc, h - 28 * sc, foot,
-             C(config.TEXT_DIM), spacing=1, align="right")
+
+        if self.ui_fade > 0.001:
+            u_alpha = self.ui_fade
+            self.column.draw(self.app.font, alpha=u_alpha)
+            foot = 10 * sc
+            rt_tag = "ON" if self.app.ray_tracing else "OFF"
+            binds = [f"F4  GLOBAL ILLUMINATION ({rt_tag})", "F2  FXAA", "F3  FPS", "F11  FULLSCREEN"]
+            line_h = 16 * sc
+            base_y = h - 28 * sc
+            for i, ln in enumerate(reversed(binds)):
+                text(self.app.font, ln, 24 * sc, base_y - line_h * (i + 1) - 4 * sc, foot, C(config.TEXT_FAINT, u_alpha), spacing=1)
+            text(self.app.font, f"v{__version__}", 24 * sc, base_y, foot, C(config.TEXT_FAINT, u_alpha), spacing=1)
+            env_label = f"BACKDROP < {self.app.env.title} > (B)"
+            text(self.app.font, env_label, w / 2, h - 28 * sc, foot, C(config.TEXT_DIM, u_alpha), spacing=1, align="center")
+            text(self.app.font, f"PLAYING AS {self.app.profile.name.upper()}", w - 24 * sc, h - 28 * sc, foot,
+                 C(config.TEXT_DIM, u_alpha), spacing=1, align="right")

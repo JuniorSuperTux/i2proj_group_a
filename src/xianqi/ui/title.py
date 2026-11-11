@@ -15,7 +15,7 @@ RED_BOTTOM = (0.92, 0.12, 0.20)
 
 
 def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0.0, size: float = 96.0, text: str = TITLE) -> float:
-    font = rl.get_font_default()
+    font = font or rl.get_font_default()
     w = float(rl.get_screen_width())
     h = float(rl.get_screen_height())
     base_s = size * ui_scale() * 1.25  # 96pt @ 1080p-equivalent
@@ -56,13 +56,16 @@ def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0
     # Gradient fill via shader (framebuffer-space rect so it works on HiDPI).
     sx = rl.get_render_width() / max(1, rl.get_screen_width())
     sy = rl.get_render_height() / max(1, rl.get_screen_height())
-    g = assets.gradient
-    g.set_vec("u_colTop", GOLD_TOP)
-    g.set_vec("u_colBottom", RED_BOTTOM)
-    g.set_vec("u_rect", (x * sx, (y + m.y * 0.12) * sy, (x + m.x) * sx, (y + m.y * 0.9) * sy))
-    g.set_float("u_screenH", float(rl.get_render_height()))
-    g.set_float("u_time", t)
-    rl.begin_shader_mode(g.shader)
-    rl.draw_text_ex(font, text, rl.Vector2(x, y), s, spacing, rl.WHITE)
-    rl.end_shader_mode()
+    g = getattr(assets, "gradient", None)
+    if g is not None and getattr(g, "valid", False):
+        g.set_vec("u_colTop", GOLD_TOP)
+        g.set_vec("u_colBottom", RED_BOTTOM)
+        g.set_vec("u_rect", (x * sx, (y + m.y * 0.12) * sy, (x + m.x) * sx, (y + m.y * 0.9) * sy))
+        g.set_float("u_screenH", float(rl.get_render_height()))
+        g.set_float("u_time", t)
+        rl.begin_shader_mode(g.shader)
+        rl.draw_text_ex(font, text, rl.Vector2(x, y), s, spacing, rl.WHITE)
+        rl.end_shader_mode()
+    else:
+        rl.draw_text_ex(font, text, rl.Vector2(x, y), s, spacing, rl.Color(255, 200, 100, 255))
     return m.y

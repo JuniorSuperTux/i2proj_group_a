@@ -37,31 +37,46 @@ class Scene:
 
 class SceneManager:
     FADE = 0.28
+    UI_FADE = 0.16
 
     def __init__(self) -> None:
         self.current: Optional[Scene] = None
         self._next: Optional[Scene] = None
-        self._fade = 0.0       # 0 = fully visible, 1 = black
+        self._fade = 0.0       # 0 = fully visible, 1 = black / hidden
         self._dir = 0          # +1 fading out, -1 fading in
+        self._ui_only = False  # when True, only UI fades; world/screen does not fade to black
 
-    def switch(self, scene: Scene, instant: bool = False) -> None:
+    def switch(self, scene: Scene, instant: bool = False, ui_only: bool = False) -> None:
         if instant or self.current is None:
             if self.current is not None:
                 self.current.exit()
             self.current = scene
             scene.enter()
             self._fade, self._dir = (1.0, -1) if not instant else (0.0, 0)
+            self._ui_only = ui_only if not instant else False
+            return
+        if self._dir > 0:
+            self._next = scene
+            self._ui_only = ui_only
             return
         self._next = scene
         self._dir = 1
+        self._ui_only = ui_only
 
     @property
     def transitioning(self) -> bool:
         return self._dir != 0
 
+    @property
+    def ui_alpha(self) -> float:
+        if self._ui_only and self._dir != 0:
+            return max(0.0, min(1.0, 1.0 - self._fade))
+        return 1.0
+
     def update(self, dt: float) -> None:
+        fade_time = self.UI_FADE if self._ui_only else self.FADE
         if self._dir > 0:
-            self._fade = min(1.0, self._fade + dt / self.FADE)
+            self._fade = min(1.0, self._fade + dt / fade_time)
             if self._fade >= 1.0 and self._next is not None:
                 if self.current is not None:
                     self.current.exit()
@@ -69,13 +84,14 @@ class SceneManager:
                 self.current.enter()
                 self._dir = -1
         elif self._dir < 0:
-            self._fade = max(0.0, self._fade - dt / self.FADE)
+            self._fade = max(0.0, self._fade - dt / fade_time)
             if self._fade <= 0.0:
                 self._dir = 0
+                self._ui_only = False
         if self.current is not None:
             self.current.update(dt)
 
     def draw_fade(self) -> None:
-        if self._fade > 0.001:
+        if not self._ui_only and self._fade > 0.001:
             rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(),
                               rl.Color(3, 3, 5, int(255 * self._fade)))

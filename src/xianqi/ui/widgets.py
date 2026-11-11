@@ -259,7 +259,9 @@ class TextButton:
         if self.enabled:
             self.on_click()
 
-    def draw(self, font, draw_hint: bool = True) -> None:
+    def draw(self, font, draw_hint: bool = True, alpha: float = 1.0) -> None:
+        if alpha <= 0.001:
+            return
         btn_font = rl.get_font_default()
         lbl = self._display_label()
         bsc = button_scale()
@@ -267,25 +269,25 @@ class TextButton:
         m = rl.measure_text_ex(btn_font, lbl, s, 3)
         x, y = self.cx - m.x / 2, self.cy - m.y / 2
         if not self.enabled:
-            col = C(config.TEXT_FAINT)
+            col = C(config.TEXT_FAINT, alpha)
         else:
             base = config.TEXT
             col = C((base[0] + (255 - base[0]) * self.glow, base[1] + (240 - base[1]) * self.glow * 0.5,
-                     base[2] + (230 - base[2]) * self.glow * 0.5))
+                     base[2] + (230 - base[2]) * self.glow * 0.5), alpha)
         if self.glow > 0.02:
             rl.begin_blend_mode(rl.BLEND_ADDITIVE)
             for r, a in ((4.0, 0.10), (9.0, 0.05)):
                 for ang in range(0, 360, 60):
                     ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
-                    rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow))
+                    rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow * alpha))
             rl.end_blend_mode()
-        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, 160))
+        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, int(160 * alpha)))
         rl.draw_text_ex(btn_font, lbl, rl.Vector2(x, y), s, 3, col)
         glow_line(self.cx, y + m.y + 6 * bsc, (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
-                  0.25 + 0.75 * self.glow if self.enabled else 0.0)
+                  (0.25 + 0.75 * self.glow if self.enabled else 0.0) * alpha)
         if draw_hint and self.hint and self.glow > 0.05:
             hs = 10 * bsc
-            text(font, self.hint, self.cx, y + m.y + 12 * bsc, hs, C(config.TEXT_DIM, self.glow), align="center")
+            text(font, self.hint, self.cx, y + m.y + 12 * bsc, hs, C(config.TEXT_DIM, self.glow * alpha), align="center")
 
 
 class ButtonColumn:
@@ -319,11 +321,13 @@ class ButtonColumn:
         if self.focus >= 0 and (rl.is_key_pressed(rl.KEY_ENTER) or rl.is_key_pressed(rl.KEY_KP_ENTER)):
             self.buttons[self.focus].activate()
 
-    def draw(self, font) -> None:
+    def draw(self, font, alpha: float = 1.0) -> None:
+        if alpha <= 0.001:
+            return
         active_hint = ""
         active_glow = 0.0
         for b in self.buttons:
-            b.draw(font, draw_hint=False)
+            b.draw(font, draw_hint=False, alpha=alpha)
             if b.hint and b.glow > active_glow:
                 active_hint = b.hint
                 active_glow = b.glow
@@ -332,7 +336,7 @@ class ButtonColumn:
             bsc = button_scale()
             hy = last_b.cy + 38 * bsc
             hs = 10 * bsc
-            text(font, active_hint, last_b.cx, hy, hs, C(config.TEXT_DIM, active_glow), align="center")
+            text(font, active_hint, last_b.cx, hy, hs, C(config.TEXT_DIM, active_glow * alpha), align="center")
 
 
 class TextInput:
