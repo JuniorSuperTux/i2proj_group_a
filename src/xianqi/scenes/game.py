@@ -54,8 +54,9 @@ class GameScene(Scene):
 
         local = link.local_sides
         self.view_side = Side.BLACK if local == frozenset({Side.BLACK}) else Side.RED
-        self.camera = OrbitCamera(yaw=self._yaw_for(self.view_side), pitch=1.30, dist=24.0, fovy=40.0)
-        self.camera.set_goal(pitch=1.0, dist=17.0)
+        self.camera = OrbitCamera(target=(layout.CENTER_X, -1.0, layout.CENTER_Z),
+                                  yaw=self._yaw_for(self.view_side), pitch=1.30, dist=22.0, fovy=40.0)
+        self.camera.set_goal(pitch=1.05, dist=17.5)
         if link.online:
             mine = link.local_sides and next(iter(link.local_sides))
             self.view.markers.local_color = RED_F if mine is Side.RED else CYAN_F
@@ -150,11 +151,17 @@ class GameScene(Scene):
     def _close_overlay(self) -> None:
         self.overlay = None
 
+    def _toggle_rt(self) -> None:
+        self.app.set_ray_tracing(not self.app.ray_tracing)
+        self._build_overlay()
+
     def _build_overlay(self) -> None:
         o = self.overlay
         if o == "menu":
             leave_label = "FORFEIT & LEAVE" if self.link.online and not self.match.over else "LEAVE MATCH"
+            rt_label = f"RAY TRACING: {'ON' if self.app.ray_tracing else 'OFF'}"
             self.overlay_btns = [TextButton("RESUME", self._close_overlay, size=32),
+                                 TextButton(rt_label, self._toggle_rt, size=26, accent=config.CYAN_ACCENT),
                                  TextButton(leave_label, self._leave, size=28, accent=config.CYAN_ACCENT)]
         elif o == "resign":
             self.overlay_btns = [TextButton("YES, RESIGN", self._do_resign, size=32),
@@ -334,7 +341,8 @@ class GameScene(Scene):
             if rl.is_key_pressed(rl.KEY_V):
                 self._face(self.view_side.opponent)
             if rl.is_key_pressed(rl.KEY_R):
-                self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=1.0, dist=17.0)
+                self.camera.target = [layout.CENTER_X, -1.0, layout.CENTER_Z]
+                self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=1.05, dist=17.5)
             if rl.is_key_pressed(rl.KEY_ESCAPE):
                 if self.dragging:
                     self._cancel_drag()

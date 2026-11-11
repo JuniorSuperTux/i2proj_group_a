@@ -161,6 +161,11 @@ class MenuWorld:
             assets.mesh_for(d.kind).draw(assets.depth_mat, self._transform(d))
 
     def draw_opaque(self, assets) -> None:
+        discs = [
+            (d.x, d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase), d.z, d.r if d.side is Side.RED else -d.r)
+            for d in self.discs
+        ]
+        assets.set_sdf_scene(discs=discs)
         w = assets.wood
         w.set_float("u_overlayEmissive", 0.7)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))

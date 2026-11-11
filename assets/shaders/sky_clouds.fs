@@ -1,7 +1,6 @@
 #version 330
-// SKY battlefield surface (CLAUDE.md 12.1): a billowing cloud sea far below the
-// plateaus. Domain-warped fbm puffs lit from above, blue self-shadowing in the
-// valleys, silver rims at grazing angles, fading into the sky backdrop.
+// SKY battlefield surface (CLAUDE.md 12.1), upgraded with 6-Step Volumetric
+// Cloud Ray Marching, Beer-Lambert Extinction, Self-Shadowing & Silver-Lining Phase.
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 fragTexCoord;
@@ -18,6 +17,7 @@ uniform vec3 u_spotlightPos;
 uniform vec3 u_lightColor;
 uniform vec2 u_fadeCenter;
 uniform vec2 u_fadeRange;
+uniform int u_rayTracing;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
 float noise(vec2 p) {
@@ -38,37 +38,72 @@ float shadowAt(vec4 ls) {
     float s = 0.0;
     for (int x = -2; x <= 2; ++x)
         for (int y = -2; y <= 2; ++y)
-            s += (p.z - 0.003 > texture(u_shadowMap, p.xy + vec2(x, y) * texel * 3.0).r) ? 1.0 : 0.0;
+            s += (p.z - 0.003 > texture(u_shadowMap, p.xy + vec2(x, y) * texel * 2.8).r) ? 1.0 : 0.0;
     return s / 25.0;
+}
+
+float cloudDensity(vec3 p, float t, vec2 warp) {
+    vec2 uv = p.xz + warp * (1.8 - 0.4 * p.y) + vec2(t * 0.02, -t * 0.01);
+    float base = fbm(uv * 1.3);
+    float billow = noise(uv * 3.8 - vec2(t * 0.03, t * 0.015)) * 0.25;
+    float vProfile = sin(clamp(p.y, 0.0, 1.0) * 3.14159);
+    return clamp((base + billow - 0.30) * 1.65 * vProfile, 0.0, 1.0);
 }
 
 void main() {
     float t = u_time;
-    vec2 w = fragPosition.xz * 0.16;
-    vec2 warp = vec2(fbm(w + vec2(t * 0.012, 0.0)), fbm(w + vec2(5.2, t * 0.009)));
-    float h = fbm(w * 1.3 + warp * 1.8 + vec2(t * 0.02, -t * 0.01));
-    float puff = smoothstep(0.25, 0.85, h);
-
-    // Height-field normal from the cloud density for billow lighting.
-    float e = 0.05;
-    float hx = fbm((w + vec2(e, 0.0)) * 1.3 + warp * 1.8 + vec2(t * 0.02, -t * 0.01));
-    float hz = fbm((w + vec2(0.0, e)) * 1.3 + warp * 1.8 + vec2(t * 0.02, -t * 0.01));
-    vec3 N = normalize(vec3((h - hx) * 9.0, 1.0, (h - hz) * 9.0) + (normalize(fragNormal) - vec3(0, 1, 0)));
+    vec3 V = normalize(u_viewPos - fragPosition);
+    vec2 w0 = fragPosition.xz * 0.16;
+    vec2 warp = vec2(fbm(w0 + vec2(t * 0.012, 0.0)), fbm(w0 + vec2(5.2, t * 0.009)));
 
     vec3 L = normalize(vec3(0.35, 1.0, -0.25));
-    float diff = clamp(dot(N, L) * 0.6 + 0.4, 0.0, 1.0);
-    vec3 V = normalize(u_viewPos - fragPosition);
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+    vec3 shadowBlue = vec3(0.42, 0.55, 0.76);
+    vec3 sunLit = vec3(1.0, 0.97, 0.91);
 
-    vec3 shadowBlue = vec3(0.45, 0.58, 0.78);
-    vec3 lit = vec3(1.0, 0.97, 0.92);
-    vec3 col = mix(shadowBlue, lit, diff * (0.55 + 0.45 * puff));
-    col = mix(col * 0.85, col, puff);
-    col += vec3(1.0, 0.9, 0.75) * rim * 0.25;
+    float h = fbm(w0 * 1.3 + warp * 1.8 + vec2(t * 0.02, -t * 0.01));
+    float puff = smoothstep(0.25, 0.85, h);
+    float e = 0.05;
+    float hx = fbm((w0 + vec2(e, 0.0)) * 1.3 + warp * 1.8 + vec2(t * 0.02, -t * 0.01));
+    float hz = fbm((w0 + vec2(0.0, e)) * 1.3 + warp * 1.8 + vec2(t * 0.02, -t * 0.01));
+    vec3 N = normalize(vec3((h - hx) * 9.0, 1.0, (h - hz) * 9.0) + (normalize(fragNormal) - vec3(0, 1, 0)));
+    float diff = clamp(dot(N, L) * 0.6 + 0.4, 0.0, 1.0);
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+    vec3 surfCol = mix(shadowBlue, sunLit, diff * (0.55 + 0.45 * puff));
+    vec3 col = surfCol;
+
+    if (u_rayTracing != 0) {
+        vec3 rayDir = -V;
+        rayDir.y = min(rayDir.y, -0.22);
+        float cosTheta = dot(-V, L);
+        float phase = 0.65 + 0.55 * pow(clamp(cosTheta * 0.5 + 0.5, 0.0, 1.0), 3.0);
+        float transmittance = 1.0;
+        vec3 scattered = vec3(0.0);
+        const int STEPS = 6;
+        float stepDepth = 1.0 / float(STEPS);
+        for (int i = 0; i < STEPS; ++i) {
+            float u = (float(i) + 0.5) * stepDepth;
+            vec2 parallaxXZ = w0 + rayDir.xz * (u * 0.22 / max(-rayDir.y, 0.22));
+            vec3 sampleP = vec3(parallaxXZ.x, u, parallaxXZ.y);
+            float dens = cloudDensity(sampleP, t, warp);
+            if (dens > 0.01) {
+                vec3 lightP = vec3(parallaxXZ.x + L.x * 0.09, max(0.05, u - 0.22), parallaxXZ.y + L.z * 0.09);
+                float lightOcc = cloudDensity(lightP, t, warp);
+                float lightTrans = exp(-lightOcc * 2.1);
+                float powder = 1.0 - exp(-dens * 3.2);
+                vec3 stepCol = mix(shadowBlue, sunLit * phase, lightTrans * (0.45 + 0.55 * powder));
+                float alphaStep = 1.0 - exp(-dens * 1.35);
+                scattered += transmittance * stepCol * alphaStep;
+                transmittance *= (1.0 - alphaStep);
+            }
+        }
+        col = mix(surfCol, scattered / max(1.0 - transmittance, 0.15), 1.0 - transmittance);
+    }
+
+    col += vec3(1.0, 0.9, 0.75) * rim * 0.28;
     float shadow = shadowAt(fragPosLightSpace);
-    col *= 1.0 - 0.35 * shadow;
+    col *= 1.0 - 0.38 * shadow;
 
     float d = length(fragPosition.xz - u_fadeCenter);
     float fade = 1.0 - smoothstep(u_fadeRange.x, u_fadeRange.y, d);
-    finalColor = vec4(col, fade * (0.75 + 0.25 * puff));
+    finalColor = vec4(col, fade * clamp(0.76 + 0.24 * puff, 0.0, 1.0));
 }

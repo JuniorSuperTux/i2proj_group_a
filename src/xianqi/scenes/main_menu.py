@@ -18,8 +18,10 @@ class MainMenuScene(BackdropScene):
             TextButton("JOIN LOBBY", self.join_lobby, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
                        hint="Find a lobby on your network"),
             TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
+            TextButton("SETTINGS", self.settings, size=28, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
+                       hint="Ray Tracing, Anti-Aliasing & Battlefield"),
             TextButton("QUIT", self.quit, size=24),
-        ], spacing=64)
+        ], spacing=56)
         self.t = 0.0
 
     def start_lobby(self) -> None:
@@ -36,6 +38,11 @@ class MainMenuScene(BackdropScene):
         from .rules import RulesScene
 
         self.app.go(RulesScene(self.app))
+
+    def settings(self) -> None:
+        from .settings import SettingsScene
+
+        self.app.go(SettingsScene(self.app))
 
     def quit(self) -> None:
         self.app.quit_requested = True
@@ -66,8 +73,9 @@ class MainMenuScene(BackdropScene):
              12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
         self.column.draw(self.app.font)
         foot = 10 * sc
-        text(self.app.font, f"v{__version__}  ·  F2 FXAA  ·  F3 FPS  ·  F11 FULL", 24 * sc, h - 28 * sc, foot,
-             C(config.TEXT_FAINT), spacing=1)
+        rt_tag = "ON" if self.app.ray_tracing else "OFF"
+        text(self.app.font, f"v{__version__}  ·  F4 RAY TRACING ({rt_tag})  ·  F2 FXAA  ·  F3 FPS  ·  F11 FULL",
+             24 * sc, h - 28 * sc, foot, C(config.TEXT_FAINT), spacing=1)
         env_label = f"BACKDROP < {self.app.env.title} > (B)"
         text(self.app.font, env_label, w / 2, h - 28 * sc, foot, C(config.TEXT_DIM), spacing=1, align="center")
         text(self.app.font, f"PLAYING AS {self.app.profile.name.upper()}", w - 24 * sc, h - 28 * sc, foot,

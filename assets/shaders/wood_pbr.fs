@@ -1,7 +1,6 @@
 #version 330
-// Wood PBR & Spotlight Shadow Shader (CLAUDE.md Section 9.1), extended with
-// the spot cone, wood normal map, inlay overlay (grid lines / glyphs) and the
-// cool aquatic bounce light from the river.
+// Wood PBR, PCSS Shadow & Analytic SDF Ray-Marched Reflection/Shadow Shader
+// (CLAUDE.md Section 9.1).
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 fragTexCoord;
@@ -14,7 +13,7 @@ uniform sampler2D u_overlayMap;  // Inlay: board lines / piece glyph (rgb + cove
 uniform sampler2D u_normalMap;   // Wood normal map
 uniform sampler2D u_shadowMap;   // Spotlight depth texture
 
-uniform vec3 u_spotlightPos;     // above grid centre, y = 14
+uniform vec3 u_spotlightPos;     // above grid centre, y = 14 (or 22 in arena)
 uniform vec3 u_spotlightDir;
 uniform float u_cosInner;        // cos(25 deg)
 uniform float u_cosOuter;        // cos(42 deg)
@@ -27,6 +26,53 @@ uniform vec2 u_uvOffset;
 uniform float u_overlayEmissive;
 uniform vec3 u_emissive;
 uniform float u_alpha;
+uniform int u_rayTracing;
+
+// Analytic SDF scene primitives for board piece / wall reflections, soft shadows & AO:
+// u_discs[i]   = (cx, base_y, cz, signed_radius)  (+r = Red rosewood/gold, -r = Black ebony/cyan)
+// u_boxMin[i]  = (x0, y0, z0, 0.0), u_boxMax[i] = (x1, y1, z1, side_sign)
+uniform vec4 u_discs[32];
+uniform int u_discCount;
+uniform vec4 u_boxMin[12];
+uniform vec4 u_boxMax[12];
+uniform int u_boxCount;
+
+// Dynamic combat flash light (clash sparks / muzzle / explosions)
+uniform vec3 u_flashPos;
+uniform vec3 u_flashColor;
+uniform float u_flashIntensity;
+
+// Fighter gel capsules in the 3D combat arena (reflected on wood floor & walls/pillars)
+uniform vec3 u_gelBase[2];
+uniform vec3 u_gelTop[2];
+uniform vec3 u_gelColor[2];
+uniform int u_gelCount;
+
+// Glowing board emitters: selected piece(s), available move position dots & capture rings
+// u_emitPos[i] = (x, y, z, radius), u_emitCol[i] = (r, g, b, intensity)
+uniform vec4 u_emitPos[32];
+uniform vec4 u_emitCol[32];
+uniform int u_emitCount;
+
+const vec2 POISSON[8] = vec2[8](
+    vec2(-0.326, -0.406), vec2(-0.840,  0.074), vec2(-0.203,  0.621), vec2( 0.962, -0.195),
+    vec2( 0.473, -0.480), vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2(-0.792, -0.598)
+);
+
+float ign(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+float CalculateShadowPCF(vec3 projCoords, float bias, vec2 texelSize) {
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            float pcfDepth = texture(u_shadowMap, projCoords.xy + vec2(x, y) * texelSize).r;
+            shadow += projCoords.z - bias > pcfDepth ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 9.0;
+}
 
 float CalculateShadow(vec4 fragPosLS, vec3 N, vec3 L) {
     vec3 projCoords = fragPosLS.xyz / fragPosLS.w;
@@ -35,17 +81,177 @@ float CalculateShadow(vec4 fragPosLS, vec3 N, vec3 L) {
     if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0) return 0.0;
 
     float currentDepth = projCoords.z;
-    float bias = max(0.0012 * (1.0 - dot(N, L)), 0.0004);
-
-    float shadow = 0.0;
+    float bias = max(0.0012 * (1.0 - dot(N, L)), 0.00035);
     vec2 texelSize = 1.0 / vec2(textureSize(u_shadowMap, 0));
-    for (int x = -1; x <= 1; ++x) {
-        for (int y = -1; y <= 1; ++y) {
-            float pcfDepth = texture(u_shadowMap, projCoords.xy + vec2(x, y) * texelSize).r;
-            shadow += currentDepth - bias > pcfDepth ? 1.0 : 0.0;
+
+    if (u_rayTracing == 0) {
+        return CalculateShadowPCF(projCoords, bias, texelSize);
+    }
+
+    float ang = ign(gl_FragCoord.xy) * 6.2831853;
+    float ca = cos(ang), sa = sin(ang);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+
+    float blockerSum = 0.0;
+    int blockers = 0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 off = rot * POISSON[i * 2] * texelSize * 2.2;
+        float d = texture(u_shadowMap, projCoords.xy + off).r;
+        if (currentDepth - bias > d) {
+            blockerSum += d;
+            blockers++;
         }
     }
-    return shadow / 9.0;
+    if (blockers == 0) return 0.0;
+
+    float avgBlocker = blockerSum / float(blockers);
+    float penumbra = clamp((currentDepth - avgBlocker) * 35.0 / max(avgBlocker, 0.05), 0.65, 2.6);
+
+    float shadow = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        vec2 off = rot * POISSON[i] * texelSize * penumbra;
+        float pcfDepth = texture(u_shadowMap, projCoords.xy + off).r;
+        shadow += currentDepth - bias > pcfDepth ? 1.0 : 0.0;
+    }
+    return shadow / 8.0;
+}
+
+float sdPieceDisc(vec3 p, vec3 c, float r) {
+    float h = r * (0.24 / 0.42);
+    float bev = min(0.06, h * 0.3);
+    vec2 d = vec2(length(p.xz - c.xz) - (r - bev), abs(p.y - (c.y + h * 0.5)) - (h * 0.5 - bev));
+    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - bev;
+}
+
+float sdBox3(vec3 p, vec3 bmin, vec3 bmax) {
+    vec3 c = (bmin + bmax) * 0.5;
+    vec3 e = (bmax - bmin) * 0.5;
+    vec3 q = abs(p - c) - e;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+// Clean, exact SDF piece/wall reflections, soft shadows & AO (no milky sky wash or sphere blobs)
+void evaluateRayMarchedEffects(
+    vec3 origin, vec3 Ng, vec3 R, vec3 L,
+    out float sdfShadow, out float sdfAO, out vec3 reflectedCol, out float reflHitWeight
+) {
+    sdfShadow = 0.0;
+    sdfAO = 1.0;
+    reflectedCol = vec3(0.0);
+    reflHitWeight = 0.0;
+
+    if (u_rayTracing == 0 || (u_discCount + u_boxCount == 0)) return;
+
+    float minShadowRes = 1.0;
+    float aoOcc = 0.0;
+    float minCone = 1e5;
+    int bestMat = 0;      // 1 = Red wood, 2 = Black wood
+    float bestT = 7.0;
+    vec3 bestN = vec3(0.0, 1.0, 0.0);
+    vec3 bestHitP = origin;
+
+    vec3 pAO = origin + Ng * 0.08;
+
+    // 1. Evaluate 3D Xianqi piece discs
+    for (int i = 0; i < 32; ++i) {
+        if (i >= u_discCount) break;
+        vec4 dc = u_discs[i];
+        float r = abs(dc.w);
+        vec2 toXZ = dc.xz - origin.xz;
+        float distXZ2 = dot(toXZ, toXZ);
+        if (distXZ2 < r * r * 0.96 && abs(origin.y - (dc.y + 0.12)) < 0.22) continue;
+        if (distXZ2 > 14.0) continue;
+
+        float h = r * (0.24 / 0.42);
+        vec3 center = vec3(dc.x, dc.y + h * 0.5, dc.z);
+
+        if (distXZ2 < (r + 0.32) * (r + 0.32)) {
+            float dAO = sdPieceDisc(pAO, dc.xyz, r);
+            aoOcc += max(0.0, (0.12 - dAO) / 0.12) * 0.48;
+        }
+
+        vec3 oc = center - origin;
+        float tL = dot(oc, L);
+        if (tL > 0.02 && tL < 2.5) {
+            vec3 pL = origin + L * tL;
+            float dL = sdPieceDisc(pL, dc.xyz, r);
+            minShadowRes = min(minShadowRes, max(0.0, 10.0 * dL / tL));
+        }
+
+        float tR = dot(oc, R);
+        if (tR > 0.02 && tR < bestT + 0.5) {
+            vec3 pClosest = origin + R * tR;
+            if (dot(pClosest - center, pClosest - center) < (r + 0.22) * (r + 0.22)) {
+                float tStart = max(0.025, tR - r * 1.05);
+                float tStep = r * 0.52;
+                for (int s = 0; s < 3; ++s) {
+                    float ts = tStart + float(s) * tStep;
+                    vec3 ps = origin + R * ts;
+                    float ds = sdPieceDisc(ps, dc.xyz, r);
+                    float cone = max(0.0, ds) / max(ts, 0.08);
+                    if (cone < minCone) {
+                        minCone = cone;
+                        bestT = ts;
+                        bestMat = dc.w >= 0.0 ? 1 : 2;
+                        bestHitP = ps;
+                        bestN = normalize(ps - center);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Evaluate Arena Walls & Pillars (exact ray-box slab intersection + AO)
+    for (int i = 0; i < 12; ++i) {
+        if (i >= u_boxCount) break;
+        vec3 bmin = u_boxMin[i].xyz;
+        vec3 bmax = u_boxMax[i].xyz;
+        if (sdBox3(origin, bmin, bmax) < 0.03) continue;
+
+        float dAO = sdBox3(pAO, bmin, bmax);
+        if (dAO < 0.30) {
+            aoOcc += max(0.0, (0.26 - dAO) / 0.26) * 0.38;
+        }
+
+        vec3 invR = 1.0 / (R + vec3(1e-6));
+        vec3 t0s = (bmin - origin) * invR;
+        vec3 t1s = (bmax - origin) * invR;
+        vec3 tsmaller = min(t0s, t1s);
+        vec3 tbigger = max(t0s, t1s);
+        float tEnter = max(0.04, max(tsmaller.x, max(tsmaller.y, tsmaller.z)));
+        float tExit = min(7.0, min(tbigger.x, min(tbigger.y, tbigger.z)));
+        if (tEnter < tExit && tEnter < bestT) {
+            vec3 ps = origin + R * tEnter;
+            minCone = 0.0;
+            bestT = tEnter;
+            bestMat = u_boxMax[i].w >= 0.0 ? 1 : 2;
+            bestHitP = ps;
+            vec3 bc = (bmin + bmax) * 0.5;
+            vec3 be = (bmax - bmin) * 0.5;
+            vec3 rel = (ps - bc) / max(be, vec3(0.01));
+            bestN = normalize(rel * rel * rel);
+        }
+    }
+
+    sdfAO = clamp(1.0 - aoOcc * 0.55, 0.38, 1.0);
+    sdfShadow = 1.0 - clamp(minShadowRes, 0.0, 1.0);
+
+    if (minCone < 0.08 && bestMat > 0) {
+        reflHitWeight = (1.0 - smoothstep(0.0, 0.08, minCone)) * exp(-bestT * 0.32);
+        float hitDiff = max(dot(bestN, L), 0.0) * 0.75 + 0.25;
+        float rimBand = smoothstep(0.16, 0.22, fract(bestHitP.y * 4.0));
+        if (bestMat == 1) {
+            reflectedCol = mix(vec3(0.54, 0.20, 0.12), vec3(0.95, 0.76, 0.38), rimBand * 0.55) * hitDiff * u_lightColor;
+        } else {
+            reflectedCol = mix(vec3(0.16, 0.12, 0.10), vec3(0.45, 0.88, 1.0), rimBand * 0.50) * hitDiff * u_lightColor;
+        }
+        for (int e = 0; e < 32; ++e) {
+            if (e >= u_emitCount) break;
+            if (u_emitPos[e].w > 0.38 && length(bestHitP.xz - u_emitPos[e].xz) < 0.48) {
+                reflectedCol += u_emitCol[e].rgb * u_emitCol[e].a * 1.45;
+            }
+        }
+    }
 }
 
 void main() {
@@ -60,7 +266,7 @@ void main() {
     float oa = ov.a * topMask;
     albedo = mix(albedo, ov.rgb, oa);
 
-    // Wood grain normal perturbation (cheap world-space TBN).
+    // Wood grain normal perturbation (world-space TBN).
     vec3 nm = texture(u_normalMap, uv).xyz * 2.0 - 1.0;
     vec3 T = abs(Ng.y) < 0.95 ? normalize(cross(vec3(0.0, 1.0, 0.0), Ng)) : normalize(cross(Ng, vec3(0.0, 0.0, 1.0)));
     vec3 B = cross(Ng, T);
@@ -82,15 +288,143 @@ void main() {
     float coat = pow(max(dot(Ng, H), 0.0), 140.0);       // lacquer clear-coat
     vec3 specular = u_lightColor * (0.18 * spec * (1.0 - oa) + 0.22 * coat);
 
+    vec3 R = reflect(-V, mix(N, Ng, 0.65));
+    float pcssShadow = CalculateShadow(fragPosLightSpace, Ng, L);
+    float sdfShadow = 0.0, sdfAO = 1.0, reflHitWeight = 0.0;
+    vec3 reflected = vec3(0.0);
+    evaluateRayMarchedEffects(fragPosition, Ng, R, L, sdfShadow, sdfAO, reflected, reflHitWeight);
+    float shadow = max(pcssShadow, sdfShadow * 0.80);
+
     // Ambient void + aquatic bounce that favours side faces near the water.
     float side = 1.0 - clamp(Ng.y, 0.0, 1.0);
-    vec3 ambient = albedo * vec3(0.08, 0.06, 0.12)
+    vec3 ambient = (albedo * vec3(0.08, 0.06, 0.12)
                  + albedo * u_bounceColor * (0.9 + 1.6 * side)
-                 + u_bounceColor * pow(1.0 - max(dot(Ng, V), 0.0), 3.0) * 0.9;
+                 + u_bounceColor * pow(1.0 - max(dot(Ng, V), 0.0), 3.0) * 0.9) * sdfAO;
 
-    float shadow = CalculateShadow(fragPosLightSpace, Ng, L);
     vec3 lighting = ambient + (1.0 - shadow) * spot * (diffuse + specular);
-    lighting += ov.rgb * oa * u_overlayEmissive + u_emissive;
+    if (reflHitWeight > 0.001) {
+        lighting = mix(lighting, reflected, reflHitWeight * 0.38) + reflected * reflHitWeight * 0.18;
+    }
 
+    if (u_flashIntensity > 0.0) {
+        vec3 flVec = u_flashPos - fragPosition;
+        float flDist = length(flVec);
+        vec3 flDir = flVec / max(flDist, 1e-4);
+        float flAtt = clamp(1.0 - flDist / 7.5, 0.0, 1.0);
+        float flSpec = pow(max(dot(N, normalize(flDir + V)), 0.0), 64.0);
+        lighting += u_flashColor * u_flashIntensity * 0.065 * flAtt * flAtt
+                  * (albedo * max(dot(N, flDir), 0.0) + vec3(0.8) * flSpec);
+    }
+
+    // Ray-traced reflections & area glow of combat gel bodies on wood floor & arena walls/pillars
+    if (u_rayTracing != 0 && u_gelCount > 0) {
+        float fresnelW = 0.08 + 0.92 * pow(1.0 - max(dot(Ng, V), 0.0), 3.5);
+        for (int i = 0; i < 2; ++i) {
+            if (i >= u_gelCount) break;
+            vec3 a = u_gelBase[i], b = u_gelTop[i], gCol = u_gelColor[i];
+            vec3 ba = b - a;
+            float baba = max(dot(ba, ba), 1e-4);
+            vec3 oa = fragPosition - a;
+            float bard = dot(ba, R);
+            float denom = baba - bard * bard;
+            float s = (denom > 1e-5) ? clamp((dot(ba, oa) - bard * dot(R, oa)) / denom, 0.0, 1.0) : 0.5;
+            vec3 cSeg = a + ba * s;
+            float tR = dot(cSeg - fragPosition, R);
+            if (tR > 0.01 && tR < 15.0) {
+                vec3 pRay = fragPosition + R * tR;
+                cSeg = a + ba * clamp(dot(pRay - a, ba) / baba, 0.0, 1.0);
+                float dRay = length(pRay - cSeg);
+                float coreHit = smoothstep(0.52, 0.14, dRay);
+                float haloHit = exp(-dRay * dRay / (0.92 * 0.92)) * 0.42;
+                float attR = exp(-tR * 0.13);
+                lighting += gCol * (coreHit * 0.95 + haloHit) * attR * (0.42 + 0.58 * fresnelW);
+            }
+            vec3 nearPt = a + ba * clamp(dot(fragPosition - a, ba) / baba, 0.0, 1.0);
+            vec3 toG = nearPt - fragPosition;
+            float distG = length(toG);
+            vec3 Lg = toG / max(distG, 1e-4);
+            float attG = clamp(1.0 - distG / 6.2, 0.0, 1.0);
+            float diffG = max(dot(N, Lg), 0.0);
+            float specG = pow(max(dot(N, normalize(Lg + V)), 0.0), 36.0);
+            lighting += gCol * attG * attG * (albedo * diffG * 0.50 + vec3(0.42) * specG + gCol * 0.16 * diffG);
+        }
+    }
+
+    // Ray-traced reflections of glowing selected piece & available move dots on other pieces
+    if (u_rayTracing != 0 && u_emitCount > 0) {
+        bool isPiece = (fragPosition.y > 0.005) || (Ng.y < 0.985);
+        float sideMask = 1.0 - smoothstep(0.80, 0.97, Ng.y);
+        vec2 Vxz = normalize(V.xz + vec2(1e-5));
+        vec2 Nxz = (length(Ng.xz) > 1e-3) ? normalize(Ng.xz) : vec2(0.0, 1.0);
+        float capRim = smoothstep(0.26, 0.41, length(fragTexCoord - vec2(0.5)) * 0.84) * 0.65;
+        float rimWeight = max(sideMask, capRim);
+
+        for (int i = 0; i < 32; ++i) {
+            if (i >= u_emitCount) break;
+            vec3 epos = u_emitPos[i].xyz;
+            float erad = u_emitPos[i].w;
+            vec3 ecol = u_emitCol[i].rgb * u_emitCol[i].a;
+
+            if (erad > 0.40) {
+                // Selected glowing piece emitter: reflect onto all other pieces and board
+                if (isPiece && length(fragPosition.xz - epos.xz) < 0.40) continue;
+                vec3 toE = epos - fragPosition;
+                float dist = length(toE);
+                if (dist > 5.2) continue;
+                vec3 Le = toE / max(dist, 1e-4);
+                float tR = dot(toE, R);
+                vec3 pClose = fragPosition + R * max(0.0, tR);
+                float dRay = length(pClose - epos);
+                float rHit = (tR > 0.0) ? exp(-dRay * dRay / (erad * erad * 1.8)) * exp(-tR * 0.25) : 0.0;
+
+                if (isPiece) {
+                    vec2 Lxz = normalize(toE.xz + vec2(1e-5));
+                    vec2 Hxz = normalize(Lxz + Vxz);
+                    float facing = max(dot(Nxz, Lxz), 0.0);
+                    float cylSpec = pow(max(dot(Nxz, Hxz), 0.0), 16.0) * smoothstep(0.0, 0.3, facing);
+                    float cylDiff = pow(facing, 2.0);
+                    vec3 He = normalize(Le + V);
+                    float capSpec = pow(max(dot(N, He), 0.0), 24.0) * max(dot(N, Le) + 0.35, 0.0);
+                    float att = clamp(1.0 - (dist - 0.42) / 4.4, 0.0, 1.0);
+                    att = att * att;
+                    lighting += ecol * att * (rimWeight * (cylSpec * 1.45 + cylDiff * 0.72)
+                              + (1.0 - sideMask) * capSpec * 0.80 + rHit * 0.90);
+                } else {
+                    float attB = clamp(1.0 - dist / 2.5, 0.0, 1.0);
+                    lighting += ecol * (rHit * 0.50 + attB * attB * 0.16);
+                }
+            } else {
+                // Available move position dots (erad ~ 0.15) & capture target rings (erad ~ 0.36)
+                if (!isPiece) continue;
+                vec2 dXZ = epos.xz - fragPosition.xz;
+                float distXZ = length(dXZ);
+                if (distXZ < 0.36) {
+                    if (erad > 0.30) {
+                        lighting += ecol * rimWeight * 0.65;
+                    }
+                    continue;
+                }
+                if (distXZ > 3.2) continue;
+                vec2 Lxz = dXZ / max(distXZ, 1e-4);
+                vec2 Hxz = normalize(Lxz + Vxz);
+                float facingDot = max(dot(Nxz, Lxz), 0.0);
+                float cylDotSpec = pow(max(dot(Nxz, Hxz), 0.0), 26.0) * smoothstep(0.0, 0.32, facingDot);
+                float cylDotRim  = pow(facingDot, 3.8);
+
+                vec3 toDot = epos - fragPosition;
+                float tR = dot(toDot, R);
+                vec3 pClose = fragPosition + R * max(0.0, tR);
+                float dRay = length(pClose - epos);
+                float rayDot = (tR > 0.0) ? exp(-dRay * dRay / (erad * erad * 2.4)) * exp(-tR * 0.32) : 0.0;
+
+                float attDot = clamp(1.0 - (distXZ - 0.42) / 2.55, 0.0, 1.0);
+                attDot = attDot * attDot;
+                lighting += ecol * attDot * (rimWeight * (cylDotSpec * 1.75 + cylDotRim * 0.72) + rayDot * 0.95);
+            }
+        }
+    }
+
+    float rimEmissive = 1.0 + 1.15 * pow(1.0 - max(dot(Ng, V), 0.0), 2.2);
+    lighting += ov.rgb * oa * u_overlayEmissive + u_emissive * rimEmissive;
     finalColor = vec4(lighting, u_alpha);
 }

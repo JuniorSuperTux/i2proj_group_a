@@ -17,8 +17,8 @@ from ..core.tween import damp
 
 MOUSE_SENS = 0.0026          # rad per pixel
 PITCH_MIN, PITCH_MAX = -1.15, 1.25   # aim up at the sky / down at the floor (19.1)
-BASE_DIST = 2.7              # metres behind a 1.0-scale fighter (closer by default, 21.1)
-ZOOM_MIN, ZOOM_MAX = 1.6, 9.0
+BASE_DIST = 2.1              # metres behind a 1.0-scale fighter (closer by default, 21.1)
+ZOOM_MIN, ZOOM_MAX = 1.3, 9.0
 ZOOM_STEP = 0.4
 SHOULDER = 0.45              # over-the-shoulder offset to the right
 PIVOT_H = 1.55               # look pivot height (chest / head)
@@ -93,7 +93,7 @@ class ThirdPersonCamera:
             self._pivot = pivot
         # Light smoothing on the pivot keeps hit-stop / bobbing from jolting the view.
         self._pivot = tuple(damp(self._pivot[i], pivot[i], 18.0, dt) for i in range(3))
-        want = (self.zoom * (1.0 - a) + 1.5 * a) * fighter_scale
+        want = (self.zoom * (1.0 - a) + 1.4 * a) * fighter_scale
         self._dist = damp(self._dist, want, 9.0, dt)
         self.cam.fovy = 58.0 - 18.0 * a                   # zoom in on the arrow while aiming
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)

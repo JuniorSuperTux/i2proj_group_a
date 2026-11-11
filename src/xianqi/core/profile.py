@@ -26,6 +26,7 @@ class Profile:
     name: str = ""
     last_address: str = ""
     fxaa: bool = config.FXAA_DEFAULT
+    ray_tracing: bool = True
     env: str = "sea"          # preferred battlefield (CLAUDE.md 12.1)
 
     @staticmethod
@@ -39,6 +40,8 @@ class Profile:
                     setattr(p, k, data[k][:64])
             if isinstance(data.get("fxaa"), bool):
                 p.fxaa = data["fxaa"]
+            if isinstance(data.get("ray_tracing"), bool):
+                p.ray_tracing = data["ray_tracing"]
         except (OSError, ValueError):
             pass
         p.name = p.name.strip()[:20] or _default_name()

@@ -22,7 +22,7 @@ def v3(x, y, z):
 
 
 class OrbitCamera:
-    def __init__(self, target=(layout.CENTER_X, 0.0, layout.CENTER_Z), yaw=0.0, pitch=0.95, dist=15.5, fovy=42.0) -> None:
+    def __init__(self, target=(layout.CENTER_X, -1.0, layout.CENTER_Z), yaw=0.0, pitch=1.05, dist=17.5, fovy=42.0) -> None:
         self.target = list(target)
         self.yaw = self.goal_yaw = yaw
         self.pitch = self.goal_pitch = pitch
@@ -97,9 +97,11 @@ def draw_void(assets: RenderAssets, t: float) -> None:
     prog = assets.sky_bg if env_spec(assets.env).sky_backdrop else assets.void
     prog.set_float("u_time", t)
     prog.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
+    rl.rl_disable_depth_mask()
     rl.begin_shader_mode(prog.shader)
     draw_fullscreen_quad(w, h)
     rl.end_shader_mode()
+    rl.rl_enable_depth_mask()
 
 
 def draw_water(assets: RenderAssets, t: float, fade_center=(layout.CENTER_X, layout.CENTER_Z), fade=None) -> None:
@@ -144,6 +146,7 @@ def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: It
     assets.droplet.set_vec("u_spotlightPos", light.pos)
 
     rl.begin_mode_3d(camera.cam)
+    assets.capture_camera(view_pos)
     light.bind()
     for l in layers:
         l.draw_opaque(assets)

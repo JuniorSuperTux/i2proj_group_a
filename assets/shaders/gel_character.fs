@@ -1,8 +1,6 @@
 #version 330
-// Personified Character Gel Subsurface Shader (CLAUDE.md Section 9.2), lit by the
-// board spotlight and battlefield bounce light (Section 1.2), and extended with
-// the cracking progression (13.4), shatter dissolve, hit flash, the Advisor's
-// shadow after-images and the clash flash light (14.7).
+// Personified Character Gel Subsurface Shader (CLAUDE.md Section 9.2), upgraded with
+// PCSS Contact-Hardening Shadows and Refracted Interior Subsurface Ray Marching.
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 fragTexCoord;
@@ -32,17 +30,59 @@ uniform vec3 u_ghostTint;     // non-zero: dash after-image colour (19.1, Sandev
 uniform vec3 u_flashPos;      // dynamic flash light (clash sparks / muzzle flash)
 uniform vec3 u_flashColor;
 uniform float u_flashIntensity;
+uniform int u_rayTracing;
+
+// Opponent gel capsule for inter-character gel-on-gel reflection & subsurface scatter
+uniform vec3 u_oppGelBase;
+uniform vec3 u_oppGelTop;
+uniform vec3 u_oppGelColor;
+
+const vec2 POISSON[12] = vec2[12](
+    vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
+    vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
+    vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2( 0.507,  0.064),
+    vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598)
+);
+
+float ign(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
 
 float shadowAt(vec4 ls, vec3 N, vec3 L) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
-    float bias = max(0.0015 * (1.0 - dot(N, L)), 0.0005);
-    float s = 0.0;
+    float bias = max(0.0014 * (1.0 - dot(N, L)), 0.00045);
     vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
-    for (int x = -1; x <= 1; ++x)
-        for (int y = -1; y <= 1; ++y)
-            s += p.z - bias > texture(u_shadowMap, p.xy + vec2(x, y) * texel).r ? 1.0 : 0.0;
-    return s / 9.0;
+
+    if (u_rayTracing == 0) {
+        float s = 0.0;
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                s += p.z - bias > texture(u_shadowMap, p.xy + vec2(x, y) * texel).r ? 1.0 : 0.0;
+        return s / 9.0;
+    }
+
+    float ang = ign(gl_FragCoord.xy) * 6.2831853;
+    float ca = cos(ang), sa = sin(ang);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+
+    float blockerSum = 0.0;
+    int blockers = 0;
+    for (int i = 0; i < 6; ++i) {
+        float d = texture(u_shadowMap, p.xy + rot * POISSON[i * 2] * texel * 2.2).r;
+        if (p.z - bias > d) {
+            blockerSum += d;
+            blockers++;
+        }
+    }
+    if (blockers == 0) return 0.0;
+    float avgBlocker = blockerSum / float(blockers);
+    float penumbra = clamp((p.z - avgBlocker) * 32.0 / max(avgBlocker, 0.05), 0.7, 2.8);
+
+    float s = 0.0;
+    for (int i = 0; i < 12; ++i)
+        s += p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r ? 1.0 : 0.0;
+    return s / 12.0;
 }
 
 vec3 hash3(vec3 p) {
@@ -64,6 +104,29 @@ float voronoiEdge(vec3 p) {
     return sqrt(d2) - sqrt(d1);
 }
 
+vec4 sampleChestEmblem(vec3 localP) {
+    float zMask = (u_rayTracing != 0)
+                ? smoothstep(0.02, 0.075, abs(localP.z))
+                : smoothstep(0.02, 0.08, localP.z);
+    float lx = (localP.z < 0.0) ? -localP.x : localP.x;
+    vec2 euv = vec2((lx + 0.17) / 0.34, 1.0 - (localP.y - 1.12) / 0.34);
+    float inside = step(0.0, euv.x) * step(euv.x, 1.0) * step(0.0, euv.y) * step(euv.y, 1.0);
+    vec2 cuv = clamp(euv, 0.0, 1.0);
+    vec4 em = texture(u_emblemTex, cuv);
+    if (u_rayTracing != 0 && inside > 0.5) {
+        // Compute a crisp surrounding halo so the glyph has a dark carved outline against the glowing gel
+        float d = 0.022;
+        float aN = max(
+            max(texture(u_emblemTex, clamp(cuv + vec2( d, 0.0), 0.0, 1.0)).a,
+                texture(u_emblemTex, clamp(cuv + vec2(-d, 0.0), 0.0, 1.0)).a),
+            max(texture(u_emblemTex, clamp(cuv + vec2(0.0,  d), 0.0, 1.0)).a,
+                texture(u_emblemTex, clamp(cuv + vec2(0.0, -d), 0.0, 1.0)).a)
+        );
+        return vec4(em.rgb, max(em.a, aN * 0.85) * zMask * inside);
+    }
+    return vec4(em.rgb, em.a * zMask * inside);
+}
+
 void main() {
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(u_viewPos - fragPosition);
@@ -72,54 +135,118 @@ void main() {
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = pow(1.0 - NdotV, 3.0);
 
-    // Section 9.2 gel body
-    vec3 innerGlow = u_teamColor * (0.45 + 0.25 * sin(u_time * 3.0));
-    vec3 rimGlow = u_teamColor * fresnel * 2.5;
-    vec3 baseGel = mix(vec3(0.02, 0.02, 0.05), u_teamColor * 0.35, fresnel);
+    vec3 R_in = refract(-V, N, 1.0 / 1.38);
+    if (dot(R_in, R_in) < 1e-4) R_in = -V;
 
-    // Emblem: the piece glyph inlay projected onto the chest (bind pose; models face +Z).
-    vec2 euv = vec2((fragLocalPos.x + 0.17) / 0.34, 1.0 - (fragLocalPos.y - 1.12) / 0.34);
-    float inside = step(0.0, euv.x) * step(euv.x, 1.0) * step(0.0, euv.y) * step(euv.y, 1.0);
-    float front = smoothstep(0.02, 0.08, fragLocalPos.z) * inside;
-    vec4 emblem = texture(u_emblemTex, clamp(euv, 0.0, 1.0));
-    vec3 emblemGlow = emblem.rgb * u_teamColor * 4.0 * emblem.a * front;
+    float subVeins = 0.0;
+    if (u_rayTracing != 0) {
+        float weightSum = 0.0;
+        for (int step = 1; step <= 4; ++step) {
+            float depth = float(step) * 0.028;
+            vec3 sampleP = fragLocalPos + R_in * depth;
+            float vEdge = 1.0 - smoothstep(0.02, 0.18, voronoiEdge(sampleP * 3.6 - vec3(0.0, u_time * 0.38, 0.0)));
+            float w = exp(-float(step) * 0.45);
+            subVeins += vEdge * w;
+            weightSum += w;
+        }
+        subVeins /= max(weightSum, 1e-4);
+    }
 
-    // House lighting: warm spotlight cone with PCF shadows + battlefield bounce.
+    float rtBoost = (u_rayTracing != 0) ? 1.42 : 1.0;
+    float pulse = 0.52 + 0.26 * sin(u_time * 3.0);
+    vec3 innerGlow = u_teamColor * (pulse * rtBoost + subVeins * 0.58 * (0.45 + 0.55 * NdotV));
+    vec3 rimGlow = u_teamColor * fresnel * (2.65 * rtBoost);
+    vec3 baseGel = mix(vec3(0.02, 0.02, 0.05), u_teamColor * (0.38 * rtBoost), fresnel);
+
+    vec4 emSurf = sampleChestEmblem(fragLocalPos);
+    vec4 emDeep = (u_rayTracing != 0) ? sampleChestEmblem(fragLocalPos + R_in * 0.026) : vec4(0.0);
+    float emStroke = clamp(dot(emSurf.rgb, vec3(0.333)) * 1.35, 0.0, 1.0) * emSurf.a;
+    vec3 emblemGlow = (u_rayTracing != 0)
+                    ? vec3(0.0)
+                    : (emSurf.rgb * emSurf.a * 3.6) * u_teamColor;
+
     float theta = dot(-L, normalize(u_spotlightDir));
     float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
     spot = spot * spot * (3.0 - 2.0 * spot);
     float wrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
     float lit = (1.0 - shadowAt(fragPosLightSpace, N, L)) * spot;
     vec3 H = normalize(L + V);
-    vec3 sheen = u_lightColor * pow(max(dot(N, H), 0.0), 60.0) * 0.55;
+    vec3 sheen = u_lightColor * pow(max(dot(N, H), 0.0), 48.0) * 0.55;
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
 
-    vec3 color = baseGel * (0.55 + 0.9 * wrap * lit) + innerGlow * 0.6 + rimGlow + emblemGlow
-               + u_teamColor * u_lightColor * wrap * lit * 0.22 + sheen * lit
+    vec3 color = baseGel * (0.55 + 0.9 * wrap * lit) + innerGlow * 0.82 + rimGlow + emblemGlow
+               + u_teamColor * u_lightColor * wrap * lit * 0.25 + sheen * lit
                + u_bounceColor * (0.4 + 0.8 * side) * 0.35
-               + u_teamColor * u_lightColor * spot * 0.18 * (0.5 + 0.5 * NdotV);   // soft spot fill on vertical faces
+               + u_teamColor * u_lightColor * spot * 0.22 * (0.5 + 0.5 * NdotV);
 
-    // Cracking progression (13.4)
+    // Ray-traced inter-character reflection: reflect the opponent's glowing gel body
+    if (u_rayTracing != 0 && dot(u_oppGelColor, u_oppGelColor) > 0.01) {
+        vec3 R = reflect(-V, N);
+        vec3 ba = u_oppGelTop - u_oppGelBase;
+        float baba = max(dot(ba, ba), 1e-4);
+        vec3 oa = fragPosition - u_oppGelBase;
+        float bard = dot(ba, R);
+        float denom = baba - bard * bard;
+        float s = (denom > 1e-5) ? clamp((dot(ba, oa) - bard * dot(R, oa)) / denom, 0.0, 1.0) : 0.5;
+        vec3 cSeg = u_oppGelBase + ba * s;
+        float tR = max(0.0, dot(cSeg - fragPosition, R));
+        vec3 pRay = fragPosition + R * tR;
+        cSeg = u_oppGelBase + ba * clamp(dot(pRay - u_oppGelBase, ba) / baba, 0.0, 1.0);
+        float dRay = length(pRay - cSeg);
+
+        vec3 oppNear = u_oppGelBase + ba * clamp(dot(fragPosition - u_oppGelBase, ba) / baba, 0.15, 0.85);
+        vec3 toOpp = oppNear - fragPosition;
+        float distOpp = length(toOpp);
+        vec3 L_opp = toOpp / max(distOpp, 1e-4);
+        float attOpp = clamp(1.0 - distOpp / 9.5, 0.0, 1.0);
+        attOpp = sqrt(attOpp);
+
+        float rayHit = exp(-max(0.0, dRay - 0.16) * max(0.0, dRay - 0.16) / (0.45 * 0.45))
+                     * step(0.0, dot(R, L_opp));
+        float facingOpp = max(dot(N, L_opp), 0.0);
+        vec3 H_opp = normalize(L_opp + V);
+        float specOpp = pow(max(dot(N, H_opp), 0.0), 22.0);
+        float rimOpp = pow(1.0 - NdotV, 2.0) * smoothstep(-0.25, 0.65, dot(N, L_opp));
+
+        color += u_oppGelColor * attOpp * (
+            rayHit * (0.32 + 0.48 * fresnel) * smoothstep(-0.15, 0.45, dot(N, L_opp))
+          + specOpp * 0.62 * (0.3 + 0.7 * facingOpp)
+          + rimOpp * 0.42
+          + facingOpp * 0.20
+        );
+    }
+
+    // High-contrast piece glyph inlay when Ray Tracing is active:
+    // Dark recessed obsidian outline + bright contrasting Gold (on Red) / Ivory-Gold (on Cyan) glyph
+    if (u_rayTracing != 0 && (emSurf.a > 0.01 || emDeep.a > 0.01)) {
+        bool isRedTeam = (u_teamColor.r > u_teamColor.b);
+        vec3 glyphCore = isRedTeam ? vec3(1.0, 0.92, 0.42) : vec3(1.0, 0.94, 0.72);
+        vec3 glyphEdge = isRedTeam ? vec3(0.12, 0.01, 0.02) : vec3(0.01, 0.04, 0.12);
+        float deepStroke = clamp(dot(emDeep.rgb, vec3(0.333)) * 1.2, 0.0, 1.0) * emDeep.a;
+        float borderMask = clamp(emSurf.a - emStroke * 0.85, 0.0, 1.0);
+        color = mix(color, glyphEdge, borderMask * 0.88);
+        color += glyphCore * deepStroke * 0.45;
+        color = mix(color, glyphCore * 1.35, clamp(emStroke * 1.15, 0.0, 1.0));
+    }
+
     if (u_hpRatio <= 0.75) {
         float hair = 1.0 - smoothstep(0.0, 0.035, voronoiEdge(fragLocalPos * 9.0));
         float stage = smoothstep(0.75, 0.55, u_hpRatio);
         color = mix(color, vec3(0.01, 0.01, 0.015), hair * stage * 0.85);
-        color += u_teamColor * hair * stage * 0.35;
+        color += u_teamColor * hair * stage * 0.4;
     }
     if (u_hpRatio < 0.25) {
         float fissure = 1.0 - smoothstep(0.0, 0.09, voronoiEdge(fragLocalPos * 4.0 + vec3(0.0, u_time * 0.05, 0.0)));
-        float pulse = 0.7 + 0.3 * sin(u_time * 6.0 + fragLocalPos.y * 8.0);
+        float pulseMagma = 0.7 + 0.3 * sin(u_time * 6.0 + fragLocalPos.y * 8.0);
         float stage = smoothstep(0.25, 0.10, u_hpRatio) * 0.6 + 0.4;
         vec3 magma = mix(vec3(1.0, 0.25, 0.02), vec3(1.0, 0.85, 0.3), fissure);
-        color = mix(color, magma * 3.0 * pulse, fissure * stage);
+        color = mix(color, magma * 3.0 * pulseMagma, fissure * stage);
     }
 
-    // Clash / muzzle flash light (R = 4 m)
     if (u_flashIntensity > 0.0) {
         vec3 d = u_flashPos - fragPosition;
-        float dist = length(d);
-        float att = clamp(1.0 - dist / 4.0, 0.0, 1.0);
-        color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, d / max(dist, 1e-4)), 0.0);
+        float att = clamp(1.0 - length(d) / 4.0, 0.0, 1.0);
+        color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, normalize(d)), 0.0);
     }
     color = mix(color, vec3(1.6), u_hitFlash * 0.7);
 
@@ -131,7 +258,6 @@ void main() {
     }
     if (u_ghost > 0.0) {
         if (dot(u_ghostTint, u_ghostTint) > 0.0) {
-            // Dash after-image: flat neon silhouette with a hot rim and scanlines.
             float scan = 0.75 + 0.25 * step(0.5, fract(gl_FragCoord.y * 0.25));
             color = u_ghostTint * (0.55 + 2.2 * fresnel) * scan;
             alpha = (0.18 + 0.55 * fresnel) * u_ghost;

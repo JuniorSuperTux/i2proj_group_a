@@ -13,7 +13,7 @@ from raylib import rl as C
 
 from ..combat import entities as E
 from ..combat.fighter import State
-from ..combat.mathx import add, compose, mul, rot_axis, rot_y, scale, translate
+from ..combat.mathx import add, compose, cross, mul, norm, rot_axis, rot_y, scale, sub, translate
 from ..game.pieces import Side
 from .combat_vfx import Particle
 from .gl import ShaderProgram
@@ -32,6 +32,7 @@ class SkillRenderer:
         self.ca = combat_assets
         self.vfx = vfx
         self.ground = ShaderProgram(None, "ground_fx.fs")
+        self.field_sh = ShaderProgram(None, "raymarch_field.fs")
         self.time = 0.0
         spear = combat_assets.manifest["weapons"].get("horse/spear")
         self.spear_model = combat_assets.weapon_model(spear["file"]) if spear else None
@@ -40,6 +41,32 @@ class SkillRenderer:
 
     def unload(self) -> None:
         self.ground.unload()
+        self.field_sh.unload()
+
+    def _sphere_billboard(self, center, radius: float, mode: int, color, intensity: float = 1.0) -> None:
+        cam = self.ca.render.camera
+        if cam is None:
+            return
+        cam_pos = (cam.position.x, cam.position.y, cam.position.z)
+        fwd = norm(sub((cam.target.x, cam.target.y, cam.target.z), cam_pos))
+        right = norm(cross(fwd, (0.0, 1.0, 0.0)))
+        up = cross(right, fwd)
+        f = self.field_sh
+        f.set_float("u_time", self.time)
+        f.set_vec("u_fieldColor", color)
+        f.set_float("u_intensity", intensity)
+        f.set_int("u_mode", mode)
+        r = mul(right, radius * 1.08)
+        u = mul(up, radius * 1.08)
+        C.BeginShaderMode(f.shader)
+        C.rlBegin(rl.RL_QUADS)
+        C.rlColor4ub(255, 255, 255, 255)
+        for p, (tx, ty) in ((sub(sub(center, r), u), (0, 0)), (add(sub(center, u), r), (1, 0)),
+                            (add(add(center, r), u), (1, 1)), (sub(add(center, u), r), (0, 1))):
+            C.rlTexCoord2f(tx, ty)
+            C.rlVertex3f(*p)
+        C.rlEnd()
+        C.EndShaderMode()
 
     # -- helpers ------------------------------------------------------------------------
     def _floor_quad(self, x, z, r, mode, color, life=1.0, fill=0.0, seed=0.0, y=0.03) -> None:
@@ -320,15 +347,12 @@ class SkillRenderer:
                 self._draw_lasers(e, col)
             elif e.kind == "bubble":
                 p = (e.x, e.y, e.z)
-                C.DrawSphere(p, E.BUBBLE_R, _c([v * 255 for v in col], 70))
-                C.DrawSphere(p, E.BUBBLE_R * 0.75, _c((255, 255, 255), 40))
-                C.DrawSphere(add(p, (-0.15, 0.18, -0.1)), 0.09, _c((255, 255, 255), 160))
+                self._sphere_billboard(p, E.BUBBLE_R, 0, col, intensity=0.95)
             elif e.kind == "field":
                 c = e.center(engine)
                 pulse = 0.5 + 0.5 * math.sin(e.age * 8.0)
                 R_ = E.FIELD_R * (1.0 if e.age < e.life - 0.6 else 1.2)
-                C.DrawSphere(add(c, (0, 0.2, 0)), R_, _c([v * 255 for v in col], 30 + 25 * pulse))
-                C.DrawSphereWires(add(c, (0, 0.2, 0)), R_, 10, 18, _c([v * 255 for v in col], 90))
+                self._sphere_billboard(add(c, (0, 0.2, 0)), R_, 1, col, intensity=0.55 + 0.25 * pulse)
                 for k in range(3):
                     rr = E.FIELD_R * ((e.age * 0.6 + k / 3) % 1.0)
                     C.DrawCircle3D((c[0], 0.08, c[2]), E.FIELD_R - rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 160))

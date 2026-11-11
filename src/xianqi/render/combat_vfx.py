@@ -117,6 +117,7 @@ class VFXSystem:
         self.gale_sh = ShaderProgram(None, "gale_refraction.fs")
         self.arc_sh = ShaderProgram(None, "dragon_arc.fs")
         self.soft_sh = ShaderProgram(None, "soft_particle.fs")
+        self.fireball_sh = ShaderProgram(None, "raymarch_fireball.fs")
         img = C.GenImagePerlinNoise(128, 128, 0, 0, 6.0)
         self.noise_tex = C.LoadTextureFromImage(img)
         C.SetTextureWrap(self.noise_tex, C.TEXTURE_WRAP_REPEAT)
@@ -163,7 +164,7 @@ class VFXSystem:
         return tex
 
     def unload(self) -> None:
-        for s in (self.trail_sh, self.spark_sh, self.burn_sh, self.gale_sh, self.arc_sh, self.soft_sh):
+        for s in (self.trail_sh, self.spark_sh, self.burn_sh, self.gale_sh, self.arc_sh, self.soft_sh, self.fireball_sh):
             s.unload()
         C.UnloadTexture(self.noise_tex)
         C.UnloadTexture(self.normal_tex)
@@ -397,7 +398,7 @@ class VFXSystem:
 
         self._draw_burns()
         self._draw_shockwaves()
-        self._draw_nukes()
+        self._draw_nukes(right, up)
         self._draw_cones()
         C.BeginBlendMode(C.BLEND_ADDITIVE)
         self._draw_trails()
@@ -690,19 +691,25 @@ class VFXSystem:
             self.ghosts[0][0].assets.gel.set_float("u_ghost", 0.0)
             self.ghosts[0][0].assets.gel.set_vec("u_ghostTint", (0.0, 0.0, 0.0))
 
-    def _draw_nukes(self) -> None:
+    def _draw_nukes(self, right, up) -> None:
         C.BeginBlendMode(C.BLEND_ADDITIVE)
         for pos, radius, age in self.nukes:
             t = min(1.0, age / 0.8)
             fade = max(0.0, 1.0 - age / 3.0)
             fire = radius * (0.25 + 0.75 * t)
-            for k, a in ((1.0, 0.55), (0.75, 0.8), (0.45, 1.0)):
-                C.DrawSphere(add(pos, (0, fire * 0.5 * k, 0)), fire * k * 0.7,
-                             _c((255, int(140 + 100 * k), int(60 * k)), 120 * a * fade))
+            for k, a in ((1.0, 0.35), (0.65, 0.65)):
+                C.DrawSphere(add(pos, (0, fire * 0.5 * k, 0)), fire * k * 0.65,
+                             _c((255, int(140 + 100 * k), int(60 * k)), 110 * a * fade))
             stem_h = 2.0 + 7.0 * t
-            C.DrawCylinderEx(pos, add(pos, (0, stem_h, 0)), radius * 0.22, radius * 0.16, 16,
-                             _c((255, 170, 90), 90 * fade))
-            cap = add(pos, (0, stem_h, 0))
-            C.DrawSphere(cap, radius * (0.35 + 0.25 * t), _c((255, 150, 70), 110 * fade))
-            C.DrawSphere(cap, radius * (0.5 + 0.3 * t), _c((255, 110, 40), 50 * fade))
+            # Ray-marched 3D volumetric mushroom cloud & fireball billboard
+            self.fireball_sh.set_float("u_time", self.time)
+            self.fireball_sh.set_float("u_progress", t)
+            self.fireball_sh.set_float("u_fade", fade)
+            C.BeginShaderMode(self.fireball_sh.shader)
+            C.rlBegin(rl.RL_QUADS)
+            center = add(pos, (0.0, stem_h * 0.55, 0.0))
+            size = max(radius * (0.85 + 0.35 * t), stem_h * 0.68)
+            self._billboard(center, right, up, size)
+            C.rlEnd()
+            C.EndShaderMode()
         C.EndBlendMode()

@@ -350,6 +350,10 @@ class Fighter:
         if st == State.STUN:                         # freeze the current pose (19.3)
             self.events.append(("enter", st, None))
             return
+        if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST, State.ULT_TARGET,
+                  State.AIM, State.SHOOT, State.BLOCK) and self.view_yaw is not None:
+            self.yaw = self.view_yaw
+            self.rig.yaw = self.view_yaw
         speed = 1.0
         if self.kit.kit == "queen" and st in (State.ATTACK, State.AIR_ATTACK):
             speed = data.DRAGON_SWING_SPEED            # heavy, deliberate whip-swings (22)
@@ -474,8 +478,8 @@ class Fighter:
             self.aim_point = intent.aim
         self.view_yaw = intent.face_yaw
         self.opponent_ref = opponent
-        self._face(dt, intent, opponent)
         self._think(dt, intent)
+        self._face(dt, intent, opponent)
         self._physics(dt, intent)
         self._sync_rig(dt)
 
@@ -497,8 +501,36 @@ class Fighter:
             return
         if st == State.PLUNGE:
             return
+        # Turn back straight toward the camera facing when attacking, aiming/shooting bow, or blocking
+        if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST, State.ULT_TARGET,
+                  State.AIM, State.SHOOT, State.BLOCK):
+            if intent.face_yaw is not None:
+                self.yaw = intent.face_yaw
+                self.rig.yaw = self.yaw
+            elif opponent is not None:
+                to = sub(opponent.position, self.position)
+                if abs(to[0]) + abs(to[2]) > 1e-3:
+                    target = math.atan2(to[0], to[2])
+                    dyaw = (target - self.yaw + math.pi) % (2 * math.pi) - math.pi
+                    self.yaw += dyaw * min(1.0, dt * 4.0)
+            return
         if intent.face_yaw is not None:
-            self.yaw = intent.face_yaw
+            mx, mz = intent.move[0], intent.move[1]
+            if math.hypot(mx, mz) > 0.1:
+                cf = (math.sin(intent.face_yaw), 0.0, math.cos(intent.face_yaw))
+                cr = (-math.cos(intent.face_yaw), 0.0, math.sin(intent.face_yaw))
+                into = mx * cf[0] + mz * cf[2]
+                strafe = mx * cr[0] + mz * cr[2]
+                # Walk toward the side we are moving towards (pure backpedal keeps facing front)
+                if abs(strafe) > 0.15 or into >= -0.1:
+                    target = math.atan2(mx, mz)
+                else:
+                    target = intent.face_yaw
+                dyaw = (target - self.yaw + math.pi) % (2 * math.pi) - math.pi
+                self.yaw += dyaw * min(1.0, dt * 18.0)
+            else:
+                dyaw = (intent.face_yaw - self.yaw + math.pi) % (2 * math.pi) - math.pi
+                self.yaw += dyaw * min(1.0, dt * 14.0)
         elif opponent is not None:
             to = sub(opponent.position, self.position)
             if abs(to[0]) + abs(to[2]) > 1e-3:
@@ -630,13 +662,16 @@ class Fighter:
             self._start_special()
             return
         if it.light and self.blades_left > 0 and self.ult_left > 0.0:
+            if self.view_yaw is not None:
+                self.yaw = self.view_yaw
+                self.rig.yaw = self.view_yaw
             self.blades_left -= 1                       # Advisor ult: throw a blade at the crosshair (23)
             self.events.append(("blade", st, self.aim_point))
             if self.blades_left <= 0:
                 self.ult_left = 0.0
             self.enter(State.SHOOT)                     # left-hand throw (24)
             return
-        if it.light:
+        if it.light or (k == "crossbow" and it.light_held):
             if k == "crossbow":
                 self.charge = 0.0
                 self.enter(State.AIM)
@@ -683,6 +718,9 @@ class Fighter:
         self.enter(State.ATTACK)
 
     def _start_special(self) -> None:
+        if self.view_yaw is not None:
+            self.yaw = self.view_yaw
+            self.rig.yaw = self.view_yaw
         k = self.kit.kit
         if k == "chains":
             self.timer = WHIRL_SEC
