@@ -256,7 +256,56 @@ class BoardView:
             (v.pos[0], v.pos[1] + v.lift, v.pos[2], r if v.piece.side is Side.RED else -r)
             for v in self.visuals
         ]
-        assets.set_sdf_scene(discs=discs)
+        mk = self.markers
+        lc, pc = mk.local_color, mk.peer_color
+        pulse = 0.72 + 0.28 * math.sin(self.time * 4.5)
+        emitters: list[tuple[tuple[float, float, float, float], tuple[float, float, float, float]]] = []
+
+        for v in self.visuals:
+            if v.glow > 0.02 or v.flash > 0.02:
+                str_g = max(v.glow * pulse * 1.45, v.flash * 1.8)
+                emitters.append((
+                    (v.pos[0], v.pos[1] + v.lift + H * 0.55, v.pos[2], 0.44),
+                    (lc[0], lc[1], lc[2], str_g),
+                ))
+        if mk.peer_selected:
+            px, pz = layout.world_xz(*mk.peer_selected)
+            emitters.append((
+                (px, layout.BOARD_TOP + H * 0.65, pz, 0.44),
+                (pc[0], pc[1], pc[2], 1.15 * pulse),
+            ))
+        if mk.landing is not None and not mk.landing_return:
+            lx, lz = layout.world_xz(*mk.landing)
+            emitters.append((
+                (lx, layout.BOARD_TOP + 0.06, lz, 0.34),
+                (lc[0], lc[1], lc[2], 1.40 * pulse),
+            ))
+        for sq in mk.captures:
+            cx, cz = layout.world_xz(*sq)
+            emitters.append((
+                (cx, layout.BOARD_TOP + 0.08, cz, 0.36),
+                (1.0, 0.20, 0.28, 1.35 * pulse),
+            ))
+        if mk.check:
+            kx, kz = layout.world_xz(*mk.check)
+            emitters.append((
+                (kx, layout.BOARD_TOP + 0.08, kz, 0.38),
+                (1.0, 0.14, 0.22, 1.50 * pulse),
+            ))
+        if mk.duel_target:
+            dx, dz = layout.world_xz(*mk.duel_target)
+            emitters.append((
+                (dx, layout.BOARD_TOP + 0.10, dz, 0.38),
+                (1.0, 0.14, 0.22, 1.45 * pulse),
+            ))
+        for sq in mk.moves:
+            mx, mz = layout.world_xz(*sq)
+            emitters.append((
+                (mx, layout.BOARD_TOP + 0.035, mz, 0.16),
+                (lc[0], lc[1], lc[2], 1.30 * pulse),
+            ))
+
+        assets.set_sdf_scene(discs=discs, emitters=emitters)
         w = assets.wood
         ident = rl.matrix_identity()
         w.set_float("u_overlayEmissive", 0.30)
@@ -266,13 +315,13 @@ class BoardView:
         assets.red_plateau.draw(assets.plateau_mat[Side.RED], ident)
         assets.black_plateau.draw(assets.plateau_mat[Side.BLACK], ident)
 
-        w.set_float("u_overlayEmissive", 0.55)
-        lc = self.markers.local_color
         for v in self.visuals:
-            g = v.glow * (0.55 + 0.45 * math.sin(self.time * 5.0)) * 0.18 + v.flash * 0.9
-            w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.8, lc[2] * g * 0.5))
+            g = v.glow * (0.65 + 0.35 * math.sin(self.time * 5.0)) * 0.42 + v.flash * 0.95
+            w.set_float("u_overlayEmissive", 0.55 + v.glow * 0.85)
+            w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.82, lc[2] * g * 0.52))
             w.set_vec("u_uvOffset", v.uv)
             assets.mesh_for(v.piece.kind).draw(assets.piece_mat[(v.piece.kind, v.piece.side)], self._piece_transform(v))
+        w.set_float("u_overlayEmissive", 0.55)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))
         self.debris.draw_opaque(assets)

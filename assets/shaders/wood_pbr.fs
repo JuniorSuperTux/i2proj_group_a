@@ -42,6 +42,18 @@ uniform vec3 u_flashPos;
 uniform vec3 u_flashColor;
 uniform float u_flashIntensity;
 
+// Fighter gel capsules in the 3D combat arena (reflected on wood floor & walls/pillars)
+uniform vec3 u_gelBase[2];
+uniform vec3 u_gelTop[2];
+uniform vec3 u_gelColor[2];
+uniform int u_gelCount;
+
+// Glowing board emitters: selected piece(s), available move position dots & capture rings
+// u_emitPos[i] = (x, y, z, radius), u_emitCol[i] = (r, g, b, intensity)
+uniform vec4 u_emitPos[32];
+uniform vec4 u_emitCol[32];
+uniform int u_emitCount;
+
 const vec2 POISSON[8] = vec2[8](
     vec2(-0.326, -0.406), vec2(-0.840,  0.074), vec2(-0.203,  0.621), vec2( 0.962, -0.195),
     vec2( 0.473, -0.480), vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2(-0.792, -0.598)
@@ -233,6 +245,12 @@ void evaluateRayMarchedEffects(
         } else {
             reflectedCol = mix(vec3(0.16, 0.12, 0.10), vec3(0.45, 0.88, 1.0), rimBand * 0.50) * hitDiff * u_lightColor;
         }
+        for (int e = 0; e < 32; ++e) {
+            if (e >= u_emitCount) break;
+            if (u_emitPos[e].w > 0.38 && length(bestHitP.xz - u_emitPos[e].xz) < 0.48) {
+                reflectedCol += u_emitCol[e].rgb * u_emitCol[e].a * 1.45;
+            }
+        }
     }
 }
 
@@ -298,6 +316,115 @@ void main() {
                   * (albedo * max(dot(N, flDir), 0.0) + vec3(0.8) * flSpec);
     }
 
-    lighting += ov.rgb * oa * u_overlayEmissive + u_emissive;
+    // Ray-traced reflections & area glow of combat gel bodies on wood floor & arena walls/pillars
+    if (u_rayTracing != 0 && u_gelCount > 0) {
+        float fresnelW = 0.08 + 0.92 * pow(1.0 - max(dot(Ng, V), 0.0), 3.5);
+        for (int i = 0; i < 2; ++i) {
+            if (i >= u_gelCount) break;
+            vec3 a = u_gelBase[i], b = u_gelTop[i], gCol = u_gelColor[i];
+            vec3 ba = b - a;
+            float baba = max(dot(ba, ba), 1e-4);
+            vec3 oa = fragPosition - a;
+            float bard = dot(ba, R);
+            float denom = baba - bard * bard;
+            float s = (denom > 1e-5) ? clamp((dot(ba, oa) - bard * dot(R, oa)) / denom, 0.0, 1.0) : 0.5;
+            vec3 cSeg = a + ba * s;
+            float tR = dot(cSeg - fragPosition, R);
+            if (tR > 0.01 && tR < 15.0) {
+                vec3 pRay = fragPosition + R * tR;
+                cSeg = a + ba * clamp(dot(pRay - a, ba) / baba, 0.0, 1.0);
+                float dRay = length(pRay - cSeg);
+                float coreHit = smoothstep(0.52, 0.14, dRay);
+                float haloHit = exp(-dRay * dRay / (0.92 * 0.92)) * 0.42;
+                float attR = exp(-tR * 0.13);
+                lighting += gCol * (coreHit * 0.95 + haloHit) * attR * (0.42 + 0.58 * fresnelW);
+            }
+            vec3 nearPt = a + ba * clamp(dot(fragPosition - a, ba) / baba, 0.0, 1.0);
+            vec3 toG = nearPt - fragPosition;
+            float distG = length(toG);
+            vec3 Lg = toG / max(distG, 1e-4);
+            float attG = clamp(1.0 - distG / 6.2, 0.0, 1.0);
+            float diffG = max(dot(N, Lg), 0.0);
+            float specG = pow(max(dot(N, normalize(Lg + V)), 0.0), 36.0);
+            lighting += gCol * attG * attG * (albedo * diffG * 0.50 + vec3(0.42) * specG + gCol * 0.16 * diffG);
+        }
+    }
+
+    // Ray-traced reflections of glowing selected piece & available move dots on other pieces
+    if (u_rayTracing != 0 && u_emitCount > 0) {
+        bool isPiece = (fragPosition.y > 0.005) || (Ng.y < 0.985);
+        float sideMask = 1.0 - smoothstep(0.80, 0.97, Ng.y);
+        vec2 Vxz = normalize(V.xz + vec2(1e-5));
+        vec2 Nxz = (length(Ng.xz) > 1e-3) ? normalize(Ng.xz) : vec2(0.0, 1.0);
+        float capRim = smoothstep(0.26, 0.41, length(fragTexCoord - vec2(0.5)) * 0.84) * 0.65;
+        float rimWeight = max(sideMask, capRim);
+
+        for (int i = 0; i < 32; ++i) {
+            if (i >= u_emitCount) break;
+            vec3 epos = u_emitPos[i].xyz;
+            float erad = u_emitPos[i].w;
+            vec3 ecol = u_emitCol[i].rgb * u_emitCol[i].a;
+
+            if (erad > 0.40) {
+                // Selected glowing piece emitter: reflect onto all other pieces and board
+                if (isPiece && length(fragPosition.xz - epos.xz) < 0.40) continue;
+                vec3 toE = epos - fragPosition;
+                float dist = length(toE);
+                if (dist > 5.2) continue;
+                vec3 Le = toE / max(dist, 1e-4);
+                float tR = dot(toE, R);
+                vec3 pClose = fragPosition + R * max(0.0, tR);
+                float dRay = length(pClose - epos);
+                float rHit = (tR > 0.0) ? exp(-dRay * dRay / (erad * erad * 1.8)) * exp(-tR * 0.25) : 0.0;
+
+                if (isPiece) {
+                    vec2 Lxz = normalize(toE.xz + vec2(1e-5));
+                    vec2 Hxz = normalize(Lxz + Vxz);
+                    float facing = max(dot(Nxz, Lxz), 0.0);
+                    float cylSpec = pow(max(dot(Nxz, Hxz), 0.0), 16.0) * smoothstep(0.0, 0.3, facing);
+                    float cylDiff = pow(facing, 2.0);
+                    vec3 He = normalize(Le + V);
+                    float capSpec = pow(max(dot(N, He), 0.0), 24.0) * max(dot(N, Le) + 0.35, 0.0);
+                    float att = clamp(1.0 - (dist - 0.42) / 4.4, 0.0, 1.0);
+                    att = att * att;
+                    lighting += ecol * att * (rimWeight * (cylSpec * 1.45 + cylDiff * 0.72)
+                              + (1.0 - sideMask) * capSpec * 0.80 + rHit * 0.90);
+                } else {
+                    float attB = clamp(1.0 - dist / 2.5, 0.0, 1.0);
+                    lighting += ecol * (rHit * 0.50 + attB * attB * 0.16);
+                }
+            } else {
+                // Available move position dots (erad ~ 0.15) & capture target rings (erad ~ 0.36)
+                if (!isPiece) continue;
+                vec2 dXZ = epos.xz - fragPosition.xz;
+                float distXZ = length(dXZ);
+                if (distXZ < 0.36) {
+                    if (erad > 0.30) {
+                        lighting += ecol * rimWeight * 0.65;
+                    }
+                    continue;
+                }
+                if (distXZ > 3.2) continue;
+                vec2 Lxz = dXZ / max(distXZ, 1e-4);
+                vec2 Hxz = normalize(Lxz + Vxz);
+                float facingDot = max(dot(Nxz, Lxz), 0.0);
+                float cylDotSpec = pow(max(dot(Nxz, Hxz), 0.0), 26.0) * smoothstep(0.0, 0.32, facingDot);
+                float cylDotRim  = pow(facingDot, 3.8);
+
+                vec3 toDot = epos - fragPosition;
+                float tR = dot(toDot, R);
+                vec3 pClose = fragPosition + R * max(0.0, tR);
+                float dRay = length(pClose - epos);
+                float rayDot = (tR > 0.0) ? exp(-dRay * dRay / (erad * erad * 2.4)) * exp(-tR * 0.32) : 0.0;
+
+                float attDot = clamp(1.0 - (distXZ - 0.42) / 2.55, 0.0, 1.0);
+                attDot = attDot * attDot;
+                lighting += ecol * attDot * (rimWeight * (cylDotSpec * 1.75 + cylDotRim * 0.72) + rayDot * 0.95);
+            }
+        }
+    }
+
+    float rimEmissive = 1.0 + 1.15 * pow(1.0 - max(dot(Ng, V), 0.0), 2.2);
+    lighting += ov.rgb * oa * u_overlayEmissive + u_emissive * rimEmissive;
     finalColor = vec4(lighting, u_alpha);
 }

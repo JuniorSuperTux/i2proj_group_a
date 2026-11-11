@@ -31,6 +31,12 @@ uniform vec3 u_flashPos;
 uniform vec3 u_flashColor;
 uniform float u_flashIntensity;
 
+// Fighter gel capsules for metallic reflection of glowing gel avatars
+uniform vec3 u_gelBase[2];
+uniform vec3 u_gelTop[2];
+uniform vec3 u_gelColor[2];
+uniform int u_gelCount;
+
 const vec2 POISSON[12] = vec2[12](
     vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
     vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
@@ -123,6 +129,38 @@ void main() {
     vec3 fill = albedo * u_lightColor * spot * (0.28 + 0.22 * NdotV) * (1.0 - 0.5 * u_metallic)
               + F0 * u_lightColor * spot * 0.35 * pow(1.0 - NdotV, 2.0);
     vec3 color = ambient * 0.6 + fill + lit * (diffuse + specular);
+    if (u_rayTracing != 0 && u_gelCount > 0) {
+        vec3 R = reflect(-V, N);
+        for (int i = 0; i < 2; ++i) {
+            if (i >= u_gelCount) break;
+            vec3 a = u_gelBase[i], b = u_gelTop[i], gCol = u_gelColor[i];
+            vec3 ba = b - a;
+            float baba = max(dot(ba, ba), 1e-4);
+            vec3 oa = fragPosition - a;
+            float bard = dot(ba, R);
+            float denom = baba - bard * bard;
+            float s = (denom > 1e-5) ? clamp((dot(ba, oa) - bard * dot(R, oa)) / denom, 0.0, 1.0) : 0.5;
+            vec3 cSeg = a + ba * s;
+            float tR = max(0.0, dot(cSeg - fragPosition, R));
+            vec3 pRay = fragPosition + R * tR;
+            cSeg = a + ba * clamp(dot(pRay - a, ba) / baba, 0.0, 1.0);
+            float dRay = length(pRay - cSeg);
+
+            vec3 nearPt = a + ba * clamp(dot(fragPosition - a, ba) / baba, 0.1, 0.9);
+            vec3 toG = nearPt - fragPosition;
+            float distG = length(toG);
+            vec3 Lg = toG / max(distG, 1e-4);
+            float att = clamp(1.0 - distG / 8.5, 0.0, 1.0);
+            float rayHit = exp(-max(0.0, dRay - 0.12) * max(0.0, dRay - 0.12) / (0.42 * 0.42));
+            vec3 Hg = normalize(Lg + V);
+            float specG = pow(max(dot(N, Hg), 0.0), 32.0);
+            float diffG = max(dot(N, Lg), 0.0);
+            color += gCol * att * (
+                rayHit * fresnel * (0.45 + 0.55 * u_metallic)
+              + (specG * 0.65 + diffG * 0.28) * mix(vec3(1.0), albedo, 0.4)
+            );
+        }
+    }
     if (u_emissive > 0.0) {
         float flicker = 0.85 + 0.15 * sin(u_time * 17.0 + fragPosition.y * 9.0);
         color += u_emissiveColor * u_emissive * flicker;

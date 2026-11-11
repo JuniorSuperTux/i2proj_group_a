@@ -438,11 +438,13 @@ class RenderAssets:
     def board_calm_rects(self):
         return [layout.RED_PLATEAU, layout.BLACK_PLATEAU]
 
-    def set_sdf_scene(self, discs=(), boxes=(), spheres=(), flash=None) -> None:
-        """Upload analytic SDF primitives (pieces, arena boxes) for
-        ray-marched glossy reflections, soft shadows and ambient occlusion."""
+    def set_sdf_scene(self, discs=(), boxes=(), spheres=(), flash=None, emitters=(), gels=()) -> None:
+        """Upload analytic SDF primitives (pieces, arena boxes, glowing emitters, gel capsules)
+        for ray-marched glossy reflections, soft shadows and ambient occlusion."""
         discs = list(discs)[:32]
         boxes = list(boxes)[:12]
+        emitters = list(emitters)[:32]
+        gels = list(gels)[:2]
         for prog in (self.wood, self.water):
             prog.set_int("u_discCount", len(discs))
             if discs:
@@ -451,6 +453,15 @@ class RenderAssets:
         if boxes:
             self.wood.set_vec4_array("u_boxMin", [b[0] for b in boxes], 12)
             self.wood.set_vec4_array("u_boxMax", [b[1] for b in boxes], 12)
+        self.wood.set_int("u_emitCount", len(emitters))
+        if emitters:
+            self.wood.set_vec4_array("u_emitPos", [e[0] for e in emitters], 32)
+            self.wood.set_vec4_array("u_emitCol", [e[1] for e in emitters], 32)
+        self.wood.set_int("u_gelCount", len(gels))
+        for i, (g_base, g_top, g_col) in enumerate(gels):
+            self.wood.set_vec(f"u_gelBase[{i}]", g_base)
+            self.wood.set_vec(f"u_gelTop[{i}]", g_top)
+            self.wood.set_vec(f"u_gelColor[{i}]", g_col)
         if flash is not None:
             self.wood.set_vec("u_flashPos", flash.pos)
             self.wood.set_vec("u_flashColor", flash.color)

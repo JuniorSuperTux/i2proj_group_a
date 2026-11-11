@@ -98,10 +98,11 @@ class CombatAssets:
             self._props[name] = C.LoadModel(_p(f)) if f else None
         return self._props[name]
 
-    def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=()) -> None:
-        """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light."""
+    def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=(), gels=()) -> None:
+        """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light, gel capsules."""
         light = self.render.light
         rt_flag = 1 if getattr(self.render, "ray_tracing", True) else 0
+        gels = list(gels)[:2]
         for prog in self.lit_programs:
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
@@ -110,6 +111,12 @@ class CombatAssets:
             prog.set_vec("u_flashColor", flash.color)
             prog.set_float("u_flashIntensity", flash.intensity)
             prog.set_int("u_rayTracing", rt_flag)
+        for prog in (self.armor, self.metal):
+            prog.set_int("u_gelCount", len(gels))
+            for i, (g_base, g_top, g_col) in enumerate(gels):
+                prog.set_vec(f"u_gelBase[{i}]", g_base)
+                prog.set_vec(f"u_gelTop[{i}]", g_top)
+                prog.set_vec(f"u_gelColor[{i}]", g_col)
 
     def unload(self) -> None:
         for arr, n in self._clip_arrays:
@@ -636,7 +643,7 @@ class CharacterRig:
             for i in range(m.meshCount):
                 C.DrawMesh(m.meshes[i], depth_mat, part.matrix)
 
-    def draw(self) -> None:
+    def draw(self, opp_gel=None) -> None:
         if not self.visible:
             return
         a = self.assets
@@ -647,6 +654,12 @@ class CharacterRig:
             prog.set_float("u_shatter", self.shatter)
             prog.set_float("u_metallic", 0.9)
             prog.set_float("u_emissive", 0.0)
+        if opp_gel is not None:
+            a.gel.set_vec("u_oppGelBase", opp_gel[0])
+            a.gel.set_vec("u_oppGelTop", opp_gel[1])
+            a.gel.set_vec("u_oppGelColor", opp_gel[2])
+        else:
+            a.gel.set_vec("u_oppGelColor", (0.0, 0.0, 0.0))
         self.model.transform = self.world
         C.DrawModel(self.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
         self.model.transform = rl.matrix_identity()

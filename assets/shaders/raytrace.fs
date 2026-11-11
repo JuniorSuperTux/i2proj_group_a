@@ -135,10 +135,14 @@ void main() {
             vec3 toOcc = occP - P;
             float dist = length(toOcc);
             float heightAbove = dot(toOcc, N);
-            if (heightAbove > 0.035 && dist > 0.03 && dist < 0.55) {
-                float w = (1.0 - smoothstep(0.05, 0.55, dist)) * smoothstep(0.035, 0.10, heightAbove);
+            if (heightAbove > 0.035 && dist > 0.03 && dist < 0.75) {
+                float w = (1.0 - smoothstep(0.05, 0.75, dist)) * smoothstep(0.035, 0.10, heightAbove);
                 occ += w;
-                giBounce += texture(texture0, uv).rgb * w;
+                vec3 sCol = texture(texture0, uv).rgb;
+                float sPeak = max(sCol.r, max(sCol.g, sCol.b));
+                float sSat = sPeak - min(sCol.r, min(sCol.g, sCol.b));
+                float emBoost = 1.0 + 1.8 * smoothstep(0.45, 0.90, sPeak) * smoothstep(0.20, 0.65, sSat);
+                giBounce += sCol * w * emBoost;
             }
         }
     }
@@ -178,19 +182,20 @@ void main() {
     float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.0);
     bool isHorizontal = N.y > 0.78;
     float reflStrength = isHorizontal
-                       ? clamp(0.18 + 0.34 * fresnel, 0.0, 0.44)
-                       : clamp(0.06 + 0.24 * fresnel, 0.0, 0.28);
+                       ? clamp(0.24 + 0.36 * fresnel, 0.0, 0.52)
+                       : clamp(0.12 + 0.28 * fresnel, 0.0, 0.36);
 
     vec3 ssrCol = vec3(0.0);
     float ssrWeight = 0.0;
+    float ssrEmissive = 0.0;
 
-    if (dot(R, N) > 0.04 && R.y > -0.25) {
+    if (dot(R, N) > 0.04 && R.y > -0.30) {
         vec3 startP = P + N * 0.025;
-        float t = 0.07 + jitter * 0.05;
-        float stepSize = 0.11;
+        float t = 0.06 + jitter * 0.04;
+        float stepSize = 0.10;
         float tPrev = t;
 
-        for (int i = 0; i < 22; ++i) {
+        for (int i = 0; i < 26; ++i) {
             vec3 rayP = startP + R * t;
             vec4 clip = u_vp * vec4(rayP, 1.0);
             if (clip.w <= 0.05) break;
@@ -204,8 +209,8 @@ void main() {
                 vec3 sceneP = worldFromDepth(uv, sceneZ);
                 float abovePlane = dot(sceneP - P, N);
                 float distToHit = length(rayP - sceneP);
-                float maxThick = 0.22 + t * 0.035;
-                if (abovePlane > 0.06 && distToHit < maxThick) {
+                float maxThick = 0.44 + t * 0.06;
+                if (abovePlane > 0.05 && distToHit < maxThick) {
                     // 5-step binary search refinement between tPrev and t
                     float tA = tPrev, tB = t;
                     vec2 bestUV = uv;
@@ -227,7 +232,7 @@ void main() {
                     vec2 edge = smoothstep(vec2(0.01), vec2(0.09), bestUV)
                               * (1.0 - smoothstep(vec2(0.91), vec2(0.99), bestUV));
                     float edgeFade = edge.x * edge.y;
-                    float distFade = exp(-tHit * 0.15);
+                    float distFade = exp(-tHit * 0.14);
 
                     // 3-tap micro-gloss kernel for smooth lacquer/metal reflection
                     vec2 blur = px * clamp(tHit * 0.45, 0.5, 2.0);
@@ -235,21 +240,25 @@ void main() {
                     vec3 c1 = texture(texture0, bestUV + vec2(blur.x, 0.0)).rgb;
                     vec3 c2 = texture(texture0, bestUV - vec2(blur.x, 0.0)).rgb;
                     ssrCol = 0.5 * c0 + 0.25 * (c1 + c2);
+                    float cPeak = max(ssrCol.r, max(ssrCol.g, ssrCol.b));
+                    float cSat = cPeak - min(ssrCol.r, min(ssrCol.g, ssrCol.b));
+                    ssrEmissive = smoothstep(0.45, 0.92, cPeak) * smoothstep(0.22, 0.65, cSat);
                     ssrWeight = edgeFade * distFade * reflStrength;
                     break;
                 }
             }
             tPrev = t;
             t += stepSize;
-            stepSize *= 1.11;
-            if (t > 13.5) break;
+            stepSize *= 1.10;
+            if (t > 14.5) break;
         }
     }
 
     vec3 outCol = baseCol * aoFactor * (1.0 - contactShadow);
-    outCol += (giBounce / 6.0) * 0.08 * (0.35 + 0.65 * baseCol);
+    outCol += (giBounce / 6.0) * 0.11 * (0.40 + 0.60 * baseCol);
     if (ssrWeight > 0.001) {
-        outCol = mix(outCol, ssrCol, ssrWeight * 0.55) + ssrCol * (ssrWeight * 0.45);
+        outCol = mix(outCol, ssrCol, ssrWeight * 0.58)
+               + ssrCol * (ssrWeight * (0.52 + 0.65 * ssrEmissive));
     }
 
     finalColor = vec4(outCol, 1.0);
