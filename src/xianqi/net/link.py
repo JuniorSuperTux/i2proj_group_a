@@ -312,8 +312,8 @@ class HostLink(_NetLink):
     """Authoritative side. Owns the session and (optionally) the LAN beacon."""
 
     def __init__(self, session: HostSession, beacon: Optional[LobbyBeacon], names: dict[Side, str],
-                 env: str = "sea", unrestricted: bool = True) -> None:
-        super().__init__(session, Side.RED, names, START_FEN, [], unrestricted=unrestricted)
+                 env: str = "sea", unrestricted: bool = True, host_side: Side = Side.RED) -> None:
+        super().__init__(session, host_side, names, START_FEN, [], unrestricted=unrestricted)
         self.env = Env.parse(env)
         self.beacon = beacon
         self.token = secrets.token_hex(8)
@@ -321,7 +321,9 @@ class HostLink(_NetLink):
         if beacon is not None:
             beacon.players = 2
             beacon.state = "in_game"
-        session.send(P.start(self.match.start_fen, [], self.env.value, self.token, unrestricted=self.unrestricted))
+        guest_side = host_side.opponent
+        session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
+                             unrestricted=self.unrestricted, guest_side=guest_side.value))
 
     @property
     def is_authority(self) -> bool:
@@ -378,7 +380,9 @@ class HostLink(_NetLink):
         self.match = Match(unrestricted=self.unrestricted)
         self.duel = None
         self.rematch_offered_by_peer = self.rematch_requested = False
-        self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token, unrestricted=self.unrestricted))
+        guest_side = self.local_side.opponent
+        self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
+                                  unrestricted=self.unrestricted, guest_side=guest_side.value))
         self._emit("new_game")
 
     def _sync_payload(self) -> tuple[str, list[str]]:
@@ -425,7 +429,7 @@ class HostLink(_NetLink):
                 reason = "malformed move"
             if not reason and msg.get("ply") != self.match.ply:
                 reason = "out of turn"
-            if not reason and self.match.turn is not Side.BLACK:
+            if not reason and self.match.turn is not self.local_side.opponent:
                 reason = "not your turn"
             if not reason and self.duel is not None:
                 reason = "a duel is in progress"
@@ -462,11 +466,12 @@ class HostLink(_NetLink):
 
 
 class ClientLink(_NetLink):
-    """Black side. Applies its own non-capture moves immediately (prediction) and reconciles."""
+    """Guest side. Applies its own non-capture moves immediately (prediction) and reconciles."""
 
     def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str],
-                 env: str = "sea", token: str = "", unrestricted: bool = True) -> None:
-        super().__init__(session, Side.BLACK, names, start_fen, moves, unrestricted=unrestricted)
+                 env: str = "sea", token: str = "", unrestricted: bool = True,
+                 local_side: Side = Side.BLACK) -> None:
+        super().__init__(session, local_side, names, start_fen, moves, unrestricted=unrestricted)
         self.env = Env.parse(env)
         self.token = token
         self._pending: dict[int, str] = {}  # ply -> move string awaiting host ack
@@ -597,6 +602,9 @@ class ClientLink(_NetLink):
                 self.token = msg["token"]
             if "unrestricted" in msg:
                 self.unrestricted = bool(msg["unrestricted"])
+            if "side" in msg:
+                self.local_side = Side(int(msg["side"]))
+                self.local_sides = frozenset({self.local_side})
             self._reset(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])))
             self._emit("new_game")
         elif t == P.T.REMATCH_REQ:

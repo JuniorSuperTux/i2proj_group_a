@@ -101,12 +101,15 @@ class JoinLobbyScene(BackdropScene):
         self.app.go_menu()
 
     def _start_game(self, start_msg: dict, rest) -> None:
-        names = {Side.RED: self.session.host_name or "Host", Side.BLACK: self.app.profile.name}
+        guest_side = Side(int(start_msg.get("side", getattr(self.session, "side", Side.BLACK.value))))
+        host_side = guest_side.opponent
+        names = {host_side: self.session.host_name or "Host", guest_side: self.app.profile.name}
         link = ClientLink(self.session, names, str(start_msg.get("start_fen", START_FEN)),
                           [m for m in start_msg.get("moves", []) if isinstance(m, str)],
                           P.clean_env(start_msg.get("env")),
                           token=start_msg.get("token") if isinstance(start_msg.get("token"), str) else "",
-                          unrestricted=bool(start_msg.get("unrestricted", True)))
+                          unrestricted=bool(start_msg.get("unrestricted", True)),
+                          local_side=guest_side)
         link.feed(rest)
         self.handed_off = True
         from .game import GameScene
@@ -122,8 +125,11 @@ class JoinLobbyScene(BackdropScene):
             events = self.session.poll()
             for i, ev in enumerate(events):
                 if ev.kind == "connect":
-                    self._set_status(f"Joined {ev.msg.get('name')}'s lobby — waiting for the host to begin…",
-                                     config.CYAN_ACCENT)
+                    guest_side = getattr(self.session, "side", 1)
+                    s_label = "RED" if guest_side == 0 else "BLACK"
+                    s_col = config.RED_ACCENT if guest_side == 0 else config.CYAN_ACCENT
+                    self._set_status(f"Joined {ev.msg.get('name')}'s lobby as {s_label} — waiting for host to begin…",
+                                     s_col)
                 elif ev.kind == "disconnect":
                     self._set_status(f"Disconnected: {ev.msg.get('reason', 'unknown')}", config.RED_ACCENT)
                     self.session.close()
@@ -168,9 +174,29 @@ class JoinLobbyScene(BackdropScene):
         f = self.app.font
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        glow_text(f, "JOIN LOBBY", w / 2, h * 0.08, 36 * sc, C(config.TEXT), C(config.CYAN_ACCENT), spacing=4)
-        text(f, "YOU COMMAND BLACK  ·  將", w / 2, h * 0.08 + 50 * sc, 13 * sc, C(config.CYAN_ACCENT), spacing=2,
-             align="center")
+
+        # Side indication for the joiner
+        if self.session is not None and getattr(self.session, "connected", False):
+            is_red = getattr(self.session, "side", 1) == 0
+            side_text = "YOU COMMAND RED  ·  FIRST MOVE" if is_red else "YOU COMMAND BLACK  ·  SECOND MOVE"
+            accent = config.RED_ACCENT if is_red else config.CYAN_ACCENT
+        else:
+            mouse, _ = self.mouse()
+            hov_lobby = None
+            for rect, lobby in self.row_rects:
+                if rl.check_collision_point_rec(mouse, rect) and lobby.joinable:
+                    hov_lobby = lobby
+                    break
+            if hov_lobby is not None:
+                is_red = getattr(hov_lobby, "host_side", 0) == 1
+                side_text = f"LOBBY: {hov_lobby.name.upper()}  —  YOU COMMAND " + ("RED" if is_red else "BLACK")
+                accent = config.RED_ACCENT if is_red else config.CYAN_ACCENT
+            else:
+                side_text = "CHOOSE A LOBBY TO COMMAND RED OR BLACK"
+                accent = config.TEXT_DIM
+
+        glow_text(f, "JOIN LOBBY", w / 2, h * 0.08, 36 * sc, C(config.TEXT), C(accent), spacing=4)
+        text(f, side_text, w / 2, h * 0.08 + 50 * sc, 13 * sc, C(accent), spacing=2, align="center")
 
         col_gap = 40 * sc
         total_cols_w = (540 + 440) * sc + col_gap
@@ -203,7 +229,9 @@ class JoinLobbyScene(BackdropScene):
             if lobby.version != P.PROTOCOL_VERSION:
                 state = f"INCOMPATIBLE v{lobby.version}"
             mode_str = "CHAOS" if lobby.unrestricted else "STANDARD"
-            text(f, f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}  ·  {mode_str}", left + 8 * g * sc, y + 26 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
+            you_side = "RED" if getattr(lobby, "host_side", 0) == 1 else "BLACK"
+            text(f, f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}  ·  {mode_str}  ·  YOU PLAY: {you_side}",
+                 left + 8 * g * sc, y + 26 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
             text(f, state, left + 520 * sc, y + 6 * sc, 11 * sc,
                  C(config.CYAN_ACCENT) if lobby.joinable else C(config.TEXT_FAINT), spacing=1, align="right")
             glow_line(left + 260 * sc, y + row_h - 6 * sc, 520 * sc * (0.2 + 0.8 * g), config.CYAN_ACCENT,

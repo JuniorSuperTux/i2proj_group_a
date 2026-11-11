@@ -34,6 +34,7 @@ class BackdropScene(Scene):
     def prepare_world(self) -> None:
         if self.app.assets.env is not self.app.env:
             self.app.assets.set_env(self.app.env)
+        self.app.assets.set_calm_rects([])
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         shadow_pass(self.app.assets, [self.app.menu_world])
 

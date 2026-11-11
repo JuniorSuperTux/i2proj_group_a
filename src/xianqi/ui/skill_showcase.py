@@ -812,7 +812,7 @@ class ShowcaseManager:
             lane.render_3d(assets, t, pw, vh)
         # Restore spotlight center & SDF scene for the menu backdrop
         assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
-        assets.set_calm_rects(assets.board_calm_rects())
+        assets.set_calm_rects([])
         assets.set_sdf_scene()
 
     def _unload_lanes(self) -> None:

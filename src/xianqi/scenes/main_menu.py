@@ -14,12 +14,12 @@ class MainMenuScene(BackdropScene):
     def __init__(self, app) -> None:
         super().__init__(app)
         self.column = ButtonColumn([
-            TextButton("START LOBBY", self.start_lobby, hint="Host a LAN match as Red"),
+            TextButton("START LOBBY", self.start_lobby, hint="Host a LAN match on your network"),
             TextButton("JOIN LOBBY", self.join_lobby, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
                        hint="Find a lobby on your network"),
             TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
             TextButton("SETTINGS", self.settings, size=28, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
-                       hint="Graphics, Battlefield & Movement Rules"),
+                       hint="Graphics, Battlefield, Default Rules & Side"),
             TextButton("QUIT", self.quit, size=24),
         ], spacing=56)
         self.t = 0.0

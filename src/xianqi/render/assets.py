@@ -395,7 +395,7 @@ class RenderAssets:
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
             self.ready = True
             self.set_env(self.env)
-            self.set_calm_rects(self.board_calm_rects())
+            self.set_calm_rects([])
             self.set_sdf_scene()
             self.set_ray_tracing(self.ray_tracing)
 

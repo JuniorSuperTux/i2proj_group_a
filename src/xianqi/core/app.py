@@ -105,6 +105,25 @@ class App:
         self.profile.unrestricted_movement = bool(enabled)
         self.profile.save()
 
+    @property
+    def default_side(self):
+        from ..game import Side
+
+        return Side.BLACK if self.profile.default_side == "black" else Side.RED
+
+    def set_default_side(self, side) -> None:
+        from ..game import Side
+
+        self.profile.default_side = "black" if side is Side.BLACK else "red"
+        self.profile.save()
+
+    @property
+    def preferred_side(self):
+        return self.default_side
+
+    def set_preferred_side(self, side) -> None:
+        self.set_default_side(side)
+
     def go(self, scene: Scene, instant: bool = False) -> None:
         self.scenes.switch(scene, instant)
 

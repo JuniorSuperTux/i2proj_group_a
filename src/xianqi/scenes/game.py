@@ -85,6 +85,7 @@ class GameScene(Scene):
     def exit(self) -> None:
         if self._suspended:
             return            # the duel scene keeps the link alive and hands it back
+        self.app.assets.set_calm_rects([])
         self.link.close()
 
     def _start_duel(self, duel) -> None:
@@ -462,6 +463,7 @@ class GameScene(Scene):
     def prepare_world(self) -> None:
         if self.app.assets.env is not self.env:
             self.app.assets.set_env(self.env)
+        self.app.assets.set_calm_rects(self.app.assets.board_calm_rects())
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         shadow_pass(self.app.assets, [self.view])
 
