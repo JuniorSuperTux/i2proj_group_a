@@ -421,3 +421,111 @@ class Toasts:
             glow_text(font, title, cx, y, size, C(color, a), C(color), spacing=4, strength=a)
             if sub:
                 text(font, sub, cx, y + size + 4 * sc, 20 * sc, C(config.TEXT, a), spacing=3, align="center")
+
+
+# ---------------------------------------------------------------------------
+# Shared page layout + text helpers (start lobby / join lobby / settings)
+# ---------------------------------------------------------------------------
+
+def page_columns(w: float, sc: float) -> tuple[float, float, float, float]:
+    """(left_x, right_x, left_w, right_w): the two-column frame shared by the join lobby,
+    start lobby and settings pages so every page sits the same distance from the window edge."""
+    col_gap = 40 * sc
+    total = (540 + 440) * sc + col_gap
+    if w < total + 40:
+        left = max(16.0, (w - total) / 2)
+        right = left + 540 * sc + col_gap
+    else:
+        left = w / 2 - 540 * sc
+        right = w / 2 + 80 * sc
+    return left, right, 540 * sc, 440 * sc
+
+
+def wrap_text(font, para: str, size: float, width: float, spacing: float = 1.0) -> list[str]:
+    """Greedy word wrap by measured width (a single over-long word is kept whole)."""
+    out, cur = [], ""
+    for word in para.split(" "):
+        trial = word if not cur else cur + " " + word
+        if cur and measure(font, trial, size, spacing).x > width:
+            out.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        out.append(cur)
+    return out
+
+
+def fit_size(font, strings, size: float, width: float, spacing: float = 1.0, min_size: float = 8.0) -> float:
+    """Largest size <= `size` at which the widest of `strings` fits in `width`."""
+    if isinstance(strings, str):
+        strings = [strings]
+    while size > min_size and max(measure(font, s, size, spacing).x for s in strings) > width:
+        size -= 1.0
+    return size
+
+
+class Selector:
+    """'<  current item  >' option picker in the UI font.
+
+    '<' / '>' step to the previous / next option; clicking the item itself is the same as '>'.
+    """
+
+    def __init__(self, on_step: Callable[[int], None], options: list[str]) -> None:
+        self.on_step = on_step
+        self.options = options
+        self.value = options[0] if options else ""
+        self.color = config.CYAN_ACCENT
+        self.size = 24.0
+        self.hover = [0.0, 0.0, 0.0]        # glow per part: prev / value / next
+        self.rects = [rl.Rectangle(0, 0, 0, 0) for _ in range(3)]
+        self.box = (0.0, 0.0, 0.0, 0.0)
+        self.hovered = False
+        self._geom = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def layout(self, font, x: float, y: float, width: float, size: float, align: str = "left") -> None:
+        sp = 1.0
+        s = size
+        while True:
+            arrow = measure(font, "<", s, sp).x
+            gap = s * 0.9
+            val_w = max([measure(font, o, s, sp).x for o in self.options] + [measure(font, self.value, s, sp).x])
+            total = 2 * (arrow + gap) + val_w
+            if total <= width or s <= 10:
+                break
+            s -= 1.0
+        self.size = s
+        bx = x if align == "left" else x + (width - total) / 2
+        h = s + 14
+        top = y - 7
+        self._geom = (bx, y, arrow, gap, val_w, total)
+        self.rects[0] = rl.Rectangle(bx - 8, top, arrow + gap + 8, h)
+        self.rects[1] = rl.Rectangle(bx + arrow + gap, top, val_w, h)
+        self.rects[2] = rl.Rectangle(bx + total - arrow - gap, top, arrow + gap + 8, h)
+        self.box = (bx, y, total, s)
+
+    def update(self, dt: float, mouse, clicked: bool) -> None:
+        self.hovered = False
+        for i in range(3):
+            hot = rl.check_collision_point_rec(mouse, self.rects[i])
+            self.hovered = self.hovered or hot
+            self.hover[i] = damp(self.hover[i], 1.0 if hot else 0.0, 14.0, dt)
+            if hot and clicked:
+                self.on_step(-1 if i == 0 else 1)
+
+    def draw(self, font) -> None:
+        bx, y, arrow, gap, val_w, total = self._geom
+        s = self.size
+        any_hot = max(self.hover)
+        for i, (ch, ax) in enumerate((("<", bx), (">", bx + total - arrow))):
+            g = self.hover[0 if i == 0 else 2]
+            col = C(config.TEXT_DIM) if g < 0.02 else C(config.GOLD, 0.55 + 0.45 * g)
+            text(font, ch, ax, y, s, col, spacing=1)
+        g = self.hover[1]
+        base = self.color
+        col = C((base[0] + (255 - base[0]) * g * 0.5, base[1] + (240 - base[1]) * g * 0.5,
+                 base[2] + (230 - base[2]) * g * 0.5))
+        text(font, self.value, bx + arrow + gap + val_w / 2, y, s, col, spacing=1, align="center")
+        if any_hot > 0.02:
+            glow_line(bx + total / 2, y + s + 9, total * (0.25 + 0.75 * any_hot), self.color, config.TEXT_DIM,
+                      0.25 + 0.75 * any_hot)

@@ -27,7 +27,9 @@ class Profile:
     last_address: str = ""
     fxaa: bool = config.FXAA_DEFAULT
     ray_tracing: bool = True
-    env: str = "sea"          # preferred battlefield (CLAUDE.md 12.1)
+    env: str = "sea"          # current battlefield / menu backdrop (CLAUDE.md 12.1)
+    default_env: str = "sea"  # "sea" | "sky" | "lava" | "last" (follow the last battle's battlefield)
+    last_env: str = "sea"     # battlefield of the most recent match
     unrestricted_movement: bool = True
     default_side: str = "red"  # "red" | "black"
 
@@ -37,7 +39,7 @@ class Profile:
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-            for k in ("name", "last_address", "env"):
+            for k in ("name", "last_address", "env", "default_env", "last_env"):
                 if isinstance(data.get(k), str):
                     setattr(p, k, data[k][:64])
             if isinstance(data.get("fxaa"), bool):
@@ -51,6 +53,12 @@ class Profile:
                 p.default_side = side_val
         except (OSError, ValueError):
             pass
+        if p.default_env not in ("sea", "sky", "lava", "last"):
+            p.default_env = "sea"
+        if p.last_env not in ("sea", "sky", "lava"):
+            p.last_env = "sea"
+        # Startup battlefield (and menu backdrop) comes from the default setting.
+        p.env = p.last_env if p.default_env == "last" else p.default_env
         p.name = p.name.strip()[:20] or _default_name()
         return p
 

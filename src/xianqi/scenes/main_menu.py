@@ -76,8 +76,12 @@ class MainMenuScene(BackdropScene):
         self.column.draw(self.app.font)
         foot = 10 * sc
         rt_tag = "ON" if self.app.ray_tracing else "OFF"
-        text(self.app.font, f"v{__version__}  ·  F4 RAY TRACING ({rt_tag})  ·  F2 FXAA  ·  F3 FPS  ·  F11 FULL",
-             24 * sc, h - 28 * sc, foot, C(config.TEXT_FAINT), spacing=1)
+        binds = [f"F4  GLOBAL ILLUMINATION ({rt_tag})", "F2  FXAA", "F3  FPS", "F11  FULLSCREEN"]
+        line_h = 16 * sc
+        base_y = h - 28 * sc
+        for i, ln in enumerate(reversed(binds)):
+            text(self.app.font, ln, 24 * sc, base_y - line_h * (i + 1) - 4 * sc, foot, C(config.TEXT_FAINT), spacing=1)
+        text(self.app.font, f"v{__version__}", 24 * sc, base_y, foot, C(config.TEXT_FAINT), spacing=1)
         env_label = f"BACKDROP < {self.app.env.title} > (B)"
         text(self.app.font, env_label, w / 2, h - 28 * sc, foot, C(config.TEXT_DIM), spacing=1, align="center")
         text(self.app.font, f"PLAYING AS {self.app.profile.name.upper()}", w - 24 * sc, h - 28 * sc, foot,

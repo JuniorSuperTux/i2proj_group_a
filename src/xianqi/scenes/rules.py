@@ -15,7 +15,7 @@ from ..game.pieces import GLYPHS, NAMES
 from ..render.characters import CombatAssets
 from ..ui.miniboard import board_height, draw_mini_board
 from ..ui.skill_showcase import SHOWCASE_META, WAIT_AFTER_ROUND, ShowcaseManager
-from ..ui.widgets import C, TextButton, button_scale, glow_text, measure, text, ui_scale
+from ..ui.widgets import C, TextButton, button_scale, fit_size, glow_text, measure, text, ui_scale
 from .backdrop import BackdropScene
 
 EMPTY = "9/9/9/9/9/9/9/9/9/9 r"
@@ -159,6 +159,18 @@ PAGES.extend([
 ])
 
 
+def _margin(w: float) -> float:
+    """Left/right page margin shared by every rules page."""
+    return max(16.0, w * 0.04)
+
+
+# Shared header geometry: every page draws its title at the same spot.
+TITLE_Y = 0.062          # fraction of window height
+TITLE_SIZE = 28
+SUB_SIZE = 13
+CONTENT_TOP = 76         # px (x ui_scale) below the title baseline
+
+
 # -----------------------------------------------------------------------------
 # RulesScene Main Controller
 # -----------------------------------------------------------------------------
@@ -168,9 +180,9 @@ class RulesScene(BackdropScene):
         super().__init__(app)
         self.dim = 0.58
         self.page = page % len(PAGES)
-        self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=26)
-        self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=26)
-        self.back_btn = TextButton("BACK", self.back, size=26)
+        self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=34)
+        self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=34)
+        self.back_btn = TextButton("BACK", self.back, size=34)
         self.fade = 1.0
         self.scroll = 0.0
         self._scroll_max = 0.0
@@ -262,18 +274,52 @@ class RulesScene(BackdropScene):
             self._drag = None
         self.scroll = max(0.0, min(self._scroll_max, self.scroll))
 
+    def _header(self, title: str, sub: str, a: float, glow=config.RED_ACCENT, sub_col=config.CYAN_ACCENT) -> float:
+        """Left-aligned page title + subtitle (identical placement on every page). Returns content top y."""
+        f = self.app.font
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sc = ui_scale()
+        x = _margin(w)
+        size = fit_size(f, title, TITLE_SIZE * sc, w - 2 * x, 2.0)
+        glow_text(f, title, x, h * TITLE_Y, size, C(config.TEXT, a), C(glow), spacing=2, align="left", strength=a)
+        sub_size = fit_size(f, sub, SUB_SIZE * sc, w - 2 * x, 2.0)
+        text(f, sub, x, h * TITLE_Y + 42 * sc, sub_size, C(sub_col, a), spacing=2)
+        return h * TITLE_Y + CONTENT_TOP * sc
+
+    def _showcase_text_layout(self, pw: float):
+        """Footer text sizes/lines for the 3 showcase lanes (computed together so the panels match)."""
+        f = self.app.font
+        sc = ui_scale()
+        size = 12.0 * sc
+        inner = pw - 24 * sc
+        lanes = self.showcase.lanes
+        while True:
+            lines = []
+            for lane in lanes:
+                lines.append((_wrap(f, lane.info["metrics"], size, inner), _wrap(f, lane.info["desc"], size, inner)))
+            n = max((len(m) + len(d) for m, d in lines), default=4)
+            if size <= 9 * sc or n <= 9:
+                break
+            size -= 1.0
+        return size, lines
+
     def _showcase_panel_metrics(self) -> tuple[float, float, float, float, float, float]:
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        margin = max(14.0, w * 0.035)
+        margin = _margin(w)
         gap = max(8.0, 12.0 * sc)
         pw = (w - 2.0 * margin - 2.0 * gap) / 3.0
-        py = h * 0.125
+        py = h * TITLE_Y + CONTENT_TOP * sc
         p_bottom = h * 0.845
         ph = p_bottom - py
-        head_h = 44.0 * sc
-        foot_h = 78.0 * sc
-        vh = max(120.0, ph - head_h - foot_h - 12.0 * sc)
+        head_h = 52.0 * sc
+        if len(self.showcase.lanes) >= 3:
+            size, lines = self._showcase_text_layout(pw)
+            n = max(len(m) + len(d) for m, d in lines)
+            foot_h = (n * size * 1.5) + 30 * sc
+        else:
+            foot_h = 120.0 * sc
+        vh = max(120.0, ph - head_h - foot_h - 14.0 * sc)
         return margin, gap, pw, py, head_h, vh
 
     def prepare_world(self) -> None:
@@ -296,7 +342,7 @@ class RulesScene(BackdropScene):
         page_entry = PAGES[self.page]
         p_type = page_entry[0]
 
-        text(f, "RULES & TUTORIAL", w / 2, h * 0.032, 15 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+        text(f, "RULES & TUTORIAL", w - _margin(w), h * 0.012, 12 * sc, C(config.TEXT_DIM), spacing=2, align="right")
 
         if p_type in ("intro", "sea", "duel", "arenas", "lan"):
             self._draw_info_page(page_entry[1], a)
@@ -306,7 +352,7 @@ class RulesScene(BackdropScene):
             self._draw_piece_showcase(page_entry[1], a)
 
         # Footer page counter & navigation buttons
-        text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.865, 14 * sc, C(config.TEXT_DIM), spacing=2,
+        text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.868, 16 * sc, C(config.TEXT_DIM), spacing=2,
              align="center")
         by = h * 0.92
         btn_spacing = min(220.0 * bsc, w * 0.32)
@@ -325,23 +371,19 @@ class RulesScene(BackdropScene):
         sc = ui_scale()
         title, sub, body, diagram = data_tuple
         has_diagram = diagram is not None
-        left = w * 0.06 if has_diagram else max(w * 0.06, w / 2 - 430 * sc)
-        width = (w * 0.52) if has_diagram else min(w * 0.88, 860 * sc)
+        left = _margin(w)
+        width = (w * 0.54) if has_diagram else min(w - 2 * left, 1180 * sc)
 
-        glow_text(f, title, left, h * 0.075, 28 * sc, C(config.TEXT, a), C(config.RED_ACCENT), spacing=2, align="left",
-                  strength=a)
-        text(f, sub.upper(), left, h * 0.075 + 42 * sc, 13 * sc, C(config.CYAN_ACCENT, a), spacing=2)
-
-        top = h * 0.075 + 76 * sc
+        top = self._header(title, sub.upper(), a)
         bottom = h * 0.83
-        size = 15 * sc
-        lh = size * 1.6
+        size = 18 * sc
+        lh = size * 1.7
         bar_w = 6 * sc
         lines = []
         for para in body:
             lines += [(ln, False) for ln in _wrap(f, para, size, width - bar_w * 4)]
             lines.append(("", True))
-        total = sum(size * 0.7 if gap else lh for _, gap in lines)
+        total = sum(size * 0.8 if gap else lh for _, gap in lines)
         view = bottom - top
         self._scroll_max = max(0.0, total - view)
         self.scroll = max(0.0, min(self._scroll_max, self.scroll))
@@ -350,7 +392,7 @@ class RulesScene(BackdropScene):
         y = top - self.scroll
         for ln, gap in lines:
             if gap:
-                y += size * 0.7
+                y += size * 0.8
                 continue
             if top - lh < y < bottom + lh:
                 text(f, ln, left, y, size, C(config.TEXT, a))
@@ -370,8 +412,8 @@ class RulesScene(BackdropScene):
             self._bar = None
 
         if has_diagram:
-            bw = min(w * 0.32, (h * 0.70) / board_height(1.0))
-            rect = rl.Rectangle(w * 0.63, h * 0.12, bw, board_height(bw))
+            bw = min(w * 0.30, ((bottom - top) * 0.98) / board_height(1.0))
+            rect = rl.Rectangle(w - _margin(w) - bw, top, bw, board_height(bw))
             if diagram[0] == "duel":
                 board = diagram[1]
                 moves = [t for t in rules.piece_targets(board, 4, 1) if board.get(*t) is None]
@@ -383,7 +425,6 @@ class RulesScene(BackdropScene):
 
     # -------------------------------------------------------------------------
     # 2. Piece Overview Page: Stats Bar Graph + Skills Table + Movement Board
-    #    (Requirement 1: no text describing movement; Requirement 2: graph/table)
     # -------------------------------------------------------------------------
     def _draw_piece_overview(self, kind: Kind, a: float) -> None:
         self._bar = None
@@ -395,30 +436,27 @@ class RulesScene(BackdropScene):
         dkit = data.KIT[kind]
         red_g, black_g = GLYPHS[kind]
 
-        margin = max(16.0, w * 0.04)
+        margin = _margin(w)
         avail_w = w - 2.0 * margin
 
+        # 1. Piece Title & Role Header (same placement as every other page)
+        title_str = f"{NAMES[kind].upper()}   {red_g} / {black_g}"
+        sub_str = f"{kit.avatar.upper()}  |  {kit.weapon.upper()}"
+        content_top = self._header(title_str, sub_str, a)
+
+        content_bottom = h * 0.83
         # Right-side mini board dimensions
-        bw = min(avail_w * 0.34, (h * 0.64) / board_height(1.0))
+        bw = min(avail_w * 0.30, ((content_bottom - content_top) * 0.90) / board_height(1.0))
         bh = board_height(bw)
         board_x = w - margin - bw
-        board_y = h * 0.135
+        board_y = content_top
 
-        # Left-side stats + table column width
         left = margin
         card_w = max(260.0, board_x - left - max(18.0, w * 0.025))
 
-        # 1. Piece Title & Role Header
-        header_y = h * 0.072
-        title_str = f"{NAMES[kind].upper()}   {red_g} / {black_g}"
-        glow_text(f, title_str, left, header_y, 26 * sc, C(config.TEXT, a), C(config.RED_ACCENT),
-                  spacing=2, align="left", strength=a)
-        sub_str = f"{kit.avatar.upper()}  |  {kit.weapon.upper()}"
-        text(f, sub_str, left, header_y + 36 * sc, 11 * sc, C(config.CYAN_ACCENT, a), spacing=1.5)
-
-        # 2. Concise Combat Stats Bar Graph (6 key stats in a 2x3 grid)
-        stats_y = header_y + 60 * sc
-        stats_h = 112 * sc
+        # 2. Combat stats (2 columns x 3 rows)
+        stats_y = content_top
+        stats_h = 132 * sc
         stats_rect = rl.Rectangle(left, stats_y, card_w, stats_h)
         rl.draw_rectangle_rounded(stats_rect, 0.10, 6, C((14, 18, 28, int(215 * a))))
         rl.draw_rectangle_rounded_lines_ex(stats_rect, 0.10, 6, 1.2, C((38, 50, 74, int(225 * a))))
@@ -438,39 +476,43 @@ class RulesScene(BackdropScene):
             ("AIR HOVER", f"{kit.hover:.1f}s  |  ULT {st.ult_cost}", kit.hover / 3.0, (195, 120, 255, 255)),
         ]
 
-        pad_x = 14 * sc
-        col_gap = 18 * sc
+        pad_x = 16 * sc
+        col_gap = 22 * sc
         col_w = (card_w - 2 * pad_x - col_gap) / 2.0
-        row_step = 33 * sc
+        row_step = 42 * sc
+        # one size for the whole grid: label + value must fit side by side in a column
+        stat_size = min(fit_size(f, [lb + "  " + v for lb, v, _, _ in stat_bars], 12 * sc, col_w, 1.0), 12 * sc)
         for i, (label, val_txt, frac, col) in enumerate(stat_bars):
             cx = left + pad_x + (i % 2) * (col_w + col_gap)
-            cy = stats_y + 10 * sc + (i // 2) * row_step
-            text(f, label, cx, cy, 8.5 * sc, C(config.TEXT_DIM, a), spacing=1)
-            text(f, val_txt, cx + col_w, cy, 8.5 * sc, C(col, a), spacing=1, align="right")
-            by_bar = int(cy + 14 * sc)
-            bh_bar = max(3, int(5 * sc))
+            cy = stats_y + 12 * sc + (i // 2) * row_step
+            text(f, label, cx, cy, stat_size, C(config.TEXT_DIM, a), spacing=1)
+            text(f, val_txt, cx + col_w, cy, stat_size, C(col, a), spacing=1, align="right")
+            by_bar = int(cy + stat_size + 7 * sc)
+            bh_bar = max(4, int(6 * sc))
             rl.draw_rectangle(int(cx), by_bar, int(col_w), bh_bar, C((28, 34, 48, int(255 * a))))
             rl.draw_rectangle(int(cx), by_bar, int(col_w * max(0.06, min(1.0, frac))), bh_bar, C(col, 0.92 * a))
 
         # 3. Structured Skills & Combat Kit Table
-        table_y = stats_y + stats_h + 12 * sc
-        table_bottom = h * 0.805
-        table_h = max(180 * sc, table_bottom - table_y)
+        table_y = stats_y + stats_h + 14 * sc
+        hint_size = 11 * sc
+        table_bottom = content_bottom - hint_size - 14 * sc
+        table_h = max(220 * sc, table_bottom - table_y)
         tbl_rect = rl.Rectangle(left, table_y, card_w, table_h)
-        rl.draw_rectangle_rounded(tbl_rect, 0.08, 6, C((14, 18, 28, int(215 * a))))
-        rl.draw_rectangle_rounded_lines_ex(tbl_rect, 0.08, 6, 1.2, C((38, 50, 74, int(225 * a))))
+        rl.draw_rectangle_rounded(tbl_rect, 0.06, 6, C((14, 18, 28, int(215 * a))))
+        rl.draw_rectangle_rounded_lines_ex(tbl_rect, 0.06, 6, 1.2, C((38, 50, 74, int(225 * a))))
 
-        # Table Header Bar
-        th_h = 26 * sc
-        badge_col_w = min(118 * sc, card_w * 0.25)
-        col1_x = left + 12 * sc
-        col2_x = left + badge_col_w + 16 * sc
-        right_edge = left + card_w - 12 * sc
+        head_size = 11 * sc
+        th_h = head_size + 20 * sc
+        slot_labels = ["LMB BASIC", "E SPECIAL", "Q ULTIMATE", "AIR / PASSIVE"]
+        pill_size = fit_size(f, slot_labels, 11 * sc, card_w * 0.22, 1.0)
+        badge_col_w = max(measure(f, lb, pill_size, 1.0).x for lb in slot_labels) + 26 * sc
+        col1_x = left + 14 * sc
+        col2_x = left + badge_col_w + 26 * sc
+        right_edge = left + card_w - 14 * sc
         desc_w = max(120.0, right_edge - col2_x)
 
-        text(f, "SLOT", col1_x, table_y + 8 * sc, 9.0 * sc, C(config.CYAN_ACCENT, a), spacing=1)
-        text(f, "SKILL & COMBAT BREAKDOWN", col2_x, table_y + 8 * sc, 9.0 * sc, C(config.CYAN_ACCENT, a), spacing=1)
-        text(f, "METRICS", right_edge, table_y + 8 * sc, 9.0 * sc, C(config.CYAN_ACCENT, a), spacing=1, align="right")
+        text(f, "SLOT", col1_x, table_y + 10 * sc, head_size, C(config.CYAN_ACCENT, a), spacing=1)
+        text(f, "SKILL & COMBAT BREAKDOWN", col2_x, table_y + 10 * sc, head_size, C(config.CYAN_ACCENT, a), spacing=1)
         rl.draw_line(int(left), int(table_y + th_h), int(left + card_w), int(table_y + th_h),
                      C((42, 55, 80, int(235 * a))))
 
@@ -484,24 +526,38 @@ class RulesScene(BackdropScene):
         ]
 
         row_h = (table_h - th_h) / len(rows)
+        # largest text size at which every row (title / metrics / description) fits its row without overlap
+        body = 15.0 * sc
+        while True:
+            need = 0.0
+            for _slot, _c, s_title, s_metrics, s_desc in rows:
+                n_lines = (len(_wrap(f, s_title.upper(), body + 1 * sc, desc_w))
+                           + len(_wrap(f, s_metrics, body - 2 * sc, desc_w))
+                           + len(_wrap(f, s_desc, body - 2 * sc, desc_w)))
+                need = max(need, n_lines * (body - 1 * sc) * 1.45 + 16 * sc)
+            if need <= row_h or body <= 9 * sc:
+                break
+            body -= 1.0
+        t_size, m_size, d_size = body + 1 * sc, body - 2 * sc, body - 2 * sc
         for i, (slot_lbl, scol, s_title, s_metrics, s_desc) in enumerate(rows):
             ry = table_y + th_h + i * row_h
-            # Slot pill on the left
-            pill_h = min(22 * sc, row_h - 8 * sc)
-            pill_rect = rl.Rectangle(col1_x, ry + 6 * sc, badge_col_w - 6 * sc, pill_h)
+            pill_h = pill_size + 12 * sc
+            pill_rect = rl.Rectangle(col1_x, ry + 8 * sc, badge_col_w - 8 * sc, pill_h)
             rl.draw_rectangle_rounded(pill_rect, 0.25, 4, C((*scol[:3], int(38 * a))))
             rl.draw_rectangle_rounded_lines_ex(pill_rect, 0.25, 4, 1.0, C(scol, 0.75 * a))
-            text(f, slot_lbl, pill_rect.x + pill_rect.width / 2, pill_rect.y + (pill_h - 8.5 * sc) / 2,
-                 8.5 * sc, C(scol, a), spacing=1, align="center")
+            text(f, slot_lbl, pill_rect.x + pill_rect.width / 2, pill_rect.y + (pill_h - pill_size) / 2,
+                 pill_size, C(scol, a), spacing=1, align="center")
 
-            # Top line of row: Skill Name (left) + Metrics (right)
-            text(f, s_title.upper(), col2_x, ry + 6 * sc, 9.5 * sc, C(config.TEXT, a), spacing=1)
-            text(f, s_metrics, right_edge, ry + 6 * sc, 8.5 * sc, C(scol, a), spacing=1, align="right")
-
-            # Bottom line(s) of row: Wrapped concise description
-            wrapped = _wrap(f, s_desc, 8.5 * sc, desc_w)
-            for j, ln in enumerate(wrapped[:2]):
-                text(f, ln, col2_x, ry + 21 * sc + j * 11.5 * sc, 8.5 * sc, C(config.TEXT_DIM, a), spacing=1)
+            ty = ry + 8 * sc
+            for ln in _wrap(f, s_title.upper(), t_size, desc_w):
+                text(f, ln, col2_x, ty, t_size, C(config.TEXT, a), spacing=1)
+                ty += t_size * 1.45
+            for ln in _wrap(f, s_metrics, m_size, desc_w):
+                text(f, ln, col2_x, ty, m_size, C(scol, a), spacing=1)
+                ty += m_size * 1.45
+            for ln in _wrap(f, s_desc, d_size, desc_w):
+                text(f, ln, col2_x, ty, d_size, C(config.TEXT_DIM, a), spacing=1)
+                ty += d_size * 1.45
 
             if i < len(rows) - 1:
                 sep_y = int(ry + row_h)
@@ -509,11 +565,12 @@ class RulesScene(BackdropScene):
                              C((28, 36, 54, int(190 * a))))
 
         # Hint bar below the table
-        hint_y = table_y + table_h + 10 * sc
-        text(f, "NEXT PAGE: 3-PANEL 3D SKILL SHOWCASE (LMB / E / Q VS DUMMY)",
-             left + card_w / 2, hint_y, 9.5 * sc, C(config.CYAN_ACCENT, 0.9 * a), spacing=1, align="center")
+        hint_y = table_y + table_h + 8 * sc
+        hint = "NEXT PAGE: 3D SKILL SHOWCASE (LMB / E / Q)"
+        text(f, hint, left + card_w / 2, hint_y, fit_size(f, hint, hint_size, card_w, 1.0),
+             C(config.CYAN_ACCENT, 0.9 * a), spacing=1, align="center")
 
-        # 4. Right Side: Live Movement Board Graphic (Requirement 1: no prose movement text)
+        # 4. Right Side: Live Movement Board Graphic
         rect = rl.Rectangle(board_x, board_y, bw, bh)
         b, focus = _demo(kind)
         targets = rules.piece_targets(b, *focus)
@@ -521,20 +578,25 @@ class RulesScene(BackdropScene):
         caps = [t for t in targets if b.get(*t) is not None]
         draw_mini_board(f, rect, b, moves, caps, focus=focus, alpha=a)
 
-        # Geometric Legend under the board (drawn shapes instead of missing font glyphs)
-        leg_y = rect.y + rect.height + 16 * sc
-        dot_x = rect.x + rect.width * 0.18
-        cy_dot = leg_y + 4.5 * sc
-        rl.draw_circle_v(rl.Vector2(dot_x, cy_dot), 6.5 * sc, C(config.GOLD, 0.22 * a))
-        rl.draw_circle_v(rl.Vector2(dot_x, cy_dot), 3.2 * sc, C(config.GOLD, 0.95 * a))
-        text(f, "LEGAL MOVE", dot_x + 10 * sc, leg_y, 8.5 * sc, C(config.GOLD, a), spacing=1)
-
-        ring_x = rect.x + rect.width * 0.58
-        rl.draw_ring(rl.Vector2(ring_x, cy_dot), 4.2 * sc, 6.2 * sc, 0, 360, 24, C(config.RED_ACCENT, a))
-        text(f, "CAPTURE", ring_x + 10 * sc, leg_y, 8.5 * sc, C(config.RED_ACCENT, a), spacing=1)
+        # Legend under the board, laid out sequentially so the two entries never overlap
+        leg_size = fit_size(f, ["LEGAL MOVE", "CAPTURE"], 11 * sc, bw * 0.40, 1.0)
+        leg_y = rect.y + rect.height + 14 * sc
+        cy_dot = leg_y + leg_size / 2
+        w1 = measure(f, "LEGAL MOVE", leg_size, 1.0).x
+        w2 = measure(f, "CAPTURE", leg_size, 1.0).x
+        icon = 14 * sc
+        gap = 22 * sc
+        total = icon + w1 + gap + icon + w2
+        x0 = rect.x + (rect.width - total) / 2
+        rl.draw_circle_v(rl.Vector2(x0 + 6 * sc, cy_dot), 6.5 * sc, C(config.GOLD, 0.22 * a))
+        rl.draw_circle_v(rl.Vector2(x0 + 6 * sc, cy_dot), 3.2 * sc, C(config.GOLD, 0.95 * a))
+        text(f, "LEGAL MOVE", x0 + icon, leg_y, leg_size, C(config.GOLD, a), spacing=1)
+        x1 = x0 + icon + w1 + gap
+        rl.draw_ring(rl.Vector2(x1 + 6 * sc, cy_dot), 4.2 * sc, 6.2 * sc, 0, 360, 24, C(config.RED_ACCENT, a))
+        text(f, "CAPTURE", x1 + icon, leg_y, leg_size, C(config.RED_ACCENT, a), spacing=1)
 
     # -------------------------------------------------------------------------
-    # 3. Piece 3D Skill Showcase Page (Requirement 3: vertical 3-split x | y | z)
+    # 3. Piece 3D Skill Showcase Page (vertical 3-split)
     # -------------------------------------------------------------------------
     def _draw_piece_showcase(self, kind: Kind, a: float) -> None:
         self._bar = None
@@ -543,18 +605,16 @@ class RulesScene(BackdropScene):
         sc = ui_scale()
         red_g, black_g = GLYPHS[kind]
 
-        # Page Header
-        showcase_title = f"{NAMES[kind].upper()}   {red_g} / {black_g}   -   3D SKILL SHOWCASE"
-        glow_text(f, showcase_title, w / 2, h * 0.058, 23 * sc, C(config.TEXT, a), C(config.CYAN_ACCENT),
-                  spacing=2, align="center", strength=a)
-        text(f, "LIVE ARENA SIMULATION  |  NORMAL [LMB]  /  SPECIAL [E]  /  ULTIMATE [Q]",
-             w / 2, h * 0.058 + 28 * sc, 9.5 * sc, C(config.TEXT_DIM, a), spacing=1.5, align="center")
+        self._header(f"{NAMES[kind].upper()}   {red_g} / {black_g}   -   3D SKILL SHOWCASE",
+                     "LIVE ARENA SIMULATION  |  NORMAL [LMB]  /  SPECIAL [E]  /  ULTIMATE [Q]", a,
+                     glow=config.CYAN_ACCENT, sub_col=config.TEXT_DIM)
 
         lanes = self.showcase.lanes
         if len(lanes) < 3:
             return
 
         margin, gap, pw, py, head_h, vh = self._showcase_panel_metrics()
+        text_size, text_lines = self._showcase_text_layout(pw)
         accent_cols = [config.CYAN_ACCENT, config.GOLD, config.RED_ACCENT]
 
         for i, lane in enumerate(lanes):
@@ -567,7 +627,6 @@ class RulesScene(BackdropScene):
             rl.draw_rectangle_rounded(head_rect, 0.14, 4, C((16, 20, 32, int(230 * a))))
             rl.draw_rectangle_rounded_lines_ex(head_rect, 0.14, 4, 1.2, C(bcol, 0.75 * a))
 
-            text(f, info["badge"], px + 10 * sc, py + 7 * sc, 8.5 * sc, C(bcol, a), spacing=1)
             if lane.phase == "wait":
                 rem = max(0.0, WAIT_AFTER_ROUND - lane.phase_t)
                 status_str = f"RESET {rem:.1f}S"
@@ -575,9 +634,12 @@ class RulesScene(BackdropScene):
             else:
                 status_str = "ACTIVE"
                 status_col = bcol
-            text(f, status_str, px + pw - 10 * sc, py + 7 * sc, 8.0 * sc, C(status_col, 0.9 * a),
-                 spacing=1, align="right")
-            text(f, info["title"].upper(), px + 10 * sc, py + 23 * sc, 10.5 * sc, C(config.TEXT, a), spacing=1)
+            small = 11 * sc
+            text(f, info["badge"], px + 12 * sc, py + 8 * sc, small, C(bcol, a), spacing=1)
+            text(f, status_str, px + pw - 12 * sc, py + 8 * sc, small, C(status_col, 0.9 * a), spacing=1, align="right")
+            t_str = info["title"].upper()
+            t_size = fit_size(f, t_str, 14 * sc, pw - 24 * sc, 1.0)
+            text(f, t_str, px + 12 * sc, py + 8 * sc + small + 6 * sc, t_size, C(config.TEXT, a), spacing=1)
 
             # 2. 3D Viewport Area (RenderTexture2D)
             vy = py + head_h + 5 * sc
@@ -594,15 +656,16 @@ class RulesScene(BackdropScene):
                 rl.begin_scissor_mode(int(px), int(vy), int(pw), int(vh))
 
                 # Top-right Enemy Dummy HUD Bar inside the viewport
-                hud_w = min(pw - 20 * sc, 168 * sc)
+                hs = 10 * sc
+                hud_w = min(pw - 20 * sc, 230 * sc)
                 hud_x = px + pw - hud_w - 10 * sc
                 hud_y = vy + 10 * sc
-                text(f, "DUMMY", hud_x, hud_y, 7.5 * sc, C(config.CYAN_ACCENT, 0.9 * a), spacing=1)
+                text(f, "DUMMY", hud_x, hud_y, hs, C(config.CYAN_ACCENT, 0.9 * a), spacing=1)
                 hp_val = int(round(lane.state.fighters[lane.dummy.rig.side].hp))
-                text(f, f"{hp_val}/200 HP", hud_x + hud_w, hud_y, 7.5 * sc, C(config.TEXT, 0.9 * a),
+                text(f, f"{hp_val}/200 HP", hud_x + hud_w, hud_y, hs, C(config.TEXT, 0.9 * a),
                      spacing=1, align="right")
 
-                bar_rect = rl.Rectangle(hud_x, hud_y + 11 * sc, hud_w, max(4.0, 6.0 * sc))
+                bar_rect = rl.Rectangle(hud_x, hud_y + hs + 5 * sc, hud_w, max(5.0, 7.0 * sc))
                 rl.draw_rectangle_rec(bar_rect, C((24, 28, 40, int(220 * a))))
                 if lane.trail_hp_ratio > lane.dummy_hp_ratio:
                     rl.draw_rectangle(
@@ -639,8 +702,8 @@ class RulesScene(BackdropScene):
                     tags.append(("TARGETING NUKE", config.RED_ACCENT))
 
                 for ti, (t_lbl, t_col) in enumerate(tags[:2]):
-                    ty_tag = hud_y + 22 * sc + ti * 14 * sc
-                    text(f, t_lbl, hud_x + hud_w, ty_tag, 7.5 * sc, C(t_col, a), spacing=1, align="right")
+                    ty_tag = bar_rect.y + bar_rect.height + 8 * sc + ti * (hs + 6 * sc)
+                    text(f, t_lbl, hud_x + hud_w, ty_tag, hs, C(t_col, a), spacing=1, align="right")
 
                 # Floating Damage Numbers over the dummy in 3D screen space
                 for pop in lane.dmg_pops:
@@ -648,28 +711,28 @@ class RulesScene(BackdropScene):
                     spos = rl.get_world_to_screen_ex(wpos, lane.cam, rw, rh)
                     dx = px + spos.x
                     dy = vy + spos.y - pop[5] * sc
-                    text(f, f"-{pop[3]}", dx, dy, 13 * sc, C(bcol, pop[4] * a), spacing=1, align="center")
+                    text(f, f"-{pop[3]}", dx, dy, 18 * sc, C(bcol, pop[4] * a), spacing=1, align="center")
 
                 rl.end_scissor_mode()
 
             rl.draw_rectangle_rounded_lines_ex(vp_rect, 0.03, 4, 1.2, C(bcol, 0.55 * a))
 
-            # 3. Footer Details Card (Metrics & Concise Description)
+            # 3. Footer Details Card (Metrics & Description, wrapped to the panel width)
             fy = vy + vh + 6 * sc
-            fh = 76 * sc
+            m_lines, d_lines = text_lines[i]
+            lh = text_size * 1.5
+            fh = (max(len(m) + len(d) for m, d in text_lines)) * lh + 30 * sc
             foot_rect = rl.Rectangle(px, fy, pw, fh)
-            rl.draw_rectangle_rounded(foot_rect, 0.12, 4, C((15, 19, 30, int(225 * a))))
-            rl.draw_rectangle_rounded_lines_ex(foot_rect, 0.12, 4, 1.0, C((38, 50, 74, int(210 * a))))
+            rl.draw_rectangle_rounded(foot_rect, 0.08, 4, C((15, 19, 30, int(225 * a))))
+            rl.draw_rectangle_rounded_lines_ex(foot_rect, 0.08, 4, 1.0, C((38, 50, 74, int(210 * a))))
 
-            text(f, info["metrics"], px + 10 * sc, fy + 8 * sc, 8.0 * sc, C(bcol, a), spacing=1)
-            rl.draw_line(
-                int(px + 8 * sc),
-                int(fy + 22 * sc),
-                int(px + pw - 8 * sc),
-                int(fy + 22 * sc),
-                C((32, 42, 62, int(190 * a))),
-            )
-
-            desc_lines = _wrap(f, info["desc"], 8.5 * sc, pw - 20 * sc)
-            for j, ln in enumerate(desc_lines[:3]):
-                text(f, ln, px + 10 * sc, fy + 28 * sc + j * 13 * sc, 8.5 * sc, C(config.TEXT, 0.92 * a), spacing=1)
+            ty = fy + 10 * sc
+            for ln in m_lines:
+                text(f, ln, px + 12 * sc, ty, text_size, C(bcol, a), spacing=1)
+                ty += lh
+            ty += 6 * sc
+            rl.draw_line(int(px + 8 * sc), int(ty - 4 * sc), int(px + pw - 8 * sc), int(ty - 4 * sc),
+                         C((32, 42, 62, int(190 * a))))
+            for ln in d_lines:
+                text(f, ln, px + 12 * sc, ty, text_size, C(config.TEXT, 0.92 * a), spacing=1)
+                ty += lh

@@ -86,6 +86,29 @@ class App:
         self.profile.env = env.value
         self.profile.save()
 
+    def default_env_value(self) -> str:
+        return self.profile.default_env
+
+    def set_default_env(self, value: str) -> None:
+        """'sea' | 'sky' | 'lava' | 'last'. Also retargets the current battlefield/backdrop."""
+        self.profile.default_env = value
+        self.profile.env = self.profile.last_env if value == "last" else value
+        self.profile.save()
+
+    def reset_env_to_default(self) -> None:
+        p = self.profile
+        env = p.last_env if p.default_env == "last" else p.default_env
+        if p.env != env:
+            p.env = env
+            p.save()
+
+    def note_battle_env(self, env) -> None:
+        """Record the battlefield of a match that is starting (for 'follow last battle')."""
+        self.profile.last_env = env.value
+        if self.profile.default_env == "last":
+            self.profile.env = env.value
+        self.profile.save()
+
     def set_fxaa(self, enabled: bool) -> None:
         self.fxaa = bool(enabled)
         self.profile.fxaa = self.fxaa

@@ -111,6 +111,7 @@ class JoinLobbyScene(BackdropScene):
                           unrestricted=bool(start_msg.get("unrestricted", True)),
                           local_side=guest_side)
         link.feed(rest)
+        self.app.note_battle_env(link.env)
         self.handed_off = True
         from .game import GameScene
 
