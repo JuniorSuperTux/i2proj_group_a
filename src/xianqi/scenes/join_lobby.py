@@ -100,6 +100,13 @@ class JoinLobbyScene(BackdropScene):
     def back(self) -> None:
         self.app.go_menu()
 
+    def handle_escape(self) -> bool:
+        typing = self.name_input.active or self.addr_input.active
+        if not typing:
+            self.back()
+            return True
+        return False
+
     def _start_game(self, start_msg: dict, rest) -> None:
         guest_side = Side(int(start_msg.get("side", getattr(self.session, "side", Side.BLACK.value))))
         host_side = guest_side.opponent
@@ -167,9 +174,6 @@ class JoinLobbyScene(BackdropScene):
                 self.connect(lobby.address, lobby.port, f"{lobby.name} ({lobby.address})")
         self.connect_btn.update(self.app.font, dt, mouse, clicked)
         self.back_btn.update(self.app.font, dt, mouse, clicked)
-        typing = self.name_input.active or self.addr_input.active
-        if rl.is_key_pressed(rl.KEY_ESCAPE) and not typing:
-            self.back()
 
     def draw_ui(self) -> None:
         f = self.app.font

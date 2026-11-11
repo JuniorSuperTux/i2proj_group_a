@@ -131,6 +131,10 @@ class SettingsScene(BackdropScene):
     def back(self) -> None:
         self.app.go_menu()
 
+    def handle_escape(self) -> bool:
+        self.back()
+        return True
+
     # -- layout -------------------------------------------------------------
     def _metrics(self):
         w, h = rl.get_screen_width(), rl.get_screen_height()
@@ -180,8 +184,6 @@ class SettingsScene(BackdropScene):
             self.hint_text = hint_row.hint
         self.hint_alpha = damp(self.hint_alpha, 1.0 if hint_row is not None else 0.0, 12.0, dt)
         self.back_btn.update(self.app.font, dt, mouse, clicked)
-        if rl.is_key_pressed(rl.KEY_ESCAPE):
-            self.back()
 
     def draw_ui(self) -> None:
         f = self.app.font

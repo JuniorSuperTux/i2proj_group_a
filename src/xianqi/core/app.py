@@ -51,6 +51,7 @@ class App:
         self._ui_size = (0, 0)
         self.frame_hooks: list[Callable[["App", float], None]] = []
         self.screenshot_request: Optional[str] = None
+        self._esc_prev = False
 
     @staticmethod
     def _frame_pacing() -> int:
@@ -184,6 +185,20 @@ class App:
             self._post_size = (w, h)
         return self._post_rt
 
+    def check_escape(self) -> bool:
+        """Rising-edge ESC detection combining pressed, queued, and key-down edge."""
+        esc_down = rl.is_key_down(rl.KEY_ESCAPE)
+        pressed = rl.is_key_pressed(rl.KEY_ESCAPE) or (esc_down and not self._esc_prev)
+        if not pressed and not self._esc_prev:
+            k = rl.get_key_pressed()
+            while k != 0:
+                if k == rl.KEY_ESCAPE:
+                    pressed = True
+                    break
+                k = rl.get_key_pressed()
+        self._esc_prev = esc_down
+        return pressed
+
     def frame(self, dt: float) -> None:
         self.time += dt
         if rl.is_key_pressed(rl.KEY_F2):
@@ -194,6 +209,10 @@ class App:
             self.set_ray_tracing(not self.ray_tracing)
         if rl.is_key_pressed(rl.KEY_F11):
             rl.toggle_borderless_windowed()
+        if self.check_escape():
+            scene = self.scenes.current
+            if scene is not None:
+                scene.handle_escape()
         self.scenes.update(dt)
         scene = self.scenes.current
 

@@ -152,17 +152,11 @@ class GameScene(Scene):
     def _close_overlay(self) -> None:
         self.overlay = None
 
-    def _toggle_rt(self) -> None:
-        self.app.set_ray_tracing(not self.app.ray_tracing)
-        self._build_overlay()
-
     def _build_overlay(self) -> None:
         o = self.overlay
         if o == "menu":
             leave_label = "FORFEIT & LEAVE" if self.link.online and not self.match.over else "LEAVE MATCH"
-            rt_label = f"GLOBAL ILLUMINATION: {'ON' if self.app.ray_tracing else 'OFF'}"
             self.overlay_btns = [TextButton("RESUME", self._close_overlay, size=32),
-                                 TextButton(rt_label, self._toggle_rt, size=26, accent=config.CYAN_ACCENT),
                                  TextButton(leave_label, self._leave, size=28, accent=config.CYAN_ACCENT)]
         elif o == "resign":
             self.overlay_btns = [TextButton("YES, RESIGN", self._do_resign, size=32),
@@ -184,6 +178,23 @@ class GameScene(Scene):
             self.overlay_btns = [TextButton("MAIN MENU", self._leave, size=32)]
         else:
             self.overlay_btns = []
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sc = ui_scale()
+        for i, b in enumerate(self.overlay_btns):
+            b.layout(w / 2, h * 0.58 + i * 70 * sc)
+
+    def handle_escape(self) -> bool:
+        if self.overlay in ("menu", "resign"):
+            self._close_overlay()
+            return True
+        elif self.overlay is None:
+            if self.dragging:
+                self._cancel_drag()
+            if self.selected:
+                self._clear_selection()
+            self.open_menu()
+            return True
+        return False
 
     # -- link events ------------------------------------------------------------
     def _on_link_events(self) -> None:
@@ -288,8 +299,6 @@ class GameScene(Scene):
             for i, b in enumerate(self.overlay_btns):
                 b.layout(w / 2, h * 0.58 + i * 70 * sc)
                 b.update(font, dt, mouse, clicked)
-            if rl.is_key_pressed(rl.KEY_ESCAPE) and self.overlay in ("menu", "resign"):
-                self.overlay = None
             self.hover = None
         else:
             w, h = rl.get_screen_width(), rl.get_screen_height()
@@ -344,14 +353,6 @@ class GameScene(Scene):
             if rl.is_key_pressed(rl.KEY_R):
                 self.camera.target = [layout.CENTER_X, -1.0, layout.CENTER_Z]
                 self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=1.05, dist=17.5)
-            if rl.is_key_pressed(rl.KEY_ESCAPE):
-                if self.dragging:
-                    self._cancel_drag()
-                    self._clear_selection()
-                elif self.selected:
-                    self._clear_selection()
-                else:
-                    self.open_menu()
         self._update_markers()
         self.link.send_hover(self.selected, self.hover)
 

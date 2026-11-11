@@ -223,6 +223,10 @@ class RulesScene(BackdropScene):
     def back(self) -> None:
         self.app.go_menu()
 
+    def handle_escape(self) -> bool:
+        self.back()
+        return True
+
     def update(self, dt: float) -> None:
         super().update(dt)
         self.fade = min(1.0, self.fade + dt * 4.0)
@@ -250,8 +254,6 @@ class RulesScene(BackdropScene):
             self.turn(1)
         if rl.is_key_pressed(rl.KEY_LEFT):
             self.turn(-1)
-        if rl.is_key_pressed(rl.KEY_ESCAPE):
-            self.back()
 
         # Scroll long text on info pages
         step = 40 * ui_scale()

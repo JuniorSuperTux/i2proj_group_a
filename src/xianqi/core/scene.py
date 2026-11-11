@@ -34,6 +34,10 @@ class Scene:
     def draw_ui(self) -> None:
         """2D overlay, always drawn crisp on the back buffer."""
 
+    def handle_escape(self) -> bool:
+        """Handle ESC key press. Return True if consumed."""
+        return False
+
 
 class SceneManager:
     FADE = 0.28

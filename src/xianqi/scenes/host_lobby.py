@@ -119,6 +119,12 @@ class HostLobbyScene(BackdropScene):
     def back(self) -> None:
         self.app.go_menu()
 
+    def handle_escape(self) -> bool:
+        if not self.name_input.active:
+            self.back()
+            return True
+        return False
+
     def update(self, dt: float) -> None:
         super().update(dt)
         self.t += dt
@@ -150,9 +156,7 @@ class HostLobbyScene(BackdropScene):
         self.column.update(self.app.font, dt, mouse, clicked)
         for sel in (self.env_sel, self.rules_sel, self.side_sel):
             sel.update(dt, mouse, clicked)
-        if rl.is_key_pressed(rl.KEY_ESCAPE) and not self.name_input.active:
-            self.back()
-        elif rl.is_key_pressed(rl.KEY_M) and not self.name_input.active:
+        if rl.is_key_pressed(rl.KEY_M) and not self.name_input.active:
             self._toggle_rules()
         elif rl.is_key_pressed(rl.KEY_S) and not self.name_input.active:
             self._toggle_side()
