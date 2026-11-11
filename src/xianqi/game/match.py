@@ -92,6 +92,7 @@ def attacker_loses(attacker: Piece, defender: Piece, arena: Arena) -> bool:
 class Match:
     start_fen: str = START_FEN
     strict: bool = False
+    unrestricted: bool = True
     board: Board = field(init=False)
     history: list[MoveRecord] = field(default_factory=list, init=False)
     status: Status = field(default=Status.ONGOING, init=False)
@@ -125,13 +126,13 @@ class Match:
         p = self.board.get(x, y)
         if self.over or p is None or p.side is not self.turn:
             return []
-        return rules.legal_targets(self.board, x, y, self.strict)
+        return rules.legal_targets(self.board, x, y, self.strict, self.unrestricted)
 
     def is_legal(self, move: Move) -> bool:
-        return not self.over and rules.is_legal(self.board, move, self.strict)
+        return not self.over and rules.is_legal(self.board, move, self.strict, self.unrestricted)
 
     def in_check(self, side: Side) -> bool:
-        return rules.in_check(self.board, side)
+        return rules.in_check(self.board, side, self.unrestricted)
 
     def duel_target(self, side: Side) -> Optional[tuple[int, int]]:
         """Enemy General square if `side` can launch a Flying General duel."""
@@ -147,7 +148,7 @@ class Match:
     def apply(self, move: Move, resolver: CombatResolver = instant_capture) -> MoveRecord:
         if self.over:
             raise IllegalMove("game is over")
-        if not rules.is_legal(self.board, move, self.strict):
+        if not rules.is_legal(self.board, move, self.strict, self.unrestricted):
             raise IllegalMove(f"illegal move {move}")
         b = self.board
         piece = b.get(move.fx, move.fy)
@@ -181,7 +182,7 @@ class Match:
             promoted=promoted,
             arena=arena,
             flying_general=flying,
-            gives_check=rules.in_check(b, mover.opponent),
+            gives_check=rules.in_check(b, mover.opponent, self.unrestricted),
             duel_lost=duel_lost,
         )
         self.history.append(rec)
@@ -209,7 +210,7 @@ class Match:
         b.turn = b.turn.opponent
         self.plies_since_capture = 0
         rec = MoveRecord(ply=self.ply, move=Move(x, y, x, y), piece=piece, captured=None, promoted=False,
-                         arena=None, flying_general=False, gives_check=rules.in_check(b, piece.side.opponent),
+                         arena=None, flying_general=False, gives_check=rules.in_check(b, piece.side.opponent, self.unrestricted),
                          drowned=True)
         self.history.append(rec)
         if piece.kind is Kind.GENERAL:
@@ -249,7 +250,7 @@ class Match:
         elif b.find_general(mover) is None:
             self.status = win_for(mover.opponent)
             self.end_reason = "General fell in battle"
-        elif not rules.legal_moves(b, b.turn, self.strict):
+        elif not rules.legal_moves(b, b.turn, self.strict, self.unrestricted):
             self.status = win_for(mover)
             self.end_reason = f"{b.turn.label} has no moves"
         elif self.plies_since_capture >= NO_CAPTURE_DRAW_PLIES:
@@ -257,8 +258,8 @@ class Match:
             self.end_reason = f"{NO_CAPTURE_DRAW_PLIES} plies without capture"
 
     @staticmethod
-    def replay(moves: list[str], start_fen: str = START_FEN, strict: bool = False) -> "Match":
-        m = Match(start_fen=start_fen, strict=strict)
+    def replay(moves: list[str], start_fen: str = START_FEN, strict: bool = False, unrestricted: bool = True) -> "Match":
+        m = Match(start_fen=start_fen, strict=strict, unrestricted=unrestricted)
         for s in moves:
             m.apply_code(s)
         return m

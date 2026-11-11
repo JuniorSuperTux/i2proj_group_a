@@ -85,8 +85,10 @@ class DuelInfo:
 class MatchLink:
     online = False
 
-    def __init__(self, local_sides: set[Side], names: dict[Side, str], start_fen: str = START_FEN) -> None:
-        self.match = Match(start_fen=start_fen)
+    def __init__(self, local_sides: set[Side], names: dict[Side, str], start_fen: str = START_FEN,
+                 unrestricted: bool = True) -> None:
+        self.unrestricted = bool(unrestricted)
+        self.match = Match(start_fen=start_fen, unrestricted=self.unrestricted)
         self.local_sides = frozenset(local_sides)
         self.names = dict(names)
         self._events: list[LinkEvent] = []
@@ -177,7 +179,7 @@ class MatchLink:
 
     def _reset(self, start_fen: str, moves: list[str]) -> bool:
         try:
-            self.match = Match.replay(moves, start_fen=start_fen)
+            self.match = Match.replay(moves, start_fen=start_fen, unrestricted=self.unrestricted)
         except (IllegalMove, ValueError) as exc:
             log.error("replay failed: %s", exc)
             return False
@@ -195,8 +197,10 @@ class MatchLink:
 
 
 class LocalLink(MatchLink):
-    def __init__(self, names: Optional[dict[Side, str]] = None, env: str = "sea") -> None:
-        super().__init__({Side.RED, Side.BLACK}, names or {Side.RED: "Red", Side.BLACK: "Black"})
+    def __init__(self, names: Optional[dict[Side, str]] = None, env: str = "sea",
+                 unrestricted: bool = True) -> None:
+        super().__init__({Side.RED, Side.BLACK}, names or {Side.RED: "Red", Side.BLACK: "Black"},
+                         unrestricted=unrestricted)
         self.env = Env.parse(env)
 
     def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
@@ -207,15 +211,16 @@ class LocalLink(MatchLink):
         self._emit("resigned", side=side)
 
     def request_rematch(self) -> None:
-        self.match = Match()
+        self.match = Match(unrestricted=self.unrestricted)
         self._emit("new_game")
 
 
 class _NetLink(MatchLink):
     online = True
 
-    def __init__(self, session, local_side: Side, names: dict[Side, str], start_fen: str, moves: list[str]) -> None:
-        super().__init__({local_side}, names)
+    def __init__(self, session, local_side: Side, names: dict[Side, str], start_fen: str, moves: list[str],
+                 unrestricted: bool = True) -> None:
+        super().__init__({local_side}, names, start_fen=start_fen, unrestricted=unrestricted)
         self.session = session
         self.local_side = local_side
         self.peer_left_reason = ""
@@ -307,8 +312,8 @@ class HostLink(_NetLink):
     """Authoritative side. Owns the session and (optionally) the LAN beacon."""
 
     def __init__(self, session: HostSession, beacon: Optional[LobbyBeacon], names: dict[Side, str],
-                 env: str = "sea") -> None:
-        super().__init__(session, Side.RED, names, START_FEN, [])
+                 env: str = "sea", unrestricted: bool = True) -> None:
+        super().__init__(session, Side.RED, names, START_FEN, [], unrestricted=unrestricted)
         self.env = Env.parse(env)
         self.beacon = beacon
         self.token = secrets.token_hex(8)
@@ -316,7 +321,7 @@ class HostLink(_NetLink):
         if beacon is not None:
             beacon.players = 2
             beacon.state = "in_game"
-        session.send(P.start(self.match.start_fen, [], self.env.value, self.token))
+        session.send(P.start(self.match.start_fen, [], self.env.value, self.token, unrestricted=self.unrestricted))
 
     @property
     def is_authority(self) -> bool:
@@ -370,10 +375,10 @@ class HostLink(_NetLink):
             self.session.send(P.simple(P.T.REMATCH_REQ))
 
     def _start_new_game(self) -> None:
-        self.match = Match()
+        self.match = Match(unrestricted=self.unrestricted)
         self.duel = None
         self.rematch_offered_by_peer = self.rematch_requested = False
-        self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token))
+        self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token, unrestricted=self.unrestricted))
         self._emit("new_game")
 
     def _sync_payload(self) -> tuple[str, list[str]]:
@@ -460,8 +465,8 @@ class ClientLink(_NetLink):
     """Black side. Applies its own non-capture moves immediately (prediction) and reconciles."""
 
     def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str],
-                 env: str = "sea", token: str = "") -> None:
-        super().__init__(session, Side.BLACK, names, start_fen, moves)
+                 env: str = "sea", token: str = "", unrestricted: bool = True) -> None:
+        super().__init__(session, Side.BLACK, names, start_fen, moves, unrestricted=unrestricted)
         self.env = Env.parse(env)
         self.token = token
         self._pending: dict[int, str] = {}  # ply -> move string awaiting host ack
@@ -590,6 +595,8 @@ class ClientLink(_NetLink):
             self.rematch_offered_by_peer = self.rematch_requested = False
             if isinstance(msg.get("token"), str):
                 self.token = msg["token"]
+            if "unrestricted" in msg:
+                self.unrestricted = bool(msg["unrestricted"])
             self._reset(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])))
             self._emit("new_game")
         elif t == P.T.REMATCH_REQ:

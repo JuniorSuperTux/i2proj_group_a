@@ -97,6 +97,14 @@ class App:
         self.assets.set_ray_tracing(self.ray_tracing)
         self.profile.save()
 
+    @property
+    def unrestricted_movement(self) -> bool:
+        return self.profile.unrestricted_movement
+
+    def set_unrestricted_movement(self, enabled: bool) -> None:
+        self.profile.unrestricted_movement = bool(enabled)
+        self.profile.save()
+
     def go(self, scene: Scene, instant: bool = False) -> None:
         self.scenes.switch(scene, instant)
 

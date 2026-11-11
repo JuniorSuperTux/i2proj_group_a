@@ -19,7 +19,7 @@ class MainMenuScene(BackdropScene):
                        hint="Find a lobby on your network"),
             TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
             TextButton("SETTINGS", self.settings, size=28, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
-                       hint="Ray Tracing, Anti-Aliasing & Battlefield"),
+                       hint="Graphics, Battlefield & Movement Rules"),
             TextButton("QUIT", self.quit, size=24),
         ], spacing=56)
         self.t = 0.0

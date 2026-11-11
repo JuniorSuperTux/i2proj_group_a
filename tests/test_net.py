@@ -46,6 +46,10 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(P.start("x", [], "lava")["env"], "lava")
         self.assertEqual(P.start("x", [], "bogus")["env"], "sea")
 
+    def test_start_carries_unrestricted_setting(self):
+        self.assertTrue(P.start("x", [], unrestricted=True)["unrestricted"])
+        self.assertFalse(P.start("x", [], unrestricted=False)["unrestricted"])
+
     def test_clean_name(self):
         self.assertEqual(P.clean_name("  Bob\x00 "), "Bob")
         self.assertEqual(P.clean_name(""), "Player")
@@ -166,9 +170,19 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(found[0].name, "Lan Party")
             self.assertEqual(found[0].port, 47800)
             self.assertTrue(found[0].joinable)
+            self.assertTrue(found[0].unrestricted)
             beacon.close()
             time.sleep(0.05)
             self.assertEqual(browser.poll(), [])
+
+            # Test standard movement setting broadcast
+            beacon_std = LobbyBeacon("Classic Game", game_port=47801, discovery_port=port, unrestricted=False)
+            beacon_std.update(force=True)
+            time.sleep(0.05)
+            found_std = browser.poll()
+            self.assertTrue(found_std)
+            self.assertFalse(found_std[0].unrestricted)
+            beacon_std.close()
         finally:
             browser.close()
 

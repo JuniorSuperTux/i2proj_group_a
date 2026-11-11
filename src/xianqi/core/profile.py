@@ -28,6 +28,7 @@ class Profile:
     fxaa: bool = config.FXAA_DEFAULT
     ray_tracing: bool = True
     env: str = "sea"          # preferred battlefield (CLAUDE.md 12.1)
+    unrestricted_movement: bool = True
 
     @staticmethod
     def load(path: str = config.PROFILE_PATH) -> "Profile":
@@ -42,6 +43,8 @@ class Profile:
                 p.fxaa = data["fxaa"]
             if isinstance(data.get("ray_tracing"), bool):
                 p.ray_tracing = data["ray_tracing"]
+            if isinstance(data.get("unrestricted_movement"), bool):
+                p.unrestricted_movement = data["unrestricted_movement"]
         except (OSError, ValueError):
             pass
         p.name = p.name.strip()[:20] or _default_name()

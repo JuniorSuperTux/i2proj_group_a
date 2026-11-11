@@ -105,7 +105,8 @@ class JoinLobbyScene(BackdropScene):
         link = ClientLink(self.session, names, str(start_msg.get("start_fen", START_FEN)),
                           [m for m in start_msg.get("moves", []) if isinstance(m, str)],
                           P.clean_env(start_msg.get("env")),
-                          token=start_msg.get("token") if isinstance(start_msg.get("token"), str) else "")
+                          token=start_msg.get("token") if isinstance(start_msg.get("token"), str) else "",
+                          unrestricted=bool(start_msg.get("unrestricted", True)))
         link.feed(rest)
         self.handed_off = True
         from .game import GameScene
@@ -201,7 +202,8 @@ class JoinLobbyScene(BackdropScene):
             state = {"open": "OPEN · 1/2", "full": "FULL · 2/2", "in_game": "IN BATTLE"}.get(lobby.state, lobby.state.upper())
             if lobby.version != P.PROTOCOL_VERSION:
                 state = f"INCOMPATIBLE v{lobby.version}"
-            text(f, f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}", left + 8 * g * sc, y + 26 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
+            mode_str = "CHAOS" if lobby.unrestricted else "STANDARD"
+            text(f, f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}  ·  {mode_str}", left + 8 * g * sc, y + 26 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
             text(f, state, left + 520 * sc, y + 6 * sc, 11 * sc,
                  C(config.CYAN_ACCENT) if lobby.joinable else C(config.TEXT_FAINT), spacing=1, align="right")
             glow_line(left + 260 * sc, y + row_h - 6 * sc, 520 * sc * (0.2 + 0.8 * g), config.CYAN_ACCENT,

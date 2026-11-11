@@ -501,6 +501,8 @@ class GameScene(Scene):
             sub = f"MOVE {m.ply // 2 + 1}"
             if m.in_check(m.turn):
                 sub += "  ·  CHECK"
+            mode_tag = "CHAOS" if getattr(m, "unrestricted", True) else "STANDARD"
+            sub += f"  ·  {mode_tag}"
             text(f, sub, w / 2, 46 * sc, 11 * sc, C(config.TEXT_DIM), spacing=2, align="center")
 
         # Connection (top-right)

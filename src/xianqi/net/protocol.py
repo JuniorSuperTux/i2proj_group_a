@@ -133,8 +133,15 @@ def clean_env(v) -> str:
     return v if v in BATTLEFIELDS else "sea"
 
 
-def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "") -> dict:
-    return {"t": T.START, "start_fen": start_fen, "moves": list(moves), "env": clean_env(env), "token": token}
+def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "", unrestricted: bool = True) -> dict:
+    return {
+        "t": T.START,
+        "start_fen": start_fen,
+        "moves": list(moves),
+        "env": clean_env(env),
+        "token": token,
+        "unrestricted": bool(unrestricted),
+    }
 
 
 def move_req(mv: str, ply: int) -> dict:

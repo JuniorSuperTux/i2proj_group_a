@@ -60,6 +60,7 @@ class LobbyInfo:
     version: int
     last_seen: float
     env: str = "sea"
+    unrestricted: bool = True
 
     @property
     def joinable(self) -> bool:
@@ -67,7 +68,8 @@ class LobbyInfo:
 
 
 class LobbyBeacon:
-    def __init__(self, name: str, game_port: int, discovery_port: int = config.DISCOVERY_PORT) -> None:
+    def __init__(self, name: str, game_port: int, discovery_port: int = config.DISCOVERY_PORT,
+                 unrestricted: bool = True) -> None:
         self.lobby_id = uuid.uuid4().hex[:10]
         self.name = P.clean_name(name)
         self.game_port = game_port
@@ -75,6 +77,7 @@ class LobbyBeacon:
         self.players = 1
         self.state = "open"
         self.env = "sea"
+        self.unrestricted = bool(unrestricted)
         self._targets = broadcast_targets()
         self._next = 0.0
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -92,6 +95,7 @@ class LobbyBeacon:
                 "players": self.players,
                 "state": self.state,
                 "env": self.env,
+                "unrestricted": self.unrestricted,
             },
             separators=(",", ":"),
             ensure_ascii=False,
@@ -175,6 +179,7 @@ class LobbyBrowser:
             version=int(msg.get("v", 0)) if str(msg.get("v", 0)).isdigit() else 0,
             last_seen=now,
             env=P.clean_env(msg.get("env")),
+            unrestricted=bool(msg.get("unrestricted", True)),
         )
 
     def close(self) -> None:
