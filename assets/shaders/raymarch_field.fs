@@ -16,7 +16,7 @@ float hash3(vec3 p) {
     return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
 }
 
-float noise3(vec3 p) {
+float noise3d(vec3 p) {
     vec3 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
     float a = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x),
@@ -45,7 +45,7 @@ void main() {
         float z = mix(-zFront, zFront, u);
         vec3 p = vec3(uv.x, -uv.y, z);
         float rad = length(p);
-        float swirl = noise3(p * 3.4 + vec3(u_time * 1.4, -u_time * 1.1, u_time * 0.9));
+        float swirl = noise3d(p * 3.4 + vec3(u_time * 1.4, -u_time * 1.1, u_time * 0.9));
         float filament = smoothstep(0.46, 0.78, swirl) * (1.0 - rad * 0.55);
         accum += mix(u_fieldColor, vec3(1.0), 0.35) * filament * (1.0 / float(STEPS));
     }

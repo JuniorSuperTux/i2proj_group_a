@@ -961,7 +961,7 @@
    },
    "Anim_Special_Flurry": {
     "file": "anims/polearm/Anim_Special_Flurry.glb",
-    "frames": 63,
+    "frames": 47,
     "fps": 60,
     "loop": false
    },
@@ -1264,6 +1264,12 @@
     "frames": 41,
     "fps": 60,
     "loop": false
+   },
+   "Anim_Nuke_Load": {
+    "file": "anims/cannon/Anim_Nuke_Load.glb",
+    "frames": 45,
+    "fps": 60,
+    "loop": false
    }
   },
   "sword": {
@@ -1374,6 +1380,12 @@
     "frames": 55,
     "fps": 60,
     "loop": false
+   },
+   "Anim_Throw": {
+    "file": "anims/sword/Anim_Throw.glb",
+    "frames": 19,
+    "fps": 60,
+    "loop": false
    }
   },
   "csword": {
@@ -1469,7 +1481,7 @@
    },
    "Anim_Combo_3": {
     "file": "anims/csword/Anim_Combo_3.glb",
-    "frames": 33,
+    "frames": 39,
     "fps": 60,
     "loop": false
    },
@@ -1791,7 +1803,9 @@
   "chariot_wheel": "models/props/chariot_wheel.glb",
   "watchtower": "models/props/watchtower.glb",
   "horse": "models/props/horse.glb",
-  "horse_leg": "models/props/horse_leg.glb"
+  "horse_leg": "models/props/horse_leg.glb",
+  "siege_missile": "models/props/siege_missile.glb",
+  "mini_nuke": "models/props/mini_nuke.glb"
  },
  "weapons": {
   "general/spear": {
@@ -2626,6 +2640,46 @@
    ],
    "metallic": 0.0,
    "roughness": 0.7,
+   "emissive": false
+  },
+  "missile_white": {
+   "color": [
+    0.88,
+    0.89,
+    0.9
+   ],
+   "metallic": 0.4,
+   "roughness": 0.3,
+   "emissive": false
+  },
+  "missile_red": {
+   "color": [
+    0.8,
+    0.08,
+    0.08
+   ],
+   "metallic": 0.5,
+   "roughness": 0.3,
+   "emissive": false
+  },
+  "nuke_black": {
+   "color": [
+    0.06,
+    0.06,
+    0.07
+   ],
+   "metallic": 0.7,
+   "roughness": 0.35,
+   "emissive": false
+  },
+  "hazard_yellow": {
+   "color": [
+    1.0,
+    0.78,
+    0.05
+   ],
+   "metallic": 0.2,
+   "roughness": 0.4,
    "emissive": false
   }
  }

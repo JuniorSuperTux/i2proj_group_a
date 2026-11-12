@@ -17,7 +17,7 @@ import math
 import bmesh
 from mathutils import Matrix, Vector
 
-GOLD, DEEP, RUBY = 0, 1, 2
+GOLD, DEEP, RUBY, VOID = 0, 1, 2, 3          # RUBY = team-glow eye lining (25), VOID = hollow socket
 
 # Leaf-shaped scale outline: u across [-1, 1], v down [0 top .. 1 pointed tip].
 _OUTLINE = [(0.0, -0.06), (0.55, -0.02), (0.92, 0.22), (0.88, 0.55), (0.50, 0.84), (0.0, 1.0),
@@ -320,6 +320,35 @@ def facet(points, radii, seg=5, up=(0, 0, 1), jitter=0.12, seed=0):
     return _finish(bm)
 
 
+def _eye_frame(N):
+    """Rotation whose local Z is the eye normal and local X runs front-back along the head."""
+    N = Vector(N).normalized()
+    U = Vector((0, 0, 1)).cross(N)
+    U = (U if U.length > 1e-4 else Vector((1, 0, 0))).normalized()
+    W = N.cross(U).normalized()
+    return _rot_from(U, W, N)
+
+
+def ring(center, N, a, b, r, seg=20, side=6):
+    """Elliptical torus (a, b semi-axes, tube radius r) facing N."""
+    bm = bmesh.new()
+    R = _eye_frame(N)
+    c = Vector(center)
+    rings = []
+    for i in range(seg):
+        t = 2 * math.pi * i / seg
+        p = Vector((a * math.cos(t), b * math.sin(t), 0.0))
+        out = Vector((math.cos(t) / a, math.sin(t) / b, 0.0)).normalized()
+        rings.append([bm.verts.new(c + R @ (p + out * (r * math.cos(2 * math.pi * k / side))
+                                         + Vector((0, 0, r * math.sin(2 * math.pi * k / side)))))
+                      for k in range(side)])
+    for i in range(seg):
+        r0, r1 = rings[i], rings[(i + 1) % seg]
+        for k in range(side):
+            bm.faces.new((r0[k], r1[k], r1[(k + 1) % side], r0[(k + 1) % side]))
+    return _finish(bm)
+
+
 def spike(base, tip, r0, seg=4, bend=(0, 0, 0), seed=0):
     b, t = Vector(base), Vector(tip)
     mid = (b + t) * 0.5 + Vector(bend)
@@ -378,8 +407,13 @@ def _dragon_helm() -> list:
         # Brow blades: thin angular plates over the eyes, swept back over the skull.
         add(GOLD, facet([(sx * 0.060, -0.15, 1.775), (sx * 0.095, -0.05, 1.80), (sx * 0.13, 0.06, 1.83), (sx * 0.16, 0.16, 1.86)],
                         [(0.026, 0.010), (0.034, 0.012), (0.026, 0.010), 0.0], seg=4, up=(0, 0, 1), seed=seed()))
-        add(RUBY, facet([(sx * 0.072, -0.105, 1.755), (sx * 0.086, -0.075, 1.762)], [(0.016, 0.010), (0.012, 0.008)],
-                        seg=4, up=(0, 0, 1), jitter=0.0, seed=seed()))
+        # Big hollow eyes (25): a gold socket rim, a dark recessed hollow and a glowing
+        # lining (the only part of the Dragon that emits light, in the team colour).
+        N = Vector((sx * 0.78, -0.30, 0.55)).normalized()
+        C0 = Vector((sx * 0.082, -0.092, 1.764))
+        add(VOID, ellipsoid(C0 - N * 0.004, (0.038, 0.023, 0.014), _eye_frame(N)), False)
+        add(RUBY, ring(C0 + N * 0.003, N, 0.033, 0.019, 0.0085), False)
+        add(GOLD, ring(C0 + N * 0.008, N, 0.046, 0.030, 0.0075))
         # Main horns: rise from the crown, sweep back, then kink upward (low-poly, 4 sides).
         add(GOLD, facet([(sx * 0.060, 0.00, 1.84), (sx * 0.085, 0.10, 1.93), (sx * 0.100, 0.19, 2.00),
                          (sx * 0.104, 0.21, 2.10), (sx * 0.100, 0.20, 2.20)],

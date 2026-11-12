@@ -356,6 +356,7 @@ def _build_generated_armor(piece, morph, armature, col):
     mesh.materials.append(material("XQ_Armor_Gold", (1.0, 0.68, 0.16), metallic=1.0, roughness=0.12))
     mesh.materials.append(material("XQ_Armor_GoldDeep", (0.80, 0.46, 0.08), metallic=1.0, roughness=0.2))
     mesh.materials.append(material("XQ_Armor_Ruby", (0.85, 0.04, 0.06), metallic=0.6, roughness=0.1))
+    mesh.materials.append(material("XQ_Armor_Void", (0.012, 0.010, 0.012), metallic=0.0, roughness=0.95))
     for bone, idx in groups.items():
         vg = obj.vertex_groups.get(bone) or obj.vertex_groups.new(name=bone)
         vg.add(idx, 1.0, "REPLACE")

@@ -55,8 +55,8 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Dragon Spear Combo",
-                "metrics": "20 / 23 / 6x10 DMG  |  3.5m REACH",
-                "desc": "Two wide polearm sweeps chained into a 6-stab Dragon Flurry cone.",
+                "metrics": "20 / 23 / 4x10 DMG  |  3.5m REACH",
+                "desc": "Two wide polearm sweeps into a 4-stab Dragon Flurry; only direct stabs hit.",
             },
             {
                 "key": "special",
@@ -69,7 +69,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Warlord Meteor Rain",
-                "metrics": "30 DMG/METEOR  |  5.0s BUFF  |  100 PTS",
+                "metrics": "12 DMG/METEOR  |  5.0s BUFF  |  100 PTS",
                 "desc": "Calls down aimed fiery meteors every 0.22s that scorch the ground.",
             },
         ],
@@ -96,8 +96,8 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Six Phantom Blades",
-                "metrics": "6x 34 DMG  |  48 m/s BOLTS  |  100 PTS",
-                "desc": "Summons 6 orbiting phantom kunai; each attack hurls a piercing blade.",
+                "metrics": "6x 34 DMG  |  24 m/s BLADES  |  100 PTS",
+                "desc": "Six blades float in front; each LMB flicks one, trailing team smoke.",
             },
         ],
     },
@@ -115,16 +115,16 @@ SHOWCASE_META: dict[Kind, dict] = {
             {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
-                "title": "Fortress Watchtower",
-                "metrics": "5.5m PUSH + 3.25m TOWER  |  8s CD",
-                "desc": "Detonates a shockwave ring that pushes enemies back and raises a watchtower.",
+                "title": "Snare Net",
+                "metrics": "1.5s HOLD + 1.5s SLOW  |  1.4m NET  |  6s CD",
+                "desc": "Throws a weighted net; whoever it catches is held still, then slowed.",
             },
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
-                "title": "Sky Fortress Flight",
-                "metrics": "3x SPLIT FIRE BOLTS  |  6.0s FLIGHT",
-                "desc": "Ascends to 4m flight with fast draw and 3-way incendiary bolts.",
+                "title": "Hunter's Focus",
+                "metrics": "2x DMG  |  0.3s FULL DRAW  |  6.0s",
+                "desc": "Near-instant full draws; double-damage arrows with team-coloured trails.",
             },
         ],
     },
@@ -136,22 +136,22 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Gale Spear Combo",
-                "metrics": "18 / 21 / 6x9 DMG  |  3.5m REACH",
-                "desc": "Two agile spear sweeps followed by a 6-thrust rapid lance flurry.",
+                "metrics": "18 / 21 / 4x9 DMG  |  3.5m REACH",
+                "desc": "Two agile spear sweeps into a 4-stab flurry; only direct stabs hit.",
             },
             {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Riptide Corkscrew",
-                "metrics": "32 DMG + LAUNCH  |  12 m/s LUNGE",
-                "desc": "Launches forward-upward in a spinning hydro vortex that knocks foes back.",
+                "metrics": "32 DMG + LAUNCH  |  24 m/s CORKSCREW",
+                "desc": "Drills forward in a spinning vortex; crashes to a stop against walls.",
             },
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
-                "title": "Warhorse Cavalry Mount",
-                "metrics": "+30% SPD + TRIPLE JUMP  |  6.0s",
-                "desc": "Mounts an armored warhorse for high-speed cavalry charges and air leaps.",
+                "title": "Phantom Stride",
+                "metrics": "DASH CD x0.25 + 35% SPD  |  7.5s",
+                "desc": "Team smoke pours off; every dash vanishes in smoke. Horse dashes are immune.",
             },
         ],
     },
@@ -163,22 +163,22 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Executioner Glaive",
-                "metrics": "22 / 25 / 6x11 DMG  |  3.5m REACH",
-                "desc": "Heavy two-handed glaive cleaves into a 6-hit rapid execution flurry.",
+                "metrics": "22 / 25 / 4x11 DMG  |  3.5m REACH",
+                "desc": "Heavy glaive cleaves into a 4-stab flurry; only direct stabs hit.",
             },
             {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
-                "title": "Earth-Splitter Slam",
-                "metrics": "48 DMG + UP-LAUNCH  |  6.0m WAVE",
-                "desc": "Lunges forward and slams the ground, sending a 6m vertical shockwave.",
+                "title": "Phantom War Chariot",
+                "metrics": "55 DMG + LAUNCH  |  QUICK CHARGE  |  6s CD",
+                "desc": "Mist gathers briefly, then a war chariot charges at the crosshair; it shatters on walls.",
             },
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
-                "title": "Phantom War Chariot",
-                "metrics": "55 DMG + LAUNCH  |  18 m/s CHARGE",
-                "desc": "Summons swirling battle mist and launches a charging war chariot.",
+                "title": "Siege Missile",
+                "metrics": "75 DMG + BURN  |  4.5m BLAST  |  ANY KEY AFTER 2s",
+                "desc": "Turns into a steerable rocket in team smoke; explodes on impact, on any key, or at the end.",
             },
         ],
     },
@@ -203,9 +203,9 @@ SHOWCASE_META: dict[Kind, dict] = {
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
-                "title": "Tactical Dragon Nuke",
-                "metrics": "80 DMG + 12 DPS BURN  |  6.5m ZONE",
-                "desc": "Guided aerial strike dropping an atomic warhead and scorching fire zone.",
+                "title": "Loaded Nuke",
+                "metrics": "80 DMG + 12 DPS BURN  |  6.5m ZONE  |  0.65s LOAD",
+                "desc": "Slots a mini nuke into the mortar, then walks and aims with a red laser; fires like a shell.",
             },
         ],
     },
@@ -545,9 +545,9 @@ class ShowcaseLane:
                 return it
 
             if self.kind is Kind.CANNON:
-                # Tactical Nuke: aim at dummy in ULT_TARGET and drop at t >= 0.70s
+                # Loaded nuke: wait for the load, hold the laser on the dummy, then fire
                 it.aim = (foe.position[0], 0.0, foe.position[2])
-                if me.state == State.ULT_TARGET and t >= 0.70:
+                if me.state == State.ULT_TARGET and t >= 1.05:
                     it.light = True
                 return it
 
@@ -560,19 +560,20 @@ class ShowcaseLane:
                 return it
 
             if self.kind is Kind.ELEPHANT:
-                # Sky Fortress Flight: fire two 3-way split incendiary volleys from 4m height
-                if 0.45 <= t < 1.00 or 1.45 <= t < 2.00:
+                # Hunter's Focus: quick full draws, double-damage team-trail arrows
+                if 0.45 <= t < 0.85 or 1.25 <= t < 1.65 or 2.05 <= t < 2.45:
                     it.light_held = True
                 return it
 
             if self.kind is Kind.HORSE:
-                # Warhorse Mount: charge into opponent and strike with mounted spear combo
-                if dist > 1.55:
-                    it.move = (d[0], d[2])
+                # Phantom Stride: weave around the dummy with rapid smoke dashes
+                side = (-d[2], 0.0, d[0])
+                s = 1.0 if int(t / 0.6) % 2 == 0 else -1.0
+                it.move = (side[0] * s + d[0] * 0.3, side[2] * s + d[2] * 0.3)
                 self.sub_t -= dt
                 if self.sub_t <= 0.0 and t >= 0.35 and t < self.act_dur - 0.3:
-                    it.light = True
-                    self.sub_t = 0.28
+                    it.dash = True
+                    self.sub_t = 0.4
                 return it
 
             if self.kind is Kind.QUEEN:
@@ -737,7 +738,7 @@ class ShowcaseLane:
         gel_by_id = {}
         gels = []
         for f in fighter_list:
-            if not f.rig.visible:
+            if not f.rig.visible or f.kit.kit == "queen":
                 continue
             px, py, pz = f.rig.position
             h_top = py + 1.68 * f.rig.scale

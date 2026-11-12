@@ -202,6 +202,33 @@ class CombatEngine:
             self.shake.kick(0.1)
         elif kind == "bolt_hit":
             v.clash(p)
+        elif kind == "chariot_break":                     # chariot smashes into a wall (24)
+            v.explosion(p, size=0.8)
+            for _ in range(40):
+                v.particles.append(Particle(p, add(mul(rand_unit(), random.uniform(2.0, 7.0)), (0, 3.0, 0)),
+                                            1.4, 1.4, random.uniform(0.06, 0.16),
+                                            random.choice([(110, 40, 18), (90, 30, 14), (200, 160, 70)]), "chunk",
+                                            gravity=9.81))
+            for _ in range(12):
+                v.particles.append(Particle(p, mul(rand_unit(), 1.2), 1.2, 1.2, 0.5, (120, 105, 90), "smoke", grow=1.0))
+            self.shake.kick(0.12)
+        elif kind == "riptide_wall":                      # riptide crash (24)
+            v.clash(p)
+            v.shockwaves.append([(p[0], max(0.02, p[1] - 0.95), p[2]), 0.0, 0.6, col])
+            for _ in range(30):
+                v.particles.append(Particle(p, mul(rand_unit(), random.uniform(3.0, 8.0)), 0.9, 0.9, 0.08,
+                                            (150, 135, 120), "chunk", gravity=9.81))
+            for _ in range(18):
+                v.particles.append(Particle(p, mul(rand_unit(), 2.0), 0.6, 0.6, 0.3, (190, 230, 255), "smoke", grow=1.2))
+            self.shake.kick(0.16)
+        elif kind == "missile":                           # chariot missile explosion (24)
+            v.explosion(p, size=2.4)
+            v.shockwaves.append([(p[0], 0.02, p[2]), 0.0, 1.2, (255, 140, 40)])
+            v.flash(p, (1.0, 0.6, 0.2), 40.0, 0.25)
+            self.shake.kick(0.3)
+        elif kind == "net":
+            for _ in range(16):
+                v.particles.append(Particle(p, mul(rand_unit(), 2.5), 0.4, 0.4, 0.04, (230, 210, 150), "spark"))
 
     # -- per frame -----------------------------------------------------------------------------
     def update(self, dt: float) -> None:
@@ -483,21 +510,37 @@ class CombatEngine:
             elif kind == "dash":
                 self._ghost_t[id(f)] = 0.0
                 self._puff(f, (120, 115, 110))
+                if f.horse_buff:
+                    self._smoke_burst(f)                  # vanish (24)
+            elif kind == "dash_end" and f.horse_buff:
+                self._smoke_burst(f)                      # reappear (24)
+            elif kind == "plunge" and k == "spear":       # riptide launch (24)
+                self.vfx.shockwaves.append([(f.position[0], f.position[1] + 0.05, f.position[2]), 0.0, 0.5,
+                                            (170, 225, 255)])
+                for _ in range(24):
+                    self.vfx.particles.append(Particle(add(f.position, (0, 1.0, 0)), mul(rand_unit(), 4.0), 0.4, 0.4,
+                                                       0.05, (200, 240, 255), "spark"))
+            elif kind == "riptide_wall":
+                self.fx_impact(extra, 1.0, "riptide_wall", owner)
+            elif kind == "missile_boom" and self.authoritative:
+                self.spawn(E.Blast(owner, list(extra)))
             elif kind == "double_jump":
                 self.vfx.shockwaves.append([(f.position[0], f.position[1] + 0.05, f.position[2]), 0.0, 0.35,
                                             (220, 230, 255)])
             elif kind == "climb":
                 self._dissolve_sparks(f)
             elif kind == "blade" and self.authoritative:                 # Advisor ult throw (23)
-                src = add(f.position, (0.0, 1.35 * f.rig.scale, 0.0))
+                src = add(f.rig.bone_world("Hand_L"), (0.0, 0.1, 0.0))
                 aim = extra or add(src, mul(f.rig.forward(), 10.0))
                 d = norm(sub(aim, src))
-                src = add(src, mul(d, 0.7))
+                src = add(src, mul(d, 0.4))
                 self.spawn(E.Kunai(owner, [src[0], src[1], src[2], d[0], d[1], d[2]]))
-            elif kind == "release" and self.authoritative:
-                aim = extra or f.position
+            elif kind == "release" and self.authoritative:                  # fire the loaded nuke (24)
+                aim = extra or add(f.position, mul(f.rig.forward(), 10.0))
                 x, z = max(-14.5, min(14.5, aim[0])), max(-14.5, min(14.5, aim[2]))
-                self.spawn(E.Bomb(owner, [x, z]))
+                src = self._muzzle(f)
+                self.spawn(E.NukeShell(owner, [src[0], src[1], src[2], x, max(0.0, aim[1]), z]))
+                self.vfx.muzzle(src, norm(sub((x, aim[1], z), src)))
             if kind != "active":
                 continue
             fwd = f.rig.forward()
@@ -517,12 +560,15 @@ class CombatEngine:
             elif k == "gspear" and st == State.SPECIAL:
                 self._general_sweep(f, opp)
             elif k == "guandao" and st == State.SPECIAL:
-                self._chariot_slam(f, opp)
+                self._launch_chariot(f, owner)                            # (24): the old ult, quicker
             elif st == State.ULT_CAST and self.authoritative:
                 self._cast_ult(f, owner, opp)
             elif st == State.SPECIAL and self.authoritative:
-                if k == "crossbow":
-                    self.spawn(E.PushField(owner, [f.position[0], f.position[2]]))
+                if k == "crossbow":                                      # thrown net (24)
+                    src = f.rig.bone_world("Hand_R")
+                    aim = f.aim_point or add(src, mul(f.rig.forward(), 8.0))
+                    d = norm(sub(aim, src))
+                    self.spawn(E.Net(owner, [src[0], src[1], src[2], d[0], d[1], d[2]]))
             if k == "pawn" and st in (State.ATTACK, State.AIR_ATTACK):
                 self._pawn_basic_residue(f)
             if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL) and f.melee():
@@ -671,19 +717,54 @@ class CombatEngine:
     def _flurry_stab(self, f: Fighter, opp: Fighter, idx: int) -> None:
         """Horse "Dragon Flurry" (22): each stab hits whoever is inside the cone; faint spear
         after-images fan across (a little beyond) the cone so its edge can't be read."""
+        # (24) Each stab is a real line along the animated stab direction: only a stab that
+        # actually reaches the enemy hurts.
         fw = f.rig.forward()
         y = f.position[1] + 1.1 * f.rig.scale
         reach = data.FLURRY_REACH * f.rig.scale
-        for _ in range(2):
-            ang = math.radians(random.uniform(-1.25, 1.25) * data.FLURRY_HALF)
-            d = (fw[0] * math.cos(ang) + fw[2] * math.sin(ang), 0.0, fw[2] * math.cos(ang) - fw[0] * math.sin(ang))
-            s0 = (f.position[0] + d[0] * 0.5, y + random.uniform(-0.15, 0.2), f.position[2] + d[2] * 0.5)
-            ln = reach * random.uniform(0.9, 1.15)
-            s1 = (f.position[0] + d[0] * ln, s0[1] + random.uniform(-0.25, 0.25), f.position[2] + d[2] * ln)
-            self.vfx.stab_residue(s0, s1, 0.6, TRAIL_COLORS[f.piece], width=0.16)
-        if opp.state != State.DEATH and self._in_slice(f, opp, data.FLURRY_REACH, data.FLURRY_HALF):
-            dmg = f.kit.damage * data.FLURRY_COMBO_MULT if f.state == State.ATTACK else data.FLURRY_DMG
-            self.damage(f, opp, dmg, shake=0.03)
+        fan = (0.0, -14.0, 12.0, -6.0)
+        ang = math.radians(fan[idx % len(fan)])
+        d = (fw[0] * math.cos(ang) + fw[2] * math.sin(ang), 0.0, fw[2] * math.cos(ang) - fw[0] * math.sin(ang))
+        s0 = (f.position[0] + d[0] * 0.4, y, f.position[2] + d[2] * 0.4)
+        s1 = (f.position[0] + d[0] * reach, y, f.position[2] + d[2] * reach)
+        self.vfx.stab_residue(s0, s1, 0.6, TRAIL_COLORS[f.piece], width=0.2)
+        if opp.state == State.DEATH:
+            return
+        seg = sub(s1, s0)
+        L2 = seg[0] ** 2 + seg[1] ** 2 + seg[2] ** 2
+        for c, r in self._target_spheres(f, opp):
+            w = sub(c, s0)
+            t = max(0.0, min(1.0, (w[0] * seg[0] + w[1] * seg[1] + w[2] * seg[2]) / L2))
+            if math.dist(c, add(s0, mul(seg, t))) < r + 0.25:
+                dmg = f.kit.damage * data.FLURRY_COMBO_MULT if f.state == State.ATTACK else data.FLURRY_DMG
+                self.damage(f, opp, dmg, point=add(s0, mul(seg, t)), shake=0.03)
+                return
+
+    def _muzzle(self, f: Fighter):
+        part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
+        if part is not None and part.matrix is not None:
+            return xform_point(part.matrix, part.meta["muzzle"])
+        return add(f.position, (0.0, 1.4, 0.0))
+
+    def _launch_chariot(self, f: Fighter, owner: int) -> None:
+        """Chariot special (24): one war chariot launched toward the crosshair."""
+        self._cast += 1
+        aim = f.aim_point or add(f.position, mul(f.rig.forward(), 10.0))
+        d = norm((aim[0] - f.position[0], 0.0, aim[2] - f.position[2]))
+        if length(d) < 0.5:
+            d = f.rig.forward()
+        if self.authoritative:
+            sx, sz = f.position[0] + d[0] * 1.4, f.position[2] + d[2] * 1.4
+            self.spawn(E.AimedChariot(owner, [sx, sz, math.atan2(d[2], d[0]), self._cast]))
+        self.vfx.flash(add(f.position, (d[0] * 1.6, 1.0, d[2] * 1.6)),
+                       tuple(c / 255 for c in TEAM_RGB[self.side_of[id(f)]]), 25.0, 0.3)
+
+    def _smoke_burst(self, f: Fighter) -> None:
+        team = TEAM_RGB[self.side_of[id(f)]]
+        for _ in range(26):
+            p = add(f.position, (random.uniform(-0.4, 0.4), random.uniform(0.2, 1.8), random.uniform(-0.4, 0.4)))
+            self.vfx.particles.append(Particle(p, mul(rand_unit(), random.uniform(0.8, 2.2)), 0.7, 0.7,
+                                               random.uniform(0.25, 0.45), team, "smoke", grow=0.8))
 
     def _general_sweep(self, f: Fighter, opp: Fighter) -> None:
         """General special (23): the Soldier's ult, bigger - a 200 degree flaming sweep."""
@@ -732,14 +813,10 @@ class CombatEngine:
         src = add(src, mul(f.rig.forward(), 0.25))
         aim = norm(sub(self.aim_target(f, src), src))
         dmg = 12.0 + 36.0 * f.shot_charge
-        ult = 1 if f.flying else 0
-        dirs = [aim]
-        if ult:                                                    # split into three (19.5)
-            for s in (-1, 1):
-                c, sn = math.cos(0.14 * s), math.sin(0.14 * s)
-                dirs.append((aim[0] * c - aim[2] * sn, aim[1], aim[0] * sn + aim[2] * c))
-        for d in dirs:
-            self.spawn(E.Bolt(owner, [src[0], src[1], src[2], d[0], d[1], d[2], dmg, ult]))
+        ult = 1 if f.ult_left > 0.0 else 0
+        if ult:
+            dmg *= data.BOW_ULT_MULT                              # double damage, team trail (24)
+        self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
         self.vfx.muzzle(src, aim)
 
     # -- continuous per-frame visuals (both sides) -------------------------------------------------------
@@ -784,8 +861,26 @@ class CombatEngine:
                 z = max(-14.5, min(14.5, aim[2] + random.uniform(-1.3, 1.3)))
                 self.spawn(E.MiniMeteor(int(self.side_of[id(f)]), [x, z]))
             self._timers[(id(f), "rain")] = t
-        if k == "guandao" and f.state == State.ULT_CAST and f.frame < 11:
+        if k == "guandao" and f.state == State.SPECIAL and f.frame < 11:
             self._chariot_mist(f, dt)
+        if f.horse_buff and random.random() < dt * 45 and f.state != State.DASH:
+            team = TEAM_RGB[self.side_of[id(f)]]                      # coloured smoke off the body (24)
+            p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.6), random.uniform(-0.3, 0.3)))
+            v.particles.append(Particle(p, (random.uniform(-0.3, 0.3), 0.9, random.uniform(-0.3, 0.3)), 0.9, 0.9,
+                                        random.uniform(0.12, 0.22), team, "smoke", grow=0.5))
+        if f.state == State.MISSILE and f.state_time < data.MISSILE_MORPH:
+            self._missile_morph(f, dt)                                 # team smoke transformation (25)
+        elif f.state == State.MISSILE:                                # missile exhaust (24)
+            d = f.missile_dir
+            tail = add(add(f.position, (0.0, 1.0, 0.0)), mul(d, -1.15))
+            for _ in range(3):
+                v.particles.append(Particle(tail, add(mul(d, -random.uniform(3, 6)), mul(rand_unit(), 1.2)), 0.35, 0.35,
+                                            0.2, (255, random.randint(110, 190), 40), "ember", grow=0.6))
+            v.particles.append(Particle(tail, mul(d, -1.5), 1.0, 1.0, 0.3, (90, 85, 85), "smoke", grow=1.0))
+        if k == "spear" and f.state == State.PLUNGE:
+            for _ in range(2):                                        # speed streaks (24)
+                p = add(f.position, (random.uniform(-0.6, 0.6), random.uniform(0.4, 1.7), random.uniform(-0.6, 0.6)))
+                v.particles.append(Particle(p, mul(f.plunge_dir, -14.0), 0.18, 0.18, 0.05, (220, 245, 255), "spark"))
         if k == "spear" and f.state == State.PLUNGE:
             a = f.state_time * 26.0                                   # riptide swirl
             d = f.plunge_dir
@@ -797,6 +892,33 @@ class CombatEngine:
                                             (120, 210, 255) if j else (230, 245, 255), "smoke", grow=0.3))
         if f.state == State.PLUNGE and random.random() < dt * 40:
             self._puff(f, (200, 190, 170), n=1)
+
+    def _missile_morph(self, f: Fighter, dt: float) -> None:
+        """Chariot ult (25): team-coloured smoke spirals round the Chariot, then bursts as it
+        becomes the rocket."""
+        team = TEAM_RGB[self.side_of[id(f)]]
+        v = self.vfx
+        t = f.state_time
+        for j in range(3):
+            a = t * 16.0 + j * 2.0944
+            r = 0.9 - 0.5 * t / data.MISSILE_MORPH
+            p = add(f.position, (math.cos(a) * r, 0.2 + (t * 3.0 + j * 0.5) % 1.8, math.sin(a) * r))
+            v.particles.append(Particle(p, (-math.sin(a) * 2.0, 0.6, math.cos(a) * 2.0), 0.6, 0.6,
+                                        random.uniform(0.18, 0.3), team, "smoke", grow=0.8))
+        if random.random() < dt * 30:
+            p = add(f.position, (random.uniform(-0.4, 0.4), random.uniform(0.3, 1.6), random.uniform(-0.4, 0.4)))
+            v.particles.append(Particle(p, mul(rand_unit(), 1.5), 0.3, 0.3, 0.05, (255, 255, 255), "spark"))
+        key = (id(f), "morph")
+        prev = self._timers.get(key, 99.0)
+        self._timers[key] = t
+        swap = data.MISSILE_MORPH * 0.6
+        if prev < swap <= t or (prev > t and t >= swap):
+            c = add(f.position, (0.0, 1.0, 0.0))                       # the swap: one big puff
+            for _ in range(40):
+                v.particles.append(Particle(c, mul(rand_unit(), random.uniform(1.5, 4.0)), 0.9, 0.9,
+                                            random.uniform(0.3, 0.5), team, "smoke", grow=1.2))
+            v.flash(c, tuple(x / 255 for x in team), 10.0, 0.12)
+            self.vfx.shockwaves.append([(f.position[0], f.position[1] + 0.05, f.position[2]), 0.0, 0.5, team])
 
     def _dragon_breath(self, f: Fighter, dt: float) -> None:
         """Dragon ult (23): a cone of flame from the mouth in the team colour; burns while inside."""

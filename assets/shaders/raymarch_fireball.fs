@@ -15,7 +15,7 @@ float hash3(vec3 p) {
     return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
 }
 
-float noise3(vec3 p) {
+float noise3d(vec3 p) {
     vec3 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
     float a = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x),
@@ -28,7 +28,7 @@ float noise3(vec3 p) {
 float fbm3(vec3 p) {
     float v = 0.0, a = 0.5;
     for (int i = 0; i < 3; ++i) {
-        v += a * noise3(p);
+        v += a * noise3d(p);
         p = p * 2.05 + vec3(1.7, -2.3, 1.1);
         a *= 0.5;
     }

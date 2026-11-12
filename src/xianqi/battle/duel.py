@@ -239,6 +239,10 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
     a special resets the basic cooldown (CLAUDE.md 17.2 / 17.4)."""
     basic, special, _block, dash = state.side_abilities[side]
     acc = {}
+    if f.state == State.MISSILE:                                    # any button = detonate (25), no cooldowns
+        it.light = bool(it.light or it.special or it.heavy or it.jump or it.dash)
+        it.special = it.heavy = it.dash = False
+        return it, acc
     if it.light:
         if f.state == State.ULT_TARGET:
             it.light = True                                         # drop the nuke (19.5)
@@ -265,8 +269,8 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         acc["BLOCK"] = False          # reserved (15.5)
     if it.dash:
         it.dash = f.can_dash() and dash.try_trigger()
-        if it.dash and f.mounted:
-            dash.remaining *= data.MOUNT_DASH_CD                    # war horse: dash cooldown -25% (23)
+        if it.dash and f.horse_buff:
+            dash.remaining *= data.HORSE_BUFF_CD                    # Horse ult: dash cooldown x0.25 (24)
         acc["DASH"] = it.dash
     return it, acc
 
@@ -639,6 +643,7 @@ class ClientDriver(DuelDriver):
         if t is not None and t["hitstop"] <= 0.0:
             p, v = t["pos"], t["vel"]
             t["pos"] = (p[0] + v[0] * dt, max(0.0, p[1] + v[1] * dt), p[2] + v[2] * dt)
+            t["state_time"] += dt                         # keep the snapshot clock running (25)
         puppet_step(sim.remote, dt, t, sim.local, 1.0 - math.exp(-PUPPET_RATE * dt))
         if self.phase in ("result", "done"):
             puppet_step(sim.local, dt, None, sim.remote)

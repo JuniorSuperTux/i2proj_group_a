@@ -321,9 +321,9 @@ class DuelScene(Scene):
         if self.overlay is None:
             self._keep_captured()
         me = self.sim.local
-        targeting = me.state == State.ULT_TARGET
-        self.camera.freeze_look = targeting or (self.overlay is not None)
-        if targeting and self.overlay is None:             # nuke: the mouse slides the blast circle (20.5)
+        targeting = False                                 # the nuke now aims with the normal crosshair (24)
+        self.camera.freeze_look = targeting or (self.overlay is not None)   # pause menu freezes the view
+        if targeting and self.overlay is None:            # (old bird's-eye nuke targeting, unused)
             if self._nuke_aim is None:
                 p = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
                 self._nuke_aim = (p[0], p[2])
@@ -508,8 +508,8 @@ class DuelScene(Scene):
         gel_by_id = {}
         gels = []
         for f in fighter_list:
-            if not f.rig.visible or f.rig.shatter > 0.85:
-                continue
+            if not f.rig.visible or f.rig.shatter > 0.85 or f.kit.kit == "queen":
+                continue                                  # (25) the gold Dragon is not a glowing gel
             px, py, pz = f.rig.position
             h_top = py + 1.68 * f.rig.scale
             g_entry = ((px, py + 0.12, pz), (px, h_top, pz), TEAM_RGB[f.rig.side])

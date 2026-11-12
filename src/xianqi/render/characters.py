@@ -273,7 +273,16 @@ class CharacterRig:
             mat = self.model.materials[i]
             c = mat.maps[rl.MATERIAL_MAP_ALBEDO].color
             is_gel = c.r > 200 and c.g > 200 and c.b > 200
-            if is_gel:
+            dragon = self.kind == Kind.QUEEN
+            if dragon and is_gel:
+                # Dragon (25): no glowing gel - the whole body is the polished gold plate.
+                prog = self.assets.armor
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].color = (255, 172, 44, 255)
+                mat.maps[rl.MATERIAL_MAP_METALNESS].value = 1.0
+            elif dragon and c.r > 150 and c.g < 40 and c.b < 40:
+                prog = self.assets.armor                              # eye lining: alpha marks team glow
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].color = (c.r, c.g, c.b, 8)
+            elif is_gel:
                 prog = self.assets.gel
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem     # glyph inlay -> chest emblem
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.WHITE
