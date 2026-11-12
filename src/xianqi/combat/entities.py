@@ -546,12 +546,15 @@ class NukeShell(Ent):
         if self.done:
             self.alive = False
             return
+        # (25) Flies out of the mortar like a cannonball and goes off on whatever it meets.
         step = self.speed * dt
         nxt = (self.p[0] + self.d[0] * step, self.p[1] + self.d[1] * step, self.p[2] + self.d[2] * step)
         hit_wall = eng.terrain is not None and eng.terrain.blocks(nxt)
+        hit_f = next((f for f in eng.enemies_of(self.owner) if f.state.name != "DEATH" and math.dist(
+            (f.position[0], f.position[1] + 0.9, f.position[2]), nxt) < 0.95), None)
         self.left -= step
-        if self.left <= 0.0 or hit_wall or nxt[1] <= 0.02 or self.age > 4.0:
-            at = self.t if self.left <= 0.0 else self.p
+        if self.left <= 0.0 or hit_wall or hit_f is not None or nxt[1] <= 0.02 or self.age > 4.0:
+            at = hit_f.position if hit_f is not None else (self.t if self.left <= 0.0 else self.p)
             nuke_blast(eng, self.owner, at[0], at[2])
             self.done = True
         self.p = nxt

@@ -35,6 +35,10 @@ PROP_MATS = {
     "chariot_wood": dict(color=(0.36, 0.12, 0.05), metallic=0.0, roughness=0.55),
     "horse_coat":   dict(color=(0.30, 0.17, 0.09), metallic=0.0, roughness=0.60),
     "horse_mane":   dict(color=(0.05, 0.04, 0.04), metallic=0.0, roughness=0.70),
+    "missile_white": dict(color=(0.88, 0.89, 0.90), metallic=0.4, roughness=0.30),
+    "missile_red":  dict(color=(0.80, 0.08, 0.08), metallic=0.5, roughness=0.30),
+    "nuke_black":   dict(color=(0.06, 0.06, 0.07), metallic=0.7, roughness=0.35),
+    "hazard_yellow": dict(color=(1.00, 0.78, 0.05), metallic=0.2, roughness=0.40),
 }
 
 
@@ -184,7 +188,50 @@ def horse_leg():
     return b
 
 
-PROPS.update({"horse": horse, "horse_leg": horse_leg})
+def _cyly(b, m, y0, y1, r0, r1=None, seg=24):
+    """Cone / cylinder along Blender Y from y0 (radius r0) to y1 (radius r1)."""
+    r1 = r0 if r1 is None else r1
+    tmp = bmesh.new()
+    bmesh.ops.create_cone(tmp, cap_ends=True, segments=seg, radius1=r0, radius2=r1, depth=abs(y1 - y0))
+    # create_cone runs along +Z from radius1 (-depth/2) to radius2 (+depth/2): turn +Z toward y1 - y0
+    rot = Matrix.Rotation(math.radians(-90 if y1 > y0 else 90), 4, "X")
+    b._merge(tmp, m, Matrix.Translation((0, (y0 + y1) / 2, 0)) @ rot)
+
+
+def siege_missile():
+    """Chariot ult (25): the Chariot turned rocket. Nose along -Y (Blender) = +Z runtime
+    after the exporter, ~2.3 m long so it reads at duel distance."""
+    b = Builder()
+    _cyly(b, "missile_white", 0.90, -0.85, 0.20)                          # body
+    _cyly(b, "missile_red", -0.85, -1.25, 0.20, 0.02)                     # nose cone
+    _cyly(b, "missile_red", -0.30, -0.40, 0.205)                          # red band
+    _cyly(b, "engraved_gold", 0.55, 0.62, 0.205)                          # gold band
+    _cyly(b, "rough_iron", 0.90, 1.08, 0.17, 0.12, seg=20)                # nozzle
+    for k in range(4):                                                    # tail fins + canards
+        a = k * math.pi / 2 + math.pi / 4
+        b.box("missile_red", (math.cos(a) * 0.32, 0.72, math.sin(a) * 0.32), (0.03, 0.42, 0.26),
+              rot=(0, math.pi / 2 - a, 0))
+        b.box("missile_white", (math.cos(a) * 0.25, -0.45, math.sin(a) * 0.25), (0.02, 0.22, 0.10),
+              rot=(0, math.pi / 2 - a, 0))
+    return b
+
+
+def mini_nuke():
+    """Cannon ult (25): a slim mini nuke that slots into the mortar bore (r 0.065).
+    Nose along -Y (Blender), centred on its 0.34 m length."""
+    b = Builder()
+    _cyly(b, "nuke_black", 0.10, -0.08, 0.055)                            # body
+    _cyly(b, "hazard_yellow", -0.08, -0.17, 0.055, 0.012, seg=20)         # warhead nose
+    _cyly(b, "hazard_yellow", 0.02, -0.01, 0.056)                         # stripe
+    _cyly(b, "nuke_black", 0.10, 0.17, 0.045, 0.03, seg=16)               # tail
+    for k in range(4):
+        a = k * math.pi / 2
+        b.box("hazard_yellow", (math.cos(a) * 0.05, 0.14, math.sin(a) * 0.05), (0.008, 0.07, 0.03),
+              rot=(0, math.pi / 2 - a, 0))
+    return b
+
+
+PROPS.update({"horse": horse, "horse_leg": horse_leg, "siege_missile": siege_missile, "mini_nuke": mini_nuke})
 
 
 def build_all():

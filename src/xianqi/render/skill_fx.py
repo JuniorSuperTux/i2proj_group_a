@@ -150,8 +150,14 @@ class SkillRenderer:
                 v.particles.append(Particle(e.p, (random.uniform(-0.4, 0.4), 0.6, random.uniform(-0.4, 0.4)), 0.9, 0.9,
                                             0.3, (110, 105, 100), "smoke", grow=1.0))
                 v.particles.append(Particle(e.p, mul(e.d, -4.0), 0.25, 0.25, 0.14, (255, 160, 50), "ember"))
-            elif e.kind == "kunai" and random.random() < 0.6:
-                v.particles.append(Particle(e.p, (0, 0.3, 0), 0.25, 0.25, 0.04, (190, 240, 255), "spark"))
+            elif e.kind == "kunai":
+                team = TEAM8.get(e.owner, (190, 240, 255))              # team smoke trail (25)
+                for _ in range(2):
+                    p = add(e.p, (random.uniform(-0.05, 0.05), random.uniform(-0.05, 0.05), random.uniform(-0.05, 0.05)))
+                    v.particles.append(Particle(p, (random.uniform(-0.2, 0.2), 0.35, random.uniform(-0.2, 0.2)),
+                                                0.7, 0.7, random.uniform(0.07, 0.12), team, "smoke", grow=0.7))
+                if random.random() < 0.6:
+                    v.particles.append(Particle(e.p, (0, 0.3, 0), 0.25, 0.25, 0.04, (190, 240, 255), "spark"))
             elif e.kind in ("chariot", "achariot") and e.age >= e.delay_t and random.random() < 0.8:
                 p = e.pos()
                 v.particles.append(Particle(add(p, (random.uniform(-1, 1), 0.1, random.uniform(-1, 1))),
@@ -215,22 +221,44 @@ class SkillRenderer:
                 self._draw_horse(f)
             if f.state == State.ULT_TARGET and f.kit.kit == "cannon":
                 self._draw_cannon_nuke(f)
+            if f.state == State.MISSILE:
+                self._draw_missile(f)
 
     def _draw_cannon_nuke(self, f) -> None:
-        """Cannon ult (24): the nuke is carried from the off hand into the mortar's mouth."""
-        from ..battle.data import NUKE_LOAD
+        """Cannon ult (25): the free hand takes a mini nuke from the hip and slots it down the
+        mortar (Anim_Nuke_Load); afterwards its nose peeks out of the muzzle while aiming."""
         part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
         if part is None or part.matrix is None:
             return
-        from ..combat.mathx import xform_point
+        from ..combat.mathx import norm as _n, xform_point
         muzzle = xform_point(part.matrix, part.meta["muzzle"])
-        hand = f.rig.bone_world("Hand_L")
-        u = min(1.0, f.state_time / NUKE_LOAD)
-        e = u * u * (3.0 - 2.0 * u)
-        lift = 0.35 * math.sin(math.pi * e)                 # arcs up and over into the barrel
-        p = (hand[0] + (muzzle[0] - hand[0]) * e, hand[1] + (muzzle[1] - hand[1]) * e + lift,
-             hand[2] + (muzzle[2] - hand[2]) * e)
-        self.prop("atomic_bomb", compose(scale(0.38), rot_y(f.yaw), translate(p)), emissive=0.3 * e)
+        grip = xform_point(part.matrix, (0.0, 0.0, 0.0))
+        d = _n(sub(muzzle, grip))
+        fr = f.frame if f.rig.clip == "Anim_Nuke_Load" else 99.0
+        inside = add(muzzle, mul(d, -0.12))                 # nose just out of the bore
+        if fr < 5.0:
+            return
+        if fr < 19.0:
+            hand = add(f.rig.bone_world("Hand_L"), (0.0, 0.05, 0.0))
+            u = max(0.0, min(1.0, (fr - 9.0) / 8.0))
+            nd = _n(add(mul((0.0, 1.0, 0.0), 1.0 - u), mul(d, u)))
+            self.prop("mini_nuke", self._aim_matrix(nd, hand))
+            return
+        u = min(1.0, (fr - 19.0) / 5.0)
+        above = add(muzzle, mul(d, 0.22))
+        p = add(mul(above, 1.0 - u), mul(inside, u))        # dropped down the barrel
+        self.prop("mini_nuke", self._aim_matrix(d, p))
+
+    def _draw_missile(self, f) -> None:
+        """Chariot ult (25): the rocket the Chariot became, rolling as it flies."""
+        from ..battle.data import MISSILE_MORPH
+        u = (f.state_time - MISSILE_MORPH * 0.5) / (MISSILE_MORPH * 0.5)
+        if u <= 0.0:
+            return
+        s = min(1.0, u) ** 0.5
+        c = add(f.position, (0.0, 1.0, 0.0))
+        self.prop("siege_missile", compose(rot_axis("Z", math.degrees(f.state_time * 4.0)),
+                                           self._aim_matrix(f.missile_dir, c, s)), emissive=0.0)
 
     def _draw_horse(self, f) -> None:
         body = compose(rot_y(f.yaw), translate((f.position[0], f.position[1], f.position[2])))
@@ -262,7 +290,9 @@ class SkillRenderer:
                 p = self._mini_pos(e)
                 self.prop("meteor", compose(scale(0.42), rot_axis("X", e.age * 600.0), translate(p)), emissive=1.4)
             elif e.kind == "nuke" and not e.done:
-                self.prop("atomic_bomb", compose(scale(0.55), rot_axis("X", 90.0), self._aim_matrix(e.d, e.p)))
+                s = min(1.7, 1.0 + e.age * 6.0)                        # mini nuke out of the mortar (25)
+                self.prop("mini_nuke", compose(rot_axis("Z", math.degrees(e.age * 9.0)), self._aim_matrix(e.d, e.p, s)),
+                          emissive=0.15)
             elif e.kind == "kunai" and self.blade_model is not None:
                 team = TEAM.get(e.owner, (0.8, 0.95, 1.0))
                 self._model(self.blade_model, self._aim_matrix(e.d, e.p, 0.85), emissive=0.8, col=team)

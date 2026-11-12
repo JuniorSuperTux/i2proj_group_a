@@ -108,7 +108,7 @@ WINDOWS = {
     "Anim_Special_Slam": ((14, 21),),                                            # Chariot special (23)
 }
 # Dragon / Queen csword family (22). Mirrors tools/blender/xq_motion.py CSWORD_WINDOWS.
-CSWORD_WINDOWS = {"Anim_Combo_1": ((6, 13),), "Anim_Combo_2": ((6, 13),), "Anim_Combo_3": ((9, 16),),
+CSWORD_WINDOWS = {"Anim_Combo_1": ((6, 13),), "Anim_Combo_2": ((6, 13),), "Anim_Combo_3": ((15, 21),),
                   "Anim_Air_Swing": ((5, 11),), "Anim_Special_Spin": ((36, 42),)}
 SPIN_FRAMES = (8, 34)          # Dragon special: the body turns a full circle in these frames
 CHAIN_WINDOWS = {"Anim_Combo_1": ((11, 19),), "Anim_Combo_2": ((11, 19),), "Anim_Combo_3": ((15, 23),),
@@ -244,7 +244,7 @@ class Fighter:
     def invulnerable(self) -> bool:
         if self.kit.kit == "spear" and self.state == State.DASH:
             return True                                 # Horse dashes are fully immune (24)
-        return self.state == State.ULT_TARGET           # cannon nuke loading / aiming (19.5)
+        return False                                    # the Cannon's nuke ult gives no invulnerability (25)
 
     @property
     def stunned(self) -> bool:
@@ -260,7 +260,7 @@ class Fighter:
 
     def can_dash(self) -> bool:
         return self.state not in (State.DEATH, State.RECOIL, State.DASH, State.STUN, State.ULT_TARGET,
-                                  State.ULT_CAST) and self.stun <= 0 and self.hitstop <= 0
+                                  State.ULT_CAST, State.MISSILE) and self.stun <= 0 and self.hitstop <= 0
 
     def can_act(self) -> bool:
         return self.state not in NO_INPUT and self.stun <= 0 and self.hitstop <= 0
@@ -280,6 +280,8 @@ class Fighter:
             return SPECIAL_CLIP.get(k, "Anim_Combo_1")
         if st == State.SHOOT and k == "cannon":
             return "Anim_Cannon_Fire"                    # nuke fired (24)
+        if st == State.ULT_TARGET and "Anim_Nuke_Load" in self.rig.assets.clips[self.family]:
+            return "Anim_Nuke_Load"                      # slot the mini nuke, then hold the aim (25)
         if st == State.SHOOT and k == "pawn":
             return "Anim_Throw"                          # Advisor blade throw (24)
         if st == State.AIRBORNE:                     # rising jump / falling (22)
@@ -435,7 +437,7 @@ class Fighter:
             if self.aim_point is not None:
                 d = norm(sub(self.aim_point, add(self.position, (0.0, 1.0, 0.0))))
             self.missile_dir = norm((d[0], max(0.12, d[1]), d[2]))
-            self.timer = data.MISSILE_MAX
+            self.timer = data.MISSILE_MAX + data.MISSILE_MORPH
             self.position = (self.position[0], max(self.position[1], self.ground + 0.3), self.position[2])
             self.enter(State.MISSILE)
         elif k == "pawn" and self.piece == Kind.ADVISOR:
@@ -556,6 +558,16 @@ class Fighter:
             if self.stun_t <= 0.0:
                 self.enter(State.AIRBORNE if self.airborne else State.IDLE)
             return
+        if st == State.MISSILE:
+            self.timer -= dt
+            if self.state_time >= data.MISSILE_MORPH and self.aim_point is not None:   # steer (24)
+                want = norm(sub(self.aim_point, add(self.position, (0.0, 1.0, 0.0))))
+                if length(want) > 0.5:
+                    k2 = min(1.0, dt * data.MISSILE_TURN)
+                    self.missile_dir = norm(add(mul(self.missile_dir, 1.0 - k2), mul(want, k2)))
+            if self.state_time >= data.MISSILE_ARM and (it.light or it.special or it.heavy or it.jump or it.dash):
+                self._missile_boom(*self.position)                 # detonate on demand (25)
+            return
         if it.heavy and self.ult_left <= 0.0 and st != State.ULT_TARGET:
             self.activate_ult()
             return
@@ -566,14 +578,6 @@ class Fighter:
             if self.dash_left <= 0.0:
                 self.events.append(("dash_end", st, None))
                 self.enter(State.AIRBORNE if self.airborne else State.IDLE)
-            return
-        if st == State.MISSILE:
-            self.timer -= dt
-            if self.aim_point is not None:              # steer toward the crosshair (24)
-                want = norm(sub(self.aim_point, add(self.position, (0.0, 1.0, 0.0))))
-                if length(want) > 0.5:
-                    k2 = min(1.0, dt * data.MISSILE_TURN)
-                    self.missile_dir = norm(add(mul(self.missile_dir, 1.0 - k2), mul(want, k2)))
             return
         if st == State.ULT_TARGET:
             self.timer -= dt
@@ -625,6 +629,12 @@ class Fighter:
             if it.light and self.can_buffer():
                 self.buffered_light = True
             self._event_windows()
+            if (k == "queen" and st == State.ATTACK and self.combo_step == 2 and "leap" not in self.windows_seen
+                    and self.frame >= data.DRAGON_LEAP_FRAME):
+                self.windows_seen.add("leap")                  # combo 3: jump, then cleave from the air (25)
+                fw = self.rig.forward()
+                self.velocity = (fw[0] * data.DRAGON_LEAP_FWD, data.DRAGON_LEAP_VY, fw[2] * data.DRAGON_LEAP_FWD)
+                self.position = (self.position[0], max(self.position[1], self.ground + 0.02), self.position[2])
             if st == State.SPECIAL and k == "guandao":
                 self.rig.speed = data.CHARIOT_CHARGE_RATE if self.frame < 11 else 1.4   # quick charge (24)
             if st == State.SPECIAL and k == "kanabo" and self.frame >= 22:
@@ -823,18 +833,23 @@ class Fighter:
             speed = peak * math.sqrt(max(0.0, math.sin(math.pi * min(1.0, u))))
             vx, vy, vz = self.dash_dir[0] * speed, 0.0, self.dash_dir[2] * speed
             self.dash_left -= dt
+        elif st == State.MISSILE and self.state_time < data.MISSILE_MORPH:
+            vx, vy, vz = 0.0, 1.2, 0.0                       # rises slowly while it transforms (25)
         elif st == State.MISSILE:
             d = self.missile_dir
             vx, vy, vz = d[0] * data.MISSILE_SPEED, d[1] * data.MISSILE_SPEED, d[2] * data.MISSILE_SPEED
+            if y > 18.0 and vy > 0.0:
+                vy = 0.0                                     # flies level above 18 m (25)
         elif st == State.PLUNGE:
             vx, vz = self.plunge_dir[0] * data.RIPTIDE_SPEED, self.plunge_dir[2] * data.RIPTIDE_SPEED
-        elif st == State.ULT_TARGET:
-            vx = vz = 0.0
         else:
             moving = length((it.move[0], 0.0, it.move[1])) > 0.1
             m = norm((it.move[0], 0.0, it.move[1])) if moving else (0.0, 0.0, 0.0)
             controllable = st not in (State.RECOIL, State.DEATH, State.BLOCK) and self.stun <= 0.0 \
                 and self.knock_t <= 0.0
+            hs = math.hypot(vx, vz)
+            if moving and controllable and hs > 0.05 and (vx * m[0] + vz * m[2]) / hs < -0.5:
+                vx = vz = 0.0                     # reversing (A -> D, W -> S) cancels all momentum (25)
             run = RUN_SPEED * self.kit.move * (data.BOOST_SPEED if self.buff_t > 0 else 1.0)
             if self.horse_buff:
                 run *= data.HORSE_BUFF_SPEED            # Horse ult (24)
@@ -848,8 +863,6 @@ class Fighter:
                 if moving:
                     if s > 0.3:
                         cd = (vx / s, 0.0, vz / s)
-                        if cd[0] * m[0] + cd[2] * m[2] < -0.2:        # sharp reversal bleeds speed
-                            s *= math.exp(-dt * 7.0)
                         k = min(1.0, dt * 14.0)
                         d = norm((cd[0] + (m[0] - cd[0]) * k, 0.0, cd[2] + (m[2] - cd[2]) * k))
                         if length(d) < 0.5:
@@ -870,7 +883,8 @@ class Fighter:
                     decay = math.exp(-dt * 1.2)
                     vx, vz = vx * decay, vz * decay
             elif moving and controllable:
-                f = ATTACK_MOVE_FACTOR if st in ATTACK_STATES else (AIM_MOVE_FACTOR if st == State.AIM else 1.0)
+                f = ATTACK_MOVE_FACTOR if st in ATTACK_STATES else (
+                    AIM_MOVE_FACTOR if st in (State.AIM, State.ULT_TARGET) else 1.0)
                 k = min(1.0, dt * GROUND_CONTROL)
                 vx += (m[0] * run * f - vx) * k
                 vz += (m[2] * run * f - vz) * k
@@ -878,7 +892,7 @@ class Fighter:
                 decay = math.exp(-dt * 8.0)
                 vx, vz = vx * decay, vz * decay
 
-        if st not in (State.DASH, State.ULT_TARGET, State.MISSILE):
+        if st not in (State.DASH, State.MISSILE):
             if self.flying:
                 # Elephant ult (20.4): hovers at FLIGHT_ALT (+ SPACE climbs) without pressing anything.
                 want = self.ground + FLIGHT_ALT + self.fly_extra
@@ -903,10 +917,10 @@ class Fighter:
             near = opp is not None and opp.state != State.DEATH and math.dist(
                 (x, y + 1.0, z), (opp.position[0], opp.position[1] + 1.0, opp.position[2])) < 1.5
             wall = self.terrain is not None and self.terrain.blocks((x, y + 0.9, z))
-            if near or wall or edge or self.timer <= 0.0 or (y <= self.ground + 0.02 and self.state_time > 0.15):
-                self.events.append(("missile_boom", st, (x, max(y, self.ground) + 0.8, z)))   # crash (24)
-                self.position, self.velocity = (x, max(y, self.ground), z), (0.0, 2.0, 0.0)
-                self.enter(State.AIRBORNE)
+            flying = self.state_time >= data.MISSILE_MORPH
+            low = y <= self.ground + 0.02 and self.state_time > data.MISSILE_MORPH + 0.15
+            if (flying and (near or wall or edge or low)) or self.timer <= 0.0:
+                self._missile_boom(x, y, z)                         # crash, or the time runs out (24, 25)
                 return
         if self.terrain is not None:
             x, z, _n = self.terrain.resolve(x, y, z)
@@ -925,6 +939,12 @@ class Fighter:
         self.position = (x, y, z)
         self.velocity = (vx, vy, vz)
 
+    def _missile_boom(self, x: float, y: float, z: float) -> None:
+        self.events.append(("missile_boom", State.MISSILE, (x, max(y, self.ground) + 0.8, z)))
+        self.position, self.velocity = (x, max(y, self.ground), z), (0.0, 2.0, 0.0)
+        self.ult_left = 0.0
+        self.enter(State.AIRBORNE)
+
     def _sync_rig(self, dt: float) -> None:
         y = self.position[1]
         if self.airborne and self.hover_left > 0.0:
@@ -942,7 +962,8 @@ class Fighter:
         self.rig.hit_flash = self.hit_flash
         self.rig.weapon_target = 0.0 if self.state == State.CLIMB else 1.0
         # Horse ult: vanishes into smoke while dashing (24)
-        self.rig.visible = not (self.horse_buff and self.state == State.DASH)
+        self.rig.visible = not (self.horse_buff and self.state == State.DASH) and not (
+            self.state == State.MISSILE and self.state_time >= data.MISSILE_MORPH * 0.6)   # now a rocket (25)
         self.rig.special_pose = self.state == State.SPECIAL
         self.rig.bow_drawn = self.state == State.AIM
         self._locomotion_clip()
@@ -990,7 +1011,7 @@ class Fighter:
             rig.leg_clip, rig.leg_speed = "Anim_Air_Idle", 1.0
             rig.leg_w += (1.0 - rig.leg_w) * min(1.0, dt * 12.0)
             return
-        on = (self.state in (State.ATTACK, State.SPECIAL, State.SHOOT) and not self.airborne and s > 1.6
+        on = (self.state in (State.ATTACK, State.SPECIAL, State.SHOOT, State.ULT_TARGET) and not self.airborne and s > 1.6
               and "Anim_Walk" in rig.assets.clips[self.family])
         if on:
             fw = rig.forward()
@@ -1024,8 +1045,9 @@ class Fighter:
             rig.roll = self.state_time * 34.0
             rig.spin_axis = (0.0, 0.0, 1.0)              # drill around the spear
         elif self.state == State.MISSILE:
-            rig.roll = 1.35 - math.asin(max(-1.0, min(1.0, self.missile_dir[1])))
-            rig.spin_axis = (1.0, 0.0, 0.0)              # body laid out along the flight
+            u = min(1.0, self.state_time / data.MISSILE_MORPH)
+            rig.roll = 5.0 * math.pi * u * u              # spins up inside the smoke, then is the rocket (25)
+            rig.spin_axis = (0.0, 1.0, 0.0)
         else:
             rig.roll = 0.0
 
@@ -1164,9 +1186,9 @@ def unpack_aim(v) -> tuple | None:
     return (finite(v[0], 0, -60, 60), y, finite(v[2], 0, -60, 60))
 
 
-def apply_state(f: Fighter, s: dict) -> None:
+def apply_state(f: Fighter, s: dict, force: bool = False) -> None:
     """Force a fighter onto an authoritative state (state machine + clip clock)."""
-    if f.state != s["state"]:
+    if f.state != s["state"] or force:
         f.combo_step = s.get("combo", f.combo_step)
         f.enter(s["state"])
     f.state_time = s["state_time"]
@@ -1197,8 +1219,12 @@ def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter |
     f.events.clear()
     f.opponent_ref = opponent
     if target is not None:
-        if f.state != target["state"]:
-            apply_state(f, target)
+        # The same state started again (a chained combo swing goes ATTACK -> ATTACK with no
+        # frame in between): replay it, or the old clip sits on its last frame (25).
+        again = (f.state == target["state"] and f.state in ATTACK_STATES
+                 and (target.get("combo", f.combo_step) != f.combo_step or target["state_time"] + 0.2 < f.state_time))
+        if f.state != target["state"] or again:
+            apply_state(f, target, force=again)
         f.position = tuple(f.position[i] + (target["pos"][i] - f.position[i]) * alpha for i in range(3))
         f.velocity = target["vel"]
         dyaw = (target["yaw"] - f.yaw + math.pi) % (2 * math.pi) - math.pi

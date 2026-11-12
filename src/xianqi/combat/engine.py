@@ -868,9 +868,11 @@ class CombatEngine:
             p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.6), random.uniform(-0.3, 0.3)))
             v.particles.append(Particle(p, (random.uniform(-0.3, 0.3), 0.9, random.uniform(-0.3, 0.3)), 0.9, 0.9,
                                         random.uniform(0.12, 0.22), team, "smoke", grow=0.5))
-        if f.state == State.MISSILE:                                  # missile exhaust (24)
+        if f.state == State.MISSILE and f.state_time < data.MISSILE_MORPH:
+            self._missile_morph(f, dt)                                 # team smoke transformation (25)
+        elif f.state == State.MISSILE:                                # missile exhaust (24)
             d = f.missile_dir
-            tail = add(add(f.position, (0.0, 1.0, 0.0)), mul(d, -0.9))
+            tail = add(add(f.position, (0.0, 1.0, 0.0)), mul(d, -1.15))
             for _ in range(3):
                 v.particles.append(Particle(tail, add(mul(d, -random.uniform(3, 6)), mul(rand_unit(), 1.2)), 0.35, 0.35,
                                             0.2, (255, random.randint(110, 190), 40), "ember", grow=0.6))
@@ -890,6 +892,33 @@ class CombatEngine:
                                             (120, 210, 255) if j else (230, 245, 255), "smoke", grow=0.3))
         if f.state == State.PLUNGE and random.random() < dt * 40:
             self._puff(f, (200, 190, 170), n=1)
+
+    def _missile_morph(self, f: Fighter, dt: float) -> None:
+        """Chariot ult (25): team-coloured smoke spirals round the Chariot, then bursts as it
+        becomes the rocket."""
+        team = TEAM_RGB[self.side_of[id(f)]]
+        v = self.vfx
+        t = f.state_time
+        for j in range(3):
+            a = t * 16.0 + j * 2.0944
+            r = 0.9 - 0.5 * t / data.MISSILE_MORPH
+            p = add(f.position, (math.cos(a) * r, 0.2 + (t * 3.0 + j * 0.5) % 1.8, math.sin(a) * r))
+            v.particles.append(Particle(p, (-math.sin(a) * 2.0, 0.6, math.cos(a) * 2.0), 0.6, 0.6,
+                                        random.uniform(0.18, 0.3), team, "smoke", grow=0.8))
+        if random.random() < dt * 30:
+            p = add(f.position, (random.uniform(-0.4, 0.4), random.uniform(0.3, 1.6), random.uniform(-0.4, 0.4)))
+            v.particles.append(Particle(p, mul(rand_unit(), 1.5), 0.3, 0.3, 0.05, (255, 255, 255), "spark"))
+        key = (id(f), "morph")
+        prev = self._timers.get(key, 99.0)
+        self._timers[key] = t
+        swap = data.MISSILE_MORPH * 0.6
+        if prev < swap <= t or (prev > t and t >= swap):
+            c = add(f.position, (0.0, 1.0, 0.0))                       # the swap: one big puff
+            for _ in range(40):
+                v.particles.append(Particle(c, mul(rand_unit(), random.uniform(1.5, 4.0)), 0.9, 0.9,
+                                            random.uniform(0.3, 0.5), team, "smoke", grow=1.2))
+            v.flash(c, tuple(x / 255 for x in team), 10.0, 0.12)
+            self.vfx.shockwaves.append([(f.position[0], f.position[1] + 0.05, f.position[2]), 0.0, 0.5, team])
 
     def _dragon_breath(self, f: Fighter, dt: float) -> None:
         """Dragon ult (23): a cone of flame from the mouth in the team colour; burns while inside."""

@@ -48,7 +48,7 @@ FAMILY_CLIPS = {
                                        "Anim_Special_Flurry", "Anim_Special_Slam"],
     "chains": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Chain_Whirl"],
     "bow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Aim_Walk", "Anim_Bow_Shoot"],
-    "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire"],
+    "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire", "Anim_Nuke_Load"],
     "sword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spiral", "Anim_Throw"],
     "csword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spin"],
 }
@@ -291,6 +291,21 @@ def _cannon_fire_keys(g):
     return (40, [(0, g), (6, aim), (10, aim), (13, kick), (22, aim), (28, aim), (40, g)])
 
 
+def _nuke_load_keys(g):
+    """Cannon ult (25): tip the mortar muzzle-up, the free hand takes a mini nuke from the
+    hip, lifts it over the muzzle and slots it down the barrel, then the mortar comes up
+    to aim and holds there (the clip's last frame is held while aiming)."""
+    fist = xq_motion.fist_L
+    up = (V(-0.10, -0.22, 1.05), V(0.05, -0.30, 0.95).normalized(), V(1, 0, 0))
+    aim = P(g, hR=(V(-0.10, -0.44, 1.30), V(0.0, -1.0, 0.04), V(1, 0, 0)), chest=[("Z", -4)],
+            spine=[("X", 3)], head=[("X", 4)], hips=(0, 0.03, -0.08))
+    tip = P(g, hR=up, chest=[("Z", 8)], spine=[("X", 6)], head=[("X", 14)])
+    grab = P(tip, hL=fist((0.24, 0.04, 0.95)), chest=[("Z", 14)])
+    lift = P(tip, hL=fist((0.00, -0.36, 1.82)), head=[("X", -6)])
+    push = P(tip, hL=fist((-0.04, -0.40, 1.71)), head=[("X", 2)])
+    return (44, [(0, g), (5, grab), (9, grab), (17, lift), (21, push), (24, push), (30, tip), (38, aim), (44, aim)])
+
+
 def _bow(g):
     """Drawn bow (20.3): bow arm straight out at shoulder height, string hand anchored
     at the cheek with the elbow high and back; release snaps the string hand back."""
@@ -416,6 +431,7 @@ def _clips(family):
         C.update(_bow(g))
     if family == "cannon":
         C["Anim_Cannon_Fire"] = _cannon_fire_keys(g)
+        C["Anim_Nuke_Load"] = _nuke_load_keys(g)
     return C
 
 

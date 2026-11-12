@@ -470,7 +470,7 @@ def guard_csword():
 
 
 # Mirrored in src/xianqi/combat/fighter.py CSWORD_WINDOWS.
-CSWORD_WINDOWS = {"Anim_Combo_1": ((6, 13),), "Anim_Combo_2": ((6, 13),), "Anim_Combo_3": ((9, 16),),
+CSWORD_WINDOWS = {"Anim_Combo_1": ((6, 13),), "Anim_Combo_2": ((6, 13),), "Anim_Combo_3": ((15, 21),),
                   "Anim_Air_Swing": ((5, 11),), "Anim_Special_Spin": ((36, 42),)}
 
 
@@ -482,8 +482,7 @@ def csword_clips(g):
                                planted=True, over=0.10)
     C["Anim_Combo_2"] = _sweep(g, 110, -120, -0.45, 0.95, 6, 13, wind=(3, -0.55), end=26, lunge=0.35, reach=0.50,
                                planted=True, back=True, step_foot="R")
-    C["Anim_Combo_3"] = _sweep(g, -12, 6, 2.6, -1.3, 9, 16, wind=(5, 3.0), end=32, lunge=0.6, reach=0.48,
-                               planted=True, over=0.04, crouch=0.5)
+    C["Anim_Combo_3"] = _leap_cleave(g)
     C["Anim_Air_Swing"] = _sweep(g, -110, 95, 0.30, -0.10, 5, 11, wind=(2, 0.4), end=24, air=True, lunge=0.0,
                                  reach=0.50)
     S = lambda th, lf, **kw: slash(g, th, lf, **kw)
@@ -501,6 +500,27 @@ def csword_clips(g):
     k.append((58, g))
     C["Anim_Special_Spin"] = (58, k)
     return C
+
+
+def _leap_cleave(g):
+    """Dragon combo 3 (25): crouch, leap (the jump itself is a runtime impulse), both arms
+    swing far up and back over the head with the chest arched, then a huge overhead
+    cleave down the centre line into a landing crouch. Hit frames 15-21."""
+    def hands(p, d):
+        p, d = V(*p), V(*d).normalized()
+        return dict(hR=(p, d, V(1, 0, 0)), hL=fist_L((p.x + 0.09, p.y + 0.03, p.z - 0.05)))
+    air = dict(fL=(0.13, -0.10, 0.34), fR=(-0.13, 0.12, 0.26))
+    crouch = P(g, **hands((-0.10, -0.24, 0.92), (0.1, -0.6, -0.8)), spine=[("X", 22)], head=[("X", -12)],
+               hips=(0, 0.02, -0.24), chest=[("Z", 0)], hipsrot=[("Z", 0)])
+    rise = P(g, **hands((-0.06, -0.10, 1.80), (0.0, -0.2, 1.0)), spine=[("X", -4)], head=[("X", -10)],
+             hips=(0, 0.0, 0.0), chest=[("Z", 0)], hipsrot=[("Z", 0)], **air)
+    cock = P(rise, **hands((-0.04, 0.12, 1.96), (0.0, 0.85, 0.5)), spine=[("X", -18)], head=[("X", -16)])
+    over = P(rise, **hands((-0.06, -0.20, 1.92), (0.0, -0.7, 0.7)), spine=[("X", 4)], head=[("X", -4)])
+    mid = P(rise, **hands((-0.08, -0.48, 1.42), (0.0, -0.9, -0.4)), spine=[("X", 20)], head=[("X", 4)])
+    low = P(g, **hands((-0.08, -0.46, 0.98), (0.0, -0.5, -0.86)), spine=[("X", 34)], head=[("X", 10)],
+            hips=(0, 0.04, -0.20), chest=[("Z", 0)], hipsrot=[("Z", 0)],
+            fL=(0.17, -0.26, 0.09), fR=(-0.17, 0.20, 0.09))
+    return (38, [(0, g), (4, crouch), (8, rise), (13, cock), (16, over), (18, mid), (21, low), (28, low), (38, g)])
 
 
 # Active (hit) frames per sword clip; mirrored in src/xianqi/combat/fighter.py SWORD_WINDOWS.

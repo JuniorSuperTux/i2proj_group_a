@@ -175,7 +175,8 @@ BASIC_CD_OVERRIDE = {Kind.ADVISOR: 0.24}      # s: the Advisor's quicker swings 
 # Dragon / Queen (22): the gold blade extends - basics hit a long zone in front.
 DRAGON_REACH = 5.75           # m: basic swing zone (the extended blade, x1.25)
 DRAGON_SWINGS = ((-120.0, 105.0, 1.40, 1.25, 80.0), (105.0, -115.0, 0.70, 1.85, 80.0),
-                 (0.0, 0.0, 2.30, 0.15, 22.0))      # (from, to, h0, h1, half-angle) per combo swing
+                 (0.0, 0.0, 2.30, -0.40, 22.0))     # 3rd: leaping cleave, cut from the air (25)
+DRAGON_LEAP_FRAME, DRAGON_LEAP_VY, DRAGON_LEAP_FWD = 5.0, 5.5, 2.5   # combo 3 jump (25)      # (from, to, h0, h1, half-angle) per combo swing
 DRAGON_EXTEND = 5.6           # m of extra cable at full extension (shared between the plate gaps)
 DRAGON_PLATES, DRAGON_PLATE_LEN = 6, 0.26       # the blade's plates (tools/blender/xq_weapons.py)
 DRAGON_SPECIAL_JUMP = 4.5     # m/s: a small hop into the slanted spin (23)
@@ -198,12 +199,14 @@ MOUNT_SPEED = 1.3             # (war horse retired in 24)
 HORSE_BUFF_SPEED = 1.35       # Horse ult (24): faster ...
 HORSE_BUFF_CD = 0.25          # ... and dash cooldown x0.25
 CHARIOT_CHARGE_RATE = 0.6     # Chariot special: clip rate while the mist gathers (quick, 24)
-MISSILE_SPEED, MISSILE_TURN, MISSILE_MAX = 20.0, 3.2, 5.0     # Chariot ult: steerable missile
+MISSILE_SPEED, MISSILE_TURN, MISSILE_MAX = 23.5, 3.2, 5.0     # Chariot ult: steerable missile (25: faster)
+MISSILE_MORPH = 0.5           # s: the Chariot turns into the rocket in team smoke before it flies (25)
+MISSILE_ARM = 2.0             # s after the ult before any button detonates it (25)
 MISSILE_R, MISSILE_DMG = 4.5, 75.0
 NET_SPEED, NET_R, NET_STUN, NET_SLOW = 17.0, 1.4, 1.5, 1.5   # Elephant special (24)
 SLOW_FACTOR = 0.45            # movement while slowed
 BOW_ULT_CHARGE, BOW_ULT_MULT = 0.3, 2.0      # Elephant ult: full charge in 0.3 s, double damage
-NUKE_LOAD, NUKE_SPEED = 0.65, 34.0           # Cannon ult: load time, shell speed (24)
+NUKE_LOAD, NUKE_SPEED = 0.65, 26.0           # Cannon ult: load time, shell speed (25: a cannonball)
 MOUNT_DASH_CD = 0.75          # dash cooldown x0.75 while mounted
 MOUNT_SEAT = 0.62             # m the rider is lifted onto the saddle
 DRAGON_SWING_SPEED = 0.75     # basic / air swings play 25% slower

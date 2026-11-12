@@ -505,8 +505,8 @@ class DuelScene(Scene):
         gel_by_id = {}
         gels = []
         for f in fighter_list:
-            if not f.rig.visible or f.rig.shatter > 0.85:
-                continue
+            if not f.rig.visible or f.rig.shatter > 0.85 or f.kit.kit == "queen":
+                continue                                  # (25) the gold Dragon is not a glowing gel
             px, py, pz = f.rig.position
             h_top = py + 1.68 * f.rig.scale
             g_entry = ((px, py + 0.12, pz), (px, h_top, pz), TEAM_RGB[f.rig.side])

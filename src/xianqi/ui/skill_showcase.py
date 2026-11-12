@@ -97,7 +97,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Six Phantom Blades",
                 "metrics": "6x 34 DMG  |  24 m/s BLADES  |  100 PTS",
-                "desc": "Six blades float in front; each LMB flicks one at the crosshair.",
+                "desc": "Six blades float in front; each LMB flicks one, trailing team smoke.",
             },
         ],
     },
@@ -177,8 +177,8 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Siege Missile",
-                "metrics": "75 DMG + BURN  |  4.5m BLAST  |  100 PTS",
-                "desc": "Becomes a mouse-steered missile that explodes on impact; the Chariot is immune.",
+                "metrics": "75 DMG + BURN  |  4.5m BLAST  |  ANY KEY AFTER 2s",
+                "desc": "Turns into a steerable rocket in team smoke; explodes on impact, on any key, or at the end.",
             },
         ],
     },
@@ -205,7 +205,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Loaded Nuke",
                 "metrics": "80 DMG + 12 DPS BURN  |  6.5m ZONE  |  0.65s LOAD",
-                "desc": "Loads a nuke into the mortar, aims with a red laser and fires a fast nuke shell.",
+                "desc": "Slots a mini nuke into the mortar, then walks and aims with a red laser; fires like a shell.",
             },
         ],
     },
@@ -738,7 +738,7 @@ class ShowcaseLane:
         gel_by_id = {}
         gels = []
         for f in fighter_list:
-            if not f.rig.visible:
+            if not f.rig.visible or f.kit.kit == "queen":
                 continue
             px, py, pz = f.rig.position
             h_top = py + 1.68 * f.rig.scale
