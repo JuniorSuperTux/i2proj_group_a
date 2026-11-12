@@ -1,93 +1,229 @@
-"""SETTINGS scene: frameless graphics & environment settings page."""
+"""SETTINGS scene: tabs on the left, options on the right (frameless)."""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
 
 import pyray as rl
 
 from .. import config
-from ..ui.widgets import ButtonColumn, C, TextButton, glow_text, text, ui_scale
+from ..core.tween import damp
+from ..ui.widgets import (C, Selector, TextButton, glow_line, glow_text, measure, page_columns, text, ui_scale,
+                          wrap_text)
 from .backdrop import BackdropScene
+
+ENV_ORDER = ["sea", "sky", "lava", "last"]
+ENV_LABELS = {"sea": "SEA", "sky": "SKY", "lava": "LAVA", "last": "FOLLOW LAST BATTLE"}
+
+
+@dataclass
+class Row:
+    label: str
+    hint: str
+    selector: Selector
+    value: Callable[[], tuple[str, tuple]]   # -> (display text, colour)
+    hover: float = 0.0
+    rect: rl.Rectangle = None
 
 
 class SettingsScene(BackdropScene):
+    TABS = ("APPEARANCE", "DEFAULTS")
+
     def __init__(self, app) -> None:
         super().__init__(app)
         self.dim = 0.42
-        self.rt_btn = TextButton("", self._toggle_rt, size=30,
-                                 hint="3D Screen-Space Ray-Marched Reflections, Contact Shadows, AO & GI (F4)")
-        self.fxaa_btn = TextButton("", self._toggle_fxaa, size=30, accent=config.CYAN_ACCENT,
-                                   accent2=config.RED_ACCENT, hint="Fast Approximate Anti-Aliasing (F2)")
-        self.env_btn = TextButton("", self._cycle_env, size=30, accent=config.CYAN_ACCENT,
-                                  accent2=config.RED_ACCENT, hint="Default 3D battlefield & menu backdrop (B)")
-        self.fps_btn = TextButton("", self._toggle_fps, size=28, hint="Show real-time framerate counter (F3)")
-        self.full_btn = TextButton("", self._toggle_full, size=28, hint="Toggle fullscreen / windowed display (F11)")
-        self.back_btn = TextButton("BACK", self.back, size=26)
-        self.column = ButtonColumn([
-            self.rt_btn,
-            self.fxaa_btn,
-            self.env_btn,
-            self.fps_btn,
-            self.full_btn,
-            self.back_btn,
-        ], spacing=54)
-        self._refresh_labels()
+        self.tab = 0
+        self.tab_hover = [0.0] * len(self.TABS)
+        self.tab_rects = [rl.Rectangle(0, 0, 0, 0) for _ in self.TABS]
+        self.hint_text = ""
+        self.hint_alpha = 0.0
+        self.back_btn = TextButton("BACK", self.back, size=44)
+        self.rows: list[list[Row]] = [
+            [
+                self._row("GLOBAL ILLUMINATION", ["ON", "OFF"], lambda d: self._toggle_rt(),
+                          self._rt_value,
+                          "Screen-space ray-marched global illumination: reflections, contact shadows and ambient "
+                          "occlusion on the board and pieces (F4)."),
+                self._row("ANTI-ALIASING (FXAA)", ["ON", "OFF"], lambda d: self._toggle_fxaa(),
+                          self._fxaa_value, "Fast approximate anti-aliasing smooths jagged edges (F2)."),
+                self._row("FPS COUNTER", ["ON", "OFF"], lambda d: self._toggle_fps(),
+                          self._fps_value, "Show a real-time framerate counter in the corner (F3)."),
+                self._row("DISPLAY", ["FULLSCREEN", "WINDOWED"], lambda d: self._toggle_full(),
+                          self._display_value, "Switch between fullscreen and windowed display (F11)."),
+            ],
+            [
+                self._row("DEFAULT BATTLEFIELD", list(ENV_LABELS.values()), self._step_env, self._env_value,
+                          "Battlefield used when creating a lobby and for the menu backdrop at startup. FOLLOW LAST "
+                          "BATTLE reuses the battlefield of your previous match."),
+                self._row("DEFAULT RULESET", ["UNRESTRICTED (CHAOS)", "STANDARD (XIANGQI)"],
+                          lambda d: self._toggle_movement(), self._ruleset_value,
+                          "Ruleset used when creating a lobby: Unrestricted (CHAOS) frees the General, Advisor and "
+                          "Elephant, Standard follows classic Xiangqi rules."),
+                self._row("DEFAULT SIDE", ["RED", "BLACK"], lambda d: self._toggle_side(), self._side_value,
+                          "Side you take when creating a lobby: Red moves first, Black moves second."),
+            ],
+        ]
 
-    def _refresh_labels(self) -> None:
-        rt = "ON" if self.app.ray_tracing else "OFF"
-        self.rt_btn.label = f"RAY TRACING:  {rt}"
-        self.rt_btn.accent = config.RED_ACCENT if self.app.ray_tracing else config.TEXT_DIM
-        fxaa = "ON" if self.app.fxaa else "OFF"
-        self.fxaa_btn.label = f"ANTI-ALIASING (FXAA):  {fxaa}"
-        self.env_btn.label = f"BATTLEFIELD:  < {self.app.env.title} >"
-        fps = "ON" if self.app.show_fps else "OFF"
-        self.fps_btn.label = f"FPS COUNTER:  {fps}"
-        full = "FULLSCREEN" if rl.is_window_state(rl.FLAG_BORDERLESS_WINDOWED_MODE) else "WINDOWED"
-        self.full_btn.label = f"DISPLAY:  {full}"
+    def _row(self, label, options, step, value, hint) -> Row:
+        return Row(label, hint, Selector(step, options), value)
 
+    # -- value getters ------------------------------------------------------
+    def _rt_value(self):
+        on = self.app.ray_tracing
+        return ("ON" if on else "OFF"), (config.RED_ACCENT if on else config.TEXT_DIM)
+
+    def _fxaa_value(self):
+        on = self.app.fxaa
+        return ("ON" if on else "OFF"), (config.CYAN_ACCENT if on else config.TEXT_DIM)
+
+    def _fps_value(self):
+        on = self.app.show_fps
+        return ("ON" if on else "OFF"), (config.CYAN_ACCENT if on else config.TEXT_DIM)
+
+    def _display_value(self):
+        full = rl.is_window_state(rl.FLAG_BORDERLESS_WINDOWED_MODE)
+        return ("FULLSCREEN" if full else "WINDOWED"), config.CYAN_ACCENT
+
+    def _env_value(self):
+        key = self.app.default_env_value()
+        accents = {"sea": config.CYAN_ACCENT, "sky": (190, 225, 255, 255), "lava": (255, 110, 30, 255),
+                   "last": config.GOLD}
+        return ENV_LABELS[key], accents[key]
+
+    def _ruleset_value(self):
+        if self.app.unrestricted_movement:
+            return "UNRESTRICTED (CHAOS)", config.CYAN_ACCENT
+        return "STANDARD (XIANGQI)", config.GOLD
+
+    def _side_value(self):
+        from ..game import Side
+
+        red = self.app.default_side is Side.RED
+        return ("RED" if red else "BLACK"), (config.RED_ACCENT if red else config.CYAN_ACCENT)
+
+    # -- actions ------------------------------------------------------------
     def _toggle_rt(self) -> None:
         self.app.set_ray_tracing(not self.app.ray_tracing)
-        self._refresh_labels()
 
     def _toggle_fxaa(self) -> None:
         self.app.set_fxaa(not self.app.fxaa)
-        self._refresh_labels()
 
-    def _cycle_env(self) -> None:
-        self.app.set_env(self.app.env.next())
-        self._refresh_labels()
+    def _step_env(self, d: int) -> None:
+        cur = self.app.default_env_value()
+        i = ENV_ORDER.index(cur) if cur in ENV_ORDER else 0
+        self.app.set_default_env(ENV_ORDER[(i + d) % len(ENV_ORDER)])
+
+    def _toggle_movement(self) -> None:
+        self.app.set_unrestricted_movement(not self.app.unrestricted_movement)
+
+    def _toggle_side(self) -> None:
+        from ..game import Side
+
+        self.app.set_default_side(Side.BLACK if self.app.default_side is Side.RED else Side.RED)
 
     def _toggle_fps(self) -> None:
         self.app.show_fps = not self.app.show_fps
-        self._refresh_labels()
 
     def _toggle_full(self) -> None:
         rl.toggle_borderless_windowed()
-        self._refresh_labels()
 
     def back(self) -> None:
         self.app.go_menu()
 
-    def update(self, dt: float) -> None:
-        super().update(dt)
-        if self.app.scenes.transitioning:
-            return
-        self._refresh_labels()
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        self.column.layout(w / 2, h * 0.34)
-        mouse, clicked = self.mouse()
-        self.column.update(self.app.font, dt, mouse, clicked)
-        if rl.is_key_pressed(rl.KEY_ESCAPE):
-            self.back()
-        elif rl.is_key_pressed(rl.KEY_B):
-            self._cycle_env()
+    def handle_escape(self) -> bool:
+        self.back()
+        return True
 
-    def draw_ui(self) -> None:
+    # -- layout -------------------------------------------------------------
+    def _metrics(self):
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        glow_text(self.app.fonts.title, "SETTINGS", w / 2, h * 0.14, 52 * sc,
-                  C(config.TEXT), C(config.RED_ACCENT), align="center")
-        text(self.app.font, "GRAPHICS  ·  RAY-TRACED LIGHTING & REFLECTIONS  ·  ENVIRONMENT",
-             w / 2, h * 0.14 + 54 * sc, 12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
-        self.column.draw(self.app.font)
-        text(self.app.font, "ESC BACK   ·   F4 RAY TRACING   ·   F2 FXAA   ·   B BATTLEFIELD",
-             w / 2, h - 28 * sc, 10 * sc, C(config.TEXT_FAINT), spacing=1, align="center")
+        left, right, _lw, rw = page_columns(w, sc)
+        edge = right + rw
+        top = h * 0.23
+        ox = left + 320 * sc
+        return w, h, sc, left, edge, top, ox, max(200.0, edge - ox)
+
+    def _layout_rows(self) -> None:
+        w, h, sc, left, edge, top, ox, ow = self._metrics()
+        f = self.app.font
+        for i, row in enumerate(self.rows[self.tab]):
+            y = top + i * 96 * sc
+            text_val, col = row.value()
+            row.selector.value = text_val
+            row.selector.color = col
+            row.selector.layout(f, ox, y + 26 * sc, ow, 22 * sc, "left")
+            row.rect = rl.Rectangle(ox - 10, y - 8, ow + 20, 78 * sc)
+        self.back_btn.layout(w / 2, h * 0.88)
+
+    def update(self, dt: float) -> None:
+        super().update(dt)
+        w, h, sc, left, edge, top, ox, ow = self._metrics()
+        self._layout_rows()
+        for i, name in enumerate(self.TABS):
+            tw = measure(self.app.font, name, 22 * sc, 1.0).x
+            self.tab_rects[i] = rl.Rectangle(left - 8, top + i * 64 * sc - 10, tw + 16, 22 * sc + 20)
+        if self.app.scenes.transitioning:
+            return
+        mouse, clicked = self.mouse()
+        for i, r in enumerate(self.tab_rects):
+            hot = rl.check_collision_point_rec(mouse, r)
+            self.tab_hover[i] = damp(self.tab_hover[i], 1.0 if hot else 0.0, 14.0, dt)
+            if hot and clicked:
+                self.tab = i
+                self._layout_rows()
+        hint_row = None
+        for row in self.rows[self.tab]:
+            row.selector.update(dt, mouse, clicked)
+            hot = row.selector.hovered or rl.check_collision_point_rec(mouse, row.rect)
+            row.hover = damp(row.hover, 1.0 if hot else 0.0, 12.0, dt)
+            if hot:
+                hint_row = row
+        if hint_row is not None:
+            self.hint_text = hint_row.hint
+        self.hint_alpha = damp(self.hint_alpha, 1.0 if hint_row is not None else 0.0, 12.0, dt)
+        self.back_btn.update(self.app.font, dt, mouse, clicked)
+
+    def draw_ui(self) -> None:
+        f = self.app.font
+        w, h, sc, left, edge, top, ox, ow = self._metrics()
+        accent = config.RED_ACCENT
+        glow_text(f, "SETTINGS", w / 2, h * 0.08, 36 * sc, C(config.TEXT), C(accent), spacing=4)
+        text(f, "CONFIGURE YOUR GAME", w / 2, h * 0.08 + 50 * sc, 13 * sc, C(config.TEXT_DIM), spacing=2,
+             align="center")
+
+        # -- tabs (left column) ---------------------------------------------
+        for i, name in enumerate(self.TABS):
+            y = top + i * 64 * sc
+            g = self.tab_hover[i]
+            if i == self.tab:
+                glow_text(f, name, left, y, 22 * sc, C(config.TEXT), C(accent), spacing=1, align="left")
+                tw = measure(f, name, 22 * sc, 1.0).x
+                glow_line(left + tw / 2, y + 22 * sc + 10, tw + 24 * sc, accent, config.CYAN_ACCENT, 1.0)
+            else:
+                col = C((config.TEXT_DIM[0] + (255 - config.TEXT_DIM[0]) * g * 0.6,
+                         config.TEXT_DIM[1] + (240 - config.TEXT_DIM[1]) * g * 0.6,
+                         config.TEXT_DIM[2] + (230 - config.TEXT_DIM[2]) * g * 0.6))
+                text(f, name, left, y, 22 * sc, col, spacing=1)
+
+        # -- options (right column) -----------------------------------------
+        self._layout_rows()
+        for i, row in enumerate(self.rows[self.tab]):
+            y = top + i * 96 * sc
+            lab_col = C((config.TEXT_DIM[0] + (255 - config.TEXT_DIM[0]) * row.hover * 0.5,
+                         config.TEXT_DIM[1] + (240 - config.TEXT_DIM[1]) * row.hover * 0.5,
+                         config.TEXT_DIM[2] + (230 - config.TEXT_DIM[2]) * row.hover * 0.5))
+            text(f, row.label, ox, y, 13 * sc, lab_col, spacing=2)
+            row.selector.draw(f)
+
+        # -- hover description: left aligned, wrapped to the column -----------
+        if self.hint_alpha > 0.02 and self.hint_text:
+            hs = 13 * sc
+            lines = wrap_text(f, self.hint_text, hs, ow)
+            hy = top + 4 * 96 * sc + 8 * sc
+            for j, ln in enumerate(lines):
+                text(f, ln, ox, hy + j * hs * 1.6, hs, C(config.TEXT_DIM, self.hint_alpha), spacing=1)
+
+        self.back_btn.layout(w / 2, h * 0.88)
+        self.back_btn.draw(f)

@@ -61,6 +61,13 @@ def _step(board: Board, x: int, y: int, side: Side, deltas) -> Iterator[Square]:
                 yield nx, ny
 
 
+def in_palace_for_side(side: Side, x: int, y: int) -> bool:
+    """Whether (x, y) is inside the 3x3 palace of `side`."""
+    if not (3 <= x <= 5):
+        return False
+    return 0 <= y <= 2 if side is Side.RED else 7 <= y <= 9
+
+
 def flying_general_target(board: Board, side: Side) -> Optional[Square]:
     """Square of the enemy General if `side`'s General faces it on an open column."""
     g = board.find_general(side)
@@ -75,7 +82,7 @@ def flying_general_target(board: Board, side: Side) -> Optional[Square]:
     return e
 
 
-def piece_targets(board: Board, x: int, y: int) -> list[Square]:
+def piece_targets(board: Board, x: int, y: int, unrestricted: bool = True) -> list[Square]:
     """Pseudo-legal destination squares for the piece at (x, y)."""
     p = board.get(x, y)
     if p is None:
@@ -85,19 +92,36 @@ def piece_targets(board: Board, x: int, y: int) -> list[Square]:
     out: list[Square] = []
 
     if k is Kind.GENERAL:
-        out.extend(_step(board, x, y, side, ORTHO))
+        if unrestricted:
+            out.extend(_step(board, x, y, side, ORTHO))
+        else:
+            for dx, dy in ORTHO:
+                nx, ny = x + dx, y + dy
+                if in_palace_for_side(side, nx, ny):
+                    occ = board.get(nx, ny)
+                    if occ is None or occ.side is not side:
+                        out.append((nx, ny))
         fg = flying_general_target(board, side)
         if fg is not None and fg not in out:
             out.append(fg)
 
     elif k is Kind.ADVISOR:
-        out.extend(_step(board, x, y, side, DIAG))
+        if unrestricted:
+            out.extend(_step(board, x, y, side, DIAG))
+        else:
+            for dx, dy in DIAG:
+                nx, ny = x + dx, y + dy
+                if in_palace_for_side(side, nx, ny):
+                    occ = board.get(nx, ny)
+                    if occ is None or occ.side is not side:
+                        out.append((nx, ny))
 
     elif k is Kind.ELEPHANT:
         for dx, dy in DIAG:
             ex, ey = x + dx, y + dy
             nx, ny = x + 2 * dx, y + 2 * dy
-            if in_bounds(nx, ny) and board.get(ex, ey) is None:
+            valid_dest = in_bounds(nx, ny) if unrestricted else (in_bounds(nx, ny) and own_territory(side, ny))
+            if valid_dest and board.get(ex, ey) is None:
                 occ = board.get(nx, ny)
                 if occ is None or occ.side is not side:
                     out.append((nx, ny))
@@ -144,23 +168,23 @@ def piece_targets(board: Board, x: int, y: int) -> list[Square]:
     return out
 
 
-def pseudo_moves(board: Board, side: Side) -> Iterator[Move]:
+def pseudo_moves(board: Board, side: Side, unrestricted: bool = True) -> Iterator[Move]:
     for x, y, p in list(board.pieces()):
         if p.side is side:
-            for tx, ty in piece_targets(board, x, y):
+            for tx, ty in piece_targets(board, x, y, unrestricted=unrestricted):
                 yield Move(x, y, tx, ty)
 
 
-def is_attacked(board: Board, square: Square, by: Side) -> bool:
-    for m in pseudo_moves(board, by):
+def is_attacked(board: Board, square: Square, by: Side, unrestricted: bool = True) -> bool:
+    for m in pseudo_moves(board, by, unrestricted=unrestricted):
         if m.dst == square:
             return True
     return False
 
 
-def in_check(board: Board, side: Side) -> bool:
+def in_check(board: Board, side: Side, unrestricted: bool = True) -> bool:
     g = board.find_general(side)
-    return g is not None and is_attacked(board, g, side.opponent)
+    return g is not None and is_attacked(board, g, side.opponent, unrestricted=unrestricted)
 
 
 def promotes(piece: Piece, ty: int) -> bool:
@@ -180,11 +204,11 @@ def apply_unchecked(board: Board, move: Move) -> tuple[Optional[Piece], bool]:
     return captured, promoted
 
 
-def legal_targets(board: Board, x: int, y: int, strict: bool = False) -> list[Square]:
+def legal_targets(board: Board, x: int, y: int, strict: bool = False, unrestricted: bool = True) -> list[Square]:
     p = board.get(x, y)
     if p is None:
         return []
-    targets = piece_targets(board, x, y)
+    targets = piece_targets(board, x, y, unrestricted=unrestricted)
     if not strict:
         return targets
     keep = []
@@ -193,27 +217,27 @@ def legal_targets(board: Board, x: int, y: int, strict: bool = False) -> list[Sq
         captured, _ = apply_unchecked(b, Move(x, y, tx, ty))
         if captured is not None and captured.kind is Kind.GENERAL:
             keep.append((tx, ty))  # winning capture is always allowed
-        elif not in_check(b, p.side):
+        elif not in_check(b, p.side, unrestricted=unrestricted):
             keep.append((tx, ty))
     return keep
 
 
-def legal_moves(board: Board, side: Side, strict: bool = False) -> list[Move]:
+def legal_moves(board: Board, side: Side, strict: bool = False, unrestricted: bool = True) -> list[Move]:
     out = []
     for x, y, p in list(board.pieces()):
         if p.side is side:
-            out.extend(Move(x, y, tx, ty) for tx, ty in legal_targets(board, x, y, strict))
+            out.extend(Move(x, y, tx, ty) for tx, ty in legal_targets(board, x, y, strict, unrestricted=unrestricted))
     return out
 
 
-def is_legal(board: Board, move: Move, strict: bool = False) -> bool:
+def is_legal(board: Board, move: Move, strict: bool = False, unrestricted: bool = True) -> bool:
     p = board.get(move.fx, move.fy)
     if p is None or p.side is not board.turn:
         return False
-    return move.dst in legal_targets(board, move.fx, move.fy, strict)
+    return move.dst in legal_targets(board, move.fx, move.fy, strict, unrestricted=unrestricted)
 
 
 __all__ = [
-    "COLS", "ROWS", "flying_general_target", "piece_targets", "pseudo_moves", "is_attacked",
+    "COLS", "ROWS", "in_palace_for_side", "flying_general_target", "piece_targets", "pseudo_moves", "is_attacked",
     "in_check", "apply_unchecked", "legal_targets", "legal_moves", "is_legal", "promotes",
 ]

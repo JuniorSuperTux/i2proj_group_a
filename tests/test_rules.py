@@ -45,6 +45,21 @@ class MovementTests(unittest.TestCase):
         b = board_with((0, 5, "K"), (8, 9, "k"))
         self.assertEqual(self.targets(b, 0, 5), {(1, 5), (0, 4), (0, 6)})
 
+    def test_general_bounded_standard(self):
+        b = board_with((0, 5, "K"), (4, 9, "k"))
+        # Outside palace: no legal moves when unrestricted=False
+        self.assertEqual(rules.piece_targets(b, 0, 5, unrestricted=False), [])
+
+        # In palace: confined to columns 3..5, rows 0..2
+        b2 = board_with((4, 1, "K"), (4, 9, "k"))
+        # Targets include 4 palace neighbors plus flying general capture at (4, 9)
+        self.assertEqual(set(rules.piece_targets(b2, 4, 1, unrestricted=False)),
+                         {(3, 1), (5, 1), (4, 0), (4, 2), (4, 9)})
+
+        # At palace corner (3, 0): cannot leave palace to (2, 0) or down
+        b3 = board_with((3, 0, "K"), (8, 9, "k"))
+        self.assertEqual(set(rules.piece_targets(b3, 3, 0, unrestricted=False)), {(4, 0), (3, 1)})
+
     def test_flying_general_capture(self):
         b = board_with((4, 0, "K"), (4, 9, "k"))
         self.assertIn((4, 9), self.targets(b, 4, 0))
@@ -57,11 +72,33 @@ class MovementTests(unittest.TestCase):
         b = board_with((0, 5, "A"))
         self.assertEqual(self.targets(b, 0, 5), {(1, 6), (1, 4)})
 
+    def test_advisor_bounded_standard(self):
+        b = board_with((0, 5, "A"))
+        # Outside palace: no legal moves
+        self.assertEqual(rules.piece_targets(b, 0, 5, unrestricted=False), [])
+
+        # In palace: strictly diagonal within 3..5, 0..2
+        b2 = board_with((3, 0, "A"))
+        self.assertEqual(set(rules.piece_targets(b2, 3, 0, unrestricted=False)), {(4, 1)})
+
+        b3 = board_with((4, 1, "A"))
+        self.assertEqual(set(rules.piece_targets(b3, 4, 1, unrestricted=False)),
+                         {(3, 0), (5, 0), (3, 2), (5, 2)})
+
     def test_elephant_crosses_river_and_eye_block(self):
         b = board_with((2, 4, "B"))
         self.assertEqual(self.targets(b, 2, 4), {(0, 6), (4, 6), (0, 2), (4, 2)})
         b.set(3, 5, Piece.from_fen("p"))
         self.assertNotIn((4, 6), self.targets(b, 2, 4))
+
+    def test_elephant_bounded_standard(self):
+        b = board_with((2, 4, "B"))
+        # In standard mode, cannot cross river (y=6 is blocked)
+        self.assertEqual(set(rules.piece_targets(b, 2, 4, unrestricted=False)), {(0, 2), (4, 2)})
+
+        # Eye block still enforced
+        b.set(3, 3, Piece.from_fen("p"))
+        self.assertEqual(set(rules.piece_targets(b, 2, 4, unrestricted=False)), {(0, 2)})
 
     def test_horse_leg_block(self):
         b = board_with((4, 4, "N"))
@@ -144,6 +181,23 @@ class MatchTests(unittest.TestCase):
         self.assertIsNone(rec.captured)
         self.assertIsNone(m.board.get(4, 0))
         self.assertIsNotNone(m.board.get(4, 1))
+
+    def test_match_standard_movement_enforced(self):
+        # Red elephant at (2, 4): can cross river in chaos, but illegal in standard
+        b = "4k4/9/9/9/9/2B6/9/9/9/4K4 r"
+        m_chaos = Match(start_fen=b, unrestricted=True)
+        self.assertIn((4, 6), m_chaos.targets(2, 4))
+        m_chaos.apply(Move(2, 4, 4, 6))
+
+        m_std = Match(start_fen=b, unrestricted=False)
+        self.assertNotIn((4, 6), m_std.targets(2, 4))
+        with self.assertRaises(IllegalMove):
+            m_std.apply(Move(2, 4, 4, 6))
+
+        # Replay preserves unrestricted=False
+        m_replay = Match.replay([], start_fen=b, unrestricted=False)
+        self.assertFalse(m_replay.unrestricted)
+        self.assertNotIn((4, 6), m_replay.targets(2, 4))
 
 
 class SeaCastTests(unittest.TestCase):

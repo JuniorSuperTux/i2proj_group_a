@@ -38,7 +38,7 @@ from ..render.skill_fx import SkillRenderer
 from ..render.environment import Env
 from ..render.world import draw_void, draw_water, shadow_pass
 from ..ui.widgets import C as UIC
-from ..ui.widgets import text, ui_scale
+from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
 from .camera import ThirdPersonCamera, crosshair_target, sample_intent
@@ -137,6 +137,8 @@ class DuelScene(Scene):
         self._clashes_seen = 0
         self._returned = False
         self._nuke_aim = None
+        self.overlay: str | None = None
+        self.overlay_btns: list[TextButton] = []
 
     @classmethod
     def networked(cls, app, link, duel, return_scene) -> "DuelScene":
@@ -215,6 +217,55 @@ class DuelScene(Scene):
         self.setup.seed = random.randrange(2 ** 31)
         self._build()
 
+    def open_menu(self) -> None:
+        if self.overlay is None:
+            self.overlay = "menu"
+            self._set_capture(False)
+            self._build_overlay()
+
+    def _close_overlay(self) -> None:
+        self.overlay = None
+        if self.driver.phase != "result":
+            self._set_capture(True)
+
+    def _leave(self) -> None:
+        if self.link is not None:
+            self.link.close()
+        self.app.go_menu()
+
+    def _build_overlay(self) -> None:
+        if self.overlay == "menu":
+            online = self.link is not None and getattr(self.link, "online", False)
+            leave_label = "FORFEIT & LEAVE" if online else "LEAVE MATCH"
+            self.overlay_btns = [
+                TextButton("RESUME", self._close_overlay, size=32),
+                TextButton(leave_label, self._leave, size=28, accent=config.CYAN_ACCENT),
+            ]
+            w, h = rl.get_screen_width(), rl.get_screen_height()
+            sc = ui_scale()
+            for i, b in enumerate(self.overlay_btns):
+                b.layout(w / 2, h * 0.58 + i * 70 * sc)
+
+    def handle_escape(self) -> bool:
+        if self.overlay == "menu":
+            self._close_overlay()
+            return True
+        elif self.overlay is None:
+            self.open_menu()
+            return True
+        return False
+
+    def _draw_overlay(self, f, w: float, h: float, sc: float) -> None:
+        rl.draw_rectangle(0, 0, int(w), int(h), rl.Color(3, 3, 5, 170))
+        glow_text(f, "PAUSED", w / 2, h * 0.36, 72 * sc, UIC(config.TEXT), UIC(config.CYAN_ACCENT), spacing=10)
+        online = self.link is not None and getattr(self.link, "online", False)
+        if online:
+            text(f, "The match continues while this menu is open.", w / 2, h * 0.36 + 92 * sc, 18 * sc,
+                 UIC(config.TEXT_DIM), align="center")
+        glow_line(w / 2, h * 0.52, 420 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)
+        for b in self.overlay_btns:
+            b.draw(f)
+
     def _set_capture(self, on: bool) -> None:
         """Mouse capture is for the 3D duel only (16.6); the board always gets it back."""
         self.capture_mouse = on
@@ -244,25 +295,32 @@ class DuelScene(Scene):
     def update(self, dt: float) -> None:
         dt = min(dt, 1.0 / 20.0)
         d = self.driver
-        if rl.is_key_pressed(rl.KEY_ESCAPE):
-            if self.mode == "sandbox" and not self.capture_mouse:
-                self.app.go_menu()
-                return
-            self._set_capture(not self.capture_mouse)
+
+        if self.overlay is not None:
+            w, h = rl.get_screen_width(), rl.get_screen_height()
+            sc = ui_scale()
+            mouse = rl.get_mouse_position()
+            clicked = rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)
+            font = self.app.font
+            for i, b in enumerate(self.overlay_btns):
+                b.layout(w / 2, h * 0.58 + i * 70 * sc)
+                b.update(font, dt, mouse, clicked)
+
         regrab = False
-        if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT) and not self.capture_mouse:
+        if self.overlay is None and rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT) and not self.capture_mouse:
             self._set_capture(True)
             regrab = True                      # this click only re-captures the mouse
-        if rl.is_key_pressed(rl.KEY_F1):
+        if self.overlay is None and rl.is_key_pressed(rl.KEY_F1):
             self.show_help = not self.show_help
-        if rl.is_key_pressed(rl.KEY_G):
+        if self.overlay is None and rl.is_key_pressed(rl.KEY_G):
             self.show_hitboxes = not self.show_hitboxes
 
-        self._keep_captured()
+        if self.overlay is None:
+            self._keep_captured()
         me = self.sim.local
         targeting = False                                 # the nuke now aims with the normal crosshair (24)
-        self.camera.freeze_look = targeting
-        if targeting:                                     # nuke: the mouse slides the blast circle (20.5)
+        self.camera.freeze_look = targeting or (self.overlay is not None)   # pause menu freezes the view
+        if targeting and self.overlay is None:            # (old bird's-eye nuke targeting, unused)
             if self._nuke_aim is None:
                 p = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
                 self._nuke_aim = (p[0], p[2])
@@ -274,34 +332,38 @@ class DuelScene(Scene):
             z = self._nuke_aim[1] + r[2] * md.x * k - f[2] * md.y * k
             self._nuke_aim = (max(-14.5, min(14.5, x)), max(-14.5, min(14.5, z)))
             self.camera.aerial = self._nuke_aim
-        else:
+        elif not targeting:
             self._nuke_aim = None
             self.camera.aerial = None
         self.camera.aim_t += ((1.0 if me.state == State.AIM else 0.0) - self.camera.aim_t) * min(1.0, dt * 10.0)
-        intent = sample_intent(self.camera, self.capture_mouse)
-        if regrab:
-            intent.light = False
-            intent.light_held = False
-        if self.scripted_hold is not None:
-            hi, left = self.scripted_hold
-            intent = Intent(move=hi.move, light_held=hi.light_held, face_yaw=self.camera.yaw, aim=hi.aim)
-            self.scripted_hold[1] = left - dt
-            if self.scripted_hold[1] <= 0.0:
-                self.scripted_hold = None
-        if self.scripted_intent is not None:
-            si = self.scripted_intent
-            si.face_yaw = self.camera.yaw if si.face_yaw is None else si.face_yaw
-            intent, self.scripted_intent = si, None
-        if d.phase != "fight":
+
+        if self.overlay is not None:
             intent = Intent(face_yaw=self.camera.yaw)
-        elif targeting and self._nuke_aim is not None:
-            intent.aim = (self._nuke_aim[0], 0.0, self._nuke_aim[1])
-        elif intent.aim is None:
-            intent.aim = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
-        for side, f in self.sim.fighters.items():         # HUD: remaining ult buff (17.4)
-            self.sim.state.ults[side].active = f.ult_left
-        if self.mode == "sandbox":
-            self._debug_keys()
+        else:
+            intent = sample_intent(self.camera, self.capture_mouse)
+            if regrab:
+                intent.light = False
+                intent.light_held = False
+            if self.scripted_hold is not None:
+                hi, left = self.scripted_hold
+                intent = Intent(move=hi.move, light_held=hi.light_held, face_yaw=self.camera.yaw, aim=hi.aim)
+                self.scripted_hold[1] = left - dt
+                if self.scripted_hold[1] <= 0.0:
+                    self.scripted_hold = None
+            if self.scripted_intent is not None:
+                si = self.scripted_intent
+                si.face_yaw = self.camera.yaw if si.face_yaw is None else si.face_yaw
+                intent, self.scripted_intent = si, None
+            if d.phase != "fight":
+                intent = Intent(face_yaw=self.camera.yaw)
+            elif targeting and self._nuke_aim is not None:
+                intent.aim = (self._nuke_aim[0], 0.0, self._nuke_aim[1])
+            elif intent.aim is None:
+                intent.aim = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
+            for side, f in self.sim.fighters.items():         # HUD: remaining ult buff (17.4)
+                self.sim.state.ults[side].active = f.ult_left
+            if self.mode == "sandbox":
+                self._debug_keys()
 
         d.update(dt, intent)
         self.skill.update(dt * d.slow, self.sim.engine)
@@ -501,16 +563,19 @@ class DuelScene(Scene):
         self.hud.draw(self.sim.state, self.app.time, overlay)
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        if not self.capture_mouse and d.phase not in ("result", "done"):
+        if not self.capture_mouse and d.phase not in ("result", "done") and self.overlay is None:
             text(self.app.font, "MOUSE RELEASED   ·   CLICK TO RESUME AIMING" +
-                 ("   ·   ESC AGAIN FOR MENU" if self.mode == "sandbox" else ""),
+                 ("   ·   ESC FOR MENU" if self.mode == "sandbox" else ""),
                  w / 2, h * 0.58, 16 * sc, UIC(config.CYAN_ACCENT), spacing=3, align="center")
-        if self.show_help and d.phase not in ("result", "done"):
-            lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  ESC mouse"]
+        if self.show_help and d.phase not in ("result", "done") and self.overlay is None:
+            lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  ESC menu"]
             if self.mode == "sandbox":
                 lines.append("1/2 dmg  ·  3/4 heal  ·  U ult  ·  O orb  ·  T -30s")
                 lines.append("B sparring  ·  C clash  ·  G hitboxes  ·  F1 hide")
             for i, line in enumerate(lines):
                 text(self.app.font, line, w / 2, h - (38 - i * 12) * sc, 8 * sc, UIC(config.TEXT_FAINT), spacing=1,
                      align="center")
+
+        if self.overlay is not None:
+            self._draw_overlay(self.app.font, w, h, sc)
 

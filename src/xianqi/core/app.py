@@ -47,8 +47,11 @@ class App:
         self.quit_requested = False
         self._post_rt = None
         self._post_size = (0, 0)
+        self._ui_rt = None
+        self._ui_size = (0, 0)
         self.frame_hooks: list[Callable[["App", float], None]] = []
         self.screenshot_request: Optional[str] = None
+        self._esc_prev = False
 
     @staticmethod
     def _frame_pacing() -> int:
@@ -86,6 +89,29 @@ class App:
         self.profile.env = env.value
         self.profile.save()
 
+    def default_env_value(self) -> str:
+        return self.profile.default_env
+
+    def set_default_env(self, value: str) -> None:
+        """'sea' | 'sky' | 'lava' | 'last'. Also retargets the current battlefield/backdrop."""
+        self.profile.default_env = value
+        self.profile.env = self.profile.last_env if value == "last" else value
+        self.profile.save()
+
+    def reset_env_to_default(self) -> None:
+        p = self.profile
+        env = p.last_env if p.default_env == "last" else p.default_env
+        if p.env != env:
+            p.env = env
+            p.save()
+
+    def note_battle_env(self, env) -> None:
+        """Record the battlefield of a match that is starting (for 'follow last battle')."""
+        self.profile.last_env = env.value
+        if self.profile.default_env == "last":
+            self.profile.env = env.value
+        self.profile.save()
+
     def set_fxaa(self, enabled: bool) -> None:
         self.fxaa = bool(enabled)
         self.profile.fxaa = self.fxaa
@@ -97,7 +123,42 @@ class App:
         self.assets.set_ray_tracing(self.ray_tracing)
         self.profile.save()
 
-    def go(self, scene: Scene, instant: bool = False) -> None:
+    @property
+    def unrestricted_movement(self) -> bool:
+        return self.profile.unrestricted_movement
+
+    def set_unrestricted_movement(self, enabled: bool) -> None:
+        self.profile.unrestricted_movement = bool(enabled)
+        self.profile.save()
+
+    @property
+    def default_side(self):
+        from ..game import Side
+
+        return Side.BLACK if self.profile.default_side == "black" else Side.RED
+
+    def set_default_side(self, side) -> None:
+        from ..game import Side
+
+        self.profile.default_side = "black" if side is Side.BLACK else "red"
+        self.profile.save()
+
+    @property
+    def preferred_side(self):
+        return self.default_side
+
+    def set_preferred_side(self, side) -> None:
+        self.set_default_side(side)
+
+    def go(self, scene: Scene, instant: Optional[bool] = None) -> None:
+        if instant is None:
+            from ..scenes.backdrop import BackdropScene
+
+            is_menu_trans = isinstance(self.scenes.current, BackdropScene) and isinstance(scene, BackdropScene)
+            if is_menu_trans:
+                self.scenes.switch(scene, instant=False, ui_only=True)
+                return
+            instant = False
         self.scenes.switch(scene, instant)
 
     def go_menu(self) -> None:
@@ -106,6 +167,15 @@ class App:
         self.go(MainMenuScene(self))
 
     # -- loop ---------------------------------------------------------------
+    def _ui_target(self):
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        if self._ui_rt is None or self._ui_size != (w, h):
+            if self._ui_rt is not None:
+                rl.unload_render_texture(self._ui_rt)
+            self._ui_rt = rl.load_render_texture(w, h)
+            self._ui_size = (w, h)
+        return self._ui_rt
+
     def _post_target(self):
         w, h = rl.get_screen_width(), rl.get_screen_height()
         if self._post_rt is None or self._post_size != (w, h):
@@ -114,6 +184,20 @@ class App:
             self._post_rt = load_post_target(w, h)
             self._post_size = (w, h)
         return self._post_rt
+
+    def check_escape(self) -> bool:
+        """Rising-edge ESC detection combining pressed, queued, and key-down edge."""
+        esc_down = rl.is_key_down(rl.KEY_ESCAPE)
+        pressed = rl.is_key_pressed(rl.KEY_ESCAPE) or (esc_down and not self._esc_prev)
+        if not pressed and not self._esc_prev:
+            k = rl.get_key_pressed()
+            while k != 0:
+                if k == rl.KEY_ESCAPE:
+                    pressed = True
+                    break
+                k = rl.get_key_pressed()
+        self._esc_prev = esc_down
+        return pressed
 
     def frame(self, dt: float) -> None:
         self.time += dt
@@ -125,6 +209,10 @@ class App:
             self.set_ray_tracing(not self.ray_tracing)
         if rl.is_key_pressed(rl.KEY_F11):
             rl.toggle_borderless_windowed()
+        if self.check_escape():
+            scene = self.scenes.current
+            if scene is not None:
+                scene.handle_escape()
         self.scenes.update(dt)
         scene = self.scenes.current
 
@@ -155,7 +243,19 @@ class App:
                 rl.end_shader_mode()
             else:
                 scene.draw_world()
-            scene.draw_ui()
+
+            ui_alpha = self.scenes.ui_alpha
+            if ui_alpha < 0.999:
+                ui_rt = self._ui_target()
+                rl.begin_texture_mode(ui_rt)
+                rl.clear_background(rl.Color(0, 0, 0, 0))
+                scene.draw_ui()
+                rl.end_texture_mode()
+                w, h = ui_rt.texture.width, ui_rt.texture.height
+                rl.draw_texture_rec(ui_rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0),
+                                    rl.Color(255, 255, 255, int(255 * ui_alpha)))
+            else:
+                scene.draw_ui()
         self.scenes.draw_fade()
         if self.show_fps:
             tags = f"{'  RT' if self.ray_tracing else ''}{'  FXAA' if self.fxaa else ''}"
@@ -177,7 +277,7 @@ class App:
         if first is None:
             from ..scenes.main_menu import MainMenuScene
 
-            first = MainMenuScene(self)
+            first = MainMenuScene(self, intro=True)
         self.go(BootScene(self, first), instant=True)
         try:
             while not rl.window_should_close() and not self.quit_requested:
@@ -195,6 +295,10 @@ class App:
         self.profile.save()
         if self._post_rt is not None:
             unload_post_target(self._post_rt)
+            self._post_rt = None
+        if self._ui_rt is not None:
+            rl.unload_render_texture(self._ui_rt)
+            self._ui_rt = None
         self.assets.unload()
         self.fonts.unload()
         if rl.is_audio_device_ready():

@@ -85,6 +85,7 @@ class GameScene(Scene):
     def exit(self) -> None:
         if self._suspended:
             return            # the duel scene keeps the link alive and hands it back
+        self.app.assets.set_calm_rects([])
         self.link.close()
 
     def _start_duel(self, duel) -> None:
@@ -151,17 +152,11 @@ class GameScene(Scene):
     def _close_overlay(self) -> None:
         self.overlay = None
 
-    def _toggle_rt(self) -> None:
-        self.app.set_ray_tracing(not self.app.ray_tracing)
-        self._build_overlay()
-
     def _build_overlay(self) -> None:
         o = self.overlay
         if o == "menu":
             leave_label = "FORFEIT & LEAVE" if self.link.online and not self.match.over else "LEAVE MATCH"
-            rt_label = f"RAY TRACING: {'ON' if self.app.ray_tracing else 'OFF'}"
             self.overlay_btns = [TextButton("RESUME", self._close_overlay, size=32),
-                                 TextButton(rt_label, self._toggle_rt, size=26, accent=config.CYAN_ACCENT),
                                  TextButton(leave_label, self._leave, size=28, accent=config.CYAN_ACCENT)]
         elif o == "resign":
             self.overlay_btns = [TextButton("YES, RESIGN", self._do_resign, size=32),
@@ -183,6 +178,23 @@ class GameScene(Scene):
             self.overlay_btns = [TextButton("MAIN MENU", self._leave, size=32)]
         else:
             self.overlay_btns = []
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sc = ui_scale()
+        for i, b in enumerate(self.overlay_btns):
+            b.layout(w / 2, h * 0.58 + i * 70 * sc)
+
+    def handle_escape(self) -> bool:
+        if self.overlay in ("menu", "resign"):
+            self._close_overlay()
+            return True
+        elif self.overlay is None:
+            if self.dragging:
+                self._cancel_drag()
+            if self.selected:
+                self._clear_selection()
+            self.open_menu()
+            return True
+        return False
 
     # -- link events ------------------------------------------------------------
     def _on_link_events(self) -> None:
@@ -287,8 +299,6 @@ class GameScene(Scene):
             for i, b in enumerate(self.overlay_btns):
                 b.layout(w / 2, h * 0.58 + i * 70 * sc)
                 b.update(font, dt, mouse, clicked)
-            if rl.is_key_pressed(rl.KEY_ESCAPE) and self.overlay in ("menu", "resign"):
-                self.overlay = None
             self.hover = None
         else:
             w, h = rl.get_screen_width(), rl.get_screen_height()
@@ -343,14 +353,6 @@ class GameScene(Scene):
             if rl.is_key_pressed(rl.KEY_R):
                 self.camera.target = [layout.CENTER_X, -1.0, layout.CENTER_Z]
                 self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=1.05, dist=17.5)
-            if rl.is_key_pressed(rl.KEY_ESCAPE):
-                if self.dragging:
-                    self._cancel_drag()
-                    self._clear_selection()
-                elif self.selected:
-                    self._clear_selection()
-                else:
-                    self.open_menu()
         self._update_markers()
         self.link.send_hover(self.selected, self.hover)
 
@@ -462,6 +464,7 @@ class GameScene(Scene):
     def prepare_world(self) -> None:
         if self.app.assets.env is not self.env:
             self.app.assets.set_env(self.env)
+        self.app.assets.set_calm_rects(self.app.assets.board_calm_rects())
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         shadow_pass(self.app.assets, [self.view])
 
@@ -501,6 +504,8 @@ class GameScene(Scene):
             sub = f"MOVE {m.ply // 2 + 1}"
             if m.in_check(m.turn):
                 sub += "  ·  CHECK"
+            mode_tag = "CHAOS" if getattr(m, "unrestricted", True) else "STANDARD"
+            sub += f"  ·  {mode_tag}"
             text(f, sub, w / 2, 46 * sc, 11 * sc, C(config.TEXT_DIM), spacing=2, align="center")
 
         # Connection (top-right)

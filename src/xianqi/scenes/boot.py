@@ -34,6 +34,7 @@ class BootScene(Scene):
         self.label = self.steps[0][0]
         self.shown = 0.0
         self.progress = 0.0
+        self.loader_fade = 1.0
         self.t = 0.0
         self.done = False
         self.error = ""
@@ -128,9 +129,13 @@ class BootScene(Scene):
                 log.info("boot complete in %.2fs", self.t)
         target = self.index / len(self.steps)
         self.progress = damp(self.progress, target, 10.0, dt)
+
+        # Once compilation finishes, fade out the loader elements quickly
         if self.done and not self.error and self.shown > MIN_SHOW and self.progress > 0.985:
-            self.app.booted = True
-            self.app.go(self.next_scene)
+            self.loader_fade = max(0.0, self.loader_fade - dt / 0.22)
+            if self.loader_fade <= 0.0:
+                self.app.booted = True
+                self.app.go(self.next_scene, instant=True)
 
     def draw_world(self) -> None:
         w, h = rl.get_screen_width(), rl.get_screen_height()
@@ -138,32 +143,39 @@ class BootScene(Scene):
         if getattr(assets, "void", None) is not None and assets.void.valid:
             from ..render.world import draw_void
 
-            draw_void(assets, self.t)
+            draw_void(assets, self.app.time)
         else:
             rl.draw_rectangle_gradient_v(0, 0, w, h, rl.Color(6, 10, 18, 255), rl.Color(3, 3, 5, 255))
 
     def draw_ui(self) -> None:
+        from ..ui.title import draw_title
+
         f = self.app.font
-        tf = self.app.fonts.title
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        title = "XIANQI: CHAOS"
-        size = 84 * sc
-        m = rl.measure_text_ex(tf, title, size, size * 0.06)
-        x, y = w / 2 - m.x / 2, h * 0.36 - m.y / 2
-        pulse = 0.8 + 0.2 * math.sin(self.t * 2.2)
-        rl.draw_text_ex(tf, title, rl.Vector2(x + 4, y + 6), size, size * 0.06, rl.Color(70, 4, 14, 200))
-        rl.draw_text_ex(tf, title, rl.Vector2(x, y), size, size * 0.06, rl.Color(255, int(150 + 50 * pulse), 90, 255))
 
-        bar_w = 520 * sc
-        by = h * 0.58
-        rl.draw_rectangle(int(w / 2 - bar_w / 2), int(by), int(bar_w), 1, C(config.TEXT_FAINT, 0.5))
-        filled = bar_w * self.progress
-        glow_line(w / 2 - bar_w / 2 + filled / 2, by, filled, config.RED_ACCENT, config.CYAN_ACCENT, 1.0)
-        text(f, f"{int(self.progress * 100):3d}%", w / 2, by + 16 * sc, 16 * sc, C(config.TEXT_DIM), spacing=3,
-             align="center")
-        label = self.error or self.label
-        text(f, label.upper(), w / 2, by + 44 * sc, 15 * sc,
-             C(config.RED_ACCENT) if self.error else C(config.TEXT_FAINT), spacing=3, align="center")
-        text(f, "PRECOMPILING SHADERS", w / 2, h * 0.36 + m.y / 2 + 18 * sc, 15 * sc, C(config.CYAN_ACCENT, pulse),
-             spacing=6, align="center")
+        # Vignette gradient behind title matching MainMenuScene
+        rl.draw_rectangle_gradient_v(0, 0, w, int(h * 0.42), rl.Color(3, 3, 5, 170), rl.Color(3, 3, 5, 0))
+
+        # Animated shiny title in the exact position as MainMenuScene (stays visible throughout)
+        title_h = draw_title(self.app.assets, self.app.fonts.title, w / 2, h * 0.22, self.app.time)
+        sub_y = h * 0.22 + title_h * 0.52 + 14 * sc
+        text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, sub_y,
+             12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+
+        if self.loader_fade > 0.001:
+            lf = self.loader_fade
+            pulse = 0.8 + 0.2 * math.sin(self.app.time * 2.2)
+            text(f, "PRECOMPILING SHADERS", w / 2, h * 0.46, 14 * sc, C(config.CYAN_ACCENT, pulse * lf),
+                 spacing=5, align="center")
+
+            bar_w = 520 * sc
+            by = h * 0.53
+            rl.draw_rectangle(int(w / 2 - bar_w / 2), int(by), int(bar_w), 1, C(config.TEXT_FAINT, 0.5 * lf))
+            filled = bar_w * self.progress
+            glow_line(w / 2 - bar_w / 2 + filled / 2, by, filled, config.RED_ACCENT, config.CYAN_ACCENT, 1.0 * lf)
+            text(f, f"{int(self.progress * 100):3d}%", w / 2, by + 16 * sc, 16 * sc, C(config.TEXT_DIM, lf), spacing=3,
+                 align="center")
+            label = self.error or self.label
+            text(f, label.upper(), w / 2, by + 42 * sc, 13 * sc,
+                 C(config.RED_ACCENT if self.error else config.TEXT_FAINT, lf), spacing=2, align="center")

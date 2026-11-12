@@ -46,6 +46,14 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(P.start("x", [], "lava")["env"], "lava")
         self.assertEqual(P.start("x", [], "bogus")["env"], "sea")
 
+    def test_start_carries_unrestricted_setting(self):
+        self.assertTrue(P.start("x", [], unrestricted=True)["unrestricted"])
+        self.assertFalse(P.start("x", [], unrestricted=False)["unrestricted"])
+
+    def test_start_carries_side(self):
+        self.assertEqual(P.start("x", [], guest_side=0)["side"], 0)
+        self.assertEqual(P.start("x", [], guest_side=1)["side"], 1)
+
     def test_clean_name(self):
         self.assertEqual(P.clean_name("  Bob\x00 "), "Bob")
         self.assertEqual(P.clean_name(""), "Player")
@@ -138,6 +146,42 @@ class SessionTests(unittest.TestCase):
         pump(until=lambda: bool(evs.extend(hlink.poll())) or any(e.kind == "peer_left" for e in evs), timeout=2.0)
         self.assertTrue(any(e.kind == "peer_left" for e in evs))
 
+    def test_host_commands_black_guest_commands_red(self):
+        # Configure host to play Black
+        self.host.host_side = 1  # Black
+        self.handshake()
+        self.assertEqual(self.client.side, 0)  # Guest assigned Red
+
+        names = {Side.BLACK: "Hosty", Side.RED: "Clienty"}
+        hlink = HostLink(self.host, None, names, "sea", host_side=Side.BLACK)
+        self.assertFalse(hlink.can_move(Side.BLACK))  # Red's turn, host is Black
+
+        start = []
+
+        def got_start():
+            for ev in self.client.poll():
+                if ev.kind == "message" and ev.msg["t"] == P.T.START:
+                    start.append(ev.msg)
+            return bool(start)
+
+        self.assertTrue(pump(self.host, until=got_start))
+        guest_side = Side(int(start[0].get("side", 0)))
+        self.assertIs(guest_side, Side.RED)
+
+        clink = ClientLink(self.client, names, start[0]["start_fen"], start[0]["moves"],
+                           start[0]["env"], local_side=guest_side)
+        self.assertTrue(clink.can_move(Side.RED))  # Red moves first!
+
+        # Guest (Red) plays move (0, 3) to (0, 4)
+        rec = clink.submit_move(Move(0, 3, 0, 4))
+        self.assertIsNotNone(rec)
+        pump(hlink, clink, until=lambda: hlink.match.ply == 1 and not clink._pending)
+        self.assertEqual(hlink.match.ply, 1)
+        self.assertEqual(clink.match.state_hash(), hlink.match.state_hash())
+
+        # Now host (Black) can move
+        self.assertTrue(hlink.can_move(Side.BLACK))
+
     def test_second_client_rejected(self):
         self.handshake()
         other = ClientSession("Late", "127.0.0.1", self.host.port)
@@ -166,9 +210,20 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(found[0].name, "Lan Party")
             self.assertEqual(found[0].port, 47800)
             self.assertTrue(found[0].joinable)
+            self.assertTrue(found[0].unrestricted)
             beacon.close()
             time.sleep(0.05)
             self.assertEqual(browser.poll(), [])
+
+            # Test standard movement setting broadcast
+            beacon_std = LobbyBeacon("Classic Game", game_port=47801, discovery_port=port, unrestricted=False, host_side=1)
+            beacon_std.update(force=True)
+            time.sleep(0.05)
+            found_std = browser.poll()
+            self.assertTrue(found_std)
+            self.assertFalse(found_std[0].unrestricted)
+            self.assertEqual(found_std[0].host_side, 1)
+            beacon_std.close()
         finally:
             browser.close()
 

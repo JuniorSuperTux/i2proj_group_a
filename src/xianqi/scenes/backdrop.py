@@ -13,6 +13,7 @@ from ..render.world import OrbitCamera, render_world, shadow_pass
 
 class BackdropScene(Scene):
     camera: OrbitCamera | None = None  # shared across backdrop scenes for continuity
+    shared_dim: float = 0.0            # smoothly transitions dim across scenes
 
     def __init__(self, app) -> None:
         super().__init__(app)
@@ -23,6 +24,8 @@ class BackdropScene(Scene):
         self.dim = 0.0  # extra darkening behind dense UI
 
     def update(self, dt: float) -> None:
+        from ..core.tween import damp
+
         world = self.app.menu_world
         t = self.app.time
         self.cam.set_goal(yaw=math.sin(t * 0.05) * 0.35, pitch=0.92 + math.sin(t * 0.07) * 0.06, dist=16.0)
@@ -30,17 +33,26 @@ class BackdropScene(Scene):
         hit = self.cam.ray_plane(rl.get_mouse_position(), 2.0)
         world.repel = hit
         world.update(dt)
+        target_dim = self.dim
+        if self.app.scenes.transitioning and isinstance(self.app.scenes._next, BackdropScene):
+            target_dim = self.app.scenes._next.dim
+        BackdropScene.shared_dim = damp(BackdropScene.shared_dim, target_dim, 10.0, dt)
 
     def prepare_world(self) -> None:
         if self.app.assets.env is not self.app.env:
             self.app.assets.set_env(self.app.env)
+        self.app.assets.set_calm_rects([])
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         shadow_pass(self.app.assets, [self.app.menu_world])
 
     def draw_world(self) -> None:
         render_world(self.app.assets, self.cam, self.app.time, [self.app.menu_world])
-        if self.dim > 0:
-            rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(), rl.Color(3, 3, 5, int(255 * self.dim)))
+        d = max(self.dim, BackdropScene.shared_dim) if getattr(self, "intro", False) else BackdropScene.shared_dim
+        if d > 0.005:
+            rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(),
+                              rl.Color(3, 3, 5, int(255 * min(1.0, d))))
 
     def mouse(self):
+        if self.app.scenes.transitioning:
+            return rl.get_mouse_position(), False
         return rl.get_mouse_position(), rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)

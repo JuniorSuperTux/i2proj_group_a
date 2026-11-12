@@ -111,6 +111,7 @@ class HostSession(_Endpoint):
         self.name = P.clean_name(name)
         self.port = 0
         self.guest_name = ""
+        self.host_side = 0  # 0 = Red, 1 = Black
         self._peer_index = -1
         last_err: Optional[Exception] = None
         for p in range(port, port + port_tries):
@@ -161,8 +162,9 @@ class HostSession(_Endpoint):
                         continue
                     self.guest_name = P.clean_name(msg.get("name"))
                     resume = msg.get("resume") if isinstance(msg.get("resume"), str) else ""
-                    self.send(P.welcome(1, self.name, resumed=bool(resume)))
-                    out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume}, _peer_addr(ev.peer)))
+                    guest_side = 1 - int(self.host_side)
+                    self.send(P.welcome(guest_side, self.name, resumed=bool(resume)))
+                    out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume, "side": guest_side}, _peer_addr(ev.peer)))
                     continue
                 if msg["t"] == P.T.BYE:
                     # Graceful leave: report now rather than waiting for ENet's timeout.
@@ -240,8 +242,8 @@ class ClientSession(_Endpoint):
                 if t == P.T.WELCOME:
                     self.state = "joined"
                     self.host_name = P.clean_name(msg.get("host_name"))
-                    self.side = 1
-                    out.append(NetEvent("connect", {"name": self.host_name, "resumed": bool(msg.get("resumed"))}))
+                    self.side = int(msg.get("side", 1))
+                    out.append(NetEvent("connect", {"name": self.host_name, "resumed": bool(msg.get("resumed")), "side": self.side}))
                 elif t == P.T.REJECT:
                     self.error = str(msg.get("reason", "rejected"))[:80]
                 elif t == P.T.BYE:

@@ -28,6 +28,27 @@ def ui_scale() -> float:
     return max(0.6, min(rl.get_screen_height() / 900.0, rl.get_screen_width() / 1600.0 * 1.15))
 
 
+def button_scale() -> float:
+    """Scale factor for buttons and button columns.
+
+    In standard landscape / widescreen (aspect >= 1.6), matches ui_scale().
+    In tall and thin windows (aspect < 1.6, e.g. portrait or narrow windows),
+    scales buttons up based on available height instead of letting narrow width
+    clamp them to the minimum size, while ensuring buttons fit within screen width.
+    """
+    w = float(rl.get_screen_width())
+    h = float(rl.get_screen_height())
+    base = ui_scale()
+    aspect = w / max(1.0, h)
+    if aspect < 1.6:
+        h_target = max(0.9, min(1.5, h / 900.0))
+        w_cap = max(0.75, (w - 60.0) / 480.0)
+        target = min(h_target, w_cap)
+        t = max(0.0, min(1.0, (1.6 - aspect) / 0.8))
+        return max(base, base + (target - base) * t)
+    return base
+
+
 _CJK_FONT = None
 _UI_FONT = None          # Press Start 2P: pixel font, drawn on whole pixels with an outline (21.3)
 OUTLINE_RGB = (6, 5, 10)
@@ -220,9 +241,10 @@ class TextButton:
     def update(self, font, dt: float, mouse, clicked: bool) -> bool:
         btn_font = rl.get_font_default()
         lbl = self._display_label()
-        s = self.size * ui_scale()
+        bsc = button_scale()
+        s = self.size * bsc
         m = rl.measure_text_ex(btn_font, lbl, s, 3)
-        pad = 14 * ui_scale()
+        pad = 14 * bsc
         self.rect = rl.Rectangle(self.cx - m.x / 2 - pad, self.cy - m.y / 2 - pad * 0.5, m.x + pad * 2, m.y + pad)
         self.hovered = self.enabled and rl.check_collision_point_rec(mouse, self.rect)
         active = self.hovered or (self.focused and self.enabled)
@@ -237,32 +259,35 @@ class TextButton:
         if self.enabled:
             self.on_click()
 
-    def draw(self, font, draw_hint: bool = True) -> None:
+    def draw(self, font, draw_hint: bool = True, alpha: float = 1.0) -> None:
+        if alpha <= 0.001:
+            return
         btn_font = rl.get_font_default()
         lbl = self._display_label()
-        s = self.size * ui_scale() * self.scale
+        bsc = button_scale()
+        s = self.size * bsc * self.scale
         m = rl.measure_text_ex(btn_font, lbl, s, 3)
         x, y = self.cx - m.x / 2, self.cy - m.y / 2
         if not self.enabled:
-            col = C(config.TEXT_FAINT)
+            col = C(config.TEXT_FAINT, alpha)
         else:
             base = config.TEXT
             col = C((base[0] + (255 - base[0]) * self.glow, base[1] + (240 - base[1]) * self.glow * 0.5,
-                     base[2] + (230 - base[2]) * self.glow * 0.5))
+                     base[2] + (230 - base[2]) * self.glow * 0.5), alpha)
         if self.glow > 0.02:
             rl.begin_blend_mode(rl.BLEND_ADDITIVE)
             for r, a in ((4.0, 0.10), (9.0, 0.05)):
                 for ang in range(0, 360, 60):
                     ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
-                    rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow))
+                    rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow * alpha))
             rl.end_blend_mode()
-        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, 160))
+        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, int(160 * alpha)))
         rl.draw_text_ex(btn_font, lbl, rl.Vector2(x, y), s, 3, col)
-        glow_line(self.cx, y + m.y + 6 * ui_scale(), (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
-                  0.25 + 0.75 * self.glow if self.enabled else 0.0)
+        glow_line(self.cx, y + m.y + 6 * bsc, (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
+                  (0.25 + 0.75 * self.glow if self.enabled else 0.0) * alpha)
         if draw_hint and self.hint and self.glow > 0.05:
-            hs = 10 * ui_scale()
-            text(font, self.hint, self.cx, y + m.y + 12 * ui_scale(), hs, C(config.TEXT_DIM, self.glow), align="center")
+            hs = 10 * bsc
+            text(font, self.hint, self.cx, y + m.y + 12 * bsc, hs, C(config.TEXT_DIM, self.glow * alpha), align="center")
 
 
 class ButtonColumn:
@@ -274,7 +299,7 @@ class ButtonColumn:
         self.focus = -1
 
     def layout(self, cx: float, top: float) -> None:
-        sp = self.spacing * ui_scale()
+        sp = self.spacing * button_scale()
         for i, b in enumerate(self.buttons):
             b.layout(cx, top + i * sp)
 
@@ -296,19 +321,22 @@ class ButtonColumn:
         if self.focus >= 0 and (rl.is_key_pressed(rl.KEY_ENTER) or rl.is_key_pressed(rl.KEY_KP_ENTER)):
             self.buttons[self.focus].activate()
 
-    def draw(self, font) -> None:
+    def draw(self, font, alpha: float = 1.0) -> None:
+        if alpha <= 0.001:
+            return
         active_hint = ""
         active_glow = 0.0
         for b in self.buttons:
-            b.draw(font, draw_hint=False)
+            b.draw(font, draw_hint=False, alpha=alpha)
             if b.hint and b.glow > active_glow:
                 active_hint = b.hint
                 active_glow = b.glow
         if active_hint and active_glow > 0.05:
             last_b = self.buttons[-1]
-            hy = last_b.cy + 38 * ui_scale()
-            hs = 10 * ui_scale()
-            text(font, active_hint, last_b.cx, hy, hs, C(config.TEXT_DIM, active_glow), align="center")
+            bsc = button_scale()
+            hy = last_b.cy + 38 * bsc
+            hs = 10 * bsc
+            text(font, active_hint, last_b.cx, hy, hs, C(config.TEXT_DIM, active_glow * alpha), align="center")
 
 
 class TextInput:
@@ -397,3 +425,111 @@ class Toasts:
             glow_text(font, title, cx, y, size, C(color, a), C(color), spacing=4, strength=a)
             if sub:
                 text(font, sub, cx, y + size + 4 * sc, 20 * sc, C(config.TEXT, a), spacing=3, align="center")
+
+
+# ---------------------------------------------------------------------------
+# Shared page layout + text helpers (start lobby / join lobby / settings)
+# ---------------------------------------------------------------------------
+
+def page_columns(w: float, sc: float) -> tuple[float, float, float, float]:
+    """(left_x, right_x, left_w, right_w): the two-column frame shared by the join lobby,
+    start lobby and settings pages so every page sits the same distance from the window edge."""
+    col_gap = 40 * sc
+    total = (540 + 440) * sc + col_gap
+    if w < total + 40:
+        left = max(16.0, (w - total) / 2)
+        right = left + 540 * sc + col_gap
+    else:
+        left = w / 2 - 540 * sc
+        right = w / 2 + 80 * sc
+    return left, right, 540 * sc, 440 * sc
+
+
+def wrap_text(font, para: str, size: float, width: float, spacing: float = 1.0) -> list[str]:
+    """Greedy word wrap by measured width (a single over-long word is kept whole)."""
+    out, cur = [], ""
+    for word in para.split(" "):
+        trial = word if not cur else cur + " " + word
+        if cur and measure(font, trial, size, spacing).x > width:
+            out.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        out.append(cur)
+    return out
+
+
+def fit_size(font, strings, size: float, width: float, spacing: float = 1.0, min_size: float = 8.0) -> float:
+    """Largest size <= `size` at which the widest of `strings` fits in `width`."""
+    if isinstance(strings, str):
+        strings = [strings]
+    while size > min_size and max(measure(font, s, size, spacing).x for s in strings) > width:
+        size -= 1.0
+    return size
+
+
+class Selector:
+    """'<  current item  >' option picker in the UI font.
+
+    '<' / '>' step to the previous / next option; clicking the item itself is the same as '>'.
+    """
+
+    def __init__(self, on_step: Callable[[int], None], options: list[str]) -> None:
+        self.on_step = on_step
+        self.options = options
+        self.value = options[0] if options else ""
+        self.color = config.CYAN_ACCENT
+        self.size = 24.0
+        self.hover = [0.0, 0.0, 0.0]        # glow per part: prev / value / next
+        self.rects = [rl.Rectangle(0, 0, 0, 0) for _ in range(3)]
+        self.box = (0.0, 0.0, 0.0, 0.0)
+        self.hovered = False
+        self._geom = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def layout(self, font, x: float, y: float, width: float, size: float, align: str = "left") -> None:
+        sp = 1.0
+        s = size
+        while True:
+            arrow = measure(font, "<", s, sp).x
+            gap = s * 0.9
+            val_w = max([measure(font, o, s, sp).x for o in self.options] + [measure(font, self.value, s, sp).x])
+            total = 2 * (arrow + gap) + val_w
+            if total <= width or s <= 10:
+                break
+            s -= 1.0
+        self.size = s
+        bx = x if align == "left" else x + (width - total) / 2
+        h = s + 14
+        top = y - 7
+        self._geom = (bx, y, arrow, gap, val_w, total)
+        self.rects[0] = rl.Rectangle(bx - 8, top, arrow + gap + 8, h)
+        self.rects[1] = rl.Rectangle(bx + arrow + gap, top, val_w, h)
+        self.rects[2] = rl.Rectangle(bx + total - arrow - gap, top, arrow + gap + 8, h)
+        self.box = (bx, y, total, s)
+
+    def update(self, dt: float, mouse, clicked: bool) -> None:
+        self.hovered = False
+        for i in range(3):
+            hot = rl.check_collision_point_rec(mouse, self.rects[i])
+            self.hovered = self.hovered or hot
+            self.hover[i] = damp(self.hover[i], 1.0 if hot else 0.0, 14.0, dt)
+            if hot and clicked:
+                self.on_step(-1 if i == 0 else 1)
+
+    def draw(self, font) -> None:
+        bx, y, arrow, gap, val_w, total = self._geom
+        s = self.size
+        any_hot = max(self.hover)
+        for i, (ch, ax) in enumerate((("<", bx), (">", bx + total - arrow))):
+            g = self.hover[0 if i == 0 else 2]
+            col = C(config.TEXT_DIM) if g < 0.02 else C(config.GOLD, 0.55 + 0.45 * g)
+            text(font, ch, ax, y, s, col, spacing=1)
+        g = self.hover[1]
+        base = self.color
+        col = C((base[0] + (255 - base[0]) * g * 0.5, base[1] + (240 - base[1]) * g * 0.5,
+                 base[2] + (230 - base[2]) * g * 0.5))
+        text(font, self.value, bx + arrow + gap + val_w / 2, y, s, col, spacing=1, align="center")
+        if any_hot > 0.02:
+            glow_line(bx + total / 2, y + s + 9, total * (0.25 + 0.75 * any_hot), self.color, config.TEXT_DIM,
+                      0.25 + 0.75 * any_hot)

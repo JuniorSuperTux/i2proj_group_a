@@ -275,6 +275,11 @@ class RenderAssets:
         self.cam_vp = rl.matrix_identity()
         self.cam_inv_vp = rl.matrix_identity()
         self.cam_view_pos = (0.0, 5.0, 5.0)
+        self.gradient = self._prog(None, "ui_gradient.fs")
+        self.void = self._prog(None, "dark_void.fs")
+        sp = env_spec(self.env)
+        self.void.set_vec("u_glow", sp.void_glow)
+        self.void.set_vec("u_base", sp.void_base)
         if not deferred:
             for _label, fn in self.steps():
                 fn()
@@ -316,8 +321,10 @@ class RenderAssets:
             self.marker = self._prog(None, "marker.fs")
             self.ring = self._prog(None, "target_ring.fs")
             self.decal = self._prog(None, "decal.fs")
-            self.void = self._prog(None, "dark_void.fs")
-            self.gradient = self._prog(None, "ui_gradient.fs")
+            if not hasattr(self, "void") or self.void is None:
+                self.void = self._prog(None, "dark_void.fs")
+            if not hasattr(self, "gradient") or self.gradient is None:
+                self.gradient = self._prog(None, "ui_gradient.fs")
             self.fxaa = self._prog(None, "fxaa.fs")
             self.raytrace = self._prog(None, "raytrace.fs")
             self.raytrace.set_int("u_depthTex", DEPTH_SLOT)
@@ -395,7 +402,7 @@ class RenderAssets:
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
             self.ready = True
             self.set_env(self.env)
-            self.set_calm_rects(self.board_calm_rects())
+            self.set_calm_rects([])
             self.set_sdf_scene()
             self.set_ray_tracing(self.ray_tracing)
 
