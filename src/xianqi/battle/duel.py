@@ -77,7 +77,7 @@ class DuelSim:
         self.state = BattleState.create(setup.attacker_kind, setup.defender_kind, attacker_side=setup.attacker_side,
                                         local_side=setup.local_side, board_xy=setup.board_xy, seed=setup.seed)
         self.shake = CameraShake()
-        self.terrain = Terrain()
+        self.terrain = Terrain.for_arena(self.state.arena, self.setup.env)
         self.state.terrain = self.terrain
         self.fighters: dict[Side, Fighter] = {}
         for side in (Side.RED, Side.BLACK):

@@ -193,5 +193,31 @@ class MenuSpinTests(unittest.TestCase):
         self.assertLessEqual(max(abs(d.spin) for d in w.discs), MAX_SPIN)
 
 
+class LavaRiversideArenaTests(unittest.TestCase):
+    def test_riverside_arena_selected_on_river_ranks(self):
+        from xianqi.game.arena import Arena, select_arena
+        # River ranks Y in 3..6 across all columns X in 0..8
+        for x in range(9):
+            for y in (3, 4, 5, 6):
+                self.assertIs(select_arena(x, y), Arena.RIVERSIDE)
+
+    def test_lava_riverside_terrain_layout(self):
+        from xianqi.battle.terrain import Terrain
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+        t = Terrain.for_arena(Arena.RIVERSIDE, Env.LAVA)
+        # Should have custom obstacles (4 braziers + monoliths + boulders)
+        self.assertEqual(len(t.boxes), 15)
+        braziers = [b for b in t.boxes if b.kind == "pillar" and abs(b.center[0]) == 8.5]
+        self.assertEqual(len(braziers), 4)
+
+    def test_default_terrain_for_other_arenas(self):
+        from xianqi.battle.terrain import Terrain, default_layout
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+        t = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.LAVA)
+        self.assertEqual(len(t.boxes), len(default_layout()))
+
+
 if __name__ == "__main__":
     unittest.main()

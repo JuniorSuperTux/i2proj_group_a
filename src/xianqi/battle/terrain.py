@@ -52,10 +52,50 @@ def default_layout() -> list[Box]:
     return boxes
 
 
+def lava_riverside_layout() -> list[Box]:
+    """Tactical obstacles matching the 3D Riverside Lava Arena model:
+    war braziers, boundary monoliths, basalt columns and rugged cover boulders."""
+    boxes = []
+    # 4 Corner War Braziers
+    for bx, bz in ((-8.5, -12.5), (8.5, -12.5), (-8.5, 12.5), (8.5, 12.5)):
+        boxes.append(Box(bx - 0.7, bx + 0.7, bz - 0.7, bz + 0.7, 2.3, "pillar"))
+
+    # Boundary Monoliths (Chu River / Han Border markers)
+    boxes.append(Box(-4.7, -3.7, -2.9, -1.9, 2.4, "pillar"))
+    boxes.append(Box(-3.3, -2.3, 1.7, 2.7, 2.4, "pillar"))
+
+    # Cover Boulders & Crags (placed from Poly Haven models)
+    boulders = [
+        (-5.5, -4.8, 1.5, 2.0),     # Cover Boulder South
+        (5.8, 5.2, 1.5, 2.0),      # Cover Boulder North
+        (-11.5, -11.0, 2.2, 3.2),  # Grand Crag SW Plateau
+        (7.5, 3.2, 1.8, 2.2),      # Riverbank Outcrop East
+        (4.8, 0.1, 1.5, 1.8),      # Island Center Rock
+        (-11.0, 3.8, 1.6, 2.0),    # Flank Rock West
+        (3.2, -8.2, 1.5, 1.8),     # Plain Rock South
+        (10.5, 8.5, 2.2, 3.5),     # NE Basalt Cliff Cluster 1
+        (12.0, 10.0, 2.5, 4.2),    # NE Basalt Cliff Cluster 2
+    ]
+    for cx, cz, rad, top in boulders:
+        boxes.append(Box(cx - rad, cx + rad, cz - rad, cz + rad, top, "wall"))
+
+    return boxes
+
+
 @dataclass
 class Terrain:
     boxes: list[Box] = field(default_factory=default_layout)
     version: int = 0                         # bumps when a structure is added (render rebuild)
+
+    @classmethod
+    def for_arena(cls, arena, env=None) -> "Terrain":
+        from ..render.environment import Env
+        from ..game.arena import Arena
+        e = Env.parse(env) if env is not None else None
+        a = Arena(arena) if isinstance(arena, str) else arena
+        if e is Env.LAVA and a is Arena.RIVERSIDE:
+            return cls(boxes=lava_riverside_layout())
+        return cls(boxes=default_layout())
 
     def towers(self) -> list[Box]:
         return [b for b in self.boxes if b.kind == "tower"]

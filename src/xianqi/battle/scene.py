@@ -184,8 +184,11 @@ class DuelScene(Scene):
         st = self.sim.state
         red, black = st.fighters[Side.RED], st.fighters[Side.BLACK]
         self.arena = ArenaView(self.app.assets, self.app.fonts, st.arena.title, Side.RED,
-                               (red.stats.glyph(Side.RED), black.stats.glyph(Side.BLACK)))
+                               (red.stats.glyph(Side.RED), black.stats.glyph(Side.BLACK)),
+                               env=self.env, arena=st.arena)
         self.arena.set_terrain(self.sim.terrain)
+        if getattr(self.arena, "custom_model", None) is not None:
+            self.app.assets.set_calm_rects([(-18.5, 18.5, -18.5, 18.5)])
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st)

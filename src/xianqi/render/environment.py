@@ -21,8 +21,11 @@ class Env(str, Enum):
 
     @staticmethod
     def parse(v, default: "Env | None" = None) -> "Env":
+        if isinstance(v, Env):
+            return v
         try:
-            return Env(str(v).lower())
+            val = v.value if hasattr(v, "value") else str(v).lower()
+            return Env(val)
         except ValueError:
             return default or Env.SEA
 

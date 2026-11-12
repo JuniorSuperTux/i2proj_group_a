@@ -12,11 +12,16 @@ draw_transparent). Used for every Arena until the three Section 4 arenas exist.
 from __future__ import annotations
 
 
+import os
+
 import pyray as rl
+from raylib import rl as C
 
 from .. import config
+from ..game.arena import Arena
 from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD, _blend_separate, build_box
+from ..render.environment import Env
 from ..render.gl import MeshData, render_to_texture
 from .state import BattleState
 
@@ -33,10 +38,32 @@ JADE = (32, 220, 130)
 
 
 class ArenaView:
-    def __init__(self, assets, fonts, title: str, player_side: Side, glyphs: tuple[str, str] = ("", "")) -> None:
+    def __init__(self, assets, fonts, title: str, player_side: Side, glyphs: tuple[str, str] = ("", ""),
+                 env: Env | str | None = None, arena: Arena | str | None = None) -> None:
         self.assets = assets
-        rect = (-HALF, HALF, -HALF, HALF)
+        e = Env.parse(env) if env is not None else None
+        a = Arena(arena) if isinstance(arena, str) else arena
+        self.env = e
+        self.arena = a
+        self.custom_model = None
+
+        # Check for specialized 3D arena maps
+        lava_model_path = os.path.join(config.ASSET_DIR, "models", "arena_riverside_lava.glb")
+        if e is Env.LAVA and a is Arena.RIVERSIDE and os.path.exists(lava_model_path):
+            self.custom_model = C.LoadModel(lava_model_path.encode())
+
         self.meshes = []
+        self.walls = []
+        self.materials = {}
+        self.wall_mat = {}
+        self.inlay = None
+
+        if self.custom_model is not None:
+            # Custom 3D map loaded: static geometry, PBR materials and river features
+            # are embedded directly in the model.
+            return
+
+        rect = (-HALF, HALF, -HALF, HALF)
         left_side, right_side = player_side, player_side.opponent
         for (x0, x1), side in (((-HALF, 0.0), left_side), ((0.0, HALF), right_side)):
             d = MeshData()
@@ -67,6 +94,9 @@ class ArenaView:
         for mesh, _s in self.walls:
             mesh.unload()
         self.walls = []
+        if self.custom_model is not None:
+            # In custom 3D arena, static terrain obstacles are already part of the model.
+            return
         for i, b in enumerate(terrain.boxes):
             if b.kind == "tower":
                 continue
@@ -135,10 +165,21 @@ class ArenaView:
 
     # -- Layer protocol ------------------------------------------------------------
     def draw_depth(self, assets) -> None:
+        if self.custom_model is not None:
+            ident = rl.matrix_identity()
+            for i in range(self.custom_model.meshCount):
+                C.DrawMesh(self.custom_model.meshes[i], assets.depth_mat, ident)
+            return
         for mesh, _side in self.meshes + self.walls:
             mesh.draw(assets.depth_mat, rl.matrix_identity())
 
     def draw_opaque(self, assets) -> None:
+        if self.custom_model is not None:
+            C.DrawModel(self.custom_model, rl.Vector3(0, 0, 0), 1.0, rl.WHITE)
+            assets.wood.set_vec("u_uvScale", (1.0, 1.0))
+            for mesh, side in self.walls:
+                mesh.draw(self.wall_mat[side], rl.matrix_identity())
+            return
         assets.wood.set_vec("u_uvScale", (WOOD_TILING, WOOD_TILING))
         for mesh, side in self.meshes:
             mesh.draw(self.materials[side], rl.matrix_identity())
@@ -151,7 +192,14 @@ class ArenaView:
         return
 
     def unload(self) -> None:
+        if self.custom_model is not None:
+            C.UnloadModel(self.custom_model)
+            self.custom_model = None
         for mesh, _side in self.meshes + self.walls:
             mesh.unload()
-        rl.unload_texture(self.inlay)
+        self.meshes = []
+        self.walls = []
+        if self.inlay is not None:
+            rl.unload_texture(self.inlay)
+            self.inlay = None
         # Materials only reference RenderAssets textures, so they are not unloaded here.
