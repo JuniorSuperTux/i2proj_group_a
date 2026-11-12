@@ -274,7 +274,12 @@ class CharacterRig:
             c = mat.maps[rl.MATERIAL_MAP_ALBEDO].color
             is_gel = c.r > 200 and c.g > 200 and c.b > 200
             dragon = self.kind == Kind.QUEEN
-            if dragon and is_gel:
+            if dragon and c.g > 240 and c.r < 120 and c.b < 200:
+                # Dragon (26): the glowing gel core inside the helm, seen through the hollow eyes
+                prog = self.assets.gel
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.WHITE
+            elif dragon and is_gel:
                 # Dragon (25): no glowing gel - the whole body is the polished gold plate.
                 prog = self.assets.armor
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].color = (255, 172, 44, 255)

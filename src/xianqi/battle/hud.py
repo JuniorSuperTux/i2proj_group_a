@@ -147,10 +147,10 @@ class BattleHUD:
                 rl.draw_ring(c, 33 * sc, 35 * sc, 0, 360, 64, _rgba(config.GOLD, 120 + 120 * math.sin(t * 12)))
             text(self.fonts.ui, f"{int(charge * 100)}%", cx, cy + 40 * sc, 13 * sc, C(col), spacing=2, align="center")
         if ov.get("targeting"):
-            glow_text(self.fonts.ui, "AIM THE NUKE", cx, h * 0.62, 30 * sc, C(config.TEXT),
-                      C(config.GOLD), spacing=4, strength=0.7)
-            text(self.fonts.ui, f"LMB  FIRE   ·   {ov.get('target_left', 0.0):.1f} s",
-                 cx, h * 0.62 + 40 * sc, 14 * sc, C(config.TEXT_DIM), spacing=3, align="center")
+            glow_text(self.fonts.ui, "NUKE LOADED", cx, h * 0.66, 22 * sc, C(config.TEXT),
+                      C(config.RED_ACCENT), spacing=4, strength=0.7)
+            text(self.fonts.ui, f"LMB  FIRES IT   ·   AUTO IN {ov.get('target_left', 0.0):.1f} s",
+                 cx, h * 0.66 + 30 * sc, 13 * sc, C(config.TEXT_DIM), spacing=3, align="center")
         badges = [(lbl, col, v) for lbl, col, v in (("STUNNED", config.GOLD, ov.get("stun", 0.0)),
                                                      ("BURNING", (255, 120, 40), ov.get("burn", 0.0)),
                                                      ("BOOST", (80, 160, 255), ov.get("buff", 0.0))) if v > 0.0]

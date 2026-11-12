@@ -701,7 +701,9 @@ class RulesScene(BackdropScene):
                 elif lane.attacker.blades_left > 0:
                     tags.append((f"BLADES x{lane.attacker.blades_left}", config.CYAN_ACCENT))
                 elif lane.attacker.state == State.ULT_TARGET:
-                    tags.append(("TARGETING NUKE", config.RED_ACCENT))
+                    tags.append(("LOADING NUKE", config.RED_ACCENT))
+                elif lane.attacker.nuke_ready:
+                    tags.append(("NUKE LOADED", config.RED_ACCENT))
 
                 for ti, (t_lbl, t_col) in enumerate(tags[:2]):
                     ty_tag = bar_rect.y + bar_rect.height + 8 * sc + ti * (hs + 6 * sc)

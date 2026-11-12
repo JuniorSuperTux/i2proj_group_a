@@ -151,7 +151,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Phantom Stride",
                 "metrics": "DASH CD x0.25 + 35% SPD  |  7.5s",
-                "desc": "Team smoke pours off; every dash vanishes in smoke. Horse dashes are immune.",
+                "desc": "Vanishes into smoke on every dash and slashes everything along the dash path.",
             },
         ],
     },
@@ -205,7 +205,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Loaded Nuke",
                 "metrics": "80 DMG + 12 DPS BURN  |  6.5m ZONE  |  0.65s LOAD",
-                "desc": "Slots a mini nuke into the mortar, then walks and aims with a red laser; fires like a shell.",
+                "desc": "Slots a mini nuke into the mortar: the next basic fires it. A red laser marks where it lands.",
             },
         ],
     },
@@ -547,7 +547,7 @@ class ShowcaseLane:
             if self.kind is Kind.CANNON:
                 # Loaded nuke: wait for the load, hold the laser on the dummy, then fire
                 it.aim = (foe.position[0], 0.0, foe.position[2])
-                if me.state == State.ULT_TARGET and t >= 1.05:
+                if me.nuke_ready and t >= 1.05:
                     it.light = True
                 return it
 

@@ -244,10 +244,9 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         it.special = it.heavy = it.dash = False
         return it, acc
     if it.light:
-        if f.state == State.ULT_TARGET:
-            it.light = True                                         # drop the nuke (19.5)
-        else:
-            # Free, or late in a combo swing (queues the next step, 19.4).
+        if True:
+            # Free, or late in a combo swing (queues the next step, 19.4). The Cannon's loaded
+            # nuke (26) is an ordinary basic: same cooldown.
             it.light = (f.free() or f.can_buffer()) and basic.try_trigger()
             if it.light and f.flying:
                 basic.remaining *= 0.35                             # elephant ult: rapid split shots (20.4)
