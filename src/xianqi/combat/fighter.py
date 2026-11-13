@@ -206,7 +206,18 @@ class Fighter:
     missile_dir: tuple = (0.0, 0.0, 1.0)
     coyote_t: float = 0.0           # ledge jump grace timer
     wall_push_t: float = 0.0        # intentional push duration into wall/cliff before climbing
-    step_visual_y: float = 0.0      # smoothed visual vertical offset across step-ups
+    step_visual_x: float = 0.0      # smoothed visual offset across step-ups & ledge vaults
+    step_visual_y: float = 0.0
+    step_visual_z: float = 0.0
+
+    @property
+    def visual_position(self) -> tuple[float, float, float]:
+        """Smoothed root position for the 3D rig and camera across step-ups and climb vaults."""
+        return (
+            self.position[0] + self.step_visual_x,
+            self.position[1] + self.step_visual_y,
+            self.position[2] + self.step_visual_z,
+        )
 
     # -- identity -------------------------------------------------------------------
     @property
@@ -292,6 +303,8 @@ class Fighter:
         if st == State.AIRBORNE:                     # rising jump / falling (22)
             want = "Anim_Jump" if self.velocity[1] > 0.5 else "Anim_Fall"
             return want if want in self.rig.assets.clips[self.family] else "Anim_Air_Idle"
+        if st == State.CLIMB:
+            return "Anim_Climb_Enter" if "Anim_Climb_Enter" in self.rig.assets.clips[self.family] else "Anim_Climb"
         if st == State.RUN:
             return "Anim_Walk" if "Anim_Walk" in self.rig.assets.clips[self.family] else "Anim_Run"
         return BASE_CLIP[st]
@@ -347,6 +360,12 @@ class Fighter:
     def enter(self, st: State, restart: bool = True) -> None:
         if st == self.state and not restart:
             return
+        keep_climb_exit = (
+            self.state in (State.IDLE, State.RUN)
+            and st in (State.IDLE, State.RUN)
+            and self.rig.clip == "Anim_Climb_Exit"
+            and not self.rig.clip_done()
+        )
         leaving_attack = self.state == State.ATTACK and st != State.ATTACK
         self.state = st
         self.state_time = 0.0
@@ -379,7 +398,12 @@ class Fighter:
         if st in (State.ATTACK, State.SPECIAL) and self.family in TILT_FAMILIES and not self.airborne:
             fw = self.rig.forward()                 # step into the swing (22)
             self.velocity = (fw[0] * ATTACK_STEP, self.velocity[1], fw[2] * ATTACK_STEP)
-        self.rig.play(self.clip_for(st), restart=True, speed=speed)
+        if not keep_climb_exit:
+            clip = self.clip_for(st)
+            if st == State.CLIMB:
+                self.rig.leg_w = 0.0
+                self.rig.pitch_w = 0.0
+            self.rig.play(clip, restart=True, speed=speed)
         self.events.append(("enter", st, None))
 
     # -- impulses & statuses (called by the engine) --------------------------------------------
@@ -844,19 +868,27 @@ class Fighter:
                     if self.terrain.is_walkable_slope(ahead_x, ahead_z):
                         crest_y = self.terrain.surface_y(ahead_x, ahead_z)
                         if y >= crest_y - 0.50:
-                            self.step_visual_y = max(-0.45, y - crest_y)
-                            self.position = (ahead_x, crest_y, ahead_z)
+                            old_pos = self.position
+                            new_pos = (ahead_x, crest_y, ahead_z)
+                            self._set_vault_visual(old_pos, new_pos)
+                            self.position = new_pos
                             self.ground = crest_y
                             self.velocity = (0.0, 0.0, 0.0)
                             self._leave_climb(State.RUN if abs(lat) > 0.1 or into > 0.1 else State.IDLE)
                             return
             if into < 0.0 and self.terrain.is_walkable_slope(x, z) and y <= sy_here + 0.15:
-                self.position = (x, sy_here, z)
+                old_pos = self.position
+                new_pos = (x, sy_here, z)
+                self._set_vault_visual(old_pos, new_pos)
+                self.position = new_pos
                 self.ground = sy_here
                 self._leave_climb(State.IDLE)
                 return
             if abs(lat) > 0.1 and self.terrain.is_walkable_slope(x, z) and abs(y - sy_here) <= 0.45:
-                self.position = (x, sy_here, z)
+                old_pos = self.position
+                new_pos = (x, sy_here, z)
+                self._set_vault_visual(old_pos, new_pos)
+                self.position = new_pos
                 self.ground = sy_here
                 self._leave_climb(State.RUN)
                 return
@@ -873,8 +905,10 @@ class Fighter:
             x, z = cx + n[0] * FIGHTER_RADIUS, cz + n[2] * FIGHTER_RADIUS
             if y >= b.top - 0.45 and into > 0.0:                  # over the edge: step onto the top
                 inset = min(0.45, 0.5 * min(b.x1 - b.x0, b.z1 - b.z0) - 0.05)
-                self.step_visual_y = max(-0.45, y - b.top)
-                self.position = (cx - n[0] * inset, b.top, cz - n[2] * inset)
+                old_pos = self.position
+                new_pos = (cx - n[0] * inset, b.top, cz - n[2] * inset)
+                self._set_vault_visual(old_pos, new_pos)
+                self.position = new_pos
                 self.ground = b.top
                 self.velocity = (0.0, 0.0, 0.0)
                 self._leave_climb(State.IDLE)
@@ -882,7 +916,10 @@ class Fighter:
             floor_y = self.terrain.surface_y(x, z) if self.terrain is not None else 0.0
             min_y = max(floor_y, b.base)
             if y <= min_y and into < 0.0:                           # climbed back down to the floor/slope
-                self.position = (x, min_y, z)
+                old_pos = self.position
+                new_pos = (x, min_y, z)
+                self._set_vault_visual(old_pos, new_pos)
+                self.position = new_pos
                 self.ground = min_y
                 self._leave_climb(State.IDLE)
                 return
@@ -890,6 +927,9 @@ class Fighter:
             self.position = (x, max(min_y, min(y, b.top - 0.45)), z)
             self.velocity = (0.0, 0.0, 0.0)
 
+        if self.rig.clip == "Anim_Climb_Enter":
+            self.rig.speed = 1.0
+            return
         ref = CLIMB_REF_TOP if self.rig.clip == "Anim_Climb_Top" else CLIMB_REF
         if abs(into) > 0.1:                                    # loop rate follows the climb speed (22):
             rate = into * CLIMB_UP / ref                       # backwards when climbing down
@@ -897,11 +937,18 @@ class Fighter:
             rate = abs(lat) * CLIMB_SIDE / ref
         self.rig.speed += (rate - self.rig.speed) * min(1.0, dt * 10.0)
 
+    def _set_vault_visual(self, old_pos, new_pos) -> None:
+        self.step_visual_x = max(-0.90, min(0.90, self.step_visual_x + (old_pos[0] - new_pos[0])))
+        self.step_visual_y = max(-0.55, min(0.55, self.step_visual_y + (old_pos[1] - new_pos[1])))
+        self.step_visual_z = max(-0.90, min(0.90, self.step_visual_z + (old_pos[2] - new_pos[2])))
+
     def _leave_climb(self, st: State) -> None:
         self.rig.speed = 1.0
         self.climb_cd = CLIMB_COOLDOWN
         self.climb_box = None
         self.enter(st)
+        if st in (State.IDLE, State.RUN) and "Anim_Climb_Exit" in self.rig.assets.clips[self.family]:
+            self.rig.play("Anim_Climb_Exit", restart=True, speed=1.0)
         self.events.append(("climb", State.CLIMB, False))
 
     def _physics(self, dt: float, it: Intent) -> None:
@@ -978,7 +1025,7 @@ class Fighter:
                 decay = math.exp(-dt * 8.0)
                 vx, vz = vx * decay, vz * decay
 
-        self.step_visual_y *= math.exp(-dt * 18.0)
+        # Decay step_visual_* inside _sync_rig (after sampling visual_position) so climb vaults stay 100% continuous.
         was_grounded = not self.airborne
         prev_y = y
         if st not in (State.DASH, State.MISSILE):
@@ -1079,10 +1126,13 @@ class Fighter:
         self.enter(State.AIRBORNE)
 
     def _sync_rig(self, dt: float) -> None:
-        y = self.position[1] + self.step_visual_y
+        x, y, z = self.visual_position
+        decay = math.exp(-dt * 14.0)
+        self.step_visual_x *= decay
+        self.step_visual_y *= decay
+        self.step_visual_z *= decay
         if self.airborne and self.hover_left > 0.0:
             y += FLOAT_A * math.sin(FLOAT_W * self.state_time)
-        x, z = self.position[0], self.position[2]
         if self.state == State.STUN:                         # stunned pieces shake (19.3)
             t = self.state_time * 60.0
             x += 0.035 * math.sin(t * 1.7)
@@ -1242,17 +1292,29 @@ class Fighter:
                 rig.play("Anim_Air_Idle")              # seated on the horse (23)
             rig.speed = 1.0
             return
-        if self.state == State.CLIMB and "Anim_Climb_Top" in clips:
-            top = self._climb_top()
-            if top is not None:
-                left = top - self.position[1]
-                near = rig.clip == "Anim_Climb_Top"
-                want = "Anim_Climb_Top" if left < CLIMB_TOP_AT * rig.scale + (0.05 if near else -0.05) else "Anim_Climb"
-                if rig.clip != want:
-                    sp = rig.speed
-                    rig.blend_loop(want)
-                    rig.speed = sp
+        if self.state == State.CLIMB:
+            if rig.clip == "Anim_Climb_Enter" and not rig.clip_done():
+                return
+            if "Anim_Climb_Top" in clips:
+                top = self._climb_top()
+                if top is not None:
+                    left = top - self.position[1]
+                    near = rig.clip == "Anim_Climb_Top"
+                    want = "Anim_Climb_Top" if left < CLIMB_TOP_AT * rig.scale + (0.05 if near else -0.05) else "Anim_Climb"
+                    if rig.clip != want:
+                        sp = rig.speed
+                        rig.blend_loop(want) if rig.clip in ("Anim_Climb", "Anim_Climb_Top") else rig.play(want)
+                        rig.speed = sp
+                    return
+            if rig.clip != "Anim_Climb":
+                rig.play("Anim_Climb")
             return
+        if self.state in (State.IDLE, State.RUN) and rig.clip == "Anim_Climb_Exit":
+            if not rig.clip_done():
+                return
+            if self.state == State.IDLE:
+                rig.play("Anim_Idle")
+                return
         if self.state == State.RUN and "Anim_Walk" in clips:
             s = math.hypot(self.velocity[0], self.velocity[2])
             full = max(0.1, RUN_SPEED * self.kit.move)

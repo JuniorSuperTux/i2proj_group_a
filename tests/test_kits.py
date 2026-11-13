@@ -94,6 +94,7 @@ class _DummyAssets:
         self.clips = {"polearm": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
                                   "Anim_Combo_1": None, "Anim_Air_Idle": None,
                                   "Anim_Climb": None, "Anim_Climb_Top": None,
+                                  "Anim_Climb_Enter": None, "Anim_Climb_Exit": None,
                                   "Anim_Dash": None, "Anim_Jump": None, "Anim_Fall": None},
                       "crossbow": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
                                    "Anim_Aim_Hold": None, "Anim_Aim_Walk": None, "Anim_Shoot": None}}
@@ -141,10 +142,11 @@ class _DummyRig:
         return self.clip_time * 30.0
 
     def clip_length(self, clip: str | None = None) -> float:
-        return 1.0
+        c = clip or self.clip
+        return 16.0 / 60.0 if c in ("Anim_Climb_Enter", "Anim_Climb_Exit") else 1.0
 
     def clip_done(self) -> bool:
-        return self.clip_time >= 1.0
+        return self.clip_time >= self.clip_length()
 
     def set_transform(self, pos, yaw: float) -> None:
         self.position = pos
@@ -287,6 +289,58 @@ class TestTerrainLocomotionAndTransitions(unittest.TestCase):
         self.assertEqual(f.state, State.AIRBORNE)
         self.assertEqual(f.air_jumps, 0)
         self.assertGreater(f.velocity[1], 8.0)
+
+    def test_climb_enter_and_exit_clips_play_quickly_without_slowing_movement(self):
+        import json
+        import os
+        from xianqi import config
+        from xianqi.battle.terrain import Box, Terrain
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        # Every weapon family has valid non-looping Anim_Climb_Enter / Anim_Climb_Exit GLBs
+        with open(os.path.join(config.ASSET_DIR, "models", "manifest.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        for fam, clips in manifest["clips"].items():
+            for cname in ("Anim_Climb_Enter", "Anim_Climb_Exit"):
+                self.assertIn(cname, clips, fam)
+                meta = clips[cname]
+                self.assertFalse(meta["loop"])
+                self.assertLessEqual(meta["frames"], 18)
+                self.assertTrue(os.path.exists(os.path.join(config.ASSET_DIR, meta["file"])), meta["file"])
+
+        # Runtime state & clip transitions against a climbable wall
+        t = Terrain(boxes=[Box(2.0, 3.0, -3.0, 3.0, 3.0, "wall")])
+        f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.2, 0.0, 0.0), terrain=t)
+        seen_clips = []
+        vault_x_start = None
+        max_vis_step = 0.0
+        prev_vis = f.visual_position
+        was_climbing = False
+        for _ in range(200):
+            f.update(1 / 60, Intent(move=(1.0, 0.0)), None)
+            cur_vis = f.visual_position
+            step = ((cur_vis[0] - prev_vis[0]) ** 2 + (cur_vis[1] - prev_vis[1]) ** 2 + (cur_vis[2] - prev_vis[2]) ** 2) ** 0.5
+            if was_climbing:
+                max_vis_step = max(max_vis_step, step)
+            was_climbing = f.state == State.CLIMB
+            prev_vis = cur_vis
+            seen_clips.append((f.state, f.rig.clip))
+            if f.rig.clip == "Anim_Climb_Exit" and vault_x_start is None:
+                vault_x_start = f.position[0]
+            if vault_x_start is not None and f.state == State.RUN and f.rig.clip in ("Anim_Walk", "Anim_Run"):
+                break
+
+        clips_only = [c for _, c in seen_clips]
+        self.assertIn("Anim_Climb_Enter", clips_only)
+        self.assertIn("Anim_Climb", clips_only)
+        self.assertIn("Anim_Climb_Exit", clips_only)
+        # Anim_Climb_Exit survives IDLE -> RUN transition instead of being cancelled on frame 1
+        exit_frames = sum(1 for c in clips_only if c == "Anim_Climb_Exit")
+        self.assertGreaterEqual(exit_frames, 12)
+        # Camera / visual position never teleports across a climb vault (< 0.25m in one 1/60s step)
+        self.assertLess(max_vis_step, 0.25)
+        self.assertGreater(f.position[1], 2.9)
+        self.assertIn(f.rig.clip, ("Anim_Walk", "Anim_Run"))
 
 
 if __name__ == "__main__":

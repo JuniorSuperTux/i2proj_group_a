@@ -36,6 +36,8 @@ from .gl import ShaderProgram
 
 MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
 CROSSFADE_SEC = 0.12
+CLIMB_TRANSITION_CLIPS = {"Anim_Climb_Enter", "Anim_Climb_Exit"}
+CLIMB_TRANSITION_FADE = 0.08
 GRIP_CLEAR = 0.08            # melee hit boxes start this far past the grip (weapon-local m)
 TEAM_RGB = {Side.RED: (1.0, 0.16, 0.29), Side.BLACK: (0.0, 0.9, 1.0)}
 
@@ -222,6 +224,7 @@ class CharacterRig:
         self.prev_clip: str | None = None
         self.prev_time = 0.0
         self.fade = 1.0
+        self.fade_sec = CROSSFADE_SEC
         self.speed = 1.0
         self.frozen = False
 
@@ -295,6 +298,7 @@ class CharacterRig:
     def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
         if clip == self.clip and not restart:
             return
+        self.fade_sec = CLIMB_TRANSITION_FADE if (clip in CLIMB_TRANSITION_CLIPS or self.clip in CLIMB_TRANSITION_CLIPS) else CROSSFADE_SEC
         self.prev_clip, self.prev_time = self.clip, self.clip_time
         self.clip = clip
         self.clip_time = 0.0
@@ -334,7 +338,7 @@ class CharacterRig:
             self.clip_time += dt * self.speed
             if self.prev_clip:
                 self.prev_time += dt
-            self.fade = min(1.0, self.fade + dt / CROSSFADE_SEC)
+            self.fade = min(1.0, self.fade + dt / max(1e-3, self.fade_sec))
         clips = self.assets.clips[self.family]
         cur = clips[self.clip]
         legs_local = None
@@ -460,7 +464,7 @@ class CharacterRig:
 
     def update_attachments(self, dt: float) -> None:
         a = self.weapon_alpha
-        self.weapon_alpha = min(1.0, a + dt * 2.5) if self.weapon_target > a else max(0.0, a - dt * 2.5)
+        self.weapon_alpha = min(1.0, a + dt * 4.0) if self.weapon_target > a else max(0.0, a - dt * 3.5)
         if self._war_chains:
             self._step_war_chains(dt)
         for part in self.weapons:

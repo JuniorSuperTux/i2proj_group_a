@@ -40,7 +40,8 @@ from xq_rig import ARMATURE_NAME
 #   sword    — one-handed sabre, free left hand (Soldier, CLAUDE.md 22)
 FAMILIES = ("blade", "polearm", "chains", "bow", "cannon", "sword", "csword")
 COMMON_CLIPS = ["Anim_Idle", "Anim_Walk", "Anim_Run", "Anim_Jump", "Anim_Fall", "Anim_Dash", "Anim_Climb",
-                "Anim_Climb_Top", "Anim_Block_Hold", "Anim_HitStop_Recoil", "Anim_Shatter_Death", "Anim_Air_Idle", "Anim_Ult_Cast"]
+                "Anim_Climb_Top", "Anim_Climb_Enter", "Anim_Climb_Exit", "Anim_Block_Hold", "Anim_HitStop_Recoil",
+                "Anim_Shatter_Death", "Anim_Air_Idle", "Anim_Ult_Cast"]
 COMBO = ["Anim_Combo_1", "Anim_Combo_2", "Anim_Combo_3", "Anim_Combo_4"]
 FAMILY_CLIPS = {
     "blade": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Dual", "Anim_Special_Upswing", "Anim_Heli_Spin"],

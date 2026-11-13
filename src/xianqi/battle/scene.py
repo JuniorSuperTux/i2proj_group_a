@@ -387,7 +387,7 @@ class DuelScene(Scene):
         else:
             self.flash.intensity = 0.0
         me = self.sim.local
-        self.camera.update(dt, me.position, me.rig.scale, self.sim.shake.update(dt))
+        self.camera.update(dt, me.visual_position, me.rig.scale, self.sim.shake.update(dt))
         self.hud.update(self.sim.state, dt)
 
         if d.phase == "result":

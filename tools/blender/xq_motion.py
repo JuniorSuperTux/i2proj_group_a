@@ -277,6 +277,88 @@ def climb_keys(g, family, top=False):
     return _loop(pose_at, N, step=2)
 
 
+def climb_enter_keys(g, family):
+    """Snappy 16-frame (~0.27s) transition from upright standing/running into wall climb.
+    Arms sweep cleanly in front of the torso and knees bend with outward poles so
+    meshes never pinch or deform."""
+    gather = P(
+        g, hips=(0.0, -0.02, -0.06), hipsrot=[], spine=[("X", 12.0)], chest=[("X", 2.0)], head=[("X", -12.0)],
+        hR=(V(-0.23, -0.30, 1.18), V(0.85, -0.42, 0.31).normalized(), V(0.0, -1.0, 0.0)),
+        hL=(V(0.23, -0.30, 1.20), V(-0.85, -0.42, 0.31).normalized(), V(0.0, -1.0, 0.0)),
+        fL=(0.14, -0.14, 0.11), fR=(-0.14, 0.08, 0.11),
+        pole_R=(-0.50, 0.14, 0.90), pole_L=(0.50, 0.14, 0.90),
+        lpole_L=(0.24, -0.70, 0.55), lpole_R=(-0.24, -0.70, 0.55),
+        gripR=0.55, gripL=0.55,
+    )
+    lunge = P(
+        gather, hips=(0.01, -0.06, -0.05), spine=[("X", 3.0)], chest=[("X", -1.0)], head=[("X", -18.0)],
+        hR=_climb_hand("R", 1.66, 0.21, 0.28),
+        hL=_climb_hand("L", 1.24, 0.22, 0.05),
+        fL=(0.15, -0.25, 0.32), fR=(-0.15, -0.10, 0.14),
+        pole_R=(-0.54, 0.04, 0.96), pole_L=(0.54, 0.04, 0.96),
+        lpole_L=(0.30, -0.70, 0.52), lpole_R=(-0.30, -0.70, 0.52),
+        gripR=0.45, gripL=0.35,
+    )
+    pull = P(
+        lunge, hips=(-0.02, -0.07, -0.04), hipsrot=[("Y", 3.0), ("Z", 2.0)],
+        spine=[("X", -3.0), ("Y", -1.0)], chest=[("Z", -3.0), ("X", -2.0)],
+        head=[("X", -20.0), ("Z", 8.0)],
+        hR=_climb_hand("R", 1.22, 0.20, 0.05),
+        hL=_climb_hand("L", 1.70, 0.20, 0.15),
+        fL=(0.15, -0.26, 0.22), fR=(-0.15, -0.24, 0.36),
+        pole_R=(-0.55, -0.04, 0.98), pole_L=(0.55, -0.04, 0.98),
+        lpole_L=(0.32, -0.70, 0.50), lpole_R=(-0.32, -0.70, 0.50),
+        gripR=0.35, gripL=0.40,
+    )
+    latch = P(
+        pull, hips=(-0.03, -0.07, -0.04), hipsrot=[("Y", 4.0), ("Z", 3.0)],
+        spine=[("X", -5.0), ("Y", -1.5)], chest=[("Z", -5.0), ("X", -2.0)],
+        head=[("X", -22.0), ("Z", 12.0)],
+        hR=_climb_hand("R", 1.14, 0.20, 0.0),
+        hL=_climb_hand("L", 1.72, 0.20, 0.0),
+        fL=(0.15, -0.26, 0.18), fR=(-0.15, -0.23, 0.34),
+        pole_R=(-0.55, -0.05, 1.00), pole_L=(0.55, -0.05, 1.00),
+        lpole_L=(0.32, -0.70, 0.50), lpole_R=(-0.32, -0.70, 0.50),
+        gripR=0.32, gripL=0.32,
+    )
+    return (16, [(0, gather), (5, lunge), (11, pull), (16, latch)])
+
+
+def climb_exit_keys(g, family):
+    """Snappy 16-frame (~0.27s) transition from climbing back to upright stance."""
+    brace = P(
+        g, hips=(0.0, -0.06, -0.07), hipsrot=[], spine=[("X", 12.0)], chest=[("X", 2.0)], head=[("X", -12.0)],
+        hR=_climb_hand("R", 1.16, 0.24, 0.15),
+        hL=_climb_hand("L", 1.20, 0.24, 0.15),
+        fL=(0.15, -0.22, 0.30), fR=(-0.15, -0.14, 0.18),
+        pole_R=(-0.50, 0.25, 0.85), pole_L=(0.50, 0.25, 0.85),
+        lpole_L=(0.24, -0.70, 0.55), lpole_R=(-0.24, -0.70, 0.55),
+        gripR=0.35, gripL=0.35,
+    )
+    step_up = P(
+        brace, hips=(0.0, -0.03, -0.08), spine=[("X", 9.0)], chest=[("Z", -3.0), ("X", 2.0)],
+        head=[("Z", 2.0), ("X", -6.0)],
+        hR=(V(-0.23, -0.32, 1.12), V(0.25, -0.72, 0.65).normalized(), V(1.0, 0.0, 0.0)),
+        hL=(V(0.23, -0.32, 1.14), V(-0.25, -0.72, 0.65).normalized(), V(-1.0, 0.0, 0.0)),
+        fL=(0.16, -0.16, 0.16), fR=(-0.14, 0.08, 0.10),
+        pole_R=(-0.52, 0.35, 0.90), pole_L=(0.52, 0.35, 0.90),
+        lpole_L=(0.20, -0.70, 0.55), lpole_R=(-0.20, -0.70, 0.55),
+        gripR=0.75, gripL=0.75,
+    )
+    settle = P(
+        g, hips=(0.0, 0.0, -0.06), spine=[("X", 6.0)], chest=[("Z", -8.0)], head=[("Z", 6.0)],
+        fL=(0.16, -0.12, 0.09), fR=(-0.14, 0.14, 0.09),
+        pole_R=(-0.55, 0.42, 0.94), pole_L=(0.55, 0.42, 0.94),
+        lpole_L=(0.14, -0.70, 0.55), lpole_R=(-0.14, -0.70, 0.55),
+    )
+    stand = P(
+        g,
+        pole_R=(-0.55, 0.45, 0.95), pole_L=(0.55, 0.45, 0.95),
+        lpole_L=(0.12, -0.70, 0.55), lpole_R=(-0.12, -0.70, 0.55),
+    )
+    return (16, [(0, brace), (6, step_up), (11, settle), (16, stand)])
+
+
 # ── mocap run (Quaternius UAL Sprint_Loop, CC0) ──────────────────────────────
 MOCAP_DIR = __import__("os").path.join(__import__("os").path.dirname(__file__), "mocap")
 
@@ -380,6 +462,8 @@ def locomotion(g, family):
     C["Anim_Dash"] = dash_keys(g, family)
     C["Anim_Climb"] = climb_keys(g, family)
     C["Anim_Climb_Top"] = climb_keys(g, family, top=True)
+    C["Anim_Climb_Enter"] = climb_enter_keys(g, family)
+    C["Anim_Climb_Exit"] = climb_exit_keys(g, family)
     return C
 
 

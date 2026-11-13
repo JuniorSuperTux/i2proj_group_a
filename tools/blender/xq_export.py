@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 
 import bpy
 from mathutils import Vector
@@ -47,6 +48,42 @@ CHAR_CHAINS = {
 
 def _rel(path: str, base: str) -> str:
     return os.path.relpath(path, base).replace("\\", "/")
+
+
+def _align_skin_joints(glb_path: str, ref_order: list[str]) -> None:
+    """Keep skins[0].joints and inverseBindMatrices in the exact order of character_*.glb."""
+    with open(glb_path, "rb") as f:
+        f.read(12)
+        jlen, _ = struct.unpack("<II", f.read(8))
+        g = json.loads(f.read(jlen))
+        blen, _ = struct.unpack("<II", f.read(8))
+        buf = bytearray(f.read(blen))
+    skin = g["skins"][0]
+    nodes = g["nodes"]
+    cur = [nodes[j]["name"] for j in skin["joints"]]
+    if cur == ref_order:
+        return
+    by_name = {name: i for i, name in enumerate(cur)}
+    perm = [by_name[name] for name in ref_order]
+    skin["joints"] = [skin["joints"][i] for i in perm]
+    acc = g["accessors"][skin["inverseBindMatrices"]]
+    bv = g["bufferViews"][acc["bufferView"]]
+    base = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    mats = [buf[base + i * 64 : base + (i + 1) * 64] for i in range(len(perm))]
+    for ni, oi in enumerate(perm):
+        buf[base + ni * 64 : base + (ni + 1) * 64] = mats[oi]
+    jb = json.dumps(g, separators=(",", ":")).encode("utf-8")
+    while len(jb) % 4:
+        jb += b" "
+    bb = bytes(buf)
+    while len(bb) % 4:
+        bb += b"\x00"
+    with open(glb_path, "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(jb) + 8 + len(bb)))
+        f.write(struct.pack("<II", len(jb), 0x4E4F534A))
+        f.write(jb)
+        f.write(struct.pack("<II", len(bb), 0x004E4942))
+        f.write(bb)
 
 
 def _export(path, objs, **kw):
@@ -91,6 +128,14 @@ def export_anims(arm):
     if arm.animation_data is None:
         arm.animation_data_create()
     table = {}
+    ref_order = None
+    sample_char = os.path.join(CHAR_DIR, "character_general.glb")
+    if os.path.exists(sample_char):
+        with open(sample_char, "rb") as f:
+            f.read(12)
+            jlen, _ = struct.unpack("<II", f.read(8))
+            cg = json.loads(f.read(jlen))
+        ref_order = [cg["nodes"][j]["name"] for j in cg["skins"][0]["joints"]]
     for family in xq_anims.FAMILIES:
         d = os.path.join(ANIM_DIR, family)
         os.makedirs(d, exist_ok=True)
@@ -103,6 +148,8 @@ def export_anims(arm):
                     export_force_sampling=True, export_frame_step=1, export_frame_range=False,
                     export_anim_slide_to_zero=True, export_optimize_animation_size=False,
                     export_materials="NONE")
+            if ref_order is not None:
+                _align_skin_joints(path, ref_order)
             table.setdefault(family, {})[clip] = dict(
                 file=_rel(path, ASSETS), frames=int(act.frame_end - act.frame_start) + 1,
                 fps=FPS, loop=clip in xq_anims.LOOPING)
