@@ -320,7 +320,7 @@ class BoardView:
             w.set_float("u_overlayEmissive", 0.55 + v.glow * 0.85)
             w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.82, lc[2] * g * 0.52))
             w.set_vec("u_uvOffset", v.uv)
-            assets.mesh_for(v.piece.kind).draw(assets.piece_mat[(v.piece.kind, v.piece.side)], self._piece_transform(v))
+            assets.draw_piece(v.piece.kind, v.piece.side, self._piece_transform(v))
         w.set_float("u_overlayEmissive", 0.55)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))

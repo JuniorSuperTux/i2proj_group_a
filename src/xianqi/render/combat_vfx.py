@@ -319,6 +319,9 @@ class VFXSystem:
                 p.vel = mul(p.vel, math.exp(-dt * 2.0))
                 p.vel = (p.vel[0], p.vel[1] + 0.6 * dt, p.vel[2])
             p.pos = add(p.pos, mul(p.vel, dt))
+            if p.kind == "blood" and p.pos[1] < 0.02 and p.vel[1] < 0.0:
+                p.pos, p.vel, p.gravity = (p.pos[0], 0.02, p.pos[2]), (0.0, 0.0, 0.0), 0.0   # splat
+                p.life = min(p.life, 0.22)
             if p.kind == "chunk" and p.pos[1] < 0.03:
                 p.pos = (p.pos[0], 0.03, p.pos[2])
                 p.vel = (p.vel[0] * 0.5, -p.vel[1] * 0.3, p.vel[2] * 0.5)
@@ -519,6 +522,12 @@ class VFXSystem:
                 self._billboard(p.pos, right, up, p.size, _c(p.color, 255 * t))
             elif p.kind == "smoke" and not additive:
                 self._billboard(p.pos, right, up, p.size, _c(p.color, 150 * t))
+            elif p.kind == "blood":
+                # (30) team-coloured gel drops: a dense core, plus a soft glow in the additive pass
+                if additive:
+                    self._billboard(p.pos, right, up, p.size * 2.2, _c(p.color, 70 * t))
+                else:
+                    self._billboard(p.pos, right, up, p.size, _c(p.color, 235 * min(1.0, t * 1.6)))
         C.rlEnd()
         C.EndShaderMode()
         if additive:

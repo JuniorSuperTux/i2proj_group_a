@@ -1,0 +1,9 @@
+Sound effects used by XIANQI: CHAOS - all public domain (CC0 1.0)
+
+Kenney "Impact Sounds" (kenney.nl)       footstep_wood_*, impactPunch_*, impactSoft_*, impactWood_*, impactPlank_*
+Kenney "Interface Sounds" (kenney.nl)    ui_hover_* (select_001/002), ui_click_1 (confirmation_001)
+OpenGameArt "Swishes Sound Pack" by artisticdude    dash_swish_* (swish-3, -7, -9), swing_swish_* (swish-1, -2, -4, -5, -6, -8)
+OpenGameArt "6 short water splashes" (ws.mp3)       splash_* (split from the recording, trimmed, faded)
+OpenGameArt "Fire Crackling" (fire-1.ogg)           lava_sizzle (1.2 s excerpt, faded)
+
+See LICENSE_kenney_*.txt for Kenney's license notes. CC0: https://creativecommons.org/publicdomain/zero/1.0/

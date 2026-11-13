@@ -76,6 +76,6 @@ MOVE_RULES: dict[Kind, str] = {
     Kind.CANNON: "Moves like the Chariot, but captures only by jumping over exactly one piece (the screen) "
                  "to land on the enemy behind it.",
     Kind.SOLDIER: "Moves 1 step forward. After crossing the river it may also step sideways. "
-                  "Never retreats. Reaching the enemy baseline promotes it to a Queen.",
+                  "Never retreats. Reaching the enemy baseline promotes it to the Dragon (龍).",
     Kind.QUEEN: "The promoted Soldier. Slides any distance in all eight directions until blocked.",
 }

@@ -167,7 +167,9 @@ class DuelScene(Scene):
         self.combat = CombatAssets(a)
         self.vfx = VFXSystem()
         self.skill = SkillRenderer(self.combat, self.vfx)
-        self.sound = ClashSound()
+        from ..combat import audio
+        self._own_sound = audio.bank() is None
+        self.sound = audio.bank() or ClashSound()        # (31) the app-wide bank
         self._build()
         self._set_capture(True)
 
@@ -199,7 +201,8 @@ class DuelScene(Scene):
         self.hud.unload()
         self.vfx.unload()
         self.skill.unload()
-        self.sound.unload()
+        if self._own_sound:
+            self.sound.unload()
         self.combat.unload()
         if self._rt is not None:
             rl.unload_render_texture(self._rt)

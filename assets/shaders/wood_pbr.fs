@@ -24,6 +24,7 @@ uniform vec3 u_tintColor;        // red lacquer / dark walnut tint
 uniform vec2 u_uvScale;
 uniform vec2 u_uvOffset;
 uniform float u_overlayEmissive;
+uniform float u_neon;           // (30) Dragon piece: the glyph inlay glows like a neon tube
 uniform vec3 u_emissive;
 uniform float u_alpha;
 uniform int u_rayTracing;
@@ -426,5 +427,8 @@ void main() {
 
     float rimEmissive = 1.0 + 1.15 * pow(1.0 - max(dot(Ng, V), 0.0), 2.2);
     lighting += ov.rgb * oa * u_overlayEmissive + u_emissive * rimEmissive;
+    // neon: the glyph replaces the lit wood with its own light, so reflections can't wash
+    // the team colour out to pink / white
+    lighting = mix(lighting, ov.rgb * u_neon, clamp(ov.a * topMask * step(0.001, u_neon), 0.0, 1.0));
     finalColor = vec4(lighting, u_alpha);
 }

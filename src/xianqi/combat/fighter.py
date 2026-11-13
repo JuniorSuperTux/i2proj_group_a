@@ -34,7 +34,10 @@ G_AIR = G * 0.25             # hover gravity
 HOVER_MAX_FALL = 3.0
 FLOAT_A, FLOAT_W = 0.15, 4.5
 JUMP_VY = 11.5
-JUMP_BUFFER = 0.2
+JUMP_BUFFER = 0.25           # SPACE pressed this long before it can act still jumps (27)
+DASH_SLIDE = 1.4             # (28) holding a direction as a dash ends: leave at this x run speed...
+SLIDE_SEC = 0.35             # ...easing back to the run over this long
+COYOTE_TIME = 0.12           # a ground jump still works this long after stepping off an edge (27)
 RUN_SPEED = 4.2             # slower everywhere (20.8)
 ATTACK_MOVE_FACTOR = 0.55
 AIM_MOVE_FACTOR = 0.5
@@ -51,7 +54,14 @@ CLIMB_TOP_AT = 2.00          # m below the wall top: switch to the bent-arm loop
 WALK_REF, RUN_REF = 1.07, 6.0    # m/s the walk / mocap sprint cycles cover at 1x (no foot sliding)
 WALK_TO_RUN = 0.42           # fraction of full speed where the walk becomes a run
 BACKPEDAL_FACTOR = 0.6       # moving backwards tops out at this fraction of the run speed
-RUN_ACCEL_TIME = 0.5         # s from standing to full speed: walk -> jog -> run (22)
+RUN_ACCEL_TIME = 0.18        # s from standing to full speed (30: was 0.5 - read as input lag)
+INPUT_BUFFER = 0.25          # (30) a press that can't act yet is kept this long and fires when it can
+WINDUP_SPEED = 1.4           # (30) swings play this much faster until their first hit frame
+RECOVER_CANCEL = 3           # (30) frames after the last hit window before a queued action may cut in
+MAGNET_CONE = math.radians(30.0)   # (30) melee magnetism: target within this of the aim...
+MAGNET_EXTRA = 0.9           # ...and within weapon reach + this many metres
+MAGNET_SLIDE = 0.5           # step in at most this far during the wind-up
+MAGNET_SPEED = 6.0           # m/s of that step
 PLUNGE_SEC, PLUNGE_SPEED = 0.6, 18.0
 WHIRL_SEC = 1.1              # two full turns
 HELI_SEC, HELI_SPIN = 1.3, 16.0
@@ -124,6 +134,10 @@ SWORD_WINDOWS = {
 }
 ATTACK_STATES = {State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST, State.SHOOT}
 FREE_STATES = {State.IDLE, State.RUN, State.AIRBORNE}
+# (27) Cancelling a dash into these keeps the rest of the dash path (the move goes on sliding).
+DASH_CARRY = {State.ATTACK, State.AIR_ATTACK, State.SHOOT, State.AIM, State.AIRBORNE}
+# (27) A jump may cancel these once their last hit window is over (the recovery).
+JUMP_CANCEL = {State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.SHOOT}
 NO_INPUT = {State.STUN, State.DEATH, State.RECOIL, State.ULT_CAST}
 SPECIAL_SLASH_SPEED = 0.8
 AIM_TILT_MAX = 0.75            # rad: swings tilt with the aim at most this far (22)
@@ -175,6 +189,19 @@ class Fighter:
     dash_left: float = 0.0
     dash_dir: tuple = (0.0, 0.0, 1.0)
     jump_buffer: float = 0.0
+    landed: bool = False           # (28) the current basic connected: a special may cancel it
+    buffered_special: bool = False
+    air_dash: bool = True          # (28) one cooldown-free dash per airtime, back on landing
+    move_in: bool = False          # (29) WASD held this frame
+    buf_light: float = 0.0         # (30) input buffer (s left) for presses refused by duel.gate
+    buf_special: float = 0.0
+    buf_dash: float = 0.0
+    swing_speed: float = 1.0       # (30) clip speed of the current attack after its wind-up
+    magnet_yaw: float = 0.0        # (30) melee magnetism: extra facing toward the target...
+    magnet_left: float = 0.0       # ...and the step-in still to cover
+    magnet_dir: tuple = (0.0, 0.0, 1.0)
+    slide_t: float = 0.0           # (28) easing out of a dash slide
+    coyote: float = 0.0            # (27) time left to ground-jump after leaving the floor
     terrain: object = None
     ground: float = 0.0
     # Revision 8: combos, statuses, kit states
@@ -259,6 +286,66 @@ class Fighter:
         """A basic press near the end of a combo swing queues the next step."""
         w = self.windows()
         return self.state == State.ATTACK and bool(w) and self.frame >= w[-1][1] - 2
+
+    def dash_cancel(self) -> bool:
+        """(27) A dash can be cancelled into an attack, a special or a jump."""
+        return self.state == State.DASH and self.can_act()
+
+    def hit_cancel(self) -> bool:
+        """(28) A basic that connected can be cancelled straight into the special."""
+        return self.state in (State.ATTACK, State.AIR_ATTACK) and self.landed and self.stun <= 0
+
+    def special_cancel(self) -> bool:
+        """(30) A basic can be cancelled into the special once it connected, or in its recovery."""
+        return self.hit_cancel() or (self.state in (State.ATTACK, State.AIR_ATTACK) and self.recovering()
+                                     and self.stun <= 0)
+
+    def _reach(self) -> float:
+        if self.kit.kit == "chains":
+            return 3.6
+        best = 0.0
+        for part in self.rig.weapons:
+            if part.on_socket and part.dropped is None and part.matrix is not None and self.rig.part_visible(part):
+                best = max(best, length(sub(part.tip, part.base)))
+        return 0.75 * self.rig.scale + best
+
+    def _aim_magnet(self) -> None:
+        """(30) Melee magnetism: an opponent inside the weapon's reach and within 30 deg of
+        the aim pulls the swing toward it (facing) and the fighter steps in up to 0.5 m."""
+        self.magnet_yaw, self.magnet_left = 0.0, 0.0
+        opp = self.opponent_ref
+        if opp is None or opp.state == State.DEATH or self.kit.kit in ("cannon", "crossbow"):
+            return
+        to = (opp.position[0] - self.position[0], 0.0, opp.position[2] - self.position[2])
+        d = math.hypot(to[0], to[2])
+        reach = self._reach()
+        if d < 0.05 or d > reach + MAGNET_EXTRA or abs(opp.position[1] - self.position[1]) > 2.0:
+            return
+        base = self.view_yaw if self.view_yaw is not None else self.yaw
+        dy = (math.atan2(to[0], to[2]) - base + math.pi) % (2 * math.pi) - math.pi
+        if abs(dy) > MAGNET_CONE:
+            return
+        self.magnet_yaw = dy
+        self.magnet_dir = (to[0] / d, 0.0, to[2] / d)
+        self.magnet_left = max(0.0, min(MAGNET_SLIDE, d - reach * 0.7))
+
+    def magnet_offset(self) -> float:
+        if self.magnet_yaw == 0.0:
+            return 0.0
+        w = self.windows()
+        start = w[0][0] if w else 6.0
+        return self.magnet_yaw * min(1.0, self.frame / max(1.0, start))
+
+    def recovering(self) -> bool:
+        """(27) Past the last hit window of the current move: free to jump out of it."""
+        if self.state not in JUMP_CANCEL or not self.can_act():
+            return False
+        w = self.windows()
+        if self.kit.kit == "cannon" and self.state in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
+            return self.frame > 13                     # the shot is out
+        if not w:
+            return self.state_time > 0.25
+        return self.frame > w[-1][1]
 
     def can_dash(self) -> bool:
         return self.state not in (State.DEATH, State.RECOIL, State.DASH, State.STUN, State.ULT_TARGET,
@@ -345,12 +432,23 @@ class Fighter:
         if st == self.state and not restart:
             return
         leaving_attack = self.state == State.ATTACK and st != State.ATTACK
+        if self.dash_left > 0.0 and st != State.DASH and not (self.state in (State.DASH, *DASH_CARRY)
+                                                             and st in DASH_CARRY):
+            self.dash_left = 0.0                      # (27) anything else stops the carried dash
+            vx, vy, vz = self.velocity
+            hs = math.hypot(vx, vz)
+            cap = RUN_SPEED * self.kit.move
+            if hs > cap:
+                self.velocity = (vx * cap / hs, vy, vz * cap / hs)
         if self.state == State.ULT_TARGET and st != State.ULT_TARGET and st != State.DEATH:
             self.nuke_ready = True                    # the nuke stays loaded even if the load is cut short
         self.state = st
         self.state_time = 0.0
         self.hit_targets.clear()
         self.windows_seen.clear()
+        if st in (State.ATTACK, State.AIR_ATTACK):
+            self.landed = False
+            self.buffered_special = False
         if leaving_attack:
             self.combo_timer = data.COMBO_RESET_SEC
         if st == State.STUN:                         # freeze the current pose (19.3)
@@ -375,10 +473,16 @@ class Fighter:
                 speed = data.PAWN_SWING_SPEED.get(self.piece, 0.75)
             elif st in (State.SPECIAL, State.ULT_CAST):
                 speed = data.PAWN_SKILL_SPEED.get(self.piece, 1.0)
-        if st in (State.ATTACK, State.SPECIAL) and self.family in TILT_FAMILIES and not self.airborne:
+        if st in (State.ATTACK, State.SPECIAL) and self.family in TILT_FAMILIES and not self.airborne \
+                and not (st == State.ATTACK and self.move_in):     # (29) walking: WASD keeps the legs
             fw = self.rig.forward()                 # step into the swing (22)
             self.velocity = (fw[0] * ATTACK_STEP, self.velocity[1], fw[2] * ATTACK_STEP)
         self.rig.play(self.clip_for(st), restart=True, speed=speed)
+        self.swing_speed = speed
+        if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
+            self._aim_magnet()
+        else:
+            self.magnet_yaw, self.magnet_left = 0.0, 0.0
         self.events.append(("enter", st, None))
 
     # -- impulses & statuses (called by the engine) --------------------------------------------
@@ -386,6 +490,7 @@ class Fighter:
         """Knockback / launch. A dashing fighter ignores forced movement (19.3)."""
         if self.state == State.DEATH or (controls and self.dashing) or self.invulnerable:
             return False
+        self.dash_left = 0.0
         self.velocity = vel
         self.position = (self.position[0], max(self.position[1], self.ground + 0.02), self.position[2])
         self.knock_t = KNOCK_NO_CONTROL
@@ -419,6 +524,8 @@ class Fighter:
             self.nuke_ready = False
 
     def start_dash(self, move) -> None:
+        if self.airborne:
+            self.air_dash = False
         d = norm((move[0], 0.0, move[1])) if length((move[0], 0.0, move[1])) > 0.1 else self.rig.forward()
         self.dash_dir = d
         self.dash_left = data.DASH_TIME
@@ -426,6 +533,7 @@ class Fighter:
         self.events.append(("dash", State.DASH, None))
 
     def jump(self, vy: float) -> None:
+        self.coyote = 0.0
         self.velocity = (self.velocity[0], vy, self.velocity[2])
         self.position = (self.position[0], max(self.position[1], self.ground + 0.02), self.position[2])
         self.hover_left = 0.0
@@ -455,6 +563,15 @@ class Fighter:
     def update(self, dt: float, intent: Intent, opponent: "Fighter | None") -> None:
         self.events.clear()
         self.jump_buffer = JUMP_BUFFER if intent.jump else max(0.0, self.jump_buffer - dt)
+        self.buf_light = max(0.0, self.buf_light - dt)
+        self.buf_special = max(0.0, self.buf_special - dt)
+        self.buf_dash = max(0.0, self.buf_dash - dt)
+        if not self.airborne:
+            self.air_jumps = 0                        # (27) touching down always gives the jumps back
+            self.air_dash = True                      # (28) ... and the free air dash
+            self.coyote = COYOTE_TIME
+        else:
+            self.coyote = max(0.0, self.coyote - dt)
         self.hit_flash = max(0.0, self.hit_flash - dt * 5.0)
         self.buff_t = max(0.0, self.buff_t - dt)
         self.burn_t = max(0.0, self.burn_t - dt)
@@ -462,6 +579,8 @@ class Fighter:
         self.climb_cd = max(0.0, self.climb_cd - dt)
         self.suspend_t = max(0.0, self.suspend_t - dt)
         self.slow_t = max(0.0, self.slow_t - dt)
+        self.slide_t = max(0.0, self.slide_t - dt)
+        self.move_in = length((intent.move[0], 0.0, intent.move[1])) > 0.1
         if self.ult_left > 0.0 and self.state != State.ULT_TARGET:
             self.ult_left = max(0.0, self.ult_left - dt)
         if self.combo_timer > 0.0 and self.state != State.ATTACK:
@@ -473,6 +592,8 @@ class Fighter:
         if frozen:
             if intent.light and self.can_buffer():
                 self.buffered_light = True
+            if intent.special and self.hit_cancel():
+                self.buffered_special = True
             self.hitstop = max(0.0, self.hitstop - dt)
             if self.hitstop <= 0.0 and self.pending_recoil is not None:
                 self.recoil(self.pending_recoil)
@@ -512,7 +633,7 @@ class Fighter:
         if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST, State.ULT_TARGET,
                   State.AIM, State.SHOOT, State.BLOCK):
             if intent.face_yaw is not None:
-                self.yaw = intent.face_yaw
+                self.yaw = intent.face_yaw + self.magnet_offset()      # (30) melee magnetism
                 self.rig.yaw = self.yaw
             elif opponent is not None:
                 to = sub(opponent.position, self.position)
@@ -589,8 +710,19 @@ class Fighter:
         if st == State.DASH:
             if self.dash_left <= 0.0:
                 self.events.append(("dash_end", st, None))
-                self.enter(State.AIRBORNE if self.airborne else State.IDLE)
-            return
+                if length((it.move[0], 0.0, it.move[1])) > 0.1 and self.can_act():
+                    # (28) holding a direction: slide out of the dash into the run, keeping speed
+                    m = norm((it.move[0], 0.0, it.move[1]))
+                    top = (RUN_SPEED if not self.airborne else AIR_SPEED) * self.kit.move * DASH_SLIDE
+                    self.velocity = (m[0] * top, self.velocity[1], m[2] * top)
+                    self.slide_t = SLIDE_SEC
+                    self.enter(State.AIRBORNE if self.airborne else State.RUN)
+                else:
+                    self.enter(State.AIRBORNE if self.airborne else State.IDLE)
+                return
+            if not (it.light or it.special or it.jump):
+                return
+            # (27) attack / special / jump out of the dash: handled by the free-state code below
         if st == State.ULT_TARGET:
             # (26) Only the loading animation: then the Cannon is back to normal, with the nuke
             # as its next basic attack.
@@ -638,7 +770,20 @@ class Fighter:
         if st in ATTACK_STATES:
             if it.light and self.can_buffer():
                 self.buffered_light = True
+            if (it.special or self.buffered_special) and self.special_cancel():
+                self.buffered_special = False
+                self.buffered_light = False
+                self._start_special()                    # (28) basic -> special cancel
+                return
+            if (it.jump or (self.jump_buffer > 0.0 and not self.airborne)) and self.recovering() \
+                    and self._try_jump(it.jump):
+                self.buffered_light = False
+                return
             self._event_windows()
+            w = self.windows()
+            if st in (State.ATTACK, State.AIR_ATTACK) and w and k not in ("cannon", "crossbow"):
+                # (30) quick wind-up: the clip runs faster until the first hit frame
+                self.rig.speed = self.swing_speed * (WINDUP_SPEED if self.frame < w[0][0] else 1.0)
             if (k == "queen" and st == State.ATTACK and self.combo_step == 2 and "leap" not in self.windows_seen
                     and self.frame >= data.DRAGON_LEAP_FRAME):
                 self.windows_seen.add("leap")                  # combo 3: jump, then cleave from the air (25)
@@ -691,7 +836,7 @@ class Fighter:
                 self.ult_left = 0.0
             self.enter(State.SHOOT)                     # left-hand throw (24)
             return
-        if it.light or (k == "crossbow" and it.light_held):
+        if it.light or (k == "crossbow" and it.light_held and st != State.DASH):
             if k == "crossbow":
                 self.charge = 0.0
                 self.enter(State.AIM)
@@ -701,21 +846,13 @@ class Fighter:
                 self.enter(State.AIR_ATTACK)
             return
         if it.jump or (grounded and self.jump_buffer > 0.0):
-            if grounded:
-                self.jump_buffer = 0.0
-                self.air_jumps = 0
-                self.jump(JUMP_VY)
-                self.enter(State.AIRBORNE)
-                return
             if self.flying:
                 self.fly_extra = min(FLIGHT_MAX_Y - FLIGHT_ALT, self.fly_extra + 1.5)   # SPACE climbs higher
                 return
-            if self.air_jumps < (2 if self.mounted else 1) and it.jump:   # double (mounted: triple) jump
-                self.air_jumps += 1
-                self.jump(data.DOUBLE_JUMP_VY)
-                self.events.append(("double_jump", st, None))
-                self.enter(State.AIRBORNE)
+            if self._try_jump(it.jump):
                 return
+        if st == State.DASH:
+            return                                   # (27) nothing usable pressed: keep dashing
         if not grounded:
             if st != State.AIRBORNE:
                 self.enter(State.AIRBORNE)
@@ -730,6 +867,23 @@ class Fighter:
                 self.enter(State.RUN)
         elif st != State.IDLE:
             self.enter(State.IDLE)
+
+    def _try_jump(self, pressed: bool) -> bool:
+        """Ground jump (also just after leaving a ledge: coyote time) or the double jump (27)."""
+        if not self.airborne or (self.coyote > 0.0 and self.velocity[1] <= 0.0):
+            self.jump_buffer = 0.0
+            self.air_jumps = 0
+            self.jump(JUMP_VY)
+            self.enter(State.AIRBORNE)
+            return True
+        if pressed and self.air_jumps < (2 if self.mounted else 1):   # double (mounted: triple) jump
+            self.air_jumps += 1
+            self.jump_buffer = 0.0
+            self.jump(data.DOUBLE_JUMP_VY)
+            self.events.append(("double_jump", self.state, None))
+            self.enter(State.AIRBORNE)
+            return True
+        return False
 
     def _start_basic(self) -> None:
         n = len(self.kit.combo)
@@ -846,6 +1000,17 @@ class Fighter:
             speed = peak * math.sqrt(max(0.0, math.sin(math.pi * min(1.0, u))))
             vx, vy, vz = self.dash_dir[0] * speed, 0.0, self.dash_dir[2] * speed
             self.dash_left -= dt
+        elif st != State.DASH and st in DASH_CARRY and self.dash_left > 0.0:
+            # (27) a cancelled dash keeps sliding along its path (same speed curve)
+            u = 1.0 - max(0.0, self.dash_left) / data.DASH_TIME
+            peak = data.DASH_DISTANCE * self.kit.dash / (data.DASH_TIME * DASH_SHAPE)
+            speed = peak * math.sqrt(max(0.0, math.sin(math.pi * min(1.0, u))))
+            vx, vz = self.dash_dir[0] * speed, self.dash_dir[2] * speed
+            self.dash_left -= dt
+            if self.dash_left <= 0.0:
+                cap = RUN_SPEED * self.kit.move               # the burst is over: leave at most a run
+                if speed > cap:
+                    vx, vz = vx * cap / speed, vz * cap / speed
         elif st == State.MISSILE and self.state_time < data.MISSILE_MORPH:
             vx, vy, vz = 0.0, 1.2, 0.0                       # rises slowly while it transforms (25)
         elif st == State.MISSILE:
@@ -870,7 +1035,9 @@ class Fighter:
                 run *= data.SLOW_FACTOR                 # netted (24)
             if st == State.WHIRL:
                 run *= 0.35
-            if st == State.RUN:
+            # (29) basic attacks are an upper-body swing: on the ground WASD keeps full run control
+            walk_swing = st == State.ATTACK and moving and controllable and not self.airborne
+            if st == State.RUN or walk_swing:
                 # Build up speed (22): a few walking steps, then a jog, then a full run.
                 s = math.hypot(vx, vz)
                 if moving:
@@ -884,7 +1051,8 @@ class Fighter:
                         d = m
                     fw = self.rig.forward()
                     cap = run * (BACKPEDAL_FACTOR if d[0] * fw[0] + d[2] * fw[2] < -0.35 else 1.0)
-                    s = min(cap, s + run / RUN_ACCEL_TIME * dt) if s < cap else max(cap, s - run * 4.0 * dt)
+                    s = min(cap, s + run / RUN_ACCEL_TIME * dt) if s < cap else max(
+                        cap, s - run * ((DASH_SLIDE - 1.0) / SLIDE_SEC if self.slide_t > 0.0 else 4.0) * dt)
                     vx, vz = d[0] * s, d[2] * s
             elif self.airborne:
                 if moving and controllable:
@@ -922,6 +1090,10 @@ class Fighter:
                     self.hover_left -= dt
                     vy = max(vy, -HOVER_MAX_FALL)
         x, y, z = x + vx * dt, y + vy * dt, z + vz * dt
+        if self.magnet_left > 0.0 and st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
+            step = min(self.magnet_left, MAGNET_SPEED * dt)            # (30) step in toward the target
+            self.magnet_left -= step
+            x, z = x + self.magnet_dir[0] * step, z + self.magnet_dir[2] * step
         edge = abs(x) > ARENA_HALF or abs(z) > ARENA_HALF
         x = max(-ARENA_HALF, min(ARENA_HALF, x))
         z = max(-ARENA_HALF, min(ARENA_HALF, z))

@@ -32,6 +32,8 @@ class App:
         rl.set_window_min_size(1024, 600)
         self.target_fps = self._frame_pacing()
         rl.set_exit_key(rl.KEY_NULL)
+        from ..combat import audio
+        audio.install()                                 # (31) one sound bank for menu, board and duel
 
         self.profile = Profile.load()
         self.fonts = load_fonts()
@@ -301,8 +303,10 @@ class App:
             self._ui_rt = None
         self.assets.unload()
         self.fonts.unload()
+        from ..combat import audio
+        audio.shutdown()
         if rl.is_audio_device_ready():
-            rl.close_audio_device()           # opened lazily by the first duel
+            rl.close_audio_device()           # opened once at start (31)
         rl.close_window()
 
 

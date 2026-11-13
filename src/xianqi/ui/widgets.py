@@ -214,6 +214,11 @@ def glow_line(cx: float, y: float, width: float, color_a, color_b, alpha: float)
     rl.end_blend_mode()
 
 
+def _ui_sfx(name: str, volume: float = 1.0) -> None:
+    from ..combat.audio import sfx
+    sfx(name, volume)
+
+
 class TextButton:
     def __init__(self, label: str, on_click: Callable[[], None], size: float = 38, accent=config.RED_ACCENT,
                  accent2=config.CYAN_ACCENT, enabled: bool = True, hint: str = "") -> None:
@@ -246,17 +251,22 @@ class TextButton:
         m = rl.measure_text_ex(btn_font, lbl, s, 3)
         pad = 14 * bsc
         self.rect = rl.Rectangle(self.cx - m.x / 2 - pad, self.cy - m.y / 2 - pad * 0.5, m.x + pad * 2, m.y + pad)
+        was = self.hovered
         self.hovered = self.enabled and rl.check_collision_point_rec(mouse, self.rect)
+        if self.hovered and not was:
+            _ui_sfx("ui_hover")                       # (31) soft blip when the mouse arrives
         active = self.hovered or (self.focused and self.enabled)
         self.scale = damp(self.scale, 1.10 if active else 1.0, 16.0, dt)
         self.glow = damp(self.glow, 1.0 if active else 0.0, 12.0, dt)
         if self.hovered and clicked:
+            _ui_sfx("ui_click")
             self.on_click()
             return True
         return False
 
     def activate(self) -> None:
         if self.enabled:
+            _ui_sfx("ui_click")
             self.on_click()
 
     def draw(self, font, draw_hint: bool = True, alpha: float = 1.0) -> None:
@@ -515,6 +525,7 @@ class Selector:
             self.hovered = self.hovered or hot
             self.hover[i] = damp(self.hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
+                _ui_sfx("ui_hover", 1.2)
                 self.on_step(-1 if i == 0 else 1)
 
     def draw(self, font) -> None:

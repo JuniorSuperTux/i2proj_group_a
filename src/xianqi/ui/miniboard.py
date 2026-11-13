@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pyray as rl
 
 from .. import config
@@ -25,33 +27,6 @@ def _pt(rect, x: int, y: int):
     yy = 9 - y
     py = rect.y + cell * (yy + 0.5) + (gap if y <= 4 else 0)
     return rl.Vector2(px, py)
-
-
-def draw_queen_icon(p, r: float, body, rim, alpha: float = 1.0) -> None:
-    """2D western-queen silhouette (CLAUDE.md 19.11): base, waist, collar and a
-    pointed crown with balls - used wherever the promoted piece is drawn flat."""
-
-    def V(x, y):
-        return rl.Vector2(p.x + x * r, p.y + y * r)
-
-    for dx, dy, col, a in ((0.06, 0.08, (0, 0, 0), 0.5), (0.0, 0.0, body, 1.0)):
-        c = C(col, a * alpha)
-        rl.draw_rectangle_rounded(rl.Rectangle(p.x + (-0.80 + dx) * r, p.y + (0.62 + dy) * r, 1.6 * r, 0.32 * r),
-                                  0.5, 6, c)                                       # foot
-        rl.draw_triangle(V(-0.50 + dx, 0.66 + dy), V(-0.22 + dx, -0.15 + dy), V(-0.04 + dx, 0.66 + dy), c)
-        rl.draw_triangle(V(0.04 + dx, 0.66 + dy), V(0.22 + dx, -0.15 + dy), V(0.50 + dx, 0.66 + dy), c)
-        rl.draw_rectangle_rec(rl.Rectangle(p.x + (-0.24 + dx) * r, p.y + (-0.15 + dy) * r, 0.48 * r, 0.82 * r), c)
-        rl.draw_rectangle_rounded(rl.Rectangle(p.x + (-0.45 + dx) * r, p.y + (-0.30 + dy) * r, 0.9 * r, 0.2 * r),
-                                  0.6, 6, c)                                       # collar
-        for k in range(5):                                                         # crown points
-            x = -0.62 + 0.31 * k
-            rl.draw_triangle(V(x - 0.13 + dx, -0.32 + dy), V(x + dx, -0.82 + dy), V(x + 0.13 + dx, -0.32 + dy), c)
-            rl.draw_circle_v(V(x + dx, -0.86 + dy), 0.09 * r, c)
-    for k in range(5):
-        x = -0.62 + 0.31 * k
-        rl.draw_circle_v(V(x, -0.86), 0.06 * r, C(rim, alpha))
-    rl.draw_rectangle_rec(rl.Rectangle(p.x - 0.45 * r, p.y - 0.23 * r, 0.9 * r, 0.05 * r), C(rim, 0.9 * alpha))
-    rl.draw_rectangle_rec(rl.Rectangle(p.x - 0.80 * r, p.y + 0.62 * r, 1.6 * r, 0.05 * r), C(rim, 0.9 * alpha))
 
 
 def board_height(width: float) -> float:
@@ -106,15 +81,22 @@ def draw_mini_board(font, rect, board: Board | None = None, moves=(), captures=(
             rim = (255, 200, 110) if red else (150, 232, 255)
             if focus == (x, y):
                 rl.draw_circle_v(p, r * 1.35, C(rim, 0.18 * alpha))
-            if piece.kind is Kind.QUEEN:
-                draw_queen_icon(p, r * 1.15, body, rim, alpha)
-                continue
             rl.draw_circle_v(rl.Vector2(p.x + 2, p.y + 3), r, C((0, 0, 0), 0.5 * alpha))
             rl.draw_circle_v(p, r, C(body, alpha))
             rl.draw_ring(p, r * 0.80, r * 0.88, 0, 360, 48, C(rim, 0.9 * alpha))
             gs = r * 2.00
             m = rl.measure_text_ex(cjk, piece.glyph, gs, 0)
-            rl.draw_text_ex(cjk, piece.glyph, rl.Vector2(p.x - m.x / 2, p.y - m.y / 2), gs, 0, C(rim, alpha))
+            gp = rl.Vector2(p.x - m.x / 2, p.y - m.y / 2)
+            if piece.kind is Kind.QUEEN:
+                # (30) Dragon: the glyph is a team-coloured neon tube with a soft halo
+                neon = (235, 12, 42) if red else (0, 229, 255)
+                for k in range(12):
+                    t = k * math.pi / 6
+                    rl.draw_text_ex(cjk, piece.glyph, rl.Vector2(gp.x + math.cos(t) * r * 0.07, gp.y + math.sin(t) * r * 0.07),
+                                    gs, 0, C(neon, 0.16 * alpha))
+                rl.draw_text_ex(cjk, piece.glyph, gp, gs, 0, C(neon, alpha))
+                continue
+            rl.draw_text_ex(cjk, piece.glyph, gp, gs, 0, C(rim, alpha))
     for sq in captures:
         p = _pt(rect, *sq)
         rl.draw_ring(p, cell * 0.46, cell * 0.52, 0, 360, 48, C(config.RED_ACCENT, alpha))

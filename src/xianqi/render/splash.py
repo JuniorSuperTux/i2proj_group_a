@@ -201,6 +201,14 @@ class SplashSystem:
                 if f.pos[1] <= level + 0.05:
                     f.splashed = True
                     self.impact(f.pos[0], f.pos[2], min(1.3, 0.7 + abs(f.vel[1]) * 0.08))
+                    from ..combat.audio import sfx                 # (31) the battlefield answers
+                    if env is Env.SEA:
+                        sfx("splash")
+                    elif env is Env.LAVA:
+                        sfx("splash", 0.45, pitch=0.7)
+                        sfx("lava")
+                    else:
+                        sfx("cloud", 0.9, pitch=0.7)
                     if env is Env.SKY:
                         f.vel = [f.vel[0] * 0.5, f.vel[1] * 0.5, f.vel[2] * 0.5]
                     else:
@@ -291,7 +299,7 @@ class SplashSystem:
                 h = f.heat
                 w.set_vec("u_emissive", (1.6 * h, 0.35 * h * h, 0.05 * h))
                 w.set_vec("u_tintColor", (1.0 - 0.75 * h, 1.0 - 0.8 * h, 1.0 - 0.8 * h))  # charring
-            assets.mesh_for(f.piece.kind).draw(assets.piece_mat[(f.piece.kind, f.piece.side)], self._faller_transform(f))
+            assets.draw_piece(f.piece.kind, f.piece.side, self._faller_transform(f))
             if f.heat > 0:
                 w.set_vec("u_emissive", (0.0, 0.0, 0.0))
                 w.set_vec("u_tintColor", (1.0, 1.0, 1.0))
