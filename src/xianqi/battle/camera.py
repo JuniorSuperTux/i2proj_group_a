@@ -99,7 +99,8 @@ class ThirdPersonCamera:
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         px, py, pz = self._pivot
         cam_pos = (px - f[0] * self._dist * cp, py + self._dist * sp, pz - f[2] * self._dist * cp)
-        cam_pos = (cam_pos[0], max(0.35, cam_pos[1]), cam_pos[2])     # never under the arena floor
+        floor_y = self.terrain.surface_y(cam_pos[0], cam_pos[2]) if self.terrain is not None else 0.0
+        cam_pos = (cam_pos[0], max(floor_y + 0.35, cam_pos[1]), cam_pos[2])     # never under sloped terrain or floor
         # Back against a wall (21.1): the boom from the pivot to the camera runs into a
         # box. Pull the camera in front of the wall; when there's too little room, blend
         # into a first-person view from the eyes. Facing the wall never triggers this:

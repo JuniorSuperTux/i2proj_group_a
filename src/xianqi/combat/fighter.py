@@ -61,6 +61,8 @@ FLIGHT_MAX_Y = 9.0
 FLIGHT_ALT = 4.0             # elephant ult lifts straight to this height above the ground
 DASH_SHAPE = 0.7628          # integral of sqrt(sin(pi u)) on [0, 1]: smooth dash speed curve (20.7)
 CLIMB_COOLDOWN = 0.4
+COYOTE_TIME = 0.12           # grace window to jump after running off a ledge
+SLOPE_SNAP_DOWN = 0.45       # max downhill drop per step that stays glued to slopes
 KNOCK_NO_CONTROL = 0.35      # s without air control after a knockback
 
 
@@ -202,6 +204,9 @@ class Fighter:
     gallop: float = 0.0             # Horse mount: distance travelled (leg swing)
     slow_t: float = 0.0             # netted: movement slowed (24)
     missile_dir: tuple = (0.0, 0.0, 1.0)
+    coyote_t: float = 0.0           # ledge jump grace timer
+    wall_push_t: float = 0.0        # intentional push duration into wall/cliff before climbing
+    step_visual_y: float = 0.0      # smoothed visual vertical offset across step-ups
 
     # -- identity -------------------------------------------------------------------
     @property
@@ -218,7 +223,7 @@ class Fighter:
 
     @property
     def airborne(self) -> bool:
-        return self.position[1] > self.ground + 0.001 or self.velocity[1] > 0.0
+        return self.position[1] > self.ground + 0.05 or self.velocity[1] > 0.1
 
     @property
     def frame(self) -> float:
@@ -577,7 +582,12 @@ class Fighter:
         if st == State.DASH:
             if self.dash_left <= 0.0:
                 self.events.append(("dash_end", st, None))
-                self.enter(State.AIRBORNE if self.airborne else State.IDLE)
+                if self.airborne:
+                    self.enter(State.AIRBORNE)
+                elif length((it.move[0], 0.0, it.move[1])) > 0.1:
+                    self.enter(State.RUN)
+                else:
+                    self.enter(State.IDLE)
             return
         if st == State.ULT_TARGET:
             self.timer -= dt
@@ -658,16 +668,27 @@ class Fighter:
             return
 
         grounded = not self.airborne
+        if grounded:
+            self.coyote_t = COYOTE_TIME
+        else:
+            self.coyote_t = max(0.0, self.coyote_t - dt)
         moving = length((it.move[0], 0.0, it.move[1])) > 0.1
         if moving and self.terrain is not None and not self.flying and self.climb_cd <= 0.0:
             m = norm((it.move[0], 0.0, it.move[1]))
             hit = self.terrain.wall_ahead(self.position[0], self.position[1], self.position[2], m[0], m[2])
-            if hit is not None and dot2(m, hit[1]) < -0.6 and (not grounded or self.state_time > 0.15):
-                self.climb_box, self.climb_n = hit
-                self.velocity = (0.0, 0.0, 0.0)
-                self.enter(State.CLIMB)
-                self.events.append(("climb", State.CLIMB, True))
-                return
+            if hit is not None and dot2(m, hit[1]) < -0.55:
+                self.wall_push_t += dt
+                if not grounded or self.wall_push_t >= 0.08:
+                    self.climb_box, self.climb_n = hit
+                    self.velocity = (0.0, 0.0, 0.0)
+                    self.wall_push_t = 0.0
+                    self.enter(State.CLIMB)
+                    self.events.append(("climb", State.CLIMB, True))
+                    return
+            else:
+                self.wall_push_t = 0.0
+        else:
+            self.wall_push_t = 0.0
         if it.special:
             self._start_special()
             return
@@ -690,9 +711,11 @@ class Fighter:
             else:
                 self.enter(State.AIR_ATTACK)
             return
-        if it.jump or (grounded and self.jump_buffer > 0.0):
-            if grounded:
+        can_ground_jump = grounded or (self.coyote_t > 0.0 and self.air_jumps == 0 and self.velocity[1] <= 0.0)
+        if it.jump or (can_ground_jump and self.jump_buffer > 0.0):
+            if can_ground_jump:
                 self.jump_buffer = 0.0
+                self.coyote_t = 0.0
                 self.air_jumps = 0
                 self.jump(JUMP_VY)
                 self.enter(State.AIRBORNE)
@@ -753,9 +776,8 @@ class Fighter:
             self.enter(State.SPECIAL)
 
     def _climb(self, dt: float, it: Intent) -> None:
-        """Climb (19.2, 20.6): the fighter sticks to the climbed box. Its normal is the
-        direction from the closest point on the box, so sideways movement wraps
-        around vertical edges (two hands on two faces at the corner)."""
+        """Climb (19.2, 20.6): supports both Box obstacles (wrapping around corners)
+        and steep terrain cliffs (auto-vaulting onto walkable ridge crests)."""
         from ..battle.terrain import FIGHTER_RADIUS
         b = self.climb_box
         n = self.climb_n
@@ -775,35 +797,99 @@ class Fighter:
         else:
             into = -(m[0] * n[0] + m[2] * n[2])             # AI: pushing toward the wall = up
             lat = m[0] * side[0] + m[2] * side[2]
-        if it.jump or b is None:                              # kick off the wall
+        if it.jump or b is None:                              # kick off the wall / cliff
             self.velocity = (n[0] * 5.5, 9.0, n[2] * 5.5)
             self._leave_climb(State.AIRBORNE)
             return
         x, y, z = self.position
         y += into * CLIMB_UP * dt
-        x += side[0] * lat * CLIMB_SIDE * dt
-        z += side[2] * lat * CLIMB_SIDE * dt
-        cx, cz = min(max(x, b.x0), b.x1), min(max(z, b.z0), b.z1)
-        nx, nz = x - cx, z - cz
-        L = math.hypot(nx, nz)
-        if L < 1e-5:
-            nx, nz, L = n[0], n[2], 1.0
-        n = (nx / L, 0.0, nz / L)
-        x, z = cx + n[0] * FIGHTER_RADIUS, cz + n[2] * FIGHTER_RADIUS
-        if y >= b.top - 0.45 and into > 0.0:                  # over the edge: step onto the top
-            inset = min(0.45, 0.5 * min(b.x1 - b.x0, b.z1 - b.z0) - 0.05)
-            self.position = (cx - n[0] * inset, b.top, cz - n[2] * inset)
-            self.ground = b.top
+        x = max(-ARENA_HALF, min(ARENA_HALF, x + side[0] * lat * CLIMB_SIDE * dt))
+        z = max(-ARENA_HALF, min(ARENA_HALF, z + side[2] * lat * CLIMB_SIDE * dt))
+
+        if b.kind == "cliff" and self.terrain is not None:
+            nx, _ny, nz = self.terrain.surface_normal(x, z)
+            hlen = math.hypot(nx, nz)
+            if hlen > 1e-4:
+                n = (nx / hlen, 0.0, nz / hlen)
+            if into > 0.0:
+                # Track sloped cliff faces horizontally as y climbs so we hug the slope up to the crest
+                # without penetrating vertical walls ahead of our chest.
+                step = min(0.12, CLIMB_UP * dt * 1.4)
+                for _ in range(4):
+                    probe_x = max(-ARENA_HALF, min(ARENA_HALF, x - n[0] * 0.25))
+                    probe_z = max(-ARENA_HALF, min(ARENA_HALF, z - n[2] * 0.25))
+                    if self.terrain.surface_y(probe_x, probe_z) >= y - 0.10:
+                        break
+                    cand_x = max(-ARENA_HALF, min(ARENA_HALF, x - n[0] * step))
+                    cand_z = max(-ARENA_HALF, min(ARENA_HALF, z - n[2] * step))
+                    guard_x = max(-ARENA_HALF, min(ARENA_HALF, cand_x - n[0] * 0.15))
+                    guard_z = max(-ARENA_HALF, min(ARENA_HALF, cand_z - n[2] * 0.15))
+                    if self.terrain.surface_y(guard_x, guard_z) > y + 0.25:
+                        break
+                    x, z = cand_x, cand_z
+                nx2, _ny2, nz2 = self.terrain.surface_normal(x, z)
+                hlen2 = math.hypot(nx2, nz2)
+                if hlen2 > 1e-4:
+                    n = (nx2 / hlen2, 0.0, nz2 / hlen2)
+            sy_here = self.terrain.surface_y(x, z)
+            if sy_here > y + 0.08:
+                push = min(0.50, (sy_here - y) * 1.2 + 0.04)
+                x = max(-ARENA_HALF, min(ARENA_HALF, x + n[0] * push))
+                z = max(-ARENA_HALF, min(ARENA_HALF, z + n[2] * push))
+                sy_here = self.terrain.surface_y(x, z)
+            if into > 0.0:
+                for dist in (0.45, 0.75):
+                    ahead_x = max(-ARENA_HALF, min(ARENA_HALF, x - n[0] * dist))
+                    ahead_z = max(-ARENA_HALF, min(ARENA_HALF, z - n[2] * dist))
+                    if self.terrain.is_walkable_slope(ahead_x, ahead_z):
+                        crest_y = self.terrain.surface_y(ahead_x, ahead_z)
+                        if y >= crest_y - 0.50:
+                            self.step_visual_y = max(-0.45, y - crest_y)
+                            self.position = (ahead_x, crest_y, ahead_z)
+                            self.ground = crest_y
+                            self.velocity = (0.0, 0.0, 0.0)
+                            self._leave_climb(State.RUN if abs(lat) > 0.1 or into > 0.1 else State.IDLE)
+                            return
+            if into < 0.0 and self.terrain.is_walkable_slope(x, z) and y <= sy_here + 0.15:
+                self.position = (x, sy_here, z)
+                self.ground = sy_here
+                self._leave_climb(State.IDLE)
+                return
+            if abs(lat) > 0.1 and self.terrain.is_walkable_slope(x, z) and abs(y - sy_here) <= 0.45:
+                self.position = (x, sy_here, z)
+                self.ground = sy_here
+                self._leave_climb(State.RUN)
+                return
+            self.climb_n = n
+            self.position = (x, max(sy_here, y), z)
             self.velocity = (0.0, 0.0, 0.0)
-            self._leave_climb(State.IDLE)
-            return
-        if y <= 0.0 and into < 0.0:                           # climbed back down to the floor
-            self.position = (x, 0.0, z)
-            self._leave_climb(State.IDLE)
-            return
-        self.climb_n = n
-        self.position = (x, max(0.0, min(y, b.top - 0.45)), z)
-        self.velocity = (0.0, 0.0, 0.0)
+        else:
+            cx, cz = min(max(x, b.x0), b.x1), min(max(z, b.z0), b.z1)
+            nx, nz = x - cx, z - cz
+            L = math.hypot(nx, nz)
+            if L < 1e-5:
+                nx, nz, L = n[0], n[2], 1.0
+            n = (nx / L, 0.0, nz / L)
+            x, z = cx + n[0] * FIGHTER_RADIUS, cz + n[2] * FIGHTER_RADIUS
+            if y >= b.top - 0.45 and into > 0.0:                  # over the edge: step onto the top
+                inset = min(0.45, 0.5 * min(b.x1 - b.x0, b.z1 - b.z0) - 0.05)
+                self.step_visual_y = max(-0.45, y - b.top)
+                self.position = (cx - n[0] * inset, b.top, cz - n[2] * inset)
+                self.ground = b.top
+                self.velocity = (0.0, 0.0, 0.0)
+                self._leave_climb(State.IDLE)
+                return
+            floor_y = self.terrain.surface_y(x, z) if self.terrain is not None else 0.0
+            min_y = max(floor_y, b.base)
+            if y <= min_y and into < 0.0:                           # climbed back down to the floor/slope
+                self.position = (x, min_y, z)
+                self.ground = min_y
+                self._leave_climb(State.IDLE)
+                return
+            self.climb_n = n
+            self.position = (x, max(min_y, min(y, b.top - 0.45)), z)
+            self.velocity = (0.0, 0.0, 0.0)
+
         ref = CLIMB_REF_TOP if self.rig.clip == "Anim_Climb_Top" else CLIMB_REF
         if abs(into) > 0.1:                                    # loop rate follows the climb speed (22):
             rate = into * CLIMB_UP / ref                       # backwards when climbing down
@@ -892,6 +978,9 @@ class Fighter:
                 decay = math.exp(-dt * 8.0)
                 vx, vz = vx * decay, vz * decay
 
+        self.step_visual_y *= math.exp(-dt * 18.0)
+        was_grounded = not self.airborne
+        prev_y = y
         if st not in (State.DASH, State.MISSILE):
             if self.flying:
                 # Elephant ult (20.4): hovers at FLIGHT_ALT (+ SPACE climbs) without pressing anything.
@@ -908,31 +997,75 @@ class Fighter:
                 if hovering:
                     self.hover_left -= dt
                     vy = max(vy, -HOVER_MAX_FALL)
-        x, y, z = x + vx * dt, y + vy * dt, z + vz * dt
-        edge = abs(x) > ARENA_HALF or abs(z) > ARENA_HALF
-        x = max(-ARENA_HALF, min(ARENA_HALF, x))
-        z = max(-ARENA_HALF, min(ARENA_HALF, z))
-        if st == State.MISSILE:
-            opp = self.opponent_ref
-            near = opp is not None and opp.state != State.DEATH and math.dist(
-                (x, y + 1.0, z), (opp.position[0], opp.position[1] + 1.0, opp.position[2])) < 1.5
-            wall = self.terrain is not None and self.terrain.blocks((x, y + 0.9, z))
-            flying = self.state_time >= data.MISSILE_MORPH
-            low = y <= self.ground + 0.02 and self.state_time > data.MISSILE_MORPH + 0.15
-            if (flying and (near or wall or edge or low)) or self.timer <= 0.0:
-                self._missile_boom(x, y, z)                         # crash, or the time runs out (24, 25)
-                return
+
+        # Sub-stepped swept integration prevents tunneling/clipping at any speed (dash, plunge, knockback)
+        dx, dz = vx * dt, vz * dt
+        horiz = math.hypot(dx, dz)
+        steps = max(1, min(12, int(math.ceil(horiz / 0.15))))
+        sub_dt = dt / steps
+        edge = False
+        _n = None
+        for _ in range(steps):
+            nx_pos = x + vx * sub_dt
+            nz_pos = z + vz * sub_dt
+            if abs(nx_pos) > ARENA_HALF or abs(nz_pos) > ARENA_HALF:
+                edge = True
+            x = max(-ARENA_HALF, min(ARENA_HALF, nx_pos))
+            z = max(-ARENA_HALF, min(ARENA_HALF, nz_pos))
+            y += vy * sub_dt
+            if st == State.MISSILE:
+                opp = self.opponent_ref
+                near = opp is not None and opp.state != State.DEATH and math.dist(
+                    (x, y + 1.0, z), (opp.position[0], opp.position[1] + 1.0, opp.position[2])) < 1.5
+                wall = self.terrain is not None and self.terrain.blocks((x, y + 0.9, z))
+                flying = self.state_time >= data.MISSILE_MORPH
+                low = y <= self.ground + 0.02 and self.state_time > data.MISSILE_MORPH + 0.15
+                if (flying and (near or wall or edge or low)) or self.timer <= 0.0:
+                    self._missile_boom(x, y, z)                     # crash, or the time runs out (24, 25)
+                    return
+            if self.terrain is not None:
+                x, z, n_sub = self.terrain.resolve(x, y, z)
+                if n_sub is not None:
+                    _n = n_sub
+                    # Project planar velocity along obstacle/cliff tangent for smooth wall sliding
+                    vn = vx * n_sub[0] + vz * n_sub[2]
+                    if vn < 0.0:
+                        vx -= vn * n_sub[0]
+                        vz -= vn * n_sub[2]
+                    if st == State.DASH:
+                        dn = self.dash_dir[0] * n_sub[0] + self.dash_dir[2] * n_sub[2]
+                        if dn < 0.0 and abs(dn) < 0.92:
+                            tx = self.dash_dir[0] - dn * n_sub[0]
+                            tz = self.dash_dir[2] - dn * n_sub[2]
+                            tl = math.hypot(tx, tz)
+                            if tl > 1e-4:
+                                self.dash_dir = (tx / tl, 0.0, tz / tl)
+                if self.terrain.is_walkable_slope(x, z):
+                    sy = self.terrain.surface_y(x, z)
+                    if y < sy:
+                        y = sy
+
         if self.terrain is not None:
-            x, z, _n = self.terrain.resolve(x, y, z)
-            self.ground = self.terrain.ground_y(x, z, max(y, self.position[1]))
+            self.ground = self.terrain.ground_y(x, z, max(y, prev_y))
         else:
-            self.ground, _n = 0.0, None
+            self.ground = 0.0
         if st == State.PLUNGE and self.kit.kit == "spear" and (_n is not None or edge):
             self.events.append(("riptide_wall", st, (x, y + 1.0, z)))                    # crash (24)
             d = self.plunge_dir
             self.position, self.velocity = (x, y, z), (-d[0] * 3.0, 3.0, -d[2] * 3.0)
             self.enter(State.AIRBORNE)
             return
+
+        # Ground-hug / slope-snap & smooth step-up onto small objects (<= STEP_UP)
+        from ..battle.terrain import STEP_UP
+        if was_grounded and vy <= 0.0 and st not in (State.PLUNGE, State.HELI, State.MISSILE):
+            if self.ground > y and self.ground - y <= STEP_UP:
+                self.step_visual_y += (y - self.ground)
+                y, vy = self.ground, 0.0
+                self.hover_left = 0.0
+            elif y > self.ground and y - self.ground <= SLOPE_SNAP_DOWN:
+                y, vy = self.ground, 0.0
+                self.hover_left = 0.0
         if y <= self.ground:
             y, vy = self.ground, 0.0
             self.hover_left = 0.0
@@ -946,7 +1079,7 @@ class Fighter:
         self.enter(State.AIRBORNE)
 
     def _sync_rig(self, dt: float) -> None:
-        y = self.position[1]
+        y = self.position[1] + self.step_visual_y
         if self.airborne and self.hover_left > 0.0:
             y += FLOAT_A * math.sin(FLOAT_W * self.state_time)
         x, z = self.position[0], self.position[2]

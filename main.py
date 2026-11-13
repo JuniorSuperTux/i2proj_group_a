@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--battle-sandbox", nargs="?", const="soldier:advisor", metavar="YOU:ENEMY",
                         help="developer tool: 3D arena combat sandbox, e.g. general:queen")
     parser.add_argument("--battlefield", choices=["sea", "sky", "lava"], help="battlefield for --battle-sandbox")
+    parser.add_argument("--arena", choices=["imperial_palace", "riverside", "scarred_land"],
+                        help="arena for --battle-sandbox")
     parser.add_argument("--net-test", nargs=2, metavar=("ROLE", "DIR"),
                         help="developer tool: scripted two-process LAN duel test (ROLE = host | client)")
     parser.add_argument("--port", type=int, default=0, help="UDP port for --net-test")
@@ -97,6 +99,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg = BattleConfig.parse(args.battle_sandbox)
         if args.battlefield:
             cfg.env = Env.parse(args.battlefield)
+        if args.arena:
+            cfg.board_xy = {
+                "imperial_palace": (4, 1),
+                "riverside": (4, 4),
+                "scarred_land": (1, 1),
+            }[args.arena]
         first = DuelScene.sandbox(app, cfg)
     app.run(first)
     return 0

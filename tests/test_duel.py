@@ -206,8 +206,9 @@ class LavaRiversideArenaTests(unittest.TestCase):
         from xianqi.game.arena import Arena
         from xianqi.render.environment import Env
         t = Terrain.for_arena(Arena.RIVERSIDE, Env.LAVA)
-        # Should have custom obstacles (4 braziers + monoliths + boulders)
-        self.assertEqual(len(t.boxes), 15)
+        # Should have custom obstacles (4 braziers + monoliths + boulders) and sculpted heightfield
+        self.assertEqual(len(t.boxes), 14)
+        self.assertIsNotNone(t.height_fn)
         braziers = [b for b in t.boxes if b.kind == "pillar" and abs(b.center[0]) == 8.5]
         self.assertEqual(len(braziers), 4)
 
@@ -215,8 +216,15 @@ class LavaRiversideArenaTests(unittest.TestCase):
         from xianqi.battle.terrain import Terrain, default_layout
         from xianqi.game.arena import Arena
         from xianqi.render.environment import Env
-        t = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.LAVA)
-        self.assertEqual(len(t.boxes), len(default_layout()))
+        for arena in Arena:
+            t_sea = Terrain.for_arena(arena, Env.SEA)
+            self.assertEqual(len(t_sea.boxes), len(default_layout()))
+            self.assertIsNone(t_sea.height_fn)
+        t_palace = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.LAVA)
+        self.assertEqual(len(t_palace.boxes), 18)
+        t_scarred = Terrain.for_arena(Arena.BATTLE_SCARRED_LAND, Env.LAVA)
+        self.assertEqual(len(t_scarred.boxes), 18)
+        self.assertIsNotNone(t_scarred.height_fn)
 
 
 if __name__ == "__main__":

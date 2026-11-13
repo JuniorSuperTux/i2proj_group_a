@@ -48,9 +48,11 @@ class ArenaView:
         self.custom_model = None
 
         # Check for specialized 3D arena maps
-        lava_model_path = os.path.join(config.ASSET_DIR, "models", "arena_riverside_lava.glb")
-        if e is Env.LAVA and a is Arena.RIVERSIDE and os.path.exists(lava_model_path):
-            self.custom_model = C.LoadModel(lava_model_path.encode())
+        if e is Env.LAVA and a is not None:
+            slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
+            lava_model_path = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_lava.glb")
+            if os.path.exists(lava_model_path):
+                self.custom_model = C.LoadModel(lava_model_path.encode())
 
         self.meshes = []
         self.walls = []

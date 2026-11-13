@@ -92,7 +92,9 @@ class _DummyAssets:
     def __init__(self):
         self.manifest = {"fps": 30.0}
         self.clips = {"polearm": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
-                                  "Anim_Combo_1": None, "Anim_Air_Idle": None},
+                                  "Anim_Combo_1": None, "Anim_Air_Idle": None,
+                                  "Anim_Climb": None, "Anim_Climb_Top": None,
+                                  "Anim_Dash": None, "Anim_Jump": None, "Anim_Fall": None},
                       "crossbow": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
                                    "Anim_Aim_Hold": None, "Anim_Aim_Walk": None, "Anim_Shoot": None}}
 
@@ -196,6 +198,95 @@ class TestFighterFacingAndRayTracing(unittest.TestCase):
         from xianqi.core.profile import Profile
         p = Profile()
         self.assertTrue(p.ray_tracing)
+
+
+class TestTerrainLocomotionAndTransitions(unittest.TestCase):
+    def test_walk_directly_onto_small_object_without_climbing(self):
+        from xianqi.battle.terrain import Box, Terrain
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        t = Terrain(boxes=[Box(1.5, 3.0, -1.0, 1.0, 0.55, "wall")])
+        f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(0.5, 0.0, 0.0), terrain=t)
+        for _ in range(45):
+            f.update(1 / 60, Intent(move=(1.0, 0.0), face_yaw=0.0), None)
+        self.assertNotEqual(f.state, State.CLIMB)
+        self.assertGreater(f.position[0], 1.6)
+        self.assertAlmostEqual(f.position[1], 0.55, places=2)
+
+    def test_walk_up_and_down_walkable_slope_stays_grounded(self):
+        from xianqi.battle.terrain import Terrain
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        # Gentle ~22 degree ramp from x=0 to x=6
+        ramp = lambda x, z: max(0.0, min(2.4, x * 0.4))
+        t = Terrain(boxes=[], height_fn=ramp)
+        f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(0.0, 0.0, 0.0), terrain=t)
+        for _ in range(60):
+            f.update(1 / 60, Intent(move=(1.0, 0.0), face_yaw=0.0), None)
+        self.assertEqual(f.state, State.RUN)
+        self.assertAlmostEqual(f.position[1], ramp(f.position[0], f.position[2]), places=2)
+        self.assertGreater(f.position[1], 0.8)
+
+        # Turn around and run downhill: ground-hug keeps fighter planted in RUN (no bounce to AIRBORNE)
+        for _ in range(30):
+            f.update(1 / 60, Intent(move=(-1.0, 0.0), face_yaw=0.0), None)
+        self.assertEqual(f.state, State.RUN)
+        self.assertFalse(f.airborne)
+        self.assertAlmostEqual(f.position[1], ramp(f.position[0], f.position[2]), places=2)
+
+    def test_steep_cliff_blocks_walking_and_transitions_to_climb_then_vaults(self):
+        from xianqi.battle.terrain import Terrain
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        # Steep 63 deg cliff rising at x = 2..4, flattening at x >= 4 at height 4.0m
+        def cliff(x, z):
+            if x <= 2.0:
+                return 0.0
+            if x >= 4.0:
+                return 4.0
+            return (x - 2.0) * 2.0
+
+        t = Terrain(boxes=[], height_fn=cliff)
+        f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.2, 0.0, 0.0), terrain=t)
+        climbed = False
+        vaulted = False
+        for _ in range(260):
+            f.update(1 / 60, Intent(move=(1.0, 0.0)), None)
+            if f.state == State.CLIMB:
+                climbed = True
+            elif climbed and f.position[1] >= 3.9:
+                vaulted = True
+                break
+        self.assertTrue(climbed, "Expected fighter to transition to CLIMB on steep cliff")
+        self.assertTrue(vaulted, f"Expected fighter to vault ridge crest (pos={f.position}, state={f.state})")
+        self.assertGreaterEqual(f.position[1], 3.9)
+
+    def test_high_speed_dash_never_tunnels_through_wall(self):
+        from xianqi.battle.terrain import Box, Terrain, FIGHTER_RADIUS
+        from xianqi.combat.fighter import Fighter, Intent
+
+        t = Terrain(boxes=[Box(2.0, 2.5, -3.0, 3.0, 3.5, "wall")])
+        f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.2, 0.0, 0.0), terrain=t)
+        f.update(1 / 60, Intent(move=(1.0, 0.0), dash=True), None)
+        for _ in range(30):
+            f.update(1 / 60, Intent(move=(1.0, 0.0)), None)
+            self.assertLessEqual(f.position[0], 2.0 - FIGHTER_RADIUS + 0.05)
+
+    def test_coyote_time_allows_jump_right_after_ledge(self):
+        from xianqi.battle.terrain import Box, Terrain
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        t = Terrain(boxes=[Box(-2.0, 1.0, -2.0, 2.0, 2.0, "wall")])
+        f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.1, 2.0, 0.0), terrain=t)
+        f.ground = 2.0
+        # Walk past the edge for 3 frames (~50ms < 120ms coyote time)
+        for _ in range(3):
+            f.update(1 / 60, Intent(move=(1.0, 0.0)), None)
+        # Jump using coyote time: should trigger normal jump (air_jumps == 0), not double jump!
+        f.update(1 / 60, Intent(move=(1.0, 0.0), jump=True), None)
+        self.assertEqual(f.state, State.AIRBORNE)
+        self.assertEqual(f.air_jumps, 0)
+        self.assertGreater(f.velocity[1], 8.0)
 
 
 if __name__ == "__main__":
