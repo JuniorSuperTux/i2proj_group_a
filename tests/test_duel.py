@@ -213,18 +213,41 @@ class LavaRiversideArenaTests(unittest.TestCase):
         self.assertEqual(len(braziers), 4)
 
     def test_default_terrain_for_other_arenas(self):
+        from xianqi import config
         from xianqi.battle.terrain import Terrain, default_layout
         from xianqi.game.arena import Arena
         from xianqi.render.environment import Env
-        for arena in Arena:
-            t_sea = Terrain.for_arena(arena, Env.SEA)
-            self.assertEqual(len(t_sea.boxes), len(default_layout()))
-            self.assertIsNone(t_sea.height_fn)
-        t_palace = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.LAVA)
-        self.assertEqual(len(t_palace.boxes), 18)
-        t_scarred = Terrain.for_arena(Arena.BATTLE_SCARRED_LAND, Env.LAVA)
-        self.assertEqual(len(t_scarred.boxes), 18)
-        self.assertIsNotNone(t_scarred.height_fn)
+
+        # Unspecified environment falls back cleanly to default_layout
+        t_fallback = Terrain.for_arena(Arena.RIVERSIDE, None)
+        self.assertEqual(len(t_fallback.boxes), len(default_layout()))
+        self.assertIsNone(t_fallback.height_fn)
+
+        # All 9 (env, arena) combinations have dedicated 3D GLB maps and layouts
+        expected = {
+            (Env.LAVA, Arena.IMPERIAL_PALACE): (18, False),
+            (Env.LAVA, Arena.RIVERSIDE): (14, True),
+            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (18, True),
+            (Env.SEA, Arena.IMPERIAL_PALACE): (19, False),
+            (Env.SEA, Arena.RIVERSIDE): (10, True),
+            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (7, True),
+            (Env.SKY, Arena.IMPERIAL_PALACE): (11, False),
+            (Env.SKY, Arena.RIVERSIDE): (13, True),
+            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (9, True),
+        }
+        for (env, arena), (box_count, has_hfn) in expected.items():
+            t = Terrain.for_arena(arena, env)
+            self.assertEqual(len(t.boxes), box_count, f"{env.value}/{arena.value}")
+            if has_hfn:
+                self.assertIsNotNone(t.height_fn, f"{env.value}/{arena.value}")
+                # Spawn pockets at (+/-2.2, 0) stay flat near ground level
+                self.assertAlmostEqual(t.surface_y(-2.2, 0.0), 0.0, delta=0.15)
+                self.assertAlmostEqual(t.surface_y(2.2, 0.0), 0.0, delta=0.15)
+            else:
+                self.assertIsNone(t.height_fn, f"{env.value}/{arena.value}")
+            slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
+            glb = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{env.value}.glb")
+            self.assertTrue(os.path.exists(glb), f"Missing 3D arena model: {glb}")
 
 
 if __name__ == "__main__":

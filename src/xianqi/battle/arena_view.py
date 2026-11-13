@@ -12,7 +12,9 @@ draw_transparent). Used for every Arena until the three Section 4 arenas exist.
 from __future__ import annotations
 
 
+import json
 import os
+import struct
 
 import pyray as rl
 from raylib import rl as C
@@ -46,13 +48,16 @@ class ArenaView:
         self.env = e
         self.arena = a
         self.custom_model = None
+        self._opaque_meshes: list[int] = []
+        self._trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
 
-        # Check for specialized 3D arena maps
-        if e is Env.LAVA and a is not None:
+        # Check for specialized 3D arena maps across all battlefields (sea, sky, lava)
+        if e is not None and a is not None:
             slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
-            lava_model_path = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_lava.glb")
-            if os.path.exists(lava_model_path):
-                self.custom_model = C.LoadModel(lava_model_path.encode())
+            model_path = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{e.value}.glb")
+            if os.path.exists(model_path):
+                self.custom_model = C.LoadModel(model_path.encode())
+                self._partition_custom_meshes(model_path)
 
         self.meshes = []
         self.walls = []
@@ -165,19 +170,54 @@ class ArenaView:
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
         return tex
 
+    def _partition_custom_meshes(self, model_path: str) -> None:
+        """Separate opaque vs translucent (alphaMode=BLEND / alpha<255) meshes in custom_model."""
+        blend_mats: set[int] = set()
+        exact_map = False
+        m = self.custom_model
+        try:
+            with open(model_path, "rb") as f:
+                f.read(12)
+                clen, _ = struct.unpack("<II", f.read(8))
+                gltf = json.loads(f.read(clen))
+            gltf_mats = gltf.get("materials", [])
+            exact_map = (len(gltf_mats) == m.materialCount)
+            for idx, mat_def in enumerate(gltf_mats):
+                alpha = mat_def.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])[3]
+                if mat_def.get("alphaMode") == "BLEND" or alpha < 0.99:
+                    blend_mats.add(idx)
+        except Exception:
+            pass
+
+        for i in range(m.meshCount):
+            m_idx = m.meshMaterial[i]
+            mat = m.materials[m_idx]
+            is_trans = (mat.maps[0].color.a < 255) or (exact_map and m_idx in blend_mats)
+            if is_trans:
+                bb = C.GetMeshBoundingBox(m.meshes[i])
+                cx = (bb.min.x + bb.max.x) * 0.5
+                cy = (bb.min.y + bb.max.y) * 0.5
+                cz = (bb.min.z + bb.max.z) * 0.5
+                self._trans_meshes.append((i, (cx, cy, cz)))
+            else:
+                self._opaque_meshes.append(i)
+
     # -- Layer protocol ------------------------------------------------------------
     def draw_depth(self, assets) -> None:
         if self.custom_model is not None:
-            ident = rl.matrix_identity()
-            for i in range(self.custom_model.meshCount):
-                C.DrawMesh(self.custom_model.meshes[i], assets.depth_mat, ident)
+            xform = self.custom_model.transform
+            for i in self._opaque_meshes:
+                C.DrawMesh(self.custom_model.meshes[i], assets.depth_mat, xform)
             return
         for mesh, _side in self.meshes + self.walls:
             mesh.draw(assets.depth_mat, rl.matrix_identity())
 
     def draw_opaque(self, assets) -> None:
         if self.custom_model is not None:
-            C.DrawModel(self.custom_model, rl.Vector3(0, 0, 0), 1.0, rl.WHITE)
+            xform = self.custom_model.transform
+            for i in self._opaque_meshes:
+                m_idx = self.custom_model.meshMaterial[i]
+                C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
             assets.wood.set_vec("u_uvScale", (1.0, 1.0))
             for mesh, side in self.walls:
                 mesh.draw(self.wall_mat[side], rl.matrix_identity())
@@ -190,13 +230,34 @@ class ArenaView:
             mesh.draw(self.wall_mat[side], rl.matrix_identity())
 
     def draw_transparent(self, assets, state: BattleState | None = None) -> None:
-        """Pickups are drawn by render/skill_fx.py (19.6)."""
-        return
+        """Draw translucent custom arena elements (water, ice/crystal, aurora, mist); pickups are drawn by render/skill_fx.py (19.6)."""
+        if self.custom_model is None or not self._trans_meshes:
+            return
+        cam = getattr(assets, "camera", None)
+        if cam is not None:
+            px, py, pz = cam.position.x, cam.position.y, cam.position.z
+            ordered = sorted(
+                self._trans_meshes,
+                key=lambda item: (item[1][0] - px) ** 2 + (item[1][1] - py) ** 2 + (item[1][2] - pz) ** 2,
+                reverse=True,
+            )
+        else:
+            ordered = self._trans_meshes
+        xform = self.custom_model.transform
+        rl.begin_blend_mode(rl.BLEND_ALPHA)
+        rl.rl_disable_backface_culling()
+        for i, _center in ordered:
+            m_idx = self.custom_model.meshMaterial[i]
+            C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
+        rl.rl_enable_backface_culling()
+        rl.end_blend_mode()
 
     def unload(self) -> None:
         if self.custom_model is not None:
             C.UnloadModel(self.custom_model)
             self.custom_model = None
+        self._opaque_meshes = []
+        self._trans_meshes = []
         for mesh, _side in self.meshes + self.walls:
             mesh.unload()
         self.meshes = []

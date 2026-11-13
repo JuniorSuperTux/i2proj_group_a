@@ -97,6 +97,96 @@ def scarred_land_lava_height(rx: float, rz: float) -> float:
     return max(_scarred_raw_height(rx, rz), -0.15)
 
 
+def _riverside_sea_raw_height(rx: float, rz: float) -> float:
+    """Exact height of the sculpted Riverside Sea sandbar delta mesh at Raylib (rx, rz)."""
+    c_main = -2.2 + 2.6 * math.sin(rx * 0.14)
+    d_main = abs(rz - c_main)
+    trench_main = -0.78 * math.exp(-(d_main / 2.2) ** 2)
+    c_fork = 3.2 - 0.38 * rx + 0.9 * math.cos(rx * 0.18)
+    fork_mask = _smoothstep(2.0, -5.0, rx)
+    d_fork = abs(rz - c_fork)
+    trench_fork = -0.68 * fork_mask * math.exp(-(d_fork / 1.85) ** 2)
+    r_isle = math.hypot(rx * 0.82, (rz - 0.1) * 1.15)
+    crescent = 0.62 * math.exp(-(r_isle / 4.2) ** 2)
+    nw_dune = 2.35 * math.exp(-((rx + 11.2) ** 2 + (rz + 10.5) ** 2) / 30.0)
+    se_dune = 2.15 * math.exp(-((rx - 11.5) ** 2 + (rz - 10.2) ** 2) / 28.0)
+    ripples = 0.06 * math.sin(rx * 0.7) * math.cos(rz * 0.65)
+    h = trench_main + trench_fork + crescent + nw_dune + se_dune + ripples
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _smoothstep(1.1, 2.4, math.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return h
+
+
+def riverside_sea_height(rx: float, rz: float) -> float:
+    """Walkable floor height for Riverside Sea (clamped at translucent tidal water -0.10 m)."""
+    return max(_riverside_sea_raw_height(rx, rz), -0.10)
+
+
+def _scarred_sea_raw_height(rx: float, rz: float) -> float:
+    """Exact height of the sculpted Scarred Land Sea sunken-reef mesh at Raylib (rx, rz)."""
+    d_trench = (rx - rz) * 0.7071
+    trench = -0.78 * math.exp(-(d_trench / 2.6) ** 2)
+    bridge_head = 0.92 * math.exp(-(rx * rx + rz * rz) / 14.0)
+    nw_plat = 2.45 * _smoothstep(9.5, 4.5, math.hypot(rx + 10.5, rz + 9.5))
+    se_plat = 2.25 * _smoothstep(9.0, 4.2, math.hypot(rx - 10.5, rz - 9.5))
+    r_m = math.hypot(rx + 9.5, rz - 6.2)
+    maelstrom = -1.25 * math.exp(-(r_m / 2.8) ** 2) + 0.58 * math.exp(-((r_m - 3.9) / 1.15) ** 2)
+    cobble_undul = 0.08 * math.sin(rx * 0.55) * math.cos(rz * 0.55)
+    h = trench + bridge_head + nw_plat + se_plat + maelstrom + cobble_undul
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _smoothstep(1.1, 2.4, math.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return h
+
+
+def scarred_land_sea_height(rx: float, rz: float) -> float:
+    """Walkable floor height for Scarred Land Sea (clamped at abyssal trench water -0.42 m)."""
+    return max(_scarred_sea_raw_height(rx, rz), -0.42)
+
+
+def _riverside_sky_raw_height(rx: float, rz: float) -> float:
+    """Exact height of the sculpted Riverside Sky glacial-fjord mesh at Raylib (rx, rz)."""
+    c_fj = 1.8 * math.cos(rx * 0.18) - 0.15 * rx
+    d_fj = abs(rz - c_fj)
+    fjord_carve = -0.85 * math.exp(-(d_fj / 2.35) ** 2)
+    north_ridge = 2.85 * _smoothstep(-3.0, -14.5, rz)
+    south_hills = 1.65 * _smoothstep(4.5, 14.8, rz) * (0.65 + 0.35 * math.sin(rx * 0.28))
+    snow_drift = 0.09 * math.sin(rx * 0.45 + math.cos(rz * 0.40))
+    bridge_mask = (1.0 - _smoothstep(2.0, 3.4, abs(rx))) * (1.0 - _smoothstep(2.0, 3.6, d_fj))
+    h = fjord_carve + north_ridge + south_hills + snow_drift
+    h = h * (1.0 - bridge_mask) + 0.22 * bridge_mask
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _smoothstep(1.1, 2.3, math.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return h
+
+
+def riverside_sky_height(rx: float, rz: float) -> float:
+    """Walkable floor height for Riverside Sky (clamped at translucent mirror-ice sheet -0.14 m)."""
+    return max(_riverside_sky_raw_height(rx, rz), -0.14)
+
+
+def _scarred_sky_raw_height(rx: float, rz: float) -> float:
+    """Exact height of the sculpted Scarred Land Sky shattered-mesa mesh at Raylib (rx, rz)."""
+    nw_bluff = 2.75 * _smoothstep(9.2, 4.2, math.hypot(rx + 9.5, rz + 9.0))
+    sw_spur = 1.35 * _smoothstep(7.5, 3.2, math.hypot(rx + 10.0, rz - 9.5))
+    r_cr = math.hypot(rx - 7.2, rz - 5.8)
+    crater_bowl = -1.25 * math.exp(-(r_cr / 2.7) ** 2)
+    crater_rim = 0.85 * math.exp(-((r_cr - 4.1) / 1.15) ** 2)
+    mesa_wave = 0.28 * math.sin(rx * 0.22 + math.cos(rz * 0.18)) + 0.16 * math.cos(rz * 0.30)
+    h = nw_bluff + sw_spur + crater_bowl + crater_rim + mesa_wave
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _smoothstep(1.1, 2.5, math.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return h
+
+
+def scarred_land_sky_height(rx: float, rz: float) -> float:
+    """Walkable floor height for Scarred Land Sky (clamped at crater lens base -0.35 m)."""
+    return max(_scarred_sky_raw_height(rx, rz), -0.35)
+
+
 @dataclass
 class Box:
     x0: float
@@ -214,6 +304,115 @@ def lava_battle_scarred_land_layout() -> list[Box]:
     ]
 
 
+def sea_imperial_palace_layout() -> list[Box]:
+    """Tactical obstacles matching the Sunken Nautilus Colonnade Imperial Palace Sea Arena."""
+    return [
+        Box(-4.20, 4.20, -4.20, 4.20, 0.22, "wall"),         # Central Sanctuary Dais (steppable)
+        Box(-11.20, -6.40, -1.25, 1.25, 0.36, "wall"),       # West Hydro-Pool Footbridge (steppable)
+        Box(-11.00, -6.60, -5.20, -1.60, 0.28, "wall"),      # West Hydro-Pool Curb N (steppable)
+        Box(-11.00, -6.60, 1.60, 5.20, 0.28, "wall"),        # West Hydro-Pool Curb S (steppable)
+        Box(6.40, 11.20, -1.25, 1.25, 0.36, "wall"),         # East Hydro-Pool Footbridge (steppable)
+        Box(6.60, 11.00, -5.20, -1.60, 0.28, "wall"),        # East Hydro-Pool Curb N (steppable)
+        Box(6.60, 11.00, 1.60, 5.20, 0.28, "wall"),          # East Hydro-Pool Curb S (steppable)
+        Box(9.68, 11.38, -5.21, -3.51, 5.80, "pillar"),      # Nautilus Colonnade 0
+        Box(3.51, 5.21, -11.38, -9.68, 5.80, "pillar"),      # Nautilus Colonnade 1
+        Box(-5.21, -3.51, -11.38, -9.68, 5.80, "pillar"),    # Nautilus Colonnade 2
+        Box(-11.38, -9.68, -5.21, -3.51, 5.80, "pillar"),    # Nautilus Colonnade 3
+        Box(-11.38, -9.68, 3.51, 5.21, 5.80, "pillar"),      # Nautilus Colonnade 4
+        Box(-5.21, -3.51, 9.68, 11.38, 5.80, "pillar"),      # Nautilus Colonnade 5
+        Box(3.51, 5.21, 9.68, 11.38, 5.80, "pillar"),        # Nautilus Colonnade 6
+        Box(9.68, 11.38, 3.51, 5.21, 5.80, "pillar"),        # Nautilus Colonnade 7
+        Box(-3.40, 3.40, -14.40, -11.20, 0.85, "wall"),      # North Leviathan Altar
+        Box(-3.80, 3.80, -11.20, -10.20, 0.42, "wall"),      # North Altar Step (steppable)
+        Box(-4.65, -2.95, 11.80, 13.40, 4.80, "pillar"),     # South Gate Pier W
+        Box(2.95, 4.65, 11.80, 13.40, 4.80, "pillar"),       # South Gate Pier E
+    ]
+
+
+def sea_riverside_layout() -> list[Box]:
+    """Tactical obstacles matching the Smuggler's Sandbar Archipelago Riverside Sea Arena."""
+    h = riverside_sea_height
+    return [
+        _on_slope(1.36, 2.24, -6.50, -1.10, 2.13, "wall", h),      # Smuggler Pier N
+        _on_slope(-5.04, -4.16, 1.70, 7.10, 2.13, "wall", h),      # Smuggler Pier S
+        _on_slope(-12.35, -9.25, -11.24, -9.96, 0.51, "wall", h),  # Headland Rock NW
+        _on_slope(9.95, 12.85, 9.40, 10.60, 0.48, "wall", h),      # Headland Rock SE
+        _on_slope(-7.40, -5.00, -10.29, -9.31, 0.39, "wall", h),   # Headland Rock N
+        _on_slope(-12.55, -11.45, -12.75, -11.65, 4.75, "pillar", h),  # Coastal Tree NW
+        _on_slope(11.65, 12.75, 10.95, 12.05, 4.40, "pillar", h),      # Coastal Tree SE
+        _on_slope(-8.51, -7.89, 7.12, 8.47, 0.54, "wall", h),      # Smuggler Crate SW (steppable)
+        _on_slope(7.83, 9.38, -7.78, -6.62, 0.33, "pillar", h),    # Smuggler Barrels NE (steppable)
+        _on_slope(-10.07, -8.93, 8.49, 9.11, 0.74, "wall", h),     # Smuggler Treasure Chest SW
+    ]
+
+
+def sea_battle_scarred_land_layout() -> list[Box]:
+    """Tactical obstacles matching the Abyssal Reef Ruin Scarred Land Sea Arena."""
+    h = scarred_land_sea_height
+    return [
+        _on_slope(-11.06, -9.34, -11.40, -8.20, 1.08, "wall", h),   # NW Bastion Cannon
+        _on_slope(9.67, 10.33, 8.48, 9.93, 0.58, "wall", h),        # SE Bastion Crate (steppable)
+        _on_slope(10.82, 11.97, 10.09, 10.71, 0.74, "wall", h),     # SE Bastion Chest
+        _on_slope(8.76, 10.84, -10.70, -7.70, 1.65, "wall", h),     # Reef Boulder NE
+        _on_slope(-6.67, -4.93, -12.75, -10.25, 1.37, "wall", h),   # Reef Boulder N
+        _on_slope(4.60, 6.40, 10.50, 13.10, 1.43, "wall", h),       # Reef Boulder S
+        _on_slope(-6.15, -4.25, 9.73, 11.47, 0.65, "pillar", h),    # Sunken Reef Stump
+    ]
+
+
+def sky_imperial_palace_layout() -> list[Box]:
+    """Tactical obstacles matching the Astral Bagua Observatory Imperial Palace Sky Arena."""
+    return [
+        Box(-4.30, 4.30, -4.30, 4.30, 0.24, "wall"),         # Bagua Octagon Dais (steppable)
+        Box(10.35, 12.05, -0.85, 0.85, 5.60, "pillar"),      # Celestial Obelisk E
+        Box(4.75, 6.45, -10.55, -8.85, 5.60, "pillar"),      # Celestial Obelisk NE
+        Box(-6.45, -4.75, -10.55, -8.85, 5.60, "pillar"),    # Celestial Obelisk NW
+        Box(-12.05, -10.35, -0.85, 0.85, 5.60, "pillar"),    # Celestial Obelisk W
+        Box(-6.45, -4.75, 8.85, 10.55, 5.60, "pillar"),      # Celestial Obelisk SW
+        Box(4.75, 6.45, 8.85, 10.55, 5.60, "pillar"),        # Celestial Obelisk SE
+        Box(-11.10, -6.50, -4.30, -0.10, 0.42, "wall"),      # West Conservatory Terrace (steppable)
+        Box(6.50, 11.10, 0.10, 4.30, 0.42, "wall"),          # East Conservatory Terrace (steppable)
+        Box(-3.80, 3.80, -11.60, -10.60, 0.36, "wall"),      # North Orrery Step (steppable)
+        Box(-3.20, 3.20, -14.30, -11.60, 0.72, "wall"),      # North Orrery Plinth
+    ]
+
+
+def sky_riverside_layout() -> list[Box]:
+    """Tactical obstacles matching the Glacial Sky-Fjord Riverside Sky Arena."""
+    h = riverside_sky_height
+    return [
+        _on_slope(-11.42, -9.58, -9.12, -7.28, 4.25, "pillar", h),  # Prismatic Ice Spire NW
+        _on_slope(10.15, 11.85, -9.85, -8.15, 3.95, "pillar", h),   # Prismatic Ice Spire NE
+        _on_slope(-12.08, -10.32, 6.92, 8.68, 3.65, "pillar", h),   # Prismatic Ice Spire SW
+        _on_slope(9.65, 11.55, 7.55, 9.45, 4.15, "pillar", h),      # Prismatic Ice Spire SE
+        Box(-10.10, -6.30, -0.70, 3.10, 0.30, "wall", base=-0.15),  # Fjord Ice Islet W (steppable)
+        Box(6.50, 10.30, -3.40, 0.40, 0.30, "wall", base=-0.15),    # Fjord Ice Islet E (steppable)
+        _on_slope(-1.53, 1.53, -13.82, -10.58, 3.60, "pillar", h),  # North Alpine Guardian
+        _on_slope(-7.67, -5.93, -11.45, -8.95, 1.37, "wall", h),    # Alpine Boulder NW
+        _on_slope(5.97, 7.63, 9.30, 11.70, 1.32, "wall", h),        # Alpine Boulder SE
+        _on_slope(-13.75, -12.65, -12.35, -11.25, 5.20, "pillar", h),  # Alpine Tree NW
+        _on_slope(12.45, 13.55, -11.75, -10.65, 4.90, "pillar", h),    # Alpine Tree NE
+        _on_slope(-14.05, -12.95, 11.45, 12.55, 4.80, "pillar", h),    # Alpine Tree SW
+        _on_slope(12.85, 13.95, 11.65, 12.75, 5.00, "pillar", h),      # Alpine Tree SE
+    ]
+
+
+def sky_battle_scarred_land_layout() -> list[Box]:
+    """Tactical obstacles matching the Shattered Mesa Citadel Scarred Land Sky Arena."""
+    h = scarred_land_sky_height
+    return [
+        _on_slope(-10.46, -8.74, -10.40, -7.20, 1.08, "wall", h),   # NW Mesa Cannon
+        _on_slope(-11.72, -11.08, -7.90, -6.50, 0.56, "wall", h),   # NW Ammo Crate (steppable)
+        _on_slope(8.20, 11.40, -10.85, -8.35, 2.92, "wall", h),     # Mesa Rock NE
+        _on_slope(-11.30, -8.30, 8.42, 10.78, 2.74, "wall", h),     # Mesa Rock SW
+        _on_slope(-3.85, -1.15, -12.86, -10.74, 2.47, "wall", h),   # Mesa Rock N
+        _on_slope(-13.55, -12.45, -12.75, -11.65, 4.80, "pillar", h),  # Mesa Quiver Tree NW
+        _on_slope(11.65, 12.75, -11.95, -10.85, 4.50, "pillar", h),    # Mesa Quiver Tree NE
+        _on_slope(-13.15, -12.05, 11.05, 12.15, 4.60, "pillar", h),    # Mesa Quiver Tree SW
+        _on_slope(0.90, 3.90, 10.41, 11.19, 0.78, "wall", h),       # Crater Bleached Trunk
+    ]
+
+
 @dataclass
 class Terrain:
     boxes: list[Box] = field(default_factory=default_layout)
@@ -226,13 +425,21 @@ class Terrain:
         from ..game.arena import Arena
         e = Env.parse(env) if env is not None else None
         a = Arena(arena) if isinstance(arena, str) else arena
-        if e is Env.LAVA:
-            if a is Arena.RIVERSIDE:
-                return cls(boxes=lava_riverside_layout(), height_fn=riverside_lava_height)
-            if a is Arena.IMPERIAL_PALACE:
-                return cls(boxes=lava_imperial_palace_layout())
-            if a is Arena.BATTLE_SCARRED_LAND:
-                return cls(boxes=lava_battle_scarred_land_layout(), height_fn=scarred_land_lava_height)
+        table = {
+            (Env.LAVA, Arena.RIVERSIDE): (lava_riverside_layout, riverside_lava_height),
+            (Env.LAVA, Arena.IMPERIAL_PALACE): (lava_imperial_palace_layout, None),
+            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (lava_battle_scarred_land_layout, scarred_land_lava_height),
+            (Env.SEA, Arena.IMPERIAL_PALACE): (sea_imperial_palace_layout, None),
+            (Env.SEA, Arena.RIVERSIDE): (sea_riverside_layout, riverside_sea_height),
+            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (sea_battle_scarred_land_layout, scarred_land_sea_height),
+            (Env.SKY, Arena.IMPERIAL_PALACE): (sky_imperial_palace_layout, None),
+            (Env.SKY, Arena.RIVERSIDE): (sky_riverside_layout, riverside_sky_height),
+            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (sky_battle_scarred_land_layout, scarred_land_sky_height),
+        }
+        entry = table.get((e, a))
+        if entry is not None:
+            layout_fn, hfn = entry
+            return cls(boxes=layout_fn(), height_fn=hfn)
         return cls(boxes=default_layout())
 
     def towers(self) -> list[Box]:
