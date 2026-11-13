@@ -219,7 +219,7 @@ class SkillRenderer:
                     self._model(self.blade_model, self._aim_matrix(d, base, 0.85), emissive=0.6, col=team)
             if f.mounted:
                 self._draw_horse(f)
-            if f.state == State.ULT_TARGET and f.kit.kit == "cannon":
+            if f.kit.kit == "cannon" and (f.state == State.ULT_TARGET or f.nuke_ready):
                 self._draw_cannon_nuke(f)
             if f.state == State.MISSILE:
                 self._draw_missile(f)
@@ -234,7 +234,7 @@ class SkillRenderer:
         muzzle = xform_point(part.matrix, part.meta["muzzle"])
         grip = xform_point(part.matrix, (0.0, 0.0, 0.0))
         d = _n(sub(muzzle, grip))
-        fr = f.frame if f.rig.clip == "Anim_Nuke_Load" else 99.0
+        fr = f.frame if (f.state == State.ULT_TARGET and f.rig.clip == "Anim_Nuke_Load") else 99.0
         inside = add(muzzle, mul(d, -0.12))                 # nose just out of the bore
         if fr < 5.0:
             return
@@ -251,11 +251,11 @@ class SkillRenderer:
 
     def _draw_missile(self, f) -> None:
         """Chariot ult (25): the rocket the Chariot became, rolling as it flies."""
-        from ..battle.data import MISSILE_MORPH
+        from ..battle.data import MISSILE_MORPH, MISSILE_SCALE
         u = (f.state_time - MISSILE_MORPH * 0.5) / (MISSILE_MORPH * 0.5)
         if u <= 0.0:
             return
-        s = min(1.0, u) ** 0.5
+        s = MISSILE_SCALE * min(1.0, u) ** 0.5
         c = add(f.position, (0.0, 1.0, 0.0))
         self.prop("siege_missile", compose(rot_axis("Z", math.degrees(f.state_time * 4.0)),
                                            self._aim_matrix(f.missile_dir, c, s)), emissive=0.0)
@@ -401,10 +401,11 @@ class SkillRenderer:
                 rr = 5.5 * e.age / 0.6
                 C.DrawCircle3D((e.x, 0.1, e.z), rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 255 * (1 - e.age / 0.6)))
         for f in fighters:                                         # nuke laser sight, seen by both players (24)
-            if f.state == State.ULT_TARGET and f.aim_point is not None:
+            loaded = f.kit.kit == "cannon" and (f.nuke_ready or f.state == State.ULT_TARGET)
+            if loaded and f.aim_point is not None and f.state != State.DEATH:
                 from ..battle.data import NUKE_LOAD
                 ax, az = max(-14.5, min(14.5, f.aim_point[0])), max(-14.5, min(14.5, f.aim_point[2]))
-                ready = f.state_time >= NUKE_LOAD
+                ready = f.nuke_ready or f.state_time >= NUKE_LOAD
                 self._floor_quad(ax, az, E.BOMB_R, 3, (1.0, 0.08, 0.05),
                                  fill=(0.3 + 0.15 * math.sin(t * 8.0)) if ready else 0.1, life=1.0 if ready else 0.4)
                 part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)

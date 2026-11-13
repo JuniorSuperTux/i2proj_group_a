@@ -93,9 +93,8 @@ class SparringAI:
         d = norm((to[0], 0.0, to[2]))
         self.cooldown -= dt
         it.heavy = self.rng.random() < dt * 0.5          # gated: only fires on a full gauge
-        if me.state == State.ULT_TARGET:                 # cannon nuke: aim at the foe, drop after a beat
+        if me.state == State.ULT_TARGET:                 # cannon loading its nuke
             it.aim = foe.position
-            it.light = me.timer < 5.8
             return it
         if me.state == State.AIM:                        # crossbow: hold for a while, then release
             it.light_held = me.charge < self.rng.uniform(0.4, 1.2)
@@ -561,7 +560,7 @@ class DuelScene(Scene):
         me = self.sim.local
         from ..combat.fighter import CHARGE_MAX
         overlay.update(charge=(me.charge / CHARGE_MAX) if me.state == State.AIM else 0.0,
-                       targeting=me.state == State.ULT_TARGET, target_left=me.timer,
+                       targeting=me.nuke_ready, target_left=me.ult_left,
                        stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t)
         self.hud.draw(self.sim.state, self.app.time, overlay)
         w, h = rl.get_screen_width(), rl.get_screen_height()

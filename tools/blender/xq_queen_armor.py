@@ -17,7 +17,10 @@ import math
 import bmesh
 from mathutils import Matrix, Vector
 
-GOLD, DEEP, RUBY, VOID = 0, 1, 2, 3          # RUBY = team-glow eye lining (25), VOID = hollow socket
+GOLD, DEEP, RUBY, CORE = 0, 1, 2, 3          # CORE = glowing gel inside the helm, seen through the eyes (26)
+EYE_N = lambda sx: Vector((sx * 0.78, -0.30, 0.55)).normalized()
+EYE_C = lambda sx: Vector((sx * 0.082, -0.092, 1.764))
+EYE_HOLE = (0.036, 0.021)
 
 # Leaf-shaped scale outline: u across [-1, 1], v down [0 top .. 1 pointed tip].
 _OUTLINE = [(0.0, -0.06), (0.55, -0.02), (0.92, 0.22), (0.88, 0.55), (0.50, 0.84), (0.0, 1.0),
@@ -329,6 +332,26 @@ def _eye_frame(N):
     return _rot_from(U, W, N)
 
 
+def _punch_eyes(bm):
+    """Cut the two eye holes out of a helm piece: refine it, then delete the faces inside
+    each eye's elliptical cylinder (26)."""
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=6, use_grid_fill=True)
+    a, b = EYE_HOLE
+    dead = []
+    for f in bm.faces:
+        c = f.calc_center_median()
+        for sx in (1, -1):
+            N, C0 = EYE_N(sx), EYE_C(sx)
+            R = _eye_frame(N)
+            rel = R.transposed() @ (c - C0)
+            if (rel.x / a) ** 2 + (rel.y / b) ** 2 < 1.0 and abs(rel.z) < 0.05:
+                dead.append(f)
+                break
+    if dead:
+        bmesh.ops.delete(bm, geom=dead, context="FACES")
+    return bm
+
+
 def ring(center, N, a, b, r, seg=20, side=6):
     """Elliptical torus (a, b semi-axes, tube radius r) facing N."""
     bm = bmesh.new()
@@ -378,12 +401,17 @@ def _dragon_helm() -> list:
             add(GOLD, scale(p, U, (N.x * 0.4, N.y * 0.4, -1), N, 0.055, 0.06, tilt=0.5, thick=0.005), False)
 
     # Skull: hexagonal faceted block, wide at the cheeks, flat across the top.
-    add(GOLD, facet([(0, 0.14, 1.74), (0, 0.06, 1.75), (0, -0.03, 1.74), (0, -0.10, 1.73)],
-                    [(0.085, 0.10), (0.125, 0.135), (0.125, 0.125), (0.105, 0.10)], seg=6, up=(0, 0, 1), seed=seed()))
+    add(GOLD, _punch_eyes(facet([(0, 0.14, 1.74), (0, 0.06, 1.75), (0, -0.03, 1.74), (0, -0.10, 1.73)],
+                    [(0.085, 0.10), (0.125, 0.135), (0.125, 0.125), (0.105, 0.10)], seg=6, up=(0, 0, 1), seed=seed())))
     # Snout: tapering pentagonal muzzle with a ridge, ending in a blunt beak.
-    add(GOLD, facet([(0, -0.08, 1.735), (0, -0.16, 1.725), (0, -0.24, 1.712), (0, -0.30, 1.70), (0, -0.345, 1.69)],
+    add(GOLD, _punch_eyes(facet([(0, -0.08, 1.735), (0, -0.16, 1.725), (0, -0.24, 1.712), (0, -0.30, 1.70), (0, -0.345, 1.69)],
                     [(0.090, 0.066), (0.072, 0.054), (0.056, 0.044), (0.040, 0.034), (0.012, 0.012)],
-                    seg=5, up=(0, 0, 1), seed=seed()))
+                    seg=5, up=(0, 0, 1), seed=seed())))
+    # Glowing gel inside the head, right behind each eye hole (26).
+    for sx in (1, -1):
+        N, C0 = EYE_N(sx), EYE_C(sx)
+        # a glowing cup: deepest in the middle, its rim just under the hole's edge
+        add(CORE, ellipsoid(C0 - N * 0.012, (0.040, 0.025, 0.010), _eye_frame(N)), False)
     add(GOLD, facet([(0, -0.07, 1.79), (0, -0.18, 1.775), (0, -0.28, 1.745)],
                     [(0.022, 0.018), (0.018, 0.016), (0.008, 0.008)], seg=4, up=(0, 0, 1), seed=seed()))
     # Nose horn and nostril spurs.
@@ -407,13 +435,10 @@ def _dragon_helm() -> list:
         # Brow blades: thin angular plates over the eyes, swept back over the skull.
         add(GOLD, facet([(sx * 0.060, -0.15, 1.775), (sx * 0.095, -0.05, 1.80), (sx * 0.13, 0.06, 1.83), (sx * 0.16, 0.16, 1.86)],
                         [(0.026, 0.010), (0.034, 0.012), (0.026, 0.010), 0.0], seg=4, up=(0, 0, 1), seed=seed()))
-        # Big hollow eyes (25): a gold socket rim, a dark recessed hollow and a glowing
-        # lining (the only part of the Dragon that emits light, in the team colour).
-        N = Vector((sx * 0.78, -0.30, 0.55)).normalized()
-        C0 = Vector((sx * 0.082, -0.092, 1.764))
-        add(VOID, ellipsoid(C0 - N * 0.004, (0.038, 0.023, 0.014), _eye_frame(N)), False)
-        add(RUBY, ring(C0 + N * 0.003, N, 0.033, 0.019, 0.0085), False)
-        add(GOLD, ring(C0 + N * 0.008, N, 0.046, 0.030, 0.0075))
+        # Hollow eyes (26): real holes through the helm (_punch_eyes) framed by a gold rim;
+        # the glowing gel core inside shows through them.
+        N, C0 = EYE_N(sx), EYE_C(sx)
+        add(GOLD, ring(C0 + N * 0.004, N, 0.043, 0.027, 0.0080))
         # Main horns: rise from the crown, sweep back, then kink upward (low-poly, 4 sides).
         add(GOLD, facet([(sx * 0.060, 0.00, 1.84), (sx * 0.085, 0.10, 1.93), (sx * 0.100, 0.19, 2.00),
                          (sx * 0.104, 0.21, 2.10), (sx * 0.100, 0.20, 2.20)],

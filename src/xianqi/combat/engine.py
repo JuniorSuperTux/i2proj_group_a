@@ -820,9 +820,62 @@ class CombatEngine:
         self.vfx.muzzle(src, aim)
 
     # -- continuous per-frame visuals (both sides) -------------------------------------------------------
+    def _phantom_dash(self, f: Fighter) -> None:
+        """Horse ult (26): while it vanishes in a dash, it cuts everything along its path.
+        One hit per dash; slashes criss-cross the path when it reappears."""
+        paths = self.__dict__.setdefault("_dash_from", {})
+        key = id(f)
+        if f.state == State.DASH and f.horse_buff:
+            start = paths.setdefault(key, f.position)
+            opp = self.opponent(f)
+            if "phantom" not in f.hit_targets and opp is not None and opp.state != State.DEATH:
+                s0 = (start[0], start[1] + 1.0, start[2])
+                s1 = (f.position[0], f.position[1] + 1.0, f.position[2])
+                seg = sub(s1, s0)
+                L2 = max(1e-6, seg[0] ** 2 + seg[1] ** 2 + seg[2] ** 2)
+                for c, r in self._target_spheres(f, opp):
+                    w = sub(c, s0)
+                    t = max(0.0, min(1.0, (w[0] * seg[0] + w[1] * seg[1] + w[2] * seg[2]) / L2))
+                    if math.dist(c, add(s0, mul(seg, t))) < r + data.PHANTOM_DASH_REACH:
+                        f.hit_targets.add("phantom")
+                        self.damage(f, opp, f.kit.damage, point=c, shake=0.06)
+                        self._phantom_slash(f, (c[0], c[2]), c[1], norm((seg[0], 0.0, seg[2])), big=True)
+                        break
+            return
+        start = paths.pop(key, None)
+        if start is None:
+            return
+        end = f.position
+        path = sub(end, start)
+        L = math.hypot(path[0], path[2])
+        if L < 0.3:
+            return
+        d = (path[0] / L, 0.0, path[2] / L)
+        side = (-d[2], 0.0, d[0])
+        team = tuple(x / 255 for x in TEAM_RGB[self.side_of[id(f)]])
+        n = max(2, int(L / 0.9))
+        for i in range(n):                                    # criss-cross slashes along the path
+            u = (i + 0.5) / n
+            self._phantom_slash(f, (start[0] + path[0] * u, start[2] + path[2] * u), start[1] + 1.1, d)
+        self.vfx.stab_residue((start[0], start[1] + 1.0, start[2]), (end[0], end[1] + 1.0, end[2]), 0.3,
+                              team, width=0.06)
+
+    def _phantom_slash(self, f: Fighter, xz, y: float, d, big: bool = False) -> None:
+        """One glowing diagonal cut across the dash path (26)."""
+        team = tuple(x / 255 for x in TEAM_RGB[self.side_of[id(f)]])
+        s = random.choice((-1.0, 1.0))
+        side = (-d[2] * s, 0.0, d[0] * s)
+        k = 1.4 if big else 1.0
+        tilt = random.uniform(0.45, 0.8) * k
+        base = (xz[0] - side[0] * 0.9 * k, 0.0, xz[1] - side[2] * 0.9 * k)
+        self.vfx.slash_residue(base, side, -28.0, 28.0, 0.4 * k, 1.5 * k, y - tilt, y + tilt,
+                               random.uniform(0.4, 0.55), team, smoke=3, glow=1.4)
+
     def _continuous(self, f: Fighter, dt: float) -> None:
         v = self.vfx
         k = f.kit.kit
+        if k == "spear":
+            self._phantom_dash(f)
         if f.dashing:                                              # Sandevistan after-images (19.1)
             t = self._ghost_t.get(id(f), 0.0) - dt
             if t <= 0.0:
@@ -872,7 +925,7 @@ class CombatEngine:
             self._missile_morph(f, dt)                                 # team smoke transformation (25)
         elif f.state == State.MISSILE:                                # missile exhaust (24)
             d = f.missile_dir
-            tail = add(add(f.position, (0.0, 1.0, 0.0)), mul(d, -1.15))
+            tail = add(add(f.position, (0.0, 1.0, 0.0)), mul(d, -1.15 * data.MISSILE_SCALE))
             for _ in range(3):
                 v.particles.append(Particle(tail, add(mul(d, -random.uniform(3, 6)), mul(rand_unit(), 1.2)), 0.35, 0.35,
                                             0.2, (255, random.randint(110, 190), 40), "ember", grow=0.6))
@@ -1031,6 +1084,17 @@ class CombatEngine:
             if part is None:
                 return
             src = xform_point(part.matrix, part.meta["muzzle"])
+            if f.nuke_ready and not special:
+                # (26) The loaded nuke leaves like a shell, toward the laser point.
+                f.nuke_ready = False
+                f.ult_left = 0.0
+                tgt = self.aim_target(f, src)
+                if self.authoritative:
+                    owner = int(self.side_of[id(f)])
+                    self.spawn(E.NukeShell(owner, [src[0], src[1], src[2], tgt[0], tgt[1], tgt[2]]))
+                self.vfx.muzzle(src, norm(sub(tgt, src)))
+                self.shake.kick(0.08)
+                return
         else:
             blades = self._socket_parts(f)
             if not blades:

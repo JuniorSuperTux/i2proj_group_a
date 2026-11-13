@@ -144,14 +144,15 @@ COMBO_RESET_SEC = 0.8
 
 # Tier damage (19.4), roughly following xiangqi piece values.
 KIT: dict[Kind, DuelKit] = {
-    Kind.SOLDIER: DuelKit("pawn", 1.5, 1.0, 12.0, 0.8),
-    Kind.ADVISOR: DuelKit("pawn", 1.0, 1.0, 18.0, 12.0),      # Soldier's kit at 1.5x; ult = 6 blades (23)
-    Kind.ELEPHANT: DuelKit("crossbow", 1.0, 0.6, 12.0, 6.0),
-    Kind.HORSE: DuelKit("spear", 2.0, 1.5, 18.0, 7.5),          # ult: 7.5 s movement buff (24)
-    Kind.CHARIOT: DuelKit("guandao", 1.5, 1.5, 22.0, 3.6),
-    Kind.CANNON: DuelKit("cannon", 1.0, 2.0, SHELL_INNER_DMG, 7.0),
-    Kind.GENERAL: DuelKit("gspear", 1.2, 1.5, 20.0, 5.0),       # spear (23); ult: aimed meteor rain
-    Kind.QUEEN: DuelKit("queen", 2.0, 1.75, 20.0, ULT_QUEEN_SEC),
+    # (26) every piece moves and dashes at 1.25x
+    Kind.SOLDIER: DuelKit("pawn", 1.25, 1.25, 12.0, 0.8),
+    Kind.ADVISOR: DuelKit("pawn", 1.25, 1.25, 18.0, 12.0),    # Soldier's kit; ult = 6 blades (23)
+    Kind.ELEPHANT: DuelKit("crossbow", 1.25, 1.25, 12.0, 6.0),
+    Kind.HORSE: DuelKit("spear", 1.25, 1.25, 18.0, 7.5),        # ult: 7.5 s movement buff (24)
+    Kind.CHARIOT: DuelKit("guandao", 1.25, 1.25, 22.0, 3.6),
+    Kind.CANNON: DuelKit("cannon", 1.25, 1.25, SHELL_INNER_DMG, 7.0),   # ult: 7 s to fire the loaded nuke (26)
+    Kind.GENERAL: DuelKit("gspear", 1.25, 1.25, 20.0, 5.0),     # spear (23); ult: aimed meteor rain
+    Kind.QUEEN: DuelKit("queen", 1.25, 1.25, 20.0, ULT_QUEEN_SEC),
 }
 
 
@@ -198,8 +199,10 @@ RIPTIDE_SEC, RIPTIDE_SPEED, RIPTIDE_UP, RIPTIDE_DMG = 0.40, 24.0, 4.5, 32.0   # 
 MOUNT_SPEED = 1.3             # (war horse retired in 24)
 HORSE_BUFF_SPEED = 1.35       # Horse ult (24): faster ...
 HORSE_BUFF_CD = 0.25          # ... and dash cooldown x0.25
+PHANTOM_DASH_REACH = 0.7      # m around the dash path that the vanishing slashes cut (26)
 CHARIOT_CHARGE_RATE = 0.6     # Chariot special: clip rate while the mist gathers (quick, 24)
-MISSILE_SPEED, MISSILE_TURN, MISSILE_MAX = 23.5, 3.2, 5.0     # Chariot ult: steerable missile (25: faster)
+MISSILE_SPEED, MISSILE_TURN, MISSILE_MAX = 31.7, 9.0, 5.0     # Chariot ult: mouse-steered missile (26: +35%, sharp turns)
+MISSILE_SCALE = 0.75          # rocket model size (26)
 MISSILE_MORPH = 0.5           # s: the Chariot turns into the rocket in team smoke before it flies (25)
 MISSILE_ARM = 2.0             # s after the ult before any button detonates it (25)
 MISSILE_R, MISSILE_DMG = 4.5, 75.0

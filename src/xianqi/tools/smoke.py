@@ -177,7 +177,7 @@ def install(app, out_dir: str) -> None:
         (43.4, lambda: B().sim.state.ult.add(100)),
         (43.5, act(heavy=True, aim=(2.2, 0.0, 0.0))),  # Cannon: nuke targeting (seen by both players)
         (43.9, shot("23_nuke_target.png")),
-        (44.0, act(light=True, aim=(2.2, 0.0, 0.0))),
+        (44.4, act(light=True, aim=(2.2, 0.0, 0.0))),          # the loaded nuke is the next basic (26)
         (45.2, shot("24_nuke_falling.png")),
         (46.15, shot("25_nuke_blast.png")),
         (46.4, sandbox("soldier:advisor", "sea")),
