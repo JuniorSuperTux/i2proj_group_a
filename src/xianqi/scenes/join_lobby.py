@@ -5,12 +5,13 @@ from __future__ import annotations
 import pyray as rl
 
 from .. import config
+from ..core.tween import damp
 from ..game import Side
 from ..game.board import START_FEN
 from ..net import ClientLink, ClientSession, LobbyBrowser
 from ..net import protocol as P
-from ..ui.widgets import C, TextButton, TextInput, glow_line, glow_text, text, ui_scale
-from ..core.tween import damp
+from ..ui.widgets import (C, TextButton, TextInput, _ui_sfx, fit_size, glow_line, glow_text, measure, page_columns,
+                          text, ui_scale, wrap_text)
 from .backdrop import BackdropScene
 
 
@@ -40,6 +41,8 @@ class JoinLobbyScene(BackdropScene):
         self.lobbies = []
         self.row_rects = []
         self.row_glow: dict[str, float] = {}
+        self.selected_lobby_id = ""
+        self.hovered_lobby_id = ""
         self.target_label = ""
         self.t = 0.0
         self.name_input = TextInput("Your name", app.profile.name, max_len=20)
@@ -47,9 +50,7 @@ class JoinLobbyScene(BackdropScene):
                                     allowed="0123456789.:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-",
                                     placeholder=f"192.168.1.20:{config.GAME_PORT}")
         self.addr_input.on_submit = lambda v: self.connect_manual()
-        self.connect_btn = TextButton("CONNECT", self.connect_manual, size=28, accent=config.CYAN_ACCENT,
-                                      accent2=config.RED_ACCENT)
-        self.back_btn = TextButton("BACK", self.back, size=28)
+        self.back_btn = TextButton("BACK", self.back, size=44)
 
     def enter(self) -> None:
         self.browser = LobbyBrowser()
@@ -75,15 +76,34 @@ class JoinLobbyScene(BackdropScene):
             self.app.profile.name = name
             self.app.profile.save()
 
-    def connect(self, host: str, port: int, label: str) -> None:
+    def _is_current_lobby(self, lobby) -> bool:
+        if self.session is None:
+            return False
+        if self.selected_lobby_id and lobby.lobby_id == self.selected_lobby_id:
+            return True
+        return self.session.address == lobby.address and self.session.port == lobby.port
+
+    def leave_lobby(self, name: str = "") -> None:
         if self.session is not None:
             self.session.close()
+            self.session = None
+        self.selected_lobby_id = ""
+        self.target_label = ""
+        msg = f"Left {name}'s lobby" if name else "Left lobby"
+        self._set_status(msg, config.TEXT_DIM)
+
+    def connect(self, host: str, port: int, label: str, lobby_id: str = "") -> None:
+        if self.session is not None:
+            self.session.close()
+            self.session = None
+        self.selected_lobby_id = lobby_id
         self._commit_name()
         try:
             self.session = ClientSession(self.app.profile.name, host, port)
         except (OSError, IOError) as exc:
             self._set_status(f"Cannot connect: {exc}", config.RED_ACCENT)
             self.session = None
+            self.selected_lobby_id = ""
             return
         self.target_label = label
         self._set_status(f"Connecting to {label}…", config.CYAN_ACCENT)
@@ -124,6 +144,15 @@ class JoinLobbyScene(BackdropScene):
 
         self.app.go(GameScene(self.app, link))
 
+    def _lobby_rects(self, left: float, top: float, lw: float, sc: float) -> list[tuple]:
+        y = top + 34 * sc
+        row_h = 74 * sc
+        out = []
+        for lobby in self.lobbies[:6]:
+            out.append((rl.Rectangle(left - 10, y - 6, lw + 20, row_h), lobby))
+            y += row_h + 10 * sc
+        return out
+
     def update(self, dt: float) -> None:
         super().update(dt)
         self.t += dt
@@ -142,23 +171,16 @@ class JoinLobbyScene(BackdropScene):
                     self._set_status(f"Disconnected: {ev.msg.get('reason', 'unknown')}", config.RED_ACCENT)
                     self.session.close()
                     self.session = None
+                    self.selected_lobby_id = ""
                     break
                 elif ev.kind == "message" and ev.msg.get("t") == P.T.START:
                     self._start_game(ev.msg, events[i + 1:])
                     return
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
-        col_gap = 40 * sc
-        total_cols_w = (540 + 440) * sc + col_gap
-        if w < total_cols_w + 40:
-            margin = max(16.0, (w - total_cols_w) / 2)
-            left = margin
-            right = left + 540 * sc + col_gap
-        else:
-            left = w / 2 - 540 * sc
-            right = w / 2 + 80 * sc
+        left, _right, lw, _rw = page_columns(w, sc)
         top = h * 0.23
-        self.connect_btn.layout(right + 220 * sc, top + 195 * sc)
+        self.row_rects = self._lobby_rects(left, top, lw, sc)
         self.back_btn.layout(w / 2, h * 0.88)
         if self.app.scenes.transitioning:
             return
@@ -167,29 +189,43 @@ class JoinLobbyScene(BackdropScene):
         self.addr_input.update(dt, mouse, clicked)
         if clicked and not self.name_input.active:
             self._commit_name()
-        for (rect, lobby) in self.row_rects:
-            hov = rl.check_collision_point_rec(mouse, rect) and lobby.joinable
+        hov_id = ""
+        for rect, lobby in self.row_rects:
+            is_cur = self._is_current_lobby(lobby)
+            clickable = lobby.joinable or is_cur
+            hov = rl.check_collision_point_rec(mouse, rect) and clickable
             self.row_glow[lobby.lobby_id] = damp(self.row_glow.get(lobby.lobby_id, 0.0), 1.0 if hov else 0.0, 12, dt)
-            if hov and clicked:
-                self.connect(lobby.address, lobby.port, f"{lobby.name} ({lobby.address})")
-        self.connect_btn.update(self.app.font, dt, mouse, clicked)
+            if hov:
+                hov_id = lobby.lobby_id
+                if clicked:
+                    _ui_sfx("ui_click")
+                    if is_cur:
+                        self.leave_lobby(lobby.name)
+                    else:
+                        self.connect(lobby.address, lobby.port, f"{lobby.name} ({lobby.address})",
+                                     lobby_id=lobby.lobby_id)
+        if hov_id and hov_id != self.hovered_lobby_id:
+            _ui_sfx("ui_hover")
+        self.hovered_lobby_id = hov_id
         self.back_btn.update(self.app.font, dt, mouse, clicked)
 
     def draw_ui(self) -> None:
         f = self.app.font
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
+        left, right, lw, rw = page_columns(w, sc)
+        top = h * 0.23
+        mouse, _ = self.mouse()
 
         # Side indication for the joiner
-        if self.session is not None and getattr(self.session, "connected", False):
+        if self.session is not None and self.session.state == "joined":
             is_red = getattr(self.session, "side", 1) == 0
             side_text = "YOU COMMAND RED  ·  FIRST MOVE" if is_red else "YOU COMMAND BLACK  ·  SECOND MOVE"
             accent = config.RED_ACCENT if is_red else config.CYAN_ACCENT
         else:
-            mouse, _ = self.mouse()
             hov_lobby = None
             for rect, lobby in self.row_rects:
-                if rl.check_collision_point_rec(mouse, rect) and lobby.joinable:
+                if rl.check_collision_point_rec(mouse, rect) and (lobby.joinable or self._is_current_lobby(lobby)):
                     hov_lobby = lobby
                     break
             if hov_lobby is not None:
@@ -201,54 +237,98 @@ class JoinLobbyScene(BackdropScene):
                 accent = config.TEXT_DIM
 
         glow_text(f, "JOIN LOBBY", w / 2, h * 0.08, 36 * sc, C(config.TEXT), C(accent), spacing=4)
-        text(f, side_text, w / 2, h * 0.08 + 50 * sc, 13 * sc, C(accent), spacing=2, align="center")
+        sub_sz = fit_size(f, side_text, 13 * sc, (right + rw) - left, 2.0)
+        text(f, side_text, w / 2, h * 0.08 + 50 * sc, sub_sz, C(accent), spacing=2, align="center")
 
-        col_gap = 40 * sc
-        total_cols_w = (540 + 440) * sc + col_gap
-        if w < total_cols_w + 40:
-            margin = max(16.0, (w - total_cols_w) / 2)
-            left = margin
-            right = left + 540 * sc + col_gap
-        else:
-            left = w / 2 - 540 * sc
-            right = w / 2 + 80 * sc
-        top = h * 0.23
-
-        # -- lobby list -----------------------------------------------------
-        text(f, "LOBBIES ON YOUR NETWORK", left, top, 12 * sc, C(config.TEXT_DIM), spacing=2)
-        y = top + 28 * sc
-        self.row_rects = []
+        # -- left column: lobby list ------------------------------------------
+        text(f, "LOBBIES ON YOUR NETWORK", left, top, 13 * sc, C(config.TEXT_DIM), spacing=2)
+        self.row_rects = self._lobby_rects(left, top, lw, sc)
+        y = top + 34 * sc
         if not self.lobbies:
             dots = "." * (int(self.t * 2) % 4)
-            text(f, f"No lobbies found yet{dots}", left, y + 6 * sc, 14 * sc, C(config.TEXT_FAINT))
-            text(f, "Ask your opponent to press START LOBBY on the same network.", left, y + 28 * sc, 10 * sc,
-                 C(config.TEXT_FAINT))
-        for lobby in self.lobbies[:7]:
+            text(f, f"No lobbies found yet{dots}", left, y + 10 * sc, 18 * sc, C(config.TEXT_FAINT))
+            for j, ln in enumerate(wrap_text(f, "Ask your opponent to press START LOBBY on the same network.",
+                                             12 * sc, lw)):
+                text(f, ln, left, y + 46 * sc + j * 18 * sc, 12 * sc, C(config.TEXT_FAINT), spacing=1)
+        for rect, lobby in self.row_rects:
+            row_h = rect.height
             g = self.row_glow.get(lobby.lobby_id, 0.0)
-            row_h = 54 * sc
-            rect = rl.Rectangle(left - 10, y - 6, 540 * sc, row_h)
-            self.row_rects.append((rect, lobby))
-            name_col = C(config.TEXT) if lobby.joinable else C(config.TEXT_FAINT)
-            text(f, lobby.name.upper(), left + 8 * g * sc, y, (15 + 2 * g) * sc, name_col, spacing=1)
-            state = {"open": "OPEN · 1/2", "full": "FULL · 2/2", "in_game": "IN BATTLE"}.get(lobby.state, lobby.state.upper())
-            if lobby.version != P.PROTOCOL_VERSION:
-                state = f"INCOMPATIBLE v{lobby.version}"
+            is_cur = self._is_current_lobby(lobby)
+            hov = rl.check_collision_point_rec(mouse, rect) and (lobby.joinable or is_cur)
+            you_is_red = getattr(lobby, "host_side", 0) == 1
+            you_side = "RED" if you_is_red else "BLACK"
+            side_col = config.RED_ACCENT if you_is_red else config.CYAN_ACCENT
+
+            if is_cur:
+                if hov:
+                    state_txt, state_col = "CLICK TO LEAVE", config.RED_ACCENT
+                elif self.session is not None and self.session.state == "joined":
+                    state_txt, state_col = "JOINED", side_col
+                else:
+                    state_txt, state_col = "CONNECTING...", config.CYAN_ACCENT
+            else:
+                state_txt = {"open": "OPEN · 1/2", "full": "FULL · 2/2", "in_game": "IN BATTLE"}.get(
+                    lobby.state, lobby.state.upper())
+                if lobby.version != P.PROTOCOL_VERSION:
+                    state_txt = f"INCOMPATIBLE v{lobby.version}"
+                state_col = config.CYAN_ACCENT if lobby.joinable else config.TEXT_FAINT
+
+            state_sz = 12 * sc
+            state_w = measure(f, state_txt, state_sz, 1.0).x
+            name_max_w = max(120.0, lw - state_w - 28 * sc)
+            name_str = lobby.name.upper()
+            name_sz = fit_size(f, name_str, (20 + 2 * g) * sc, name_max_w, 1.0)
+            shift = 8 * g * sc
+            if is_cur:
+                glow_text(f, name_str, left + shift, y + 2 * sc, name_sz, C(config.TEXT), C(side_col),
+                          spacing=1, align="left")
+            else:
+                name_col = C(config.TEXT) if lobby.joinable else C(config.TEXT_FAINT)
+                text(f, name_str, left + shift, y + 2 * sc, name_sz, name_col, spacing=1)
+
+            text(f, state_txt, left + lw, y + 5 * sc, state_sz, C(state_col), spacing=1, align="right")
+
             mode_str = "CHAOS" if lobby.unrestricted else "STANDARD"
-            you_side = "RED" if getattr(lobby, "host_side", 0) == 1 else "BLACK"
-            text(f, f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}  ·  {mode_str}  ·  YOU PLAY: {you_side}",
-                 left + 8 * g * sc, y + 26 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
-            text(f, state, left + 520 * sc, y + 6 * sc, 11 * sc,
-                 C(config.CYAN_ACCENT) if lobby.joinable else C(config.TEXT_FAINT), spacing=1, align="right")
-            glow_line(left + 260 * sc, y + row_h - 6 * sc, 520 * sc * (0.2 + 0.8 * g), config.CYAN_ACCENT,
-                      config.RED_ACCENT, 0.15 + 0.85 * g)
-            y += row_h + 6 * sc
+            meta = f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}  ·  {mode_str}  ·  YOU PLAY: {you_side}"
+            meta_sz = fit_size(f, meta, 11 * sc, lw - 16 * sc, 1.0)
+            text(f, meta, left + shift, y + 36 * sc, meta_sz, C(config.TEXT_DIM), spacing=1)
 
-        # -- right column: name + direct connect ------------------------------------
-        self.name_input.draw(f, right, top, 440 * sc)
-        self.addr_input.draw(f, right, top + 90 * sc, 440 * sc)
-        self.connect_btn.layout(right + 220 * sc, top + 195 * sc)
-        self.connect_btn.draw(f)
+            if is_cur:
+                glow_line(left + lw / 2, y + row_h - 8 * sc, lw, side_col, config.GOLD, 0.85)
+            elif lobby.joinable:
+                glow_line(left + lw / 2, y + row_h - 8 * sc, lw * (0.25 + 0.75 * g), config.CYAN_ACCENT,
+                          config.RED_ACCENT, 0.18 + 0.82 * g)
+            else:
+                glow_line(left + lw / 2, y + row_h - 8 * sc, lw * 0.25, config.TEXT_FAINT, config.TEXT_FAINT, 0.12)
+            y += row_h + 10 * sc
 
-        text(f, self.status, w / 2, h * 0.80, 13 * sc, C(self.status_color), align="center")
+        # -- right column: identity, direct address, connection status --------
+        self.name_input.draw(f, right, top, rw, label_size=13 * sc, value_size=18 * sc)
+        self.addr_input.draw(f, right, top + 108 * sc, rw, label_size=13 * sc, value_size=16 * sc)
+        text(f, "PRESS ENTER TO CONNECT", right, top + 178 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1)
+
+        sy = top + 240 * sc
+        text(f, "STATUS", right, sy, 13 * sc, C(config.TEXT_DIM), spacing=2)
+        if self.session is not None and self.session.state == "joined":
+            is_red = getattr(self.session, "side", 1) == 0
+            s_label = "RED" if is_red else "BLACK"
+            s_col = config.RED_ACCENT if is_red else config.CYAN_ACCENT
+            host_up = (self.session.host_name or "HOST").upper()
+            headline = wrap_text(f, f"JOINED {host_up}", 18 * sc, rw, 2.0)
+            cy = sy + 28 * sc
+            for ln in headline:
+                glow_text(f, ln, right, cy, 18 * sc, C(config.TEXT), C(s_col), spacing=2, align="left")
+                cy += 28 * sc
+            for ln in wrap_text(f, f"COMMANDING {s_label}  ·  WAITING FOR HOST", 12 * sc, rw):
+                text(f, ln, right, cy + 4 * sc, 12 * sc, C(s_col), spacing=1)
+                cy += 20 * sc
+            for ln in wrap_text(f, "Click the joined lobby again to leave.", 11 * sc, rw):
+                text(f, ln, right, cy + 12 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1)
+                cy += 18 * sc
+        elif self.status:
+            st_sz = 15 * sc if (self.session is not None) else 13 * sc
+            for j, ln in enumerate(wrap_text(f, self.status, st_sz, rw)):
+                text(f, ln, right, sy + 28 * sc + j * (st_sz * 1.6), st_sz, C(self.status_color), spacing=1)
+
         self.back_btn.layout(w / 2, h * 0.88)
         self.back_btn.draw(f)

@@ -389,10 +389,11 @@ class TextInput:
             if self.on_submit:
                 self.on_submit(self.value)
 
-    def draw(self, font, x: float, y: float, width: float) -> None:
+    def draw(self, font, x: float, y: float, width: float, label_size: Optional[float] = None,
+             value_size: Optional[float] = None) -> None:
         sc = ui_scale()
-        ls = 11 * sc
-        vs = 16 * sc
+        ls = 11 * sc if label_size is None else label_size
+        vs = 16 * sc if value_size is None else value_size
         text(font, self.label.upper(), x, y, ls, C(config.TEXT_DIM), spacing=2)
         vy = y + ls + 6 * sc
         shown = self.value or self.placeholder
