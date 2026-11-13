@@ -713,7 +713,7 @@
   "blade": {
    "Anim_Idle": {
     "file": "anims/blade/Anim_Idle.glb",
-    "frames": 121,
+    "frames": 181,
     "fps": 60,
     "loop": true
    },
@@ -853,7 +853,7 @@
   "polearm": {
    "Anim_Idle": {
     "file": "anims/polearm/Anim_Idle.glb",
-    "frames": 121,
+    "frames": 181,
     "fps": 60,
     "loop": true
    },
@@ -999,7 +999,7 @@
   "chains": {
    "Anim_Idle": {
     "file": "anims/chains/Anim_Idle.glb",
-    "frames": 121,
+    "frames": 181,
     "fps": 60,
     "loop": true
    },
@@ -1121,7 +1121,7 @@
   "bow": {
    "Anim_Idle": {
     "file": "anims/bow/Anim_Idle.glb",
-    "frames": 121,
+    "frames": 181,
     "fps": 60,
     "loop": true
    },
@@ -1231,7 +1231,7 @@
   "cannon": {
    "Anim_Idle": {
     "file": "anims/cannon/Anim_Idle.glb",
-    "frames": 121,
+    "frames": 181,
     "fps": 60,
     "loop": true
    },
@@ -1335,7 +1335,7 @@
   "sword": {
    "Anim_Idle": {
     "file": "anims/sword/Anim_Idle.glb",
-    "frames": 121,
+    "frames": 181,
     "fps": 60,
     "loop": true
    },
@@ -1463,7 +1463,7 @@
   "csword": {
    "Anim_Idle": {
     "file": "anims/csword/Anim_Idle.glb",
-    "frames": 121,
+    "frames": 181,
     "fps": 60,
     "loop": true
    },

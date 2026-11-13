@@ -12,6 +12,7 @@ from ..core.scene import Scene
 from ..game import Kind, Move, MoveRecord, Side, Status
 from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
+from ..combat.audio import sfx
 from ..render.board_view import BoardView
 from ..render.environment import Env
 from ..render.world import OrbitCamera, render_world, shadow_pass
@@ -123,6 +124,8 @@ class GameScene(Scene):
         if piece is None or not self.link.can_move(piece.side):
             self._clear_selection()
             return
+        if sq != self.selected:
+            sfx("piece_pick")                          # (31) the piece lifts off the board
         self.selected = sq
         self.targets = self.match.targets(*sq)
 
@@ -245,6 +248,8 @@ class GameScene(Scene):
     def _on_view_events(self, events) -> None:
         for kind, rec in events:
             if kind == "impact":
+                sfx("piece_break")                     # (31) a piece shatters
+                sfx("piece_crack", 0.8)
                 self.camera.add_shake(0.18 if not rec.flying_general else 0.35)
                 if rec.flying_general:
                     self.toasts.push("FLYING GENERAL DUEL", rec.arena.title if rec.arena else "", config.RED_ACCENT)
@@ -255,11 +260,14 @@ class GameScene(Scene):
                     self.toasts.push(f"{rec.piece.glyph}  FELL IN THE ARENA", "the defender holds its square",
                                      side_color(rec.piece.side.opponent), 1.8)
             elif kind == "promoted":
-                self.toasts.push("PROMOTED TO QUEEN", "王 / 后  ·  Ignited Valkyrie", config.GOLD)
+                self.toasts.push("PROMOTED TO DRAGON", "龍  ·  the Soldier awakens", config.GOLD)
             elif kind == "landed":
+                sfx("piece_place")                     # (31) wood on wood
                 if rec.gives_check and not self.match.over:
                     self.toasts.push("CHECK", f"{rec.piece.side.opponent.label} GENERAL THREATENED", config.RED_ACCENT, 1.6)
             elif kind == "splash":
+                if self.env is Env.SKY:
+                    sfx("dash", 0.9, pitch=0.55)       # (31) a long whoosh down past the plateau
                 self.camera.add_shake(0.10)
                 if rec.piece.kind is Kind.GENERAL:
                     self.toasts.push(f"GENERAL LOST TO THE {self._abyss}", f"{rec.piece.side.label} {rec.piece.glyph} {self._fate}",

@@ -329,9 +329,49 @@ def _bow(g):
             "Anim_Bow_Shoot": (20, [(0, aim), (2, release), (12, P(release, hR=draw)), (20, aim)])}
 
 
+def _rot_add(rots, axis, deg):
+    out = list(rots)
+    for i, (a, d) in enumerate(out):
+        if a == axis:
+            out[i] = (a, d + deg)
+            return out
+    return out + [(axis, deg)]
+
+
+def _hand_off(h, off, tilt):
+    p, d, n = h
+    return (Vector(p) + Vector(off), (Vector(d) + Vector(tilt)).normalized(), Vector(n))
+
+
+def _idle_keys(g, length=180, step=15):
+    """(29) Living guard stance, 3 s loop: two breaths (chest rises, hips settle), one slow
+    weight shift between the planted feet with the chest counter-turning, the head scanning
+    left and right, and the weapon hand drifting / tilting a little. Every term is periodic
+    in the loop, so the last key equals the first."""
+    keys = []
+    hx, hy, hz = g.get("hips", (0, 0, 0))
+    for f in range(0, length, step):
+        u = 2.0 * math.pi * f / length
+        breath = math.sin(2.0 * u)
+        sway = math.sin(u)
+        look = 9.0 * math.sin(u + 0.6) + 3.0 * math.sin(3.0 * u)
+        pose = P(g, hips=(hx + 0.022 * sway, hy, hz - 0.010 - 0.010 * breath),
+                 spine=_rot_add(g.get("spine", []), "X", 1.5 * breath),
+                 chest=_rot_add(_rot_add(g.get("chest", []), "Z", -3.5 * sway), "X", -1.8 * breath),
+                 head=_rot_add(_rot_add(g.get("head", []), "Z", look), "X", 2.0 * math.sin(2.0 * u + 1.2)))
+        bob = (0.0, 0.0, 0.012 * breath)
+        tilt = (0.05 * math.sin(u + 1.0), 0.0, 0.04 * math.sin(2.0 * u + 0.5))
+        pose["hR"] = _hand_off(g["hR"], bob, tilt)
+        if "hL" in g:
+            pose["hL"] = _hand_off(g["hL"], bob, (-tilt[0], tilt[1], tilt[2]))
+        keys.append((f, pose))
+    keys.append((length, None))
+    return (length, keys)
+
+
 def _common(g, family):
     C = {}
-    C["Anim_Idle"] = (120, [(0, g), (60, P(g, hips=(0, 0.02, -0.075), spine=[("X", 7)])), (120, g)])
+    C["Anim_Idle"] = _idle_keys(g)
     lean = [("X", 16)]
     run_h = {"blade": (V(-0.25, -0.15, 1.00), V(0.30, -0.45, 0.84), V(1, 0, 0)),
              "polearm": (V(-0.25, -0.30, 1.02), V(0.30, -0.55, 0.78), V(1, 0, 0)),

@@ -43,6 +43,7 @@ WOODS = {
 INLAY_GOLD = (226, 172, 86)
 GLYPH_GOLD = (255, 204, 110)
 GLYPH_CYAN = (150, 232, 255)
+NEON = {0: (235, 12, 42), 1: (0, 229, 255)}      # (30) Dragon glyph neon: crimson / cyan team gel
 
 
 def _blend_separate():
@@ -157,25 +158,6 @@ def _sphere(d: MeshData, c, rad: float, seg: int = 12) -> None:
         for j in range(seg):
             d.tri(rows[i][j], rows[i + 1][j], rows[i + 1][j + 1])
             d.tri(rows[i][j], rows[i + 1][j + 1], rows[i][j + 1])
-
-
-def build_queen_mesh() -> GpuMesh:
-    """Western chess queen for the promoted Soldier (CLAUDE.md 19.11): turned foot,
-    slim waist, collar, flared crown ringed with balls and a top ball. Same wood
-    material as the other pieces."""
-    R = config.PIECE_RADIUS
-    body = [(0.0, 0.0), (R * 0.95, 0.0), (R, 0.035), (R * 0.97, 0.085), (R * 0.74, 0.13), (R * 0.55, 0.18),
-            (R * 0.40, 0.26), (R * 0.32, 0.40), (R * 0.29, 0.52), (R * 0.47, 0.56), (R * 0.48, 0.60),
-            (R * 0.31, 0.63), (R * 0.36, 0.72), (R * 0.47, 0.82), (R * 0.50, 0.86), (R * 0.42, 0.865)]
-    top = [(R * 0.42, 0.865), (R * 0.25, 0.83), (R * 0.12, 0.81), (0.0, 0.80)]
-    d = MeshData()
-    lathe(d, _profile_normals(body), config.PIECE_SEGMENTS, "wrap", R, uv_v_scale=2.0)
-    lathe(d, [(r, y, 0.0, 1.0) for r, y in top], config.PIECE_SEGMENTS, "disc", R * 0.5)
-    for k in range(9):
-        a = 2 * math.pi * k / 9
-        _sphere(d, (math.cos(a) * R * 0.48, 0.885, math.sin(a) * R * 0.48), 0.032, 10)
-    _sphere(d, (0.0, 0.93, 0.0), 0.055, 14)
-    return d.upload()
 
 
 def build_box(d: MeshData, x0, x1, z0, z1, y0, y1, bevel: float, uv_rect=None) -> None:
@@ -303,6 +285,7 @@ class RenderAssets:
             self.wood.set_vec("u_uvOffset", (0.0, 0.0))
             self.wood.set_vec("u_tintColor", (1.0, 1.0, 1.0))
             self.wood.set_float("u_alpha", 1.0)
+            self.wood.set_float("u_neon", 0.0)
             self.depth = self._prog("depth.vs", "depth.fs")
 
         def shaders_water():
@@ -365,7 +348,6 @@ class RenderAssets:
 
         def meshes():
             self.piece_mesh = self._mesh(build_piece_mesh())
-            self.queen_mesh = self._mesh(build_queen_mesh())
             self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
             self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
             self.quad = self._mesh(build_quad())
@@ -415,8 +397,17 @@ class RenderAssets:
 
     # -- battlefield ------------------------------------------------------------------
     def mesh_for(self, kind: Kind):
-        """Board mesh for a piece kind: the promoted Queen is a western chess queen (19.11)."""
-        return self.queen_mesh if kind is Kind.QUEEN else self.piece_mesh
+        """Board mesh for a piece kind: every piece, the Dragon included, is a disc (30)."""
+        return self.piece_mesh
+
+    def draw_piece(self, kind: Kind, side: Side, transform) -> None:
+        """Draw a board piece with the wood shader; the Dragon's glyph glows neon (30)."""
+        neon = kind is Kind.QUEEN
+        if neon:
+            self.wood.set_float("u_neon", 1.25 + 0.30 * math.sin(rl.get_time() * 2.6))   # gentle neon flicker
+        self.piece_mesh.draw(self.piece_mat[(kind, side)], transform)
+        if neon:
+            self.wood.set_float("u_neon", 0.0)
 
     def set_env(self, env: Env) -> None:
         """Switch the battlefield the plateaus float over (CLAUDE.md 12.1)."""
@@ -544,14 +535,26 @@ class RenderAssets:
             c = rl.Vector2(w / 2, h / 2)
             rl.draw_ring(c, w * 0.385, w * 0.405, 0, 360, 128, rl.Color(*col, 255))
             rl.draw_ring(c, w * 0.345, w * 0.355, 0, 360, 128, rl.Color(*col, 200))
-            if kind is Kind.QUEEN:
-                for i in range(8):  # crown studs mark the promoted piece
-                    a = i * math.pi / 4
-                    rl.draw_circle_v(rl.Vector2(c.x + math.cos(a) * w * 0.375, c.y + math.sin(a) * w * 0.375), w * 0.018,
-                                     rl.Color(*col, 255))
             size = w * 0.74                      # bigger glyph, still inside the inner ring (21.3)
             m = rl.measure_text_ex(font, glyph, size, 0)
             pos = rl.Vector2(c.x - m.x / 2, c.y - m.y / 2 - size * 0.02)
+            if kind is Kind.QUEEN:
+                # (30) Dragon: a neon tube glyph in the team colour - soft halo, saturated
+                # tube, hot white-ish core. The shader lights it (u_neon).
+                neon = NEON[int(side)]
+                for rad, a in ((w * 0.030, 26), (w * 0.019, 44), (w * 0.010, 80)):
+                    for i in range(16):
+                        t = i * math.pi / 8
+                        rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + math.cos(t) * rad, pos.y + math.sin(t) * rad),
+                                        size, 0, rl.Color(*neon, a))
+                rl.draw_text_ex(font, glyph, pos, size, 0, rl.Color(*neon, 255))
+                core = tuple(min(255, int(v * 0.75 + 60)) for v in neon)
+                for i in range(4):
+                    t = i * math.pi / 2 + 0.4
+                    rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + math.cos(t) * w * 0.0015, pos.y + math.sin(t) * w * 0.0015),
+                                    size * 0.985, 0, rl.Color(*core, 70))
+                rl.end_blend_mode()
+                return
             rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + w * 0.008, pos.y + w * 0.010), size, 0, rl.Color(*shadow, 230))
             rl.draw_text_ex(font, glyph, pos, size, 0, rl.Color(*col, 255))
             rl.end_blend_mode()

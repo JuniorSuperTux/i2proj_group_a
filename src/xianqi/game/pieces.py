@@ -49,7 +49,7 @@ GLYPHS: dict[Kind, tuple[str, str]] = {
     Kind.CHARIOT: ("俥", "車"),
     Kind.CANNON: ("炮", "包"),
     Kind.SOLDIER: ("兵", "卒"),
-    Kind.QUEEN: ("王", "后"),
+    Kind.QUEEN: ("龍", "龍"),      # the promoted Soldier: Dragon (30), neon glyph on the board
 }
 
 NAMES: dict[Kind, str] = {
@@ -60,7 +60,7 @@ NAMES: dict[Kind, str] = {
     Kind.CHARIOT: "Chariot",
     Kind.CANNON: "Cannon",
     Kind.SOLDIER: "Soldier",
-    Kind.QUEEN: "Queen",
+    Kind.QUEEN: "Dragon",          # 龍: the promoted Soldier (30)
 }
 
 # Rough material value, used for UI (captured tally) and tie-breaking only.

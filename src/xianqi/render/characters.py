@@ -190,6 +190,8 @@ class CharacterRig:
         self._pivot_bone = root
         self.aim_pitch = 0.0          # rad, + = looking down
         self.pitch_w = 0.0            # 0..1 blend of the tilt
+        self.flinch_t = -1.0          # (30) time since the last hit landed on this body (-1: none)
+        self.flinch_k = 1.0
         # Leg layer (22): while attacking on the move, the legs play the walk / run cycle
         # re-attached to the attacking pelvis, so the fighter steps instead of sliding.
         self._hips_bone = self.bone_index.get("Hips", 0)
@@ -363,9 +365,20 @@ class CharacterRig:
         if legs_local is not None:
             self._apply_legs(legs_local)
         a = self.aim_pitch * self.pitch_w
+        if self.flinch_t >= 0.0:
+            # (30) hit reaction: the upper body snaps back ~16 deg in 50 ms, then eases forward
+            self.flinch_t += dt
+            t = self.flinch_t
+            w = t / 0.05 if t < 0.05 else math.exp(-(t - 0.05) * 9.0)
+            a -= 0.28 * self.flinch_k * w
+            if t > 0.6:
+                self.flinch_t = -1.0
         if abs(a) > 1e-3:
             self._tilt_upper(a)
         self._deltas.clear()
+
+    def flinch(self, strength: float = 1.0) -> None:
+        self.flinch_t, self.flinch_k = 0.0, strength
 
     def _apply_legs(self, legs_local) -> None:
         """Hang the walk-cycle legs (pelvis-relative) from the attack's pelvis, blended by leg_w."""

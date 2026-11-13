@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..combat.engine import CameraShake, CombatEngine
+from ..combat.fighter import INPUT_BUFFER
 from ..combat.fighter import (Fighter, Intent, State, apply_state, pack_fighter, puppet_step,
                               unpack_fighter)
 from ..combat.mathx import add, length, sub
@@ -91,6 +92,7 @@ class DuelSim:
             self.fighters[side] = f
         self.engine = CombatEngine(self.state, self.fighters, vfx, self.shake, sound, authoritative=authoritative,
                                    terrain=self.terrain)
+        self.engine.listener = self.fighters[setup.local_side]   # (30) sounds are heard from the local fighter
         self.vfx = vfx
 
     @property
@@ -243,11 +245,15 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         it.light = bool(it.light or it.special or it.heavy or it.jump or it.dash)
         it.special = it.heavy = it.dash = False
         return it, acc
-    if it.light:
+    # (30) Input buffer: a press the fighter can't act on yet is kept for INPUT_BUFFER s and
+    # fires the first frame it can (cooldown permitting) instead of being dropped.
+    pressed = it.light
+    if it.light or f.buf_light > 0.0:
         if True:
             # Free, or late in a combo swing (queues the next step, 19.4). The Cannon's loaded
             # nuke (26) is an ordinary basic: same cooldown.
-            it.light = (f.free() or f.can_buffer()) and basic.try_trigger()
+            it.light = (f.free() or f.can_buffer() or f.dash_cancel()) and basic.try_trigger()
+            f.buf_light = 0.0 if it.light else (INPUT_BUFFER if pressed else f.buf_light)
             if it.light and f.flying:
                 basic.remaining *= 0.35                             # elephant ult: rapid split shots (20.4)
             if it.light and f.piece in data.BASIC_CD_OVERRIDE:
@@ -255,8 +261,10 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
             if it.light and f.blades_left > 0 and f.ult_left > 0.0:
                 basic.remaining = min(basic.remaining, 0.22)        # Advisor blades: quick throws (23)
         acc["BASIC"] = it.light
-    if it.special:
-        it.special = f.free() and special.try_trigger()
+    pressed = it.special
+    if it.special or f.buf_special > 0.0:
+        it.special = (f.free() or f.dash_cancel() or f.special_cancel()) and special.try_trigger()
+        f.buf_special = 0.0 if it.special else (INPUT_BUFFER if pressed else f.buf_special)
         if it.special:
             basic.remaining = 0.0                                   # special resets basic
         acc["SPECIAL"] = it.special
@@ -266,8 +274,16 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         acc["ULT"] = it.heavy
     if it.block:
         acc["BLOCK"] = False          # reserved (15.5)
-    if it.dash:
-        it.dash = f.can_dash() and dash.try_trigger()
+    pressed = it.dash
+    if it.dash or f.buf_dash > 0.0:
+        if f.airborne:
+            # (28) exactly one dash per airtime: free of the cooldown, but it starts it
+            it.dash = f.can_dash() and f.air_dash
+            if it.dash:
+                dash.try_trigger()
+        else:
+            it.dash = f.can_dash() and dash.try_trigger()
+        f.buf_dash = 0.0 if it.dash else (INPUT_BUFFER if pressed else f.buf_dash)
         if it.dash and f.horse_buff:
             dash.remaining *= data.HORSE_BUFF_CD                    # Horse ult: dash cooldown x0.25 (24)
         acc["DASH"] = it.dash
@@ -548,7 +564,14 @@ class ClientDriver(DuelDriver):
             for f in self.sim.fighters.values():
                 f.hit_flash = max(f.hit_flash, 0.6)
         elif e == "hit" and point and ev.get("s") in (0, 1):
-            self.sim.engine.on_hit(self.sim.fighters[Side(ev["s"])], point, bool(ev.get("b")))
+            eng = self.sim.engine
+            mine = Side(ev["s"]) != self.sim.setup.local_side
+            if mine and eng._clock - eng.predicted_hit_at < 0.45:
+                eng.predicted_hit_at = -9.0              # (30) already shown when our blade connected
+            else:
+                eng.on_hit(self.sim.fighters[Side(ev["s"])], point, bool(ev.get("b")), bool(ev.get("h")))
+            if mine:
+                self.sim.local.landed = True             # (28) our hit landed (shells, zones): special may cancel
         elif e == "orb" and ev.get("s") in (0, 1):
             kind = ev.get("k") if ev.get("k") in PICKUP_RGB else "heal"
             self.sim.vfx.pickup(self.sim.fighters[Side(ev["s"])].position, PICKUP_RGB[kind])

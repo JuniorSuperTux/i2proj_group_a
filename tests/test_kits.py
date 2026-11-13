@@ -207,7 +207,7 @@ class TestTerrainLocomotionAndTransitions(unittest.TestCase):
         from xianqi.battle.terrain import Box, Terrain
         from xianqi.combat.fighter import Fighter, Intent, State
 
-        t = Terrain(boxes=[Box(1.5, 3.0, -1.0, 1.0, 0.55, "wall")])
+        t = Terrain(boxes=[Box(1.5, 6.0, -1.0, 1.0, 0.55, "wall")])
         f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(0.5, 0.0, 0.0), terrain=t)
         for _ in range(45):
             f.update(1 / 60, Intent(move=(1.0, 0.0), face_yaw=0.0), None)
@@ -309,7 +309,7 @@ class TestTerrainLocomotionAndTransitions(unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(config.ASSET_DIR, meta["file"])), meta["file"])
 
         # Runtime state & clip transitions against a climbable wall
-        t = Terrain(boxes=[Box(2.0, 3.0, -3.0, 3.0, 3.0, "wall")])
+        t = Terrain(boxes=[Box(2.0, 6.0, -3.0, 3.0, 3.0, "wall")])
         f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.2, 0.0, 0.0), terrain=t)
         seen_clips = []
         vault_x_start = None

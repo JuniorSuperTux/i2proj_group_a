@@ -442,7 +442,7 @@ class RulesScene(BackdropScene):
         avail_w = w - 2.0 * margin
 
         # 1. Piece Title & Role Header (same placement as every other page)
-        title_str = f"{NAMES[kind].upper()}   {red_g} / {black_g}"
+        title_str = f"{NAMES[kind].upper()}   {red_g}" if red_g == black_g else f"{NAMES[kind].upper()}   {red_g} / {black_g}"
         sub_str = f"{kit.avatar.upper()}  |  {kit.weapon.upper()}"
         content_top = self._header(title_str, sub_str, a)
 
@@ -607,7 +607,8 @@ class RulesScene(BackdropScene):
         sc = ui_scale()
         red_g, black_g = GLYPHS[kind]
 
-        self._header(f"{NAMES[kind].upper()}   {red_g} / {black_g}   -   3D SKILL SHOWCASE",
+        glyphs = red_g if red_g == black_g else f"{red_g} / {black_g}"
+        self._header(f"{NAMES[kind].upper()}   {glyphs}   -   3D SKILL SHOWCASE",
                      "LIVE ARENA SIMULATION  |  NORMAL [LMB]  /  SPECIAL [E]  /  ULTIMATE [Q]", a,
                      glow=config.CYAN_ACCENT, sub_col=config.TEXT_DIM)
 

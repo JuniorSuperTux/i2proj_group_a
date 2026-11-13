@@ -25,6 +25,11 @@ from .obb import contact_point, obb_intersect, obb_sphere
 
 HITSTOP_CLASH = 0.08
 HITSTOP_HIT = 0.045
+HITSTOP_MAX = 0.12            # (30) hit-stop grows with the damage: 0.05 s light ... 0.12 s heavy
+HEAVY_HIT = 30.0              # (30) damage from which a hit plays the heavy thud
+# (30) footfalls: where each locomotion cycle plants a foot (fraction of the clip), measured
+# from the ankle's lowest point. A step sound plays when the playing cycle crosses one.
+STEP_PHASES = {"Anim_Run": (0.04, 0.55), "Anim_Walk": (0.28, 0.75)}
 SHAKE_A, SHAKE_K = 0.12, 25.0
 ULT_GAIN_DEAL, ULT_GAIN_TAKE = 12.0, 6.0
 LAG_COMP_MAX = 0.200
@@ -88,6 +93,10 @@ class CombatEngine:
         self._cast = 0
         self._chain_burns: dict[int, list] = {}
         self.rng = random.Random(1234)
+        self.listener: Fighter | None = None           # (30) the local fighter: sounds are heard from here
+        self._snd: dict[int, list] = {}                # per fighter: [airborne, state, stride, vy]
+        self.predicted_hit_at = -9.0                    # (30) guest: last locally shown melee hit
+        self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
 
     # -- lookup helpers -------------------------------------------------------------------
     def ult_of(self, f: Fighter):
@@ -136,11 +145,13 @@ class CombatEngine:
         self.status[id(tgt)].apply_damage(amount)
         tgt.hit_flash = 1.0
         hit_pt = point or tgt.rig.bone_world("Chest")
-        self.on_hit(tgt, hit_pt, False)
+        heavy = amount >= HEAVY_HIT
+        self.on_hit(tgt, hit_pt, False, heavy)
         self.shake.kick(shake)
         self.net_events.append({"e": "hit", "s": int(self.side_of[id(tgt)]), "p": [round(v, 3) for v in hit_pt],
-                                "b": False})
+                                "b": False, "h": heavy})
         if atk is not None and atk is not tgt:
+            atk.landed = True                                     # (28) basic -> special cancel
             self.ult_of(atk).add(ULT_GAIN_DEAL)
         self.ult_of(tgt).add(ULT_GAIN_TAKE)
         if knock is not None:
@@ -239,6 +250,9 @@ class CombatEngine:
             self._continuous(f, dt)
             self._trails(f)
             self._record_hurtboxes(f)
+            self._audio(f)
+        if not self.authoritative and self.listener is not None and not self.state.finished:
+            self._predict_hit(self.listener, self.opponent(self.listener))
         if self.scoring:
             if not self._check_clash(a, b):
                 self._check_hit(a, b)
@@ -292,11 +306,122 @@ class CombatEngine:
         self.clash_count += 1
         self.log.append("WEAPON CLASH")
 
-    def on_hit(self, tgt: Fighter, point, blocked: bool) -> None:
+    def on_hit(self, tgt: Fighter, point, blocked: bool, heavy: bool = False) -> None:
         tgt.hit_flash = 1.0
-        for _ in range(10):
-            self.vfx.particles.append(Particle(point, mul(rand_unit(), random.uniform(2, 5)), 0.3, 0.3, 0.03,
-                                               (255, 255, 255) if blocked else (255, 120, 140), "spark", gravity=5.0))
+        tgt.rig.flinch(1.4 if heavy else 1.0)               # (30) the body snaps back from the blow
+        side = self.side_of[id(tgt)]
+        team = TEAM_RGB[side]
+        opp = self.opponent(tgt)
+        d = norm((point[0] - opp.position[0], 0.0, point[2] - opp.position[2]))
+        if length(d) < 0.5:
+            d = rand_unit()
+        for _ in range(6):
+            self.vfx.particles.append(Particle(point, mul(rand_unit(), random.uniform(2, 5)), 0.25, 0.25, 0.03,
+                                               (255, 255, 255) if blocked else team, "spark", gravity=5.0))
+        if not blocked:
+            # (30) gel "blood" in the target's team colour: a spray along the blow plus slow drops
+            n = 26 if heavy else 16
+            for i in range(n):
+                sp = random.uniform(2.0, 5.5) * (1.3 if heavy else 1.0)
+                v = add(mul(d, sp), mul(rand_unit(), random.uniform(0.6, 1.8)))
+                v = (v[0], v[1] + random.uniform(0.8, 3.2), v[2])
+                life = random.uniform(0.45, 0.85)
+                self.vfx.particles.append(Particle(point, v, life, life, random.uniform(0.028, 0.065), team, "blood",
+                                                   gravity=13.0))
+            if self.authoritative and (heavy or random.random() < 0.6):
+                ox, oz = d[0] * random.uniform(0.3, 0.9), d[2] * random.uniform(0.3, 0.9)
+                self.add_mark(tgt.position[0] + ox, tgt.position[2] + oz, random.uniform(0.18, 0.34) * (1.4 if heavy else 1.0),
+                              "stain", int(side))
+        self._sfx("hit_heavy" if heavy else "hit", tgt)
+        if not blocked and opp.kit.kit not in ("cannon", "crossbow") and opp.state in ATTACK_STATES:
+            self._sfx("swing", tgt, 0.6 if heavy else 0.45, pitch=1.45 if not heavy else 1.25)   # (32) blade bite
+
+    # -- sounds (30) ----------------------------------------------------------------------------------
+    def _sfx(self, name: str, f: Fighter, volume: float = 1.0, pitch: float | None = None) -> None:
+        if not self.sound or not hasattr(self.sound, "play"):
+            return
+        lis = self.listener
+        if lis is not None and f is not lis:
+            dist = math.dist(f.position, lis.position)
+            volume *= 1.0 / (1.0 + dist / 6.0)
+        self.sound.play(name, volume, pitch=pitch)
+
+    def _audio(self, f: Fighter) -> None:
+        """Footsteps, jumps, landings and dashes from what each fighter actually does, so the
+        puppet on the guest sounds the same as a simulated fighter. A footstep plays the
+        moment a foot of the animated body comes down on the floor (30)."""
+        k = id(f)
+        air = f.airborne
+        prev = self._snd.get(k)
+        if prev is None:
+            self._snd[k] = [air, f.state, None, f.velocity[1], f.position]
+            return
+        was_air, was_state, feet, was_vy, was_pos = prev
+        if f.state == State.DASH and was_state != State.DASH:
+            self._sfx("dash", f)
+        if air and not was_air and f.velocity[1] > 5.0 and f.state != State.DEATH:
+            self._sfx("jump", f)
+        elif air and was_air and f.velocity[1] - was_vy > 2.0 and f.state == State.AIRBORNE and f.knock_t <= 0.0:
+            self._sfx("jump", f, 0.5, pitch=1.22)             # double jump: fainter and lighter (31)
+        if was_air and not air and was_vy < -3.0 and f.state != State.CLIMB:
+            self._sfx("land", f, min(1.0, 0.4 + (-was_vy) / 18.0))
+        # (32) slices: a whoosh each time a weapon swing enters a hit window (puppets too)
+        act = f.active_window() and f.kit.kit not in ("cannon", "crossbow")
+        if act and not self._swinging.get(k, False):
+            heavy = f.is_finisher() or f.state == State.SPECIAL
+            self._sfx("swing", f, 0.9 if heavy else 0.65, pitch=random.uniform(0.82, 0.9) if heavy else None)
+        self._swinging[k] = act
+        speed = math.hypot(f.velocity[0], f.velocity[2])
+        walking = (not air and speed > 0.6 and f.state not in (State.DASH, State.CLIMB, State.DEATH, State.STUN))
+        rig = f.rig
+        if rig.leg_w > 0.5 and f.state in ATTACK_STATES:
+            clip, t = rig.leg_clip, rig.leg_time               # legs walking under a swing
+        else:
+            clip, t = rig.clip, rig.clip_time
+        cyc = None
+        if clip in STEP_PHASES:
+            L = rig.clip_length(clip)
+            cyc = (clip, (t / L) % 1.0 if L > 0 else 0.0)
+        if walking and cyc is not None and feet is not None and feet[0] == cyc[0]:
+            a, b = feet[1], cyc[1]
+            d = (b - a + 0.5) % 1.0 - 0.5                     # signed: the walk plays backwards too
+            lo, hi = (a, a + d) if d >= 0 else (a + d, a)
+            for ph in STEP_PHASES[clip]:
+                if any(lo < ph + w <= hi for w in (-1.0, 0.0, 1.0)):
+                    self._sfx("step", f, 0.5 + min(0.5, speed / 10.0))
+                    break
+        feet = cyc
+        self._snd[k] = [air, f.state, feet, f.velocity[1], f.position]
+
+    # -- guest: show our own melee hits at once (30) ---------------------------------------------------
+    def _blade_hits(self, atk: Fighter, tgt: Fighter, spheres) -> bool:
+        if atk.kit.kit == "chains":
+            return self._whip_arc(atk, tgt) or any(
+                math.dist(c, p) < r + pr for c, r in spheres for p, pr in atk.rig.chain_spheres())
+        hit = any(obb_sphere(o, c, r) for _part, o in atk.rig.weapon_obbs(atk.hit_scale()) for c, r in spheres)
+        return hit or self._swept_hit(atk, spheres)
+
+    def _predict_hit(self, atk: Fighter, tgt: Fighter) -> None:
+        """The host decides damage one round trip later; the guest plays the impact (blood,
+        thud, flinch, hit-stop) the moment its own blade meets the opponent. The host's
+        matching hit event is then skipped (duel.ClientDriver)."""
+        if not atk.active_window() or not atk.melee() or id(tgt) in atk.hit_targets or tgt.state == State.DEATH:
+            return
+        spheres = tgt.rig.hurt_spheres()
+        if not self._blade_hits(atk, tgt, spheres):
+            return
+        atk.hit_targets.add(id(tgt))
+        atk.landed = True
+        tip = [p.tip for p in self._socket_parts(atk) if p.matrix is not None]
+        point = min((c for c, _r in spheres), key=lambda c: math.dist(c, tip[0])) if tip else tgt.rig.bone_world("Chest")
+        heavy = atk.hit_damage() >= HEAVY_HIT
+        self.on_hit(tgt, point, False, heavy)
+        atk.hitstop = max(atk.hitstop, self._hitstop_for(atk.hit_damage(), atk.is_finisher()))
+        self.predicted_hit_at = self._clock
+
+    @staticmethod
+    def _hitstop_for(dmg: float, finisher: bool) -> float:
+        return min(HITSTOP_MAX, 0.05 + dmg * 0.0012 + (0.02 if finisher else 0.0))
 
     def _record_hurtboxes(self, f: Fighter) -> None:
         if not self.authoritative or not self.lag_comp:
@@ -323,15 +448,9 @@ class CombatEngine:
         if not atk.active_window() or not atk.melee() or id(tgt) in atk.hit_targets or tgt.state == State.DEATH:
             return
         spheres = self._target_spheres(atk, tgt)
-        if atk.kit.kit == "chains":
-            hit = self._whip_arc(atk, tgt) or any(
-                math.dist(c, p) < r + pr for c, r in spheres for p, pr in atk.rig.chain_spheres())
-        else:
-            hit = any(obb_sphere(o, c, r) for _part, o in atk.rig.weapon_obbs(atk.hit_scale()) for c, r in spheres)
-            if not hit:
-                hit = self._swept_hit(atk, spheres)
-        if hit:
+        if self._blade_hits(atk, tgt, spheres):
             atk.hit_targets.add(id(tgt))
+            atk.landed = True                                     # (28) also known to the guest's prediction
             self._melee_hit(atk, tgt)
 
     def _swept_hit(self, atk: Fighter, spheres) -> bool:
@@ -385,8 +504,9 @@ class CombatEngine:
                         shake=0.09 if atk.is_finisher() else 0.05)
             if push <= 2.5:
                 tgt.velocity = add(tgt.velocity, mul(fwd, push))
-        atk.hitstop = max(atk.hitstop, HITSTOP_HIT)
-        tgt.hitstop = max(tgt.hitstop, HITSTOP_HIT)
+        hs = self._hitstop_for(dmg, atk.is_finisher())        # (30) bigger hits freeze longer
+        atk.hitstop = max(atk.hitstop, hs)
+        tgt.hitstop = max(tgt.hitstop, hs)
 
     # -- kit contact skills (authoritative) --------------------------------------------------------------
     def _kit_contacts(self, f: Fighter, dt: float) -> None:

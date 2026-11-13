@@ -21,7 +21,7 @@ from ..game.pieces import ALL_GLYPHS
 
 log = logging.getLogger("xianqi.fonts")
 
-CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌王后"
+CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌龍"
 UI_EXTRA = "·•—–←→↑↓★◆◇×…“”‘’°‹›"
 
 _WIN = os.environ.get("WINDIR", "C:/Windows")
