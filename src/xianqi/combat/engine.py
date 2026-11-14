@@ -97,6 +97,8 @@ class CombatEngine:
         self._snd: dict[int, list] = {}                # per fighter: [airborne, state, stride, vy]
         self.predicted_hit_at = -9.0                    # (30) guest: last locally shown melee hit
         self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
+        self.water_steps: list[tuple[float, float, float, float]] = []
+        self.water_impacts: list[tuple[float, float, float, float, float]] = []
 
     # -- lookup helpers -------------------------------------------------------------------
     def ult_of(self, f: Fighter):
@@ -240,6 +242,14 @@ class CombatEngine:
         elif kind == "net":
             for _ in range(16):
                 v.particles.append(Particle(p, mul(rand_unit(), 2.5), 0.4, 0.4, 0.04, (230, 210, 150), "spark"))
+        impact_strength = {
+            "meteor": 1.6, "nuke": 2.2, "bubble": 0.65, "field_push": 1.3,
+            "bolt_hit": 0.65, "riptide_wall": 1.2, "missile": 1.8, "net": 0.7,
+        }.get(kind)
+        if impact_strength is not None:
+            self.water_impacts.append((p[0], p[1], p[2], max(0.5, float(r)), impact_strength))
+            if len(self.water_impacts) > 64:
+                self.water_impacts = self.water_impacts[-64:]
 
     # -- per frame -----------------------------------------------------------------------------
     def update(self, dt: float) -> None:
@@ -388,7 +398,11 @@ class CombatEngine:
             lo, hi = (a, a + d) if d >= 0 else (a + d, a)
             for ph in STEP_PHASES[clip]:
                 if any(lo < ph + w <= hi for w in (-1.0, 0.0, 1.0)):
-                    self._sfx("step", f, 0.5 + min(0.5, speed / 10.0))
+                    step_str = 0.5 + min(0.5, speed / 10.0)
+                    self._sfx("step", f, step_str)
+                    self.water_steps.append((f.position[0], f.position[1], f.position[2], step_str))
+                    if len(self.water_steps) > 64:
+                        self.water_steps = self.water_steps[-64:]
                     break
         feet = cyc
         self._snd[k] = [air, f.state, feet, f.velocity[1], f.position]
@@ -1233,6 +1247,9 @@ class CombatEngine:
         r_in, r_out, d_in, d_out = proj.blast
         self.vfx.explosion(proj.pos, size=r_out / data.SHELL_OUTER_R * 1.4)
         self.shake.kick(0.06 * proj.big)
+        self.water_impacts.append((proj.pos[0], proj.pos[1], proj.pos[2], r_out, 1.25 * proj.big))
+        if len(self.water_impacts) > 64:
+            self.water_impacts = self.water_impacts[-64:]
         if not self.scoring:
             return
         for f in self.fighters:

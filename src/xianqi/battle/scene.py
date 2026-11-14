@@ -44,6 +44,7 @@ from .arena_view import HALF, SPOT_HEIGHT, ArenaView
 from .camera import ThirdPersonCamera, crosshair_target, sample_intent
 from .duel import RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
 from .hud import BattleHUD
+from .water import ArenaWater
 
 DEBUG_DAMAGE = 15.0
 DEBUG_ULT_POINTS = 25.0
@@ -289,6 +290,7 @@ class DuelScene(Scene):
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st)
         self.vfx.clear()
+        self.water = ArenaWater()
         self._clashes_seen = 0
 
     def exit(self) -> None:
@@ -467,7 +469,17 @@ class DuelScene(Scene):
 
         d.update(dt, intent)
         self.skill.update(dt * d.slow, self.sim.engine)
-        self.sim.vfx.update(dt * d.slow)
+        self.sim.vfx.update(dt * d.slow, terrain=self.sim.terrain)
+        self.water.update(dt * d.slow, self.sim.terrain, list(self.sim.fighters.values()), self.sim.engine, self.sim.vfx)
+        if self.water.pending_splashes:
+            lis_pos = self.sim.local.position
+            for sx, sy, sz, s_str in self.water.pending_splashes:
+                self.vfx.water_splash((sx, sy, sz), s_str)
+                if self.sound and hasattr(self.sound, "play") and s_str >= 0.25:
+                    dist = math.dist((sx, sy, sz), lis_pos)
+                    vol = min(0.75, 0.22 + 0.35 * s_str) / (1.0 + dist / 6.0)
+                    self.sound.play("splash", vol, pitch=random.uniform(0.88, 1.25))
+            self.water.pending_splashes.clear()
         for key, ok in d.accepted.items():
             self.hud.notify_pressed(key, ok)
         d.accepted = {}
@@ -593,7 +605,7 @@ class DuelScene(Scene):
         draw_void(a, t)
         view_pos = self.camera.position
         a.camera = self.camera.cam
-        for prog in (a.wood, a.water, a.sky_clouds, a.lava):
+        for prog in (a.wood, a.water, a.arena_water, a.sky_clouds, a.lava):
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
         boxes = [
@@ -627,9 +639,10 @@ class DuelScene(Scene):
                 continue                                  # first person: don't render our own head (21.1)
             opp = next((o for o in fighter_list if o is not f), None)
             f.rig.draw(opp_gel=gel_by_id.get(id(opp)) if opp is not None else None)
-        draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
+        if not getattr(self.arena, "replaces_outer_water", False):
+            draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
         rl.rl_disable_depth_mask()
-        self.arena.draw_transparent(a, self.sim.state)
+        self.arena.draw_transparent(a, self.sim.state, water=self.water)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
         self.vfx.draw_ghosts()
         self.vfx.draw_world(self.camera.cam)

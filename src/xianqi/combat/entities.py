@@ -376,7 +376,10 @@ class Bolt(Ent):
                 self.alive = False
                 return
         blocked = eng.terrain is not None and eng.terrain.blocks(self.p)
-        if self.p[1] <= 0.02 or blocked or self.age > 1.4 or max(abs(self.p[0]), abs(self.p[2])) > ARENA + 2:
+        floor_y = eng.terrain.surface_y(self.p[0], self.p[2]) if eng.terrain is not None else 0.0
+        if self.p[1] <= floor_y + 0.02 or blocked or self.age > 1.4 or max(abs(self.p[0]), abs(self.p[2])) > ARENA + 2:
+            if self.p[1] <= floor_y + 0.02 or blocked:
+                eng.fx_impact(self.p, 0.3, "bolt_hit", self.owner)
             self.alive = False
 
 
@@ -435,7 +438,8 @@ class Kunai(Ent):
                 self.alive = False
                 return
         blocked = eng.terrain is not None and eng.terrain.blocks(self.p)
-        if self.p[1] <= 0.02 or blocked or self.age > 1.2 or max(abs(self.p[0]), abs(self.p[2])) > ARENA + 2:
+        floor_y = eng.terrain.surface_y(self.p[0], self.p[2]) if eng.terrain is not None else 0.0
+        if self.p[1] <= floor_y + 0.02 or blocked or self.age > 1.2 or max(abs(self.p[0]), abs(self.p[2])) > ARENA + 2:
             eng.fx_impact(self.p, 0.3, "bolt_hit", self.owner)
             self.alive = False
 
@@ -458,6 +462,7 @@ class MiniMeteor(Ent):
             eng.vfx.explosion(p, size=0.6)
             eng.vfx.shockwaves.append([(p[0], 0.02, p[2]), 0.0, 0.35, (255, 140, 40)])
             eng.shake.kick(0.03)
+            eng.water_impacts.append((self.x, 0.0, self.z, self.R, 1.1))
             for f in eng.enemies_of(self.owner):
                 if _planar(f.position, p) < self.R + 0.3 and f.position[1] < 2.5:
                     away = eng.away(p, f.position)
@@ -543,9 +548,11 @@ class Net(Ent):
             p = self.p
             self.v = (self.v[0], self.v[1] - 9.0 * dt, self.v[2])
             self.p = (p[0] + self.v[0] * dt, p[1] + self.v[1] * dt, p[2] + self.v[2] * dt)
-            if self.p[1] <= 0.05 or (eng.terrain is not None and eng.terrain.blocks(self.p)):
+            floor_y = eng.terrain.surface_y(self.p[0], self.p[2]) if eng.terrain is not None else 0.0
+            if self.p[1] <= floor_y + 0.05 or (eng.terrain is not None and eng.terrain.blocks(self.p)):
                 self.landed = True
-                self.p = (self.p[0], 0.05, self.p[2])
+                self.p = (self.p[0], floor_y + 0.05, self.p[2])
+                eng.water_impacts.append((self.p[0], self.p[1], self.p[2], 0.8, 0.7))
         reach = self.radius() + (0.6 if self.landed else 0.4)
         for f in eng.enemies_of(self.owner):
             c = (f.position[0], f.position[1] + 0.9, f.position[2])

@@ -38,6 +38,12 @@ PPU = 64.0                  # inlay texture pixels per metre
 TEAM_RING = {Side.RED: (255, 42, 75), Side.BLACK: (0, 229, 255)}
 JADE = (32, 220, 130)
 
+WATER_STYLES = {
+    "Trans_Hydro_Pool": {"color": (0.06, 0.54, 0.78), "alpha": 0.56, "fade": (90.0, 100.0), "full": False},
+    "Trans_Tidal_Delta_Water": {"color": (0.04, 0.48, 0.62), "alpha": 0.62, "fade": (28.0, 44.0), "full": True},
+    "Trans_Abyss_Trench_Water": {"color": (0.03, 0.38, 0.40), "alpha": 0.66, "fade": (28.0, 44.0), "full": True},
+}
+
 
 class ArenaView:
     def __init__(self, assets, fonts, title: str, player_side: Side, glyphs: tuple[str, str] = ("", ""),
@@ -50,6 +56,9 @@ class ArenaView:
         self.custom_model = None
         self._opaque_meshes: list[int] = []
         self._trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
+        self._water_style: dict | None = None
+        self._swapped_shaders: list[tuple[int, object]] = []
+        self.replaces_outer_water: bool = False
 
         # Check for specialized 3D arena maps across all battlefields (sea, sky, lava)
         if e is not None and a is not None:
@@ -173,6 +182,7 @@ class ArenaView:
     def _partition_custom_meshes(self, model_path: str) -> None:
         """Separate opaque vs translucent (alphaMode=BLEND / alpha<255) meshes in custom_model."""
         blend_mats: set[int] = set()
+        water_mats: dict[int, dict] = {}
         exact_map = False
         m = self.custom_model
         try:
@@ -181,13 +191,28 @@ class ArenaView:
                 clen, _ = struct.unpack("<II", f.read(8))
                 gltf = json.loads(f.read(clen))
             gltf_mats = gltf.get("materials", [])
-            exact_map = (len(gltf_mats) == m.materialCount)
+            exact_map = len(gltf_mats) > 0 and m.materialCount in (len(gltf_mats), len(gltf_mats) + 1)
+            mat_offset = (m.materialCount - len(gltf_mats)) if exact_map else 0
             for idx, mat_def in enumerate(gltf_mats):
+                rl_idx = idx + mat_offset
                 alpha = mat_def.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])[3]
                 if mat_def.get("alphaMode") == "BLEND" or alpha < 0.99:
-                    blend_mats.add(idx)
+                    blend_mats.add(rl_idx)
+                m_name = mat_def.get("name", "")
+                if m_name in WATER_STYLES:
+                    water_mats[rl_idx] = WATER_STYLES[m_name]
         except Exception:
             pass
+
+        aw = getattr(self.assets, "arena_water", None)
+        if exact_map and water_mats:
+            for idx, style in water_mats.items():
+                self._water_style = style
+                if style["full"]:
+                    self.replaces_outer_water = True
+                if aw is not None and aw.valid:
+                    self._swapped_shaders.append((idx, m.materials[idx].shader))
+                    m.materials[idx].shader = aw.shader
 
         for i in range(m.meshCount):
             m_idx = m.meshMaterial[i]
@@ -229,10 +254,25 @@ class ArenaView:
         for mesh, side in self.walls:
             mesh.draw(self.wall_mat[side], rl.matrix_identity())
 
-    def draw_transparent(self, assets, state: BattleState | None = None) -> None:
+    def draw_transparent(self, assets, state: BattleState | None = None, water=None) -> None:
         """Draw translucent custom arena elements (water, ice/crystal, aurora, mist); pickups are drawn by render/skill_fx.py (19.6)."""
         if self.custom_model is None or not self._trans_meshes:
             return
+        aw = getattr(assets, "arena_water", None)
+        if self._water_style is not None and aw is not None and aw.valid:
+            aw.set_vec("u_waterColor", self._water_style["color"])
+            aw.set_float("u_waterAlpha", self._water_style["alpha"])
+            aw.set_vec("u_fadeRange", self._water_style["fade"])
+            if water is not None:
+                wa, wb = water.shader_payload()
+                aw.set_float("u_time", water.time)
+                aw.set_int("u_waveCount", len(wa))
+                if wa:
+                    aw.set_vec4_array("u_waveA", wa, 24)
+                    aw.set_vec4_array("u_waveB", wb, 24)
+            else:
+                aw.set_float("u_time", 0.0)
+                aw.set_int("u_waveCount", 0)
         cam = getattr(assets, "camera", None)
         if cam is not None:
             px, py, pz = cam.position.x, cam.position.y, cam.position.z
@@ -254,6 +294,9 @@ class ArenaView:
 
     def unload(self) -> None:
         if self.custom_model is not None:
+            for idx, orig_sh in self._swapped_shaders:
+                self.custom_model.materials[idx].shader = orig_sh
+            self._swapped_shaders.clear()
             C.UnloadModel(self.custom_model)
             self.custom_model = None
         self._opaque_meshes = []

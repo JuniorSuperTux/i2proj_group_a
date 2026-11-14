@@ -309,8 +309,23 @@ class VFXSystem:
     def gale(self, world_pos) -> None:
         self.gales.append([world_pos, 0.0])
 
+    def water_splash(self, pos, strength: float = 1.0) -> None:
+        """Emit upward water spray droplets at (x, y, z) on water entry / impact."""
+        n = max(4, min(28, int(8 + 14 * strength)))
+        for _ in range(n):
+            ang = random.uniform(0.0, 2.0 * math.pi)
+            out = random.uniform(0.5, 2.4) * (0.6 + 0.4 * strength)
+            vy = random.uniform(1.8, 4.8) * (0.55 + 0.45 * strength)
+            life = random.uniform(0.35, 0.75)
+            col = (random.randint(150, 215), random.randint(220, 248), 255)
+            self.particles.append(Particle(
+                (pos[0] + math.cos(ang) * 0.12, pos[1] + 0.05, pos[2] + math.sin(ang) * 0.12),
+                (math.cos(ang) * out, vy, math.sin(ang) * out),
+                life, life, random.uniform(0.035, 0.075), col, "droplet", gravity=11.0,
+            ))
+
     # ── Update ──────────────────────────────────────────────────────────────
-    def update(self, dt: float) -> None:
+    def update(self, dt: float, terrain=None) -> None:
         self.time += dt
         for p in self.particles:
             p.life -= dt
@@ -372,8 +387,11 @@ class VFXSystem:
                 if random.random() < 0.6:
                     self.particles.append(Particle(pr_.pos, (0, 0.3, 0), 0.5, 0.5, 0.08 * pr_.big, (90, 90, 95),
                                                    "smoke", grow=0.4))
-                if pr_.pos[1] <= 0.02 or pr_.life <= 0.0 or max(abs(pr_.pos[0]), abs(pr_.pos[2])) > 16.0:
-                    pr_.pos = (pr_.pos[0], max(0.02, pr_.pos[1]), pr_.pos[2])
+                floor_y = terrain.surface_y(pr_.pos[0], pr_.pos[2]) if terrain is not None else 0.0
+                wy = terrain.water_level(pr_.pos[0], pr_.pos[2]) if terrain is not None else None
+                hit_y = max(floor_y, wy) if wy is not None else floor_y
+                if pr_.pos[1] <= hit_y + 0.02 or pr_.life <= 0.0 or max(abs(pr_.pos[0]), abs(pr_.pos[2])) > 16.0:
+                    pr_.pos = (pr_.pos[0], max(hit_y + 0.02, pr_.pos[1]), pr_.pos[2])
                     pr_.done = True               # the combat engine detonates it (17.5)
             elif pr_.kind == "wave" and random.random() < 0.8:
                 side = (pr_.vel[2], 0.0, -pr_.vel[0])
@@ -381,7 +399,9 @@ class VFXSystem:
                 self.particles.append(Particle(add(pr_.pos, off), (0, 0.8, 0), 0.35, 0.35, 0.07,
                                                (255, random.randint(140, 220), 60), "ember"))
         self.projectiles = [p for p in self.projectiles
-                            if p.kind == "shell" or (p.life > 0 and p.pos[1] > 0.02)]
+                            if p.kind == "shell" or (
+                                p.life > 0 and p.pos[1] > (terrain.surface_y(p.pos[0], p.pos[2]) if terrain is not None else 0.0) - 0.1
+                            )]
 
     def active_light(self):
         """Strongest current flash → (pos, color, intensity) for the scene shaders."""
@@ -525,6 +545,8 @@ class VFXSystem:
                 self._billboard(p.pos, right, up, p.size, _c(p.color, 255 * t))
             elif p.kind == "smoke" and not additive:
                 self._billboard(p.pos, right, up, p.size, _c(p.color, 150 * t))
+            elif p.kind == "droplet" and not additive:
+                self._billboard(p.pos, right, up, p.size, _c(p.color, 210 * min(1.0, t * 1.5)))
             elif p.kind == "blood":
                 # (30) team-coloured gel drops: a dense core, plus a soft glow in the additive pass
                 if additive:

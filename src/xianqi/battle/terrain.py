@@ -123,6 +123,13 @@ def riverside_sea_height(rx: float, rz: float) -> float:
     return max(_riverside_sea_raw_height(rx, rz), -0.10)
 
 
+def riverside_sea_water(rx: float, rz: float) -> float | None:
+    """Water surface Y for Riverside Sea, or None on dry sandbars."""
+    if max(abs(rx), abs(rz)) > 16.0 or _riverside_sea_raw_height(rx, rz) <= -0.095:
+        return -0.10
+    return None
+
+
 def _scarred_sea_raw_height(rx: float, rz: float) -> float:
     """Exact height of the sculpted Scarred Land Sea sunken-reef mesh at Raylib (rx, rz)."""
     d_trench = (rx - rz) * 0.7071
@@ -143,6 +150,20 @@ def _scarred_sea_raw_height(rx: float, rz: float) -> float:
 def scarred_land_sea_height(rx: float, rz: float) -> float:
     """Walkable floor height for Scarred Land Sea (clamped at abyssal trench water -0.42 m)."""
     return max(_scarred_sea_raw_height(rx, rz), -0.42)
+
+
+def scarred_land_sea_water(rx: float, rz: float) -> float | None:
+    """Water surface Y for Scarred Land Sea, or None on raised reef ground."""
+    if max(abs(rx), abs(rz)) > 16.0 or _scarred_sea_raw_height(rx, rz) <= -0.415:
+        return -0.42
+    return None
+
+
+def imperial_palace_sea_water(rx: float, rz: float) -> float | None:
+    """Water surface Y inside Imperial Palace Sea's four hydro-pools, or None outside."""
+    if 6.9 <= abs(rx) <= 10.7 and 1.85 <= abs(rz) <= 4.95:
+        return 0.31
+    return None
 
 
 def _riverside_sky_raw_height(rx: float, rz: float) -> float:
@@ -418,6 +439,7 @@ class Terrain:
     boxes: list[Box] = field(default_factory=default_layout)
     version: int = 0                         # bumps when a structure is added (render rebuild)
     height_fn: Callable[[float, float], float] | None = None
+    water_fn: Callable[[float, float], float | None] | None = None
 
     @classmethod
     def for_arena(cls, arena, env=None) -> "Terrain":
@@ -426,20 +448,20 @@ class Terrain:
         e = Env.parse(env) if env is not None else None
         a = Arena(arena) if isinstance(arena, str) else arena
         table = {
-            (Env.LAVA, Arena.RIVERSIDE): (lava_riverside_layout, riverside_lava_height),
-            (Env.LAVA, Arena.IMPERIAL_PALACE): (lava_imperial_palace_layout, None),
-            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (lava_battle_scarred_land_layout, scarred_land_lava_height),
-            (Env.SEA, Arena.IMPERIAL_PALACE): (sea_imperial_palace_layout, None),
-            (Env.SEA, Arena.RIVERSIDE): (sea_riverside_layout, riverside_sea_height),
-            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (sea_battle_scarred_land_layout, scarred_land_sea_height),
-            (Env.SKY, Arena.IMPERIAL_PALACE): (sky_imperial_palace_layout, None),
-            (Env.SKY, Arena.RIVERSIDE): (sky_riverside_layout, riverside_sky_height),
-            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (sky_battle_scarred_land_layout, scarred_land_sky_height),
+            (Env.LAVA, Arena.RIVERSIDE): (lava_riverside_layout, riverside_lava_height, None),
+            (Env.LAVA, Arena.IMPERIAL_PALACE): (lava_imperial_palace_layout, None, None),
+            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (lava_battle_scarred_land_layout, scarred_land_lava_height, None),
+            (Env.SEA, Arena.IMPERIAL_PALACE): (sea_imperial_palace_layout, None, imperial_palace_sea_water),
+            (Env.SEA, Arena.RIVERSIDE): (sea_riverside_layout, riverside_sea_height, riverside_sea_water),
+            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (sea_battle_scarred_land_layout, scarred_land_sea_height, scarred_land_sea_water),
+            (Env.SKY, Arena.IMPERIAL_PALACE): (sky_imperial_palace_layout, None, None),
+            (Env.SKY, Arena.RIVERSIDE): (sky_riverside_layout, riverside_sky_height, None),
+            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (sky_battle_scarred_land_layout, scarred_land_sky_height, None),
         }
         entry = table.get((e, a))
         if entry is not None:
-            layout_fn, hfn = entry
-            return cls(boxes=layout_fn(), height_fn=hfn)
+            layout_fn, hfn, wfn = entry
+            return cls(boxes=layout_fn(), height_fn=hfn, water_fn=wfn)
         return cls(boxes=default_layout())
 
     def towers(self) -> list[Box]:
@@ -463,6 +485,22 @@ class Terrain:
         if self.height_fn is None:
             return 0.0
         return self.height_fn(x, z)
+
+    def water_level(self, x: float, z: float) -> float | None:
+        """Water surface Y at (x, z), or None when dry land / non-water arena."""
+        if self.water_fn is None:
+            return None
+        return self.water_fn(x, z)
+
+    def in_water(self, x: float, y: float, z: float, depth_pad: float = 0.18) -> float | None:
+        """Return water surface Y if a body/feet at (x, y, z) is touching water (not on a dry pier/tower above it)."""
+        wy = self.water_level(x, z)
+        if wy is None or y > wy + depth_pad:
+            return None
+        for b in self.boxes:
+            if b.contains_xz(x, z, FIGHTER_RADIUS * 0.5) and b.top > wy + 0.05 and y >= b.top - 0.15:
+                return None
+        return wy
 
     def surface_normal(self, x: float, z: float) -> tuple[float, float, float]:
         """Unit surface normal of the ground mesh at (x, z)."""

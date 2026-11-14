@@ -1,0 +1,146 @@
+#version 330
+// Interactive Arena Water Shader (Event-Driven Radial Wave Packets).
+// Remains completely calm when no waves are active; perturbs normals and adds
+// crest foam only from discrete interaction impulses (steps, landings, impacts).
+in vec3 fragPosition;
+in vec3 fragNormal;
+in vec2 fragTexCoord;
+in vec4 fragPosLightSpace;
+
+out vec4 finalColor;
+
+const int MAX_WAVES = 24;
+
+uniform float u_time;
+uniform vec3 u_viewPos;
+uniform vec3 u_spotlightPos;
+uniform vec3 u_lightColor;
+uniform sampler2D u_shadowMap;
+uniform int u_rayTracing;
+
+uniform vec3 u_waterColor;
+uniform float u_waterAlpha;
+uniform vec2 u_fadeRange;
+
+uniform vec4 u_emitPos[32];
+uniform vec4 u_emitCol[32];
+uniform int u_emitCount;
+
+uniform int u_waveCount;
+uniform vec4 u_waveA[MAX_WAVES];   // (x, z, start_time, amplitude)
+uniform vec4 u_waveB[MAX_WAVES];   // (speed, freq, duration, wake_width)
+
+float shadowAt(vec4 ls) {
+    vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
+    if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
+    vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
+    float s = 0.0;
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(x, y) * texel * 1.5).r) ? 1.0 : 0.0;
+    return s / 9.0;
+}
+
+void main() {
+    vec2 xz = fragPosition.xz;
+    vec3 Ng = normalize(fragNormal);
+    float upMask = clamp(Ng.y, 0.0, 1.0);
+
+    vec2 grad = vec2(0.0);
+    float waveH = 0.0;
+    float crestEnergy = 0.0;
+
+    int count = min(u_waveCount, MAX_WAVES);
+    for (int i = 0; i < MAX_WAVES; ++i) {
+        if (i >= count) break;
+        vec4 wa = u_waveA[i];
+        vec4 wb = u_waveB[i];
+        float age = u_time - wa.z;
+        float dur = wb.z;
+        if (age < 0.0 || age >= dur) continue;
+
+        vec2 d = xz - wa.xy;
+        float r = length(d);
+        float speed = wb.x;
+        float freq = wb.y;
+        float wakeW = wb.w + 0.28 * age;
+        float front = speed * age;
+        float df = r - front;
+
+        if (df > wakeW * 2.4 || df < -wakeW * 3.0) continue;
+
+        float env = exp(-(df * df) / (wakeW * wakeW)) * smoothstep(wakeW * 2.4, -0.04, df);
+        float timeFade = (1.0 - smoothstep(0.30 * dur, dur, age)) * smoothstep(0.0, 0.035, age);
+        float distFade = 1.0 / (1.0 + r * 0.30);
+        float amp = wa.w * env * timeFade * distFade;
+        if (amp < 1e-4) continue;
+
+        float ph = freq * df;
+        float s = sin(ph);
+        float c = cos(ph);
+        waveH += amp * s;
+
+        // Analytical radial derivative dh/dr for smooth wave normals.
+        float dhdr = amp * (freq * c - (2.0 * df / (wakeW * wakeW)) * s);
+        vec2 dir = (r > 1e-4) ? (d / r) : vec2(0.0);
+        grad += dir * dhdr;
+
+        crestEnergy += amp * (0.55 + 0.45 * s);
+    }
+
+    vec3 N = normalize(Ng + vec3(-grad.x, 0.0, -grad.y) * upMask);
+    vec3 V = normalize(u_viewPos - fragPosition);
+    float NdotV = max(dot(N, V), 0.0);
+    float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.5);
+
+    vec3 deepCol = u_waterColor * 0.42;
+    vec3 shallowCol = u_waterColor;
+    vec3 skyLow = vec3(0.12, 0.26, 0.38);
+    vec3 skyHigh = vec3(0.42, 0.68, 0.86);
+
+    float crest = clamp(waveH * 4.5 + 0.5, 0.0, 1.0);
+    vec3 body = mix(deepCol, shallowCol, clamp(0.45 + 0.55 * crest, 0.0, 1.0));
+
+    vec3 R = reflect(-V, N);
+    vec3 sky = mix(skyLow, skyHigh, clamp(R.y, 0.0, 1.0));
+    vec3 waterCol = mix(body, sky, clamp(fresnel * 0.78, 0.0, 0.80));
+
+    if (u_rayTracing != 0 && u_emitCount > 0) {
+        for (int i = 0; i < 32; ++i) {
+            if (i >= u_emitCount) break;
+            vec3 epos = u_emitPos[i].xyz;
+            vec3 toE = epos - fragPosition;
+            float dist2 = dot(toE, toE);
+            if (dist2 > 42.25) continue;
+            float er = max(u_emitPos[i].w, 0.16);
+            float tR = dot(toE, R);
+            if (tR <= 0.0) continue;
+            float dRay = length((fragPosition + R * tR) - epos);
+            float rHit = exp(-dRay * dRay / (er * er * 3.4)) * exp(-tR * 0.16);
+            float dist = sqrt(dist2);
+            float attW = clamp(1.0 - dist / 6.5, 0.0, 1.0);
+            vec3 ec = u_emitCol[i].rgb * u_emitCol[i].a;
+            waterCol += ec * (rHit * (0.65 + 0.75 * fresnel) + attW * attW * 0.16);
+        }
+    }
+
+    vec3 L = normalize(vec3(0.3, 1.0, 0.4));
+    float spec = pow(max(dot(N, normalize(L + V)), 0.0), 140.0);
+    vec3 Ls = normalize(u_spotlightPos - fragPosition);
+    float glint = pow(max(dot(N, normalize(Ls + V)), 0.0), 240.0);
+
+    float shadow = shadowAt(fragPosLightSpace);
+    vec3 lit = waterCol * (1.0 - 0.45 * shadow)
+             + vec3(0.85, 0.96, 1.0) * spec * 0.50
+             + u_lightColor * glint * 1.15 * (1.0 - shadow);
+
+    float slope = length(grad);
+    float foam = smoothstep(0.10, 0.42, crestEnergy * 3.2 + slope * 0.18) * upMask;
+    lit = mix(lit, vec3(0.82, 0.94, 0.98), clamp(foam * 0.65, 0.0, 0.65));
+
+    float distEdge = length(xz);
+    float fade = 1.0 - smoothstep(u_fadeRange.x, u_fadeRange.y, distEdge);
+    float alpha = clamp(u_waterAlpha + fresnel * 0.22 + foam * 0.30, 0.0, 0.95) * fade;
+    if (alpha < 0.01) discard;
+    finalColor = vec4(lit, alpha);
+}

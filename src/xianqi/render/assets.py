@@ -292,6 +292,9 @@ class RenderAssets:
             self.water = self._prog("water.vs", "river_water.fs")
             self.water.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_waterNormal")
             self.water.set_int("u_shadowMap", SHADOW_SLOT)
+            self.arena_water = self._prog("lit.vs", "arena_water.fs")
+            self.arena_water.set_int("u_shadowMap", SHADOW_SLOT)
+            self.arena_water.set_int("u_waveCount", 0)
             self.sky_clouds = self._prog("water.vs", "sky_clouds.fs")
             self.sky_clouds.set_int("u_shadowMap", SHADOW_SLOT)
             self.lava = self._prog("water.vs", "lava.fs")
@@ -451,7 +454,7 @@ class RenderAssets:
         if boxes:
             self.wood.set_vec4_array("u_boxMin", [b[0] for b in boxes], 12)
             self.wood.set_vec4_array("u_boxMax", [b[1] for b in boxes], 12)
-        for prog in (self.wood, self.water):
+        for prog in (self.wood, self.water, self.arena_water):
             prog.set_int("u_emitCount", len(emitters))
             if emitters:
                 prog.set_vec4_array("u_emitPos", [e[0] for e in emitters], 32)
@@ -473,7 +476,7 @@ class RenderAssets:
         if not self.ready:
             return
         flag = 1 if self.ray_tracing else 0
-        for prog in (self.wood, self.water, self.sky_clouds, self.lava):
+        for prog in (self.wood, self.water, self.arena_water, self.sky_clouds, self.lava):
             prog.set_int("u_rayTracing", flag)
 
     def capture_camera(self, view_pos) -> None:
