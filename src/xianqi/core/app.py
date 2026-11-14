@@ -39,6 +39,7 @@ class App:
         self.fonts = load_fonts()
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
         self.assets.ray_tracing = self.profile.ray_tracing
+        self.combat_assets = None
         self.booted = False
         self.menu_world = MenuWorld()
         self.scenes = SceneManager()
@@ -151,6 +152,15 @@ class App:
 
     def set_preferred_side(self, side) -> None:
         self.set_default_side(side)
+
+    def get_combat_assets(self, preload: bool = False):
+        if self.combat_assets is None:
+            from ..render.characters import CombatAssets
+
+            self.combat_assets = CombatAssets(self.assets)
+        if preload:
+            self.combat_assets.preload_all()
+        return self.combat_assets
 
     def go(self, scene: Scene, instant: Optional[bool] = None) -> None:
         if instant is None:
@@ -301,6 +311,9 @@ class App:
         if self._ui_rt is not None:
             rl.unload_render_texture(self._ui_rt)
             self._ui_rt = None
+        if self.combat_assets is not None:
+            self.combat_assets.unload()
+            self.combat_assets = None
         self.assets.unload()
         self.fonts.unload()
         from ..combat import audio

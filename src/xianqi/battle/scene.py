@@ -260,7 +260,12 @@ class DuelScene(Scene):
             # Opened once per run and closed by App.shutdown(): re-opening / closing the
             # Windows audio device around every duel stalled whole processes (16.6).
             rl.init_audio_device()
-        self.combat = CombatAssets(a)
+        if hasattr(self.app, "get_combat_assets"):
+            self.combat = self.app.get_combat_assets(preload=False)
+            self._own_combat = False
+        else:
+            self.combat = CombatAssets(a)
+            self._own_combat = True
         self.vfx = VFXSystem()
         self.skill = SkillRenderer(self.combat, self.vfx)
         from ..combat import audio
@@ -303,7 +308,8 @@ class DuelScene(Scene):
         self.skill.unload()
         if self._own_sound:
             self.sound.unload()
-        self.combat.unload()
+        if getattr(self, "_own_combat", True):
+            self.combat.unload()
         if self._rt is not None:
             rl.unload_render_texture(self._rt)
         a.light.set_center(layout.CENTER_X, layout.CENTER_Z)

@@ -364,37 +364,17 @@ class ShowcaseLane:
         self.shake = CameraShake()
         self.flash = FlashLight()
         self.terrain = Terrain(boxes=[])
-
-        self.state = BattleState.create(
-            kind,
-            Kind.SOLDIER,
-            attacker_side=Side.RED,
-            local_side=Side.RED,
-            board_xy=(4, 4),
-            seed=101,
-        )
-        self.state.terrain = self.terrain
         self.dummy_max_hp = 200.0
-        self.state.fighters[Side.BLACK].hp = self.dummy_max_hp
 
-        rig_red = CharacterRig(ca, kind, Side.RED, data.PIECE_KEY[kind])
         rig_black = CharacterRig(ca, Kind.SOLDIER, Side.BLACK, data.PIECE_KEY[Kind.SOLDIER])
-
-        self.attacker = Fighter(rig_red, kind, position=(-self.spawn_x, 0.0, 0.0), yaw=math.pi / 2)
         self.dummy = Fighter(rig_black, Kind.SOLDIER, position=(self.spawn_x, 0.0, 0.0), yaw=-math.pi / 2)
-        self.attacker.terrain = self.terrain
         self.dummy.terrain = self.terrain
 
-        self.fighters = {Side.RED: self.attacker, Side.BLACK: self.dummy}
-        self.engine = CombatEngine(
-            self.state,
-            self.fighters,
-            self.vfx,
-            self.shake,
-            sound=None,
-            authoritative=True,
-            terrain=self.terrain,
-        )
+        self._attackers: dict[Kind, Fighter] = {}
+        self.state: BattleState
+        self.attacker: Fighter
+        self.fighters: dict[Side, Fighter] = {}
+        self.engine: CombatEngine
 
         self.phase = "ready"   # "ready" | "act" | "wait"
         self.phase_t = 0.0
@@ -413,6 +393,41 @@ class ShowcaseLane:
         self.cam.fovy = 36.0
         self.cam.projection = rl.CAMERA_PERSPECTIVE
 
+        self.set_kind(kind, skill_info)
+
+    def set_kind(self, kind: Kind, skill_info: dict) -> None:
+        self.kind = kind
+        self.info = skill_info
+        self.spawn_x = SHOWCASE_META[kind]["spawn_x"][self.mode]
+        self.act_dur = SHOWCASE_META[kind]["act_dur"][self.mode]
+
+        self.state = BattleState.create(
+            kind,
+            Kind.SOLDIER,
+            attacker_side=Side.RED,
+            local_side=Side.RED,
+            board_xy=(4, 4),
+            seed=101,
+        )
+        self.state.terrain = self.terrain
+        self.state.fighters[Side.BLACK].hp = self.dummy_max_hp
+
+        if kind not in self._attackers:
+            rig_red = CharacterRig(self.ca, kind, Side.RED, data.PIECE_KEY[kind])
+            f_red = Fighter(rig_red, kind, position=(-self.spawn_x, 0.0, 0.0), yaw=math.pi / 2)
+            f_red.terrain = self.terrain
+            self._attackers[kind] = f_red
+        self.attacker = self._attackers[kind]
+        self.fighters = {Side.RED: self.attacker, Side.BLACK: self.dummy}
+        self.engine = CombatEngine(
+            self.state,
+            self.fighters,
+            self.vfx,
+            self.shake,
+            sound=None,
+            authoritative=True,
+            terrain=self.terrain,
+        )
         self.reset_round()
 
     def reset_round(self) -> None:
@@ -772,7 +787,9 @@ class ShowcaseLane:
             rl.unload_render_texture(self.rt)
             self.rt = None
             self.rt_size = (0, 0)
-        self.attacker.rig.unload()
+        for f in self._attackers.values():
+            f.rig.unload()
+        self._attackers.clear()
         self.dummy.rig.unload()
         self.vfx.unload()
         self.skill_fx.unload()
@@ -795,12 +812,17 @@ class ShowcaseManager:
             self.slab = FlatShowcaseSlab(assets)
         if self.current_kind == kind and len(self.lanes) == 3:
             return
-        self._unload_lanes()
         self.current_kind = kind
         meta = SHOWCASE_META[kind]["skills"]
-        for s_info in meta:
-            lane = ShowcaseLane(kind, s_info["key"], s_info, ca, self.slab)
-            self.lanes.append(lane)
+        if len(self.lanes) == 3:
+            for lane, s_info in zip(self.lanes, meta):
+                lane.set_kind(kind, s_info)
+        else:
+            self._unload_lanes()
+            self.current_kind = kind
+            for s_info in meta:
+                lane = ShowcaseLane(kind, s_info["key"], s_info, ca, self.slab)
+                self.lanes.append(lane)
 
     def update(self, dt: float) -> None:
         for lane in self.lanes:

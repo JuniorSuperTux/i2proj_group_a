@@ -14,11 +14,14 @@ bind frame is placed with  M_part = R(steps) * T(head + offset) * D_bone * M_wor
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 import random
 import struct
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import pyray as rl
@@ -62,16 +65,26 @@ class CombatAssets:
         self.render = assets                 # the board's RenderAssets (spotlight, glyph inlays)
         with open(MANIFEST_PATH, encoding="utf-8") as f:
             self.manifest = json.load(f)
-        self.clips: dict[str, dict[str, object]] = {}
+        self.clips: dict[str, dict[str, object]] = {family: {} for family in self.manifest["clips"]}
         self._clip_arrays = []
-        for family, table in self.manifest["clips"].items():
-            self.clips[family] = {}
-            for name, meta in table.items():
-                cnt = ffi.new("int *")
-                arr = C.LoadModelAnimations(_p(meta["file"]), cnt)
-                if cnt[0] > 0:
-                    self._clip_arrays.append((arr, cnt[0]))
+        clip_tasks = [
+            (family, name, meta["file"])
+            for family, table in self.manifest["clips"].items()
+            for name, meta in table.items()
+        ]
+
+        def _load_clip(item):
+            family, name, file = item
+            cnt = ffi.new("int *")
+            arr = C.LoadModelAnimations(_p(file), cnt)
+            return family, name, arr, cnt[0]
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for family, name, arr, count in ex.map(_load_clip, clip_tasks):
+                if count > 0:
+                    self._clip_arrays.append((arr, count))
                     self.clips[family][name] = arr[0]
+
         self.gel = ShaderProgram("skinned.vs", "gel_character.fs")
         self.armor = ShaderProgram("skinned.vs", "metal_aniso.fs")
         self.cloth = ShaderProgram("skinned.vs", "cloth_velvet.fs")
@@ -88,6 +101,8 @@ class CombatAssets:
             p.bind_map(rl.SHADER_LOC_MAP_ROUGHNESS, "u_roughnessMap")
         self._weapon_models: dict[str, object] = {}
         self._props: dict[str, object] = {}
+        self._char_textures: dict[str, object] = {}
+        self._char_models: dict[str, dict] = {}
 
     @property
     def lit_programs(self):
@@ -107,6 +122,172 @@ class CombatAssets:
             f = self.manifest.get("props", {}).get(name)
             self._props[name] = C.LoadModel(_p(f)) if f else None
         return self._props[name]
+
+    def _build_char_entry(self, base_model, glb_mats: list[dict]) -> dict:
+        sk = base_model.skeleton
+        bone_names = [ffi.string(sk.bones[i].name).decode() for i in range(sk.boneCount)]
+        bone_index = {n: i for i, n in enumerate(bone_names)}
+        bind_inv = [invert(transform_to_matrix(sk.bindPose[i])) for i in range(sk.boneCount)]
+        parents = [sk.bones[i].parent for i in range(sk.boneCount)]
+        root = bone_index.get("Spine_02", 0)
+        upper = []
+        for i in range(sk.boneCount):
+            j = i
+            while j >= 0 and j != root:
+                j = parents[j]
+            if j == root:
+                upper.append(i)
+        hips_bone = bone_index.get("Hips", 0)
+        legs = []
+        for i in range(sk.boneCount):
+            j = i
+            while j >= 0 and bone_names[j] not in ("Thigh_L", "Thigh_R"):
+                j = parents[j]
+            if j >= 0:
+                legs.append(i)
+        return {
+            "base_model": base_model,
+            "glb_mats": glb_mats,
+            "bone_names": bone_names,
+            "bone_index": bone_index,
+            "bind_inv": bind_inv,
+            "upper": upper,
+            "pivot_bone": root,
+            "hips_bone": hips_bone,
+            "legs": legs,
+        }
+
+    def _load_characters(self, piece_keys: list[str]) -> None:
+        missing = [pk for pk in piece_keys if pk not in self._char_models]
+        if not missing:
+            return
+        pending_pngs: dict[str, bytes] = {}
+        glb_meta: dict[str, tuple] = {}
+
+        for pk in missing:
+            rel_path = self.manifest["pieces"][pk]["model"]
+            full_path = os.path.join(config.ASSET_DIR, rel_path)
+            try:
+                with open(full_path, "rb") as f:
+                    hdr = f.read(20)
+                    if len(hdr) < 20 or hdr[:4] != b"glTF":
+                        raise ValueError("not glTF binary")
+                    jlen = struct.unpack_from("<I", hdr, 12)[0]
+                    j = json.loads(f.read(jlen).decode("utf-8"))
+                    f.read(8)
+                    bin_start = 28 + jlen
+                    bviews = j.get("bufferViews", [])
+                    imgs = j.get("images", [])
+                    texs = j.get("textures", [])
+                    mats = j.get("materials", [])
+                    orig_mats = copy.deepcopy(mats)
+
+                    def _img_name(tinfo, _texs=texs, _imgs=imgs):
+                        if not tinfo or "index" not in tinfo:
+                            return None
+                        src = _texs[tinfo["index"]].get("source")
+                        return _imgs[src].get("name") if src is not None else None
+
+                    mat_tex_names = []
+                    for mat in mats:
+                        pbr = mat.get("pbrMetallicRoughness", {})
+                        alb = _img_name(pbr.get("baseColorTexture"))
+                        mr = _img_name(pbr.get("metallicRoughnessTexture"))
+                        nrm = _img_name(mat.get("normalTexture"))
+                        mat_tex_names.append((alb, mr, nrm))
+                        for nm in (alb, mr, nrm):
+                            if nm and nm not in self._char_textures and nm not in pending_pngs:
+                                for im in imgs:
+                                    if im.get("name") == nm and "bufferView" in im:
+                                        bv = bviews[im["bufferView"]]
+                                        f.seek(bin_start + bv["byteOffset"])
+                                        pending_pngs[nm] = f.read(bv["byteLength"])
+                                        break
+                        mat.pop("normalTexture", None)
+                        pbr.pop("baseColorTexture", None)
+                        pbr.pop("metallicRoughnessTexture", None)
+
+                    used_bvs = {acc["bufferView"] for acc in j.get("accessors", []) if "bufferView" in acc}
+                    max_end = max((bviews[bv]["byteOffset"] + bviews[bv]["byteLength"] for bv in used_bvs), default=0)
+                    max_end = (max_end + 3) & ~3
+                    for bv_i, bv in enumerate(bviews):
+                        if bv_i not in used_bvs:
+                            bv["byteOffset"] = 0
+                            bv["byteLength"] = min(4, max_end)
+                    j.pop("images", None)
+                    j.pop("textures", None)
+                    if j.get("buffers"):
+                        j["buffers"][0]["byteLength"] = max_end
+                    f.seek(bin_start)
+                    geom_blob = f.read(max_end)
+                    glb_meta[pk] = (j, orig_mats, mat_tex_names, geom_blob)
+            except Exception:
+                m = C.LoadModel(_p(rel_path))
+                orig_mats = CharacterRig._parse_glb_materials(full_path)
+                self._char_models[pk] = self._build_char_entry(m, orig_mats)
+
+        if pending_pngs:
+            def _decode_png(item):
+                name, data = item
+                buf = ffi.from_buffer("unsigned char[]", data)
+                img = C.LoadImageFromMemory(b".png", buf, len(data))
+                if img.format in (
+                    C.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE,
+                    C.PIXELFORMAT_UNCOMPRESSED_R16,
+                    C.PIXELFORMAT_UNCOMPRESSED_R16G16B16,
+                    C.PIXELFORMAT_UNCOMPRESSED_R16G16B16A16,
+                ):
+                    C.ImageFormat(ffi.addressof(img), C.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
+                return name, img
+
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                decoded = list(ex.map(_decode_png, pending_pngs.items()))
+            for name, img in decoded:
+                tex = C.LoadTextureFromImage(img)
+                C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+                C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+                self._char_textures[name] = tex
+                C.UnloadImage(img)
+
+        for pk, (j, orig_mats, mat_tex_names, geom_blob) in glb_meta.items():
+            jbytes = json.dumps(j).encode("utf-8")
+            if len(jbytes) % 4 != 0:
+                jbytes += b" " * (4 - (len(jbytes) % 4))
+            with tempfile.NamedTemporaryFile(suffix=".glb") as tf:
+                total_len = 12 + 8 + len(jbytes) + 8 + len(geom_blob)
+                tf.write(struct.pack("<4sII", b"glTF", 2, total_len))
+                tf.write(struct.pack("<I4s", len(jbytes), b"JSON"))
+                tf.write(jbytes)
+                tf.write(struct.pack("<I4s", len(geom_blob), b"BIN\x00"))
+                tf.write(geom_blob)
+                tf.flush()
+                m = C.LoadModel(tf.name.encode())
+            offset = 1 if (orig_mats and m.materialCount == len(orig_mats) + 1) else 0
+            for idx, (alb, mr, nrm) in enumerate(mat_tex_names):
+                mi = idx + offset
+                maps = m.materials[mi].maps
+                if alb and alb in self._char_textures:
+                    maps[rl.MATERIAL_MAP_ALBEDO].texture = self._char_textures[alb]
+                if mr and mr in self._char_textures:
+                    maps[rl.MATERIAL_MAP_METALNESS].texture = self._char_textures[mr]
+                    maps[rl.MATERIAL_MAP_ROUGHNESS].texture = self._char_textures[mr]
+                if nrm and nrm in self._char_textures:
+                    maps[rl.MATERIAL_MAP_NORMAL].texture = self._char_textures[nrm]
+            self._char_models[pk] = self._build_char_entry(m, orig_mats)
+
+    def character_model(self, piece_key: str) -> dict:
+        if piece_key not in self._char_models:
+            self._load_characters([piece_key])
+        return self._char_models[piece_key]
+
+    def preload_all(self) -> None:
+        """Preload all 8 character models, shared PBR textures, weapons, and arena props."""
+        self._load_characters(list(self.manifest["pieces"].keys()))
+        for wmeta in self.manifest.get("weapons", {}).values():
+            if "file" in wmeta:
+                self.weapon_model(wmeta["file"])
+        for pname in self.manifest.get("props", {}):
+            self.prop(pname)
 
     def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=(), gels=(), emitters=()) -> None:
         """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light, gel capsules."""
@@ -142,11 +323,29 @@ class CombatAssets:
     def unload(self) -> None:
         for arr, n in self._clip_arrays:
             C.UnloadModelAnimations(arr, n)
+        for entry in self._char_models.values():
+            m = entry["base_model"]
+            for i in range(m.materialCount):
+                for k in (
+                    rl.MATERIAL_MAP_ALBEDO,
+                    rl.MATERIAL_MAP_METALNESS,
+                    rl.MATERIAL_MAP_ROUGHNESS,
+                    rl.MATERIAL_MAP_NORMAL,
+                ):
+                    if m.materials[i].maps[k].texture.id > 1:
+                        m.materials[i].maps[k].texture.id = 0
+            C.UnloadModel(m)
+        self._char_models.clear()
+        for tex in self._char_textures.values():
+            C.UnloadTexture(tex)
+        self._char_textures.clear()
         for m in self._weapon_models.values():
             C.UnloadModel(m)
+        self._weapon_models.clear()
         for m in self._props.values():
             if m is not None:
                 C.UnloadModel(m)
+        self._props.clear()
         for p in (self.gel, self.armor, self.cloth, self.glow, self.metal, self.depth_skinned):
             p.unload()
 
@@ -190,37 +389,43 @@ class CharacterRig:
         self.piece_key = piece_key
         self.family = info["family"]
         self.scale = float(info["model_scale"])
-        self.model = C.LoadModel(_p(info["model"]))
-        sk = self.model.skeleton
-        self.bone_names = [ffi.string(sk.bones[i].name).decode() for i in range(sk.boneCount)]
-        self.bone_index = {n: i for i, n in enumerate(self.bone_names)}
-        self.bind_inv = [invert(transform_to_matrix(sk.bindPose[i])) for i in range(sk.boneCount)]
-        # Upper body = Spine_02 and everything below it in the hierarchy: tilted by the
-        # aim pitch during swings so the slash plane follows where the fighter looks (22).
-        parents = [sk.bones[i].parent for i in range(sk.boneCount)]
-        root = self.bone_index.get("Spine_02", 0)
-        self._upper = []
-        for i in range(sk.boneCount):
-            j = i
-            while j >= 0 and j != root:
-                j = parents[j]
-            if j == root:
-                self._upper.append(i)
-        self._pivot_bone = root
+        entry = assets.character_model(piece_key)
+        base_model = entry["base_model"]
+        mc = base_model.materialCount
+        bc = base_model.skeleton.boneCount
+        self._model_buf = ffi.new("Model *")
+        self._model_buf[0] = base_model
+        self._materials_buf = ffi.new("Material[]", mc)
+        self._maps_buf = ffi.new("MaterialMap[]", mc * 12)
+        for i in range(mc):
+            self._materials_buf[i] = base_model.materials[i]
+            base_off = i * 12
+            for k in range(12):
+                self._maps_buf[base_off + k] = base_model.materials[i].maps[k]
+            self._materials_buf[i].maps = ffi.addressof(self._maps_buf, base_off)
+        self._model_buf[0].materials = self._materials_buf
+        self._pose_buf = ffi.new("Transform[]", bc)
+        self._bone_mats_buf = ffi.new("Matrix[]", bc)
+        for i in range(bc):
+            self._pose_buf[i] = base_model.currentPose[i]
+            self._bone_mats_buf[i] = base_model.boneMatrices[i]
+        self._model_buf[0].currentPose = self._pose_buf
+        self._model_buf[0].boneMatrices = self._bone_mats_buf
+        self.model = self._model_buf[0]
+        self.bone_names = entry["bone_names"]
+        self.bone_index = entry["bone_index"]
+        self.bind_inv = entry["bind_inv"]
+        self._upper = entry["upper"]
+        self._pivot_bone = entry["pivot_bone"]
         self.aim_pitch = 0.0          # rad, + = looking down
         self.pitch_w = 0.0            # 0..1 blend of the tilt
         self.flinch_t = -1.0          # (30) time since the last hit landed on this body (-1: none)
         self.flinch_k = 1.0
         # Leg layer (22): while attacking on the move, the legs play the walk / run cycle
         # re-attached to the attacking pelvis, so the fighter steps instead of sliding.
-        self._hips_bone = self.bone_index.get("Hips", 0)
-        self._legs = []
-        for i in range(sk.boneCount):
-            j = i
-            while j >= 0 and self.bone_names[j] not in ("Thigh_L", "Thigh_R"):
-                j = parents[j]
-            if j >= 0:
-                self._legs.append(i)
+        self._hips_bone = entry["hips_bone"]
+        self._legs = entry["legs"]
+        self._glb_mats = entry["glb_mats"]
         self.extend = 0.0             # Dragon: 0 = sword, 1 = blade flown out (22)
         self.roll = 0.0               # rad: whole-body rotation about spin_axis (model space)
         self.spin_axis = (0.0, 0.0, 1.0)
@@ -309,7 +514,7 @@ class CharacterRig:
 
     def _assign_materials(self) -> None:
         emblem = self.assets.render.glyph_tex[(self.kind, self.side)]
-        glb_mats = self._parse_glb_materials(self._glb_path)
+        glb_mats = self._glb_mats
         offset = 1 if (glb_mats and self.model.materialCount == len(glb_mats) + 1) else 0
         dragon = self.kind == Kind.QUEEN
         # ShaderPrograms + per-material PBR/cloth/glow params (never rely solely on RGBA).
@@ -1122,7 +1327,9 @@ class CharacterRig:
             _draw_ribbon(ch.sim.pos, ch.meta["width"] * self.scale, col(ch.meta["color"]), self.forward())
 
     def unload(self) -> None:
-        C.UnloadModel(self.model)
+        # Shared GPU meshes/textures are owned by CombatAssets; per-instance CFFI buffers
+        # (materials, maps, currentPose, boneMatrices) are garbage-collected automatically.
+        pass
 
 
 def _draw_war_chains(chains, alpha: float) -> None:

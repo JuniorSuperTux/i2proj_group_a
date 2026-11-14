@@ -28,6 +28,8 @@ class BootScene(Scene):
         self.steps = app.assets.steps() + [
             ("Warming up board pipeline (wood, shadows, sea, markers)", self._warm_board),
             ("Warming up splash, droplet & puddle pipeline", self._warm_splash),
+            ("Loading combat shaders & skeletal animations", self._warm_combat_clips),
+            ("Preloading 3D character models & weapon meshes", self._warm_combat_models),
             ("Warming up menu backdrop & title shaders", self._warm_menu),
         ]
         self.index = 0
@@ -97,6 +99,12 @@ class BootScene(Scene):
             self._render([view])
             view.debris.unload()
         self.app.assets.set_env(self.app.env)
+
+    def _warm_combat_clips(self) -> None:
+        self.app.get_combat_assets(preload=False)
+
+    def _warm_combat_models(self) -> None:
+        self.app.get_combat_assets(preload=True)
 
     def _warm_menu(self) -> None:
         from ..ui.title import draw_title

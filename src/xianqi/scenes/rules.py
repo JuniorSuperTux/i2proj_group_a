@@ -193,7 +193,11 @@ class RulesScene(BackdropScene):
 
     def get_combat_assets(self) -> CombatAssets:
         if self.combat_assets is None:
-            self.combat_assets = CombatAssets(self.app.assets)
+            if hasattr(self.app, "get_combat_assets"):
+                self.combat_assets = self.app.get_combat_assets(preload=True)
+            else:
+                self.combat_assets = CombatAssets(self.app.assets)
+                self.combat_assets.preload_all()
         return self.combat_assets
 
     def turn(self, d: int) -> None:
@@ -211,14 +215,17 @@ class RulesScene(BackdropScene):
 
     def enter(self) -> None:
         super().enter()
+        ca = self.get_combat_assets()
+        if not self.showcase.lanes:
+            self.showcase.ensure_kind(PIECES_ORDER[0], self.app.assets, ca)
         self._sync_page()
 
     def exit(self) -> None:
         super().exit()
         self.showcase.unload()
-        if self.combat_assets is not None:
+        if self.combat_assets is not None and not hasattr(self.app, "get_combat_assets"):
             self.combat_assets.unload()
-            self.combat_assets = None
+        self.combat_assets = None
 
     def back(self) -> None:
         self.app.go_menu()
