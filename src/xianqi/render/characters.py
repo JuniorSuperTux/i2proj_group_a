@@ -103,6 +103,11 @@ class CombatAssets:
         self._props: dict[str, object] = {}
         self._char_textures: dict[str, object] = {}
         self._char_models: dict[str, dict] = {}
+        self._vfx_resources: dict | None = None
+        self._skill_shaders: tuple | None = None
+        self._vignette_shader: ShaderProgram | None = None
+        self._refraction_rt = None
+        self._refraction_rt_size: tuple[int, int] = (0, 0)
 
     @property
     def lit_programs(self):
@@ -280,14 +285,44 @@ class CombatAssets:
             self._load_characters([piece_key])
         return self._char_models[piece_key]
 
+    def get_vfx_resources(self) -> dict:
+        if self._vfx_resources is None:
+            from .combat_vfx import create_vfx_gpu_resources
+            self._vfx_resources = create_vfx_gpu_resources()
+        return self._vfx_resources
+
+    def get_skill_shaders(self) -> tuple:
+        if self._skill_shaders is None:
+            self._skill_shaders = (
+                ShaderProgram(None, "ground_fx.fs"),
+                ShaderProgram(None, "raymarch_field.fs"),
+            )
+        return self._skill_shaders
+
+    def get_vignette_shader(self) -> ShaderProgram:
+        if self._vignette_shader is None:
+            self._vignette_shader = ShaderProgram(None, "low_hp_vignette.fs")
+        return self._vignette_shader
+
+    def get_refraction_rt(self, w: int, h: int):
+        if self._refraction_rt is None or self._refraction_rt_size != (w, h):
+            if self._refraction_rt is not None:
+                rl.unload_render_texture(self._refraction_rt)
+            self._refraction_rt = rl.load_render_texture(w, h)
+            self._refraction_rt_size = (w, h)
+        return self._refraction_rt
+
     def preload_all(self) -> None:
-        """Preload all 8 character models, shared PBR textures, weapons, and arena props."""
+        """Preload all 8 character models, shared PBR textures, weapons, arena props, and shared FX."""
         self._load_characters(list(self.manifest["pieces"].keys()))
         for wmeta in self.manifest.get("weapons", {}).values():
             if "file" in wmeta:
                 self.weapon_model(wmeta["file"])
         for pname in self.manifest.get("props", {}):
             self.prop(pname)
+        self.get_vfx_resources()
+        self.get_skill_shaders()
+        self.get_vignette_shader()
 
     def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=(), gels=(), emitters=()) -> None:
         """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light, gel capsules."""
@@ -346,6 +381,21 @@ class CombatAssets:
             if m is not None:
                 C.UnloadModel(m)
         self._props.clear()
+        if self._vfx_resources is not None:
+            from .combat_vfx import unload_vfx_gpu_resources
+            unload_vfx_gpu_resources(self._vfx_resources)
+            self._vfx_resources = None
+        if self._skill_shaders is not None:
+            for p in self._skill_shaders:
+                p.unload()
+            self._skill_shaders = None
+        if self._vignette_shader is not None:
+            self._vignette_shader.unload()
+            self._vignette_shader = None
+        if self._refraction_rt is not None:
+            rl.unload_render_texture(self._refraction_rt)
+            self._refraction_rt = None
+            self._refraction_rt_size = (0, 0)
         for p in (self.gel, self.armor, self.cloth, self.glow, self.metal, self.depth_skinned):
             p.unload()
 
@@ -647,11 +697,32 @@ class CharacterRig:
             spec = self._JIG_SPECS.get(name)
             if spec is None:
                 continue
+            if name.startswith("Jig_Cape_"):
+                kind_code, param = 0, (int(name[-1]) - 1) * 0.85
+            elif name.startswith("Jig_Plume_"):
+                kind_code, param = 1, (int(name[-1]) - 1) * 0.7
+            elif name.startswith("Jig_HatWing_"):
+                kind_code, param = 2, 1.0 if name.endswith("_L") else -1.0
+            elif name.startswith("Jig_Pauldron_"):
+                kind_code, param = 3, 1.0 if name.endswith("_L") else -1.0
+            elif name.startswith("Jig_Sleeve_"):
+                kind_code, param = 4, 1.0 if name.endswith("_L") else -1.0
+            elif name.startswith("Jig_Skirt_F_"):
+                kind_code, param = 5, (int(name[-1]) - 1) * 0.75
+            elif name.startswith("Jig_Skirt_B_"):
+                kind_code, param = 6, (int(name[-1]) - 1) * 0.75
+            elif name.startswith("Jig_Hip_"):
+                kind_code, param = 7, 1.0 if name.endswith("_L") else -1.0
+            elif name == "Jig_Pack":
+                kind_code, param = 8, 0.0
+            else:  # Jig_Pendant
+                kind_code, param = 9, 0.0
             parent = int(sk.bones[idx].parent)
             tr = sk.bindPose[idx].translation
             piv = (float(tr.x), float(tr.y), float(tr.z))
+            w = 2.0 * math.pi * spec[0]
             self._jigs.append([
-                idx, parent, name,
+                idx, parent, kind_code, param, w,
                 translate((-piv[0], -piv[1], -piv[2])),
                 translate(piv),
                 spec,
@@ -744,62 +815,53 @@ class CharacterRig:
             imp_kick = 0.018 * ay - 0.08 * vch[1]
 
             for item in self._jigs:
-                _, _, name, _, _, (f_hz, zeta, rxl, ryl, rzl), st = item
-                w = 2.0 * math.pi * f_hz
+                _, _, kind_code, param, w, _, _, (_, zeta, rxl, ryl, rzl), st = item
                 wave_a = 0.045 + 0.028 * min(speed, 7.0)
 
-                if name.startswith("Jig_Cape_"):
-                    ph = (int(name[-1]) - 1) * 0.85
+                if kind_code == 0:
                     tx = (0.05 + 0.075 * max(v_fwd, 0.0) + 0.03 * max(-v_fwd, 0.0)
                           + 0.055 * max(-vy, 0.0) + 0.35 * leg_back
-                          + wave_a * math.sin(t * 4.2 - ph))
-                    ty = -0.045 * w_yaw + 0.45 * wave_a * math.cos(t * 3.1 - ph)
-                    tz = -0.055 * v_lat + 0.04 * w_yaw + 0.5 * wave_a * math.sin(t * 3.7 - ph)
-                elif name.startswith("Jig_Plume_"):
-                    ph = (int(name[-1]) - 1) * 0.7
+                          + wave_a * math.sin(t * 4.2 - param))
+                    ty = -0.045 * w_yaw + 0.45 * wave_a * math.cos(t * 3.1 - param)
+                    tz = -0.055 * v_lat + 0.04 * w_yaw + 0.5 * wave_a * math.sin(t * 3.7 - param)
+                elif kind_code == 1:
                     tx = (0.06 - 0.055 * max(-6.0, min(6.0, vy)) + 0.035 * abs(v_fwd)
-                          - 0.025 * ay + 0.06 * math.sin(t * 5.8 - ph))
-                    ty = -0.075 * v_lat + 0.085 * w_yaw + 0.05 * math.cos(t * 4.9 - ph)
-                    tz = 0.035 * v_lat + 0.03 * math.sin(t * 4.3 - ph)
-                elif name.startswith("Jig_HatWing_"):
-                    sgn = 1.0 if name.endswith("_L") else -1.0
+                          - 0.025 * ay + 0.06 * math.sin(t * 5.8 - param))
+                    ty = -0.075 * v_lat + 0.085 * w_yaw + 0.05 * math.cos(t * 4.9 - param)
+                    tz = 0.035 * v_lat + 0.03 * math.sin(t * 4.3 - param)
+                elif kind_code == 2:
                     tx = -0.012 * ay + 0.03 * math.sin(t * 5.0)
-                    ty = sgn * (0.04 + 0.048 * max(v_fwd, 0.0)) + 0.04 * w_yaw
-                    tz = sgn * (0.035 - 0.035 * max(-6.0, min(6.0, vy))
-                                + 0.022 * ay + 0.055 * math.sin(t * 6.4)) - 0.025 * v_lat
-                elif name.startswith("Jig_Pauldron_"):
-                    sgn = 1.0 if name.endswith("_L") else -1.0
-                    hv = vhl if sgn > 0 else vhr
+                    ty = param * (0.04 + 0.048 * max(v_fwd, 0.0)) + 0.04 * w_yaw
+                    tz = param * (0.035 - 0.035 * max(-6.0, min(6.0, vy))
+                                  + 0.022 * ay + 0.055 * math.sin(t * 6.4)) - 0.025 * v_lat
+                elif kind_code == 3:
+                    hv = vhl if param > 0 else vhr
                     tx = -0.04 * max(-4.0, min(4.0, hv[2]))
                     ty = 0.02 * w_yaw
-                    tz = sgn * (0.03 + 0.04 * max(0.0, hv[1]) + 0.012 * abs(ay))
-                elif name.startswith("Jig_Sleeve_"):
-                    sgn = 1.0 if name.endswith("_L") else -1.0
-                    hv = vhl if sgn > 0 else vhr
+                    tz = param * (0.03 + 0.04 * max(0.0, hv[1]) + 0.012 * abs(ay))
+                elif kind_code == 4:
+                    hv = vhl if param > 0 else vhr
                     tx = (0.06 * max(-6.0, min(6.0, -hv[2] + v_fwd))
-                          + 0.045 * math.sin(t * 5.0 + sgn))
+                          + 0.045 * math.sin(t * 5.0 + param))
                     ty = 0.035 * w_yaw
-                    tz = (sgn * (0.04 + 0.045 * max(-6.0, min(6.0, -hv[1] - vy)))
+                    tz = (param * (0.04 + 0.045 * max(-6.0, min(6.0, -hv[1] - vy)))
                           - 0.045 * v_lat + 0.03 * math.cos(t * 4.4))
-                elif name.startswith("Jig_Skirt_F_"):
-                    ph = (int(name[-1]) - 1) * 0.75
+                elif kind_code == 5:
                     tx = -(0.04 + 1.05 * leg_fwd + 0.04 * max(-v_fwd, 0.0)
-                           + 0.035 * max(-vy, 0.0) + 0.03 * math.sin(t * 4.6 - ph))
+                           + 0.035 * max(-vy, 0.0) + 0.03 * math.sin(t * 4.6 - param))
                     ty = -0.03 * w_yaw
-                    tz = -0.04 * v_lat + 0.03 * math.sin(t * 3.8 - ph)
-                elif name.startswith("Jig_Skirt_B_"):
-                    ph = (int(name[-1]) - 1) * 0.75
+                    tz = -0.04 * v_lat + 0.03 * math.sin(t * 3.8 - param)
+                elif kind_code == 6:
                     tx = (0.05 + 1.05 * leg_back + 0.065 * max(v_fwd, 0.0)
-                          + 0.04 * max(-vy, 0.0) + 0.035 * math.sin(t * 4.4 - ph))
+                          + 0.04 * max(-vy, 0.0) + 0.035 * math.sin(t * 4.4 - param))
                     ty = -0.035 * w_yaw
-                    tz = -0.045 * v_lat + 0.03 * math.sin(t * 3.6 - ph)
-                elif name.startswith("Jig_Hip_"):
-                    sgn = 1.0 if name.endswith("_L") else -1.0
-                    tx = 0.065 * max(-5.0, min(6.0, v_fwd)) + 0.04 * math.sin(t * 4.2 + sgn)
-                    ty = -0.045 * w_yaw + 0.035 * math.cos(t * 3.5 + sgn)
-                    tz = (sgn * (0.05 + leg_flare + 0.045 * abs(w_yaw) + 0.035 * max(-vy, 0.0))
+                    tz = -0.045 * v_lat + 0.03 * math.sin(t * 3.6 - param)
+                elif kind_code == 7:
+                    tx = 0.065 * max(-5.0, min(6.0, v_fwd)) + 0.04 * math.sin(t * 4.2 + param)
+                    ty = -0.045 * w_yaw + 0.035 * math.cos(t * 3.5 + param)
+                    tz = (param * (0.05 + leg_flare + 0.045 * abs(w_yaw) + 0.035 * max(-vy, 0.0))
                           - 0.05 * v_lat + 0.03 * math.sin(t * 4.8))
-                elif name == "Jig_Pack":
+                elif kind_code == 8:
                     tx = 0.02 + 0.018 * max(v_fwd, 0.0) + 0.010 * max(-8.0, min(8.0, abs(ay)))
                     ty = -0.015 * w_yaw
                     tz = -0.018 * v_lat + 0.015 * imp_kick
@@ -815,7 +877,7 @@ class CharacterRig:
                     st[4], st[5] = self._spring_axis(st[4], st[5], tz, w, zeta, rzl[0], rzl[1], h)
 
         mats = self.model.boneMatrices
-        for idx, parent, _, p_inv, p_fwd, _, st in self._jigs:
+        for idx, parent, _, _, _, p_inv, p_fwd, _, st in self._jigs:
             r_spring = compose(C.MatrixRotateZ(st[4]), C.MatrixRotateY(st[2]), C.MatrixRotateX(st[0]))
             d_b = compose(p_inv, r_spring, p_fwd, self.bone_delta(parent))
             self._deltas[idx] = d_b

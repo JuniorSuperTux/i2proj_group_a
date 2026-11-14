@@ -8,12 +8,40 @@ line underneath (#FF2A4B / #00E5FF).
 from __future__ import annotations
 
 import math
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import pyray as rl
+from raylib import rl as _C
 
 from .. import config
 from ..core.tween import damp
+
+
+class _TextSize(NamedTuple):
+    x: float
+    y: float
+
+
+_ZERO_SIZE = _TextSize(0.0, 0.0)
+_OUTLINE_DIRS = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1))
+_GLOW_OFFSETS = tuple(
+    (math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r, a)
+    for r, a in ((3.0, 0.10), (6.0, 0.06), (10.0, 0.035))
+    for ang in range(0, 360, 45)
+)
+_BTN_GLOW_OFFSETS = tuple(
+    (math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r, a)
+    for r, a in ((4.0, 0.10), (9.0, 0.05))
+    for ang in range(0, 360, 60)
+)
+_LAYOUT_CACHE: dict[tuple, tuple[_TextSize, bool, float, tuple]] = {}
+_LAYOUT_CACHE_MAX = 2048
+
+
+def _rgba_tuple(col) -> tuple[int, int, int, int]:
+    if isinstance(col, tuple):
+        return (int(col[0]), int(col[1]), int(col[2]), int(col[3]) if len(col) > 3 else 255)
+    return (col.r, col.g, col.b, col.a)
 
 
 def C(rgba, a: Optional[float] = None):
@@ -61,6 +89,7 @@ CJK_SCALE = 2.00
 def set_cjk_font(font) -> None:
     global _CJK_FONT
     _CJK_FONT = font
+    _LAYOUT_CACHE.clear()
 
 
 def get_cjk_font():
@@ -70,6 +99,7 @@ def get_cjk_font():
 def set_ui_font(font) -> None:
     global _UI_FONT
     _UI_FONT = font
+    _LAYOUT_CACHE.clear()
 
 
 def _is_pixel(font) -> bool:
@@ -103,65 +133,90 @@ def _split_runs(s: str) -> list[tuple[str, bool]]:
     return runs
 
 
-def measure(font, text: str, size: float, spacing: float = 1.0):
-    if not text:
-        return rl.Vector2(0, 0)
-    size = _px(font, size)
+_DrawTextEx = _C.DrawTextEx
+
+
+def _layout_runs(font, s: str, size: float, spacing: float) -> tuple[_TextSize, bool, float, tuple]:
+    if not s:
+        return _ZERO_SIZE, False, size, ()
+    fid = font.texture.id if font is not None else 0
+    cid = _CJK_FONT.texture.id if _CJK_FONT is not None else 0
+    snap = _UI_FONT is not None and fid != 0 and fid == _UI_FONT.texture.id
+    key = (fid, cid, snap, s, size, spacing)
+    cached = _LAYOUT_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    px_size = _px(font, size)
     cjk = _CJK_FONT
-    if cjk is not None and font is not None and font.texture.id != cjk.texture.id and any(ord(c) > 127 for c in text):
-        runs = _split_runs(text)
+    if cjk is not None and font is not None and fid != cid and any(ord(c) > 127 for c in s):
+        raw_runs = _split_runs(s)
         total_w = 0.0
         max_h = 0.0
-        for i, (part, is_c) in enumerate(runs):
+        rel_x = 0.0
+        primary = []
+        secondary = []
+        for i, (part, is_c) in enumerate(raw_runs):
             f = cjk if is_c else font
-            sz = size * CJK_SCALE if is_c else size
-            m = rl.measure_text_ex(f, part, sz, spacing)
-            total_w += m.x
+            sz = px_size * CJK_SCALE if is_c else px_size
+            b = part.encode("utf-8")
+            m = _C.MeasureTextEx(f, b, sz, spacing)
             if i > 0:
+                rel_x += spacing
                 total_w += spacing
+            dy = (sz - px_size) * 0.5 if is_c else 0.0
+            entry = (b, rel_x, -dy, sz)
+            if is_c:
+                secondary.append(entry)
+            else:
+                primary.append(entry)
+            rel_x += m.x
+            total_w += m.x
             if m.y > max_h:
                 max_h = m.y
-        return rl.Vector2(total_w, max_h)
-    return rl.measure_text_ex(font, text, size, spacing)
+        groups = []
+        if primary:
+            groups.append((font, tuple(primary)))
+        if secondary:
+            groups.append((cjk, tuple(secondary)))
+        res = (_TextSize(total_w, max_h), snap, px_size, tuple(groups))
+    else:
+        b = s.encode("utf-8")
+        m = _C.MeasureTextEx(font, b, px_size, spacing)
+        res = (_TextSize(m.x, m.y), snap, px_size, ((font, ((b, 0.0, 0.0, px_size),)),))
+
+    if len(_LAYOUT_CACHE) >= _LAYOUT_CACHE_MAX:
+        _LAYOUT_CACHE.clear()
+    _LAYOUT_CACHE[key] = res
+    return res
+
+
+def _draw_runs(groups: tuple, snap: bool, x: float, y: float, spacing: float, col: tuple[int, int, int, int]) -> None:
+    if not groups:
+        return
+    if snap:
+        x, y = round(x), round(y)
+    draw_fn = _DrawTextEx
+    for f, runs in groups:
+        for b, dx, dy, sz in runs:
+            draw_fn(f, b, (x + dx, y + dy), sz, spacing, col)
+
+
+def measure(font, text: str, size: float, spacing: float = 1.0):
+    return _layout_runs(font, text, size, spacing)[0]
 
 
 def _draw_raw(font, s: str, x: float, y: float, size: float, spacing: float, color) -> None:
     if not s:
         return
-    size = _px(font, size)
-    if _is_pixel(font):
+    _, snap, _, groups = _layout_runs(font, s, size, spacing)
+    if snap:
         x, y = round(x), round(y)
-    cjk = _CJK_FONT
-    if cjk is not None and font is not None and font.texture.id != cjk.texture.id and any(ord(c) > 127 for c in s):
-        runs = _split_runs(s)
-        cur_x = x
-        for i, (part, is_c) in enumerate(runs):
-            f = cjk if is_c else font
-            sz = size * CJK_SCALE if is_c else size
-            if i > 0:
-                cur_x += spacing
-            # Vertically centre larger CJK glyphs against the Latin baseline
-            dy = (sz - size) * 0.5 if is_c else 0.0
-            rl.draw_text_ex(f, part, rl.Vector2(cur_x, y - dy), sz, spacing, color)
-            seg_m = rl.measure_text_ex(f, part, sz, spacing)
-            cur_x += seg_m.x
-    else:
-        rl.draw_text_ex(font, s, rl.Vector2(x, y), size, spacing, color)
-
-
-def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 1.0, shadow: bool = True,
-         align: str = "left") -> tuple[float, float]:
-    m = measure(font, s, size, spacing)
-    if align == "center":
-        x -= m.x / 2
-    elif align == "right":
-        x -= m.x
-    if shadow:
-        o = _outline_px(font, size)
-        _draw_raw(font, s, x + o + 1, y + o + 1, size, spacing, rl.Color(0, 0, 0, int(color.a * 0.6)))
-        outline(font, s, x, y, size, spacing, color.a / 255.0)
-    _draw_raw(font, s, x, y, size, spacing, color)
-    return m.x, m.y
+    col = _rgba_tuple(color)
+    draw_fn = _DrawTextEx
+    for f, runs in groups:
+        for b, dx, dy, sz in runs:
+            draw_fn(f, b, (x + dx, y + dy), sz, spacing, col)
 
 
 def _outline_px(font, size: float) -> int:
@@ -170,48 +225,121 @@ def _outline_px(font, size: float) -> int:
 
 def outline(font, s: str, x: float, y: float, size: float, spacing: float = 1.0, alpha: float = 1.0) -> None:
     """Dark border around text (21.3): 8 offset copies under the fill."""
-    o = _outline_px(font, size)
-    col = rl.Color(*OUTLINE_RGB, int(235 * max(0.0, min(1.0, alpha))))
-    for dx, dy in ((-o, 0), (o, 0), (0, -o), (0, o), (-o, -o), (o, -o), (-o, o), (o, o)):
-        _draw_raw(font, s, x + dx, y + dy, size, spacing, col)
+    if not s:
+        return
+    _, snap, px_size, groups = _layout_runs(font, s, size, spacing)
+    if snap:
+        x, y = round(x), round(y)
+    o = max(1, round(px_size / 12.0))
+    col = (*OUTLINE_RGB, int(235 * max(0.0, min(1.0, alpha))))
+    draw_fn = _DrawTextEx
+    for f, runs in groups:
+        for dx, dy in _OUTLINE_DIRS:
+            ox, oy = x + dx * o, y + dy * o
+            for b, rx, ry, sz in runs:
+                draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, col)
+
+
+def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 1.0, shadow: bool = True,
+         align: str = "left") -> tuple[float, float]:
+    if not s:
+        return 0.0, 0.0
+    m, snap, px_size, groups = _layout_runs(font, s, size, spacing)
+    if align == "center":
+        x -= m.x * 0.5
+    elif align == "right":
+        x -= m.x
+    if snap:
+        x, y = round(x), round(y)
+    col = _rgba_tuple(color)
+    draw_fn = _DrawTextEx
+    if shadow:
+        o = max(1, round(px_size / 12.0))
+        sx, sy = x + o + 1, y + o + 1
+        scol = (0, 0, 0, int(col[3] * 0.6))
+        for f, runs in groups:
+            for b, rx, ry, sz in runs:
+                draw_fn(f, b, (sx + rx, sy + ry), sz, spacing, scol)
+        o_col = (*OUTLINE_RGB, int(235 * max(0.0, min(1.0, col[3] / 255.0))))
+        for f, runs in groups:
+            for dx, dy in _OUTLINE_DIRS:
+                ox, oy = x + dx * o, y + dy * o
+                for b, rx, ry, sz in runs:
+                    draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, o_col)
+    for f, runs in groups:
+        for b, rx, ry, sz in runs:
+            draw_fn(f, b, (x + rx, y + ry), sz, spacing, col)
+    return m.x, m.y
 
 
 def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacing: float = 1.0, align="center",
               strength: float = 1.0) -> tuple[float, float]:
-    m = measure(font, s, size, spacing)
+    if not s:
+        return 0.0, 0.0
+    m, snap, px_size, groups = _layout_runs(font, s, size, spacing)
     if align == "center":
-        x -= m.x / 2
+        x -= m.x * 0.5
     elif align == "right":
         x -= m.x
-    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-    for r, a in ((3.0, 0.10), (6.0, 0.06), (10.0, 0.035)):
-        for ang in range(0, 360, 45):
-            ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
-            _draw_raw(font, s, x + ox, y + oy, size, spacing,
-                      rl.Color(glow.r, glow.g, glow.b, int(255 * a * strength)))
-    rl.end_blend_mode()
-    _draw_raw(font, s, x + 2, y + 3, size, spacing, rl.Color(0, 0, 0, 170))
-    outline(font, s, x, y, size, spacing, color.a / 255.0)
-    _draw_raw(font, s, x, y, size, spacing, color)
+    if snap:
+        x, y = round(x), round(y)
+    col = _rgba_tuple(color)
+    gr, gg, gb, _ = _rgba_tuple(glow)
+    draw_fn = _DrawTextEx
+    _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+    for f, runs in groups:
+        for ox, oy, a in _GLOW_OFFSETS:
+            ga = max(0, min(255, int(255 * a * strength)))
+            gcol = (gr, gg, gb, ga)
+            gx, gy = x + ox, y + oy
+            for b, rx, ry, sz in runs:
+                draw_fn(f, b, (gx + rx, gy + ry), sz, spacing, gcol)
+    _C.EndBlendMode()
+    sx, sy = x + 2, y + 3
+    for f, runs in groups:
+        for b, rx, ry, sz in runs:
+            draw_fn(f, b, (sx + rx, sy + ry), sz, spacing, (0, 0, 0, 170))
+    o = max(1, round(px_size / 12.0))
+    o_col = (*OUTLINE_RGB, int(235 * max(0.0, min(1.0, col[3] / 255.0))))
+    for f, runs in groups:
+        for dx, dy in _OUTLINE_DIRS:
+            ox, oy = x + dx * o, y + dy * o
+            for b, rx, ry, sz in runs:
+                draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, o_col)
+    for f, runs in groups:
+        for b, rx, ry, sz in runs:
+            draw_fn(f, b, (x + rx, y + ry), sz, spacing, col)
     return m.x, m.y
+
+
+def _ctup(rgba, a: Optional[float] = None) -> tuple[int, int, int, int]:
+    r, g, b = int(rgba[0]), int(rgba[1]), int(rgba[2])
+    alpha = int(rgba[3]) if len(rgba) > 3 else 255
+    if a is not None:
+        alpha = int(max(0.0, min(1.0, a)) * 255)
+    return (r, g, b, alpha)
 
 
 def glow_line(cx: float, y: float, width: float, color_a, color_b, alpha: float) -> None:
     """Emissive underline that fades from the centre outwards, crimson -> cyan."""
     if width < 1 or alpha <= 0.01:
         return
-    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-    half = width / 2
+    _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+    half = width * 0.5
+    lx = int(cx - half)
+    rx = int(cx)
+    hw = int(half)
+    ar, ag, ab = int(color_a[0]), int(color_a[1]), int(color_a[2])
+    br, bg, bb = int(color_b[0]), int(color_b[1]), int(color_b[2])
+    clear_a = (ar, ag, ab, 0)
+    clear_b = (br, bg, bb, 0)
     for thick, a in ((10.0, 0.08), (5.0, 0.18), (2.0, 0.9)):
-        left = rl.Rectangle(cx - half, y - thick / 2, half, thick)
-        right = rl.Rectangle(cx, y - thick / 2, half, thick)
-        ca = C(color_a, alpha * a)
-        cb = C(color_b, alpha * a)
-        clear_a = C(color_a, 0)
-        clear_b = C(color_b, 0)
-        rl.draw_rectangle_gradient_h(int(left.x), int(left.y), int(left.width), max(1, int(left.height)), clear_a, ca)
-        rl.draw_rectangle_gradient_h(int(right.x), int(right.y), int(right.width), max(1, int(right.height)), cb, clear_b)
-    rl.end_blend_mode()
+        ry = int(y - thick * 0.5)
+        hh = max(1, int(thick))
+        aa = int(max(0.0, min(1.0, alpha * a)) * 255)
+        _C.DrawRectangleGradientH(lx, ry, hw, hh, clear_a, (ar, ag, ab, aa))
+        _C.DrawRectangleGradientH(rx, ry, hw, hh, (br, bg, bb, aa), clear_b)
+    _C.EndBlendMode()
 
 
 def _ui_sfx(name: str, volume: float = 1.0) -> None:
@@ -248,7 +376,7 @@ class TextButton:
         lbl = self._display_label()
         bsc = button_scale()
         s = self.size * bsc
-        m = rl.measure_text_ex(btn_font, lbl, s, 3)
+        m = measure(btn_font, lbl, s, 3)
         pad = 14 * bsc
         self.rect = rl.Rectangle(self.cx - m.x / 2 - pad, self.cy - m.y / 2 - pad * 0.5, m.x + pad * 2, m.y + pad)
         was = self.hovered
@@ -276,23 +404,36 @@ class TextButton:
         lbl = self._display_label()
         bsc = button_scale()
         s = self.size * bsc * self.scale
-        m = rl.measure_text_ex(btn_font, lbl, s, 3)
+        m, snap, _, groups = _layout_runs(btn_font, lbl, s, 3)
         x, y = self.cx - m.x / 2, self.cy - m.y / 2
+        if snap:
+            x, y = round(x), round(y)
         if not self.enabled:
-            col = C(config.TEXT_FAINT, alpha)
+            col = _ctup(config.TEXT_FAINT, alpha)
         else:
             base = config.TEXT
-            col = C((base[0] + (255 - base[0]) * self.glow, base[1] + (240 - base[1]) * self.glow * 0.5,
-                     base[2] + (230 - base[2]) * self.glow * 0.5), alpha)
+            col = _ctup((base[0] + (255 - base[0]) * self.glow, base[1] + (240 - base[1]) * self.glow * 0.5,
+                         base[2] + (230 - base[2]) * self.glow * 0.5), alpha)
+        draw_fn = _DrawTextEx
         if self.glow > 0.02:
-            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-            for r, a in ((4.0, 0.10), (9.0, 0.05)):
-                for ang in range(0, 360, 60):
-                    ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
-                    rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + ox, y + oy), s, 3, C(self.accent, a * self.glow * alpha))
-            rl.end_blend_mode()
-        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x + 2, y + 3), s, 3, rl.Color(0, 0, 0, int(160 * alpha)))
-        rl.draw_text_ex(btn_font, lbl, rl.Vector2(x, y), s, 3, col)
+            _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+            ar, ag, ab = int(self.accent[0]), int(self.accent[1]), int(self.accent[2])
+            for f, runs in groups:
+                for ox, oy, a in _BTN_GLOW_OFFSETS:
+                    ga = int(max(0.0, min(1.0, a * self.glow * alpha)) * 255)
+                    gcol = (ar, ag, ab, ga)
+                    gx, gy = x + ox, y + oy
+                    for b, rx, ry, sz in runs:
+                        draw_fn(f, b, (gx + rx, gy + ry), sz, 3, gcol)
+            _C.EndBlendMode()
+        sx, sy = x + 2, y + 3
+        scol = (0, 0, 0, int(160 * alpha))
+        for f, runs in groups:
+            for b, rx, ry, sz in runs:
+                draw_fn(f, b, (sx + rx, sy + ry), sz, 3, scol)
+        for f, runs in groups:
+            for b, rx, ry, sz in runs:
+                draw_fn(f, b, (x + rx, y + ry), sz, 3, col)
         glow_line(self.cx, y + m.y + 6 * bsc, (m.x + 30) * (0.25 + 0.75 * self.glow), self.accent, self.accent2,
                   (0.25 + 0.75 * self.glow if self.enabled else 0.0) * alpha)
         if draw_hint and self.hint and self.glow > 0.05:

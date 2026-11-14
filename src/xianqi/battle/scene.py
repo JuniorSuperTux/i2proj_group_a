@@ -93,7 +93,8 @@ def _collect_combat_emitters(engine, vfx):
             mp = ((t_p[0] + b_p[0]) * 0.5, max(0.28, (t_p[1] + b_p[1]) * 0.5), (t_p[2] + b_p[2]) * 0.5)
             out.append(((*mp, 0.36), (col[0], col[1], col[2], g)))
     # Lingering slash residue crescents
-    for center, f, a0, a1, r_in, r_out, h0, h1, age, life, color, gain in vfx.slashes:
+    for sl in vfx.slashes:
+        center, f, a0, a1, r_in, r_out, h0, h1, age, life, color, gain = sl[:12]
         fade = max(0.0, 1.0 - age / max(life, 1e-4)) * gain
         if fade < 0.08:
             continue
@@ -261,12 +262,13 @@ class DuelScene(Scene):
             # Windows audio device around every duel stalled whole processes (16.6).
             rl.init_audio_device()
         if hasattr(self.app, "get_combat_assets"):
-            self.combat = self.app.get_combat_assets(preload=False)
+            self.combat = self.app.get_combat_assets(preload=True)
             self._own_combat = False
         else:
             self.combat = CombatAssets(a)
             self._own_combat = True
-        self.vfx = VFXSystem()
+        self._owns_rt = False
+        self.vfx = VFXSystem(self.combat)
         self.skill = SkillRenderer(self.combat, self.vfx)
         from ..combat import audio
         self._own_sound = audio.bank() is None
@@ -293,7 +295,7 @@ class DuelScene(Scene):
             self.app.assets.set_calm_rects([(-18.5, 18.5, -18.5, 18.5)])
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
-        self.hud = BattleHUD(self.app.fonts, st)
+        self.hud = BattleHUD(self.app.fonts, st, self.combat)
         self.vfx.clear()
         self.water = ArenaWater()
         self._clashes_seen = 0
@@ -310,8 +312,9 @@ class DuelScene(Scene):
             self.sound.unload()
         if getattr(self, "_own_combat", True):
             self.combat.unload()
-        if self._rt is not None:
+        if self._rt is not None and getattr(self, "_owns_rt", True):
             rl.unload_render_texture(self._rt)
+        self._rt = None
         a.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         a.set_calm_rects(a.board_calm_rects())
         a.set_sdf_scene()
@@ -596,11 +599,17 @@ class DuelScene(Scene):
 
     def _ensure_rt(self):
         w, h = rl.get_screen_width(), rl.get_screen_height()
+        if not getattr(self, "_own_combat", True) and hasattr(self.combat, "get_refraction_rt"):
+            self._rt = self.combat.get_refraction_rt(w, h)
+            self._rt_size = (w, h)
+            self._owns_rt = False
+            return self._rt
         if self._rt is None or self._rt_size != (w, h):
-            if self._rt is not None:
+            if self._rt is not None and getattr(self, "_owns_rt", True):
                 rl.unload_render_texture(self._rt)
             self._rt = rl.load_render_texture(w, h)
             self._rt_size = (w, h)
+            self._owns_rt = True
         return self._rt
 
     def _render(self) -> None:

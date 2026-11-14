@@ -45,6 +45,100 @@ WATER_STYLES = {
 }
 
 
+def _partition_arena_meshes(m, model_path: str, aw) -> dict:
+    """Separate opaque vs translucent meshes and swap custom water shader."""
+    blend_mats: set[int] = set()
+    water_mats: dict[int, dict] = {}
+    exact_map = False
+    try:
+        with open(model_path, "rb") as f:
+            f.read(12)
+            clen, _ = struct.unpack("<II", f.read(8))
+            gltf = json.loads(f.read(clen))
+        gltf_mats = gltf.get("materials", [])
+        exact_map = len(gltf_mats) > 0 and m.materialCount in (len(gltf_mats), len(gltf_mats) + 1)
+        mat_offset = (m.materialCount - len(gltf_mats)) if exact_map else 0
+        for idx, mat_def in enumerate(gltf_mats):
+            rl_idx = idx + mat_offset
+            alpha = mat_def.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])[3]
+            if mat_def.get("alphaMode") == "BLEND" or alpha < 0.99:
+                blend_mats.add(rl_idx)
+            m_name = mat_def.get("name", "")
+            if m_name in WATER_STYLES:
+                water_mats[rl_idx] = WATER_STYLES[m_name]
+    except Exception:
+        pass
+
+    water_style = None
+    replaces_outer_water = False
+    orig_shaders: list[tuple[int, object]] = []
+    water_mat_indices: list[int] = []
+    if exact_map and water_mats:
+        for idx, style in water_mats.items():
+            water_style = style
+            if style["full"]:
+                replaces_outer_water = True
+            water_mat_indices.append(idx)
+            if aw is not None and aw.valid:
+                orig_shaders.append((idx, m.materials[idx].shader))
+                m.materials[idx].shader = aw.shader
+
+    opaque_meshes: list[int] = []
+    trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
+    for i in range(m.meshCount):
+        m_idx = m.meshMaterial[i]
+        mat = m.materials[m_idx]
+        is_trans = (mat.maps[0].color.a < 255) or (exact_map and m_idx in blend_mats)
+        if is_trans:
+            bb = C.GetMeshBoundingBox(m.meshes[i])
+            cx = (bb.min.x + bb.max.x) * 0.5
+            cy = (bb.min.y + bb.max.y) * 0.5
+            cz = (bb.min.z + bb.max.z) * 0.5
+            trans_meshes.append((i, (cx, cy, cz)))
+        else:
+            opaque_meshes.append(i)
+
+    return {
+        "model": m,
+        "opaque": opaque_meshes,
+        "trans": trans_meshes,
+        "water_style": water_style,
+        "replaces_outer_water": replaces_outer_water,
+        "water_mat_indices": water_mat_indices,
+        "orig_shaders": orig_shaders,
+    }
+
+
+def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
+    """Load (or return cached) custom 3D arena bundle on RenderAssets._arena_bundles."""
+    cache = getattr(assets, "_arena_bundles", None)
+    key = (slug, env_val)
+    if cache is not None and key in cache:
+        bundle = cache[key]
+        aw = getattr(assets, "arena_water", None)
+        if aw is not None and aw.valid:
+            m = bundle["model"]
+            for idx in bundle["water_mat_indices"]:
+                m.materials[idx].shader = aw.shader
+        return bundle
+    model_path = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{env_val}.glb")
+    if not os.path.exists(model_path):
+        return None
+    m = C.LoadModel(model_path.encode())
+    bundle = _partition_arena_meshes(m, model_path, getattr(assets, "arena_water", None))
+    if cache is not None:
+        cache[key] = bundle
+    return bundle
+
+
+def preload_arena(assets, env: Env | str, arena: Arena | str) -> None:
+    """Preload a single arena GLB into RenderAssets._arena_bundles."""
+    e = Env.parse(env)
+    a = Arena(arena) if isinstance(arena, str) else arena
+    slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
+    load_arena_bundle(assets, slug, e.value)
+
+
 class ArenaView:
     def __init__(self, assets, fonts, title: str, player_side: Side, glyphs: tuple[str, str] = ("", ""),
                  env: Env | str | None = None, arena: Arena | str | None = None) -> None:
@@ -54,6 +148,7 @@ class ArenaView:
         self.env = e
         self.arena = a
         self.custom_model = None
+        self._owns_custom_model = False
         self._opaque_meshes: list[int] = []
         self._trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
         self._water_style: dict | None = None
@@ -63,10 +158,17 @@ class ArenaView:
         # Check for specialized 3D arena maps across all battlefields (sea, sky, lava)
         if e is not None and a is not None:
             slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
-            model_path = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{e.value}.glb")
-            if os.path.exists(model_path):
-                self.custom_model = C.LoadModel(model_path.encode())
-                self._partition_custom_meshes(model_path)
+            had_cache = getattr(assets, "_arena_bundles", None) is not None
+            bundle = load_arena_bundle(assets, slug, e.value)
+            if bundle is not None:
+                self.custom_model = bundle["model"]
+                self._opaque_meshes = bundle["opaque"]
+                self._trans_meshes = bundle["trans"]
+                self._water_style = bundle["water_style"]
+                self.replaces_outer_water = bundle["replaces_outer_water"]
+                self._owns_custom_model = not had_cache
+                if self._owns_custom_model:
+                    self._swapped_shaders = list(bundle["orig_shaders"])
 
         self.meshes = []
         self.walls = []
@@ -179,54 +281,6 @@ class ArenaView:
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
         return tex
 
-    def _partition_custom_meshes(self, model_path: str) -> None:
-        """Separate opaque vs translucent (alphaMode=BLEND / alpha<255) meshes in custom_model."""
-        blend_mats: set[int] = set()
-        water_mats: dict[int, dict] = {}
-        exact_map = False
-        m = self.custom_model
-        try:
-            with open(model_path, "rb") as f:
-                f.read(12)
-                clen, _ = struct.unpack("<II", f.read(8))
-                gltf = json.loads(f.read(clen))
-            gltf_mats = gltf.get("materials", [])
-            exact_map = len(gltf_mats) > 0 and m.materialCount in (len(gltf_mats), len(gltf_mats) + 1)
-            mat_offset = (m.materialCount - len(gltf_mats)) if exact_map else 0
-            for idx, mat_def in enumerate(gltf_mats):
-                rl_idx = idx + mat_offset
-                alpha = mat_def.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])[3]
-                if mat_def.get("alphaMode") == "BLEND" or alpha < 0.99:
-                    blend_mats.add(rl_idx)
-                m_name = mat_def.get("name", "")
-                if m_name in WATER_STYLES:
-                    water_mats[rl_idx] = WATER_STYLES[m_name]
-        except Exception:
-            pass
-
-        aw = getattr(self.assets, "arena_water", None)
-        if exact_map and water_mats:
-            for idx, style in water_mats.items():
-                self._water_style = style
-                if style["full"]:
-                    self.replaces_outer_water = True
-                if aw is not None and aw.valid:
-                    self._swapped_shaders.append((idx, m.materials[idx].shader))
-                    m.materials[idx].shader = aw.shader
-
-        for i in range(m.meshCount):
-            m_idx = m.meshMaterial[i]
-            mat = m.materials[m_idx]
-            is_trans = (mat.maps[0].color.a < 255) or (exact_map and m_idx in blend_mats)
-            if is_trans:
-                bb = C.GetMeshBoundingBox(m.meshes[i])
-                cx = (bb.min.x + bb.max.x) * 0.5
-                cy = (bb.min.y + bb.max.y) * 0.5
-                cz = (bb.min.z + bb.max.z) * 0.5
-                self._trans_meshes.append((i, (cx, cy, cz)))
-            else:
-                self._opaque_meshes.append(i)
-
     # -- Layer protocol ------------------------------------------------------------
     def draw_depth(self, assets) -> None:
         if self.custom_model is not None:
@@ -294,11 +348,13 @@ class ArenaView:
 
     def unload(self) -> None:
         if self.custom_model is not None:
-            for idx, orig_sh in self._swapped_shaders:
-                self.custom_model.materials[idx].shader = orig_sh
-            self._swapped_shaders.clear()
-            C.UnloadModel(self.custom_model)
+            if self._owns_custom_model:
+                for idx, orig_sh in self._swapped_shaders:
+                    self.custom_model.materials[idx].shader = orig_sh
+                self._swapped_shaders.clear()
+                C.UnloadModel(self.custom_model)
             self.custom_model = None
+        self._owns_custom_model = False
         self._opaque_meshes = []
         self._trans_meshes = []
         for mesh, _side in self.meshes + self.walls:

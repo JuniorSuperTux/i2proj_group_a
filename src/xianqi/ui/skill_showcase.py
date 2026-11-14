@@ -359,7 +359,7 @@ class ShowcaseLane:
         self.spawn_x = SHOWCASE_META[kind]["spawn_x"][mode]
         self.act_dur = SHOWCASE_META[kind]["act_dur"][mode]
 
-        self.vfx = VFXSystem()
+        self.vfx = VFXSystem(ca)
         self.skill_fx = SkillRenderer(ca, self.vfx)
         self.shake = CameraShake()
         self.flash = FlashLight()

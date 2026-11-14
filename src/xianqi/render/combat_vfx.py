@@ -109,21 +109,83 @@ class WeaponTrail:
                 self.samples.pop()
 
 
+def _normal_from_height(img):
+    """Flow normal map for the gale shader, computed once from the noise image."""
+    w, h = img.width, img.height
+    cols = C.LoadImageColors(img)
+    hgt = [cols[k].r / 255.0 for k in range(w * h)]
+    C.UnloadImageColors(cols)
+    out = C.GenImageColor(w, h, (128, 128, 255, 255))
+    buf = bytearray(w * h * 4)
+    idx = 0
+    for y in range(h):
+        row = y * w
+        ym1 = ((y - 1) % h) * w
+        yp1 = ((y + 1) % h) * w
+        for x in range(w):
+            dx = hgt[row + (x + 1) % w] - hgt[row + (x - 1) % w]
+            dy = hgt[yp1 + x] - hgt[ym1 + x]
+            nx, ny = -dx * 4.0, -dy * 4.0
+            inv_l = 1.0 / math.sqrt(nx * nx + ny * ny + 1.0)
+            buf[idx] = int((nx * inv_l * 0.5 + 0.5) * 255.0)
+            buf[idx + 1] = int((ny * inv_l * 0.5 + 0.5) * 255.0)
+            buf[idx + 2] = int((inv_l * 0.5 + 0.5) * 255.0)
+            buf[idx + 3] = 255
+            idx += 4
+    ffi.memmove(out.data, bytes(buf), w * h * 4)
+    tex = C.LoadTextureFromImage(out)
+    C.UnloadImage(out)
+    C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+    C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+    return tex
+
+
+def create_vfx_gpu_resources() -> dict:
+    """Create shared shaders and procedural noise/normal textures for VFXSystem."""
+    img = C.GenImagePerlinNoise(128, 128, 0, 0, 6.0)
+    noise_tex = C.LoadTextureFromImage(img)
+    C.SetTextureWrap(noise_tex, C.TEXTURE_WRAP_REPEAT)
+    C.SetTextureFilter(noise_tex, C.TEXTURE_FILTER_BILINEAR)
+    normal_tex = _normal_from_height(img)
+    C.UnloadImage(img)
+    return {
+        "trail_sh": ShaderProgram(None, "weapon_trail.fs"),
+        "spark_sh": ShaderProgram(None, "clash_spark.fs"),
+        "burn_sh": ShaderProgram(None, "burn_decal.fs"),
+        "gale_sh": ShaderProgram(None, "gale_refraction.fs"),
+        "arc_sh": ShaderProgram(None, "dragon_arc.fs"),
+        "soft_sh": ShaderProgram(None, "soft_particle.fs"),
+        "fireball_sh": ShaderProgram(None, "raymarch_fireball.fs"),
+        "noise_tex": noise_tex,
+        "normal_tex": normal_tex,
+    }
+
+
+def unload_vfx_gpu_resources(res: dict) -> None:
+    for key in ("trail_sh", "spark_sh", "burn_sh", "gale_sh", "arc_sh", "soft_sh", "fireball_sh"):
+        res[key].unload()
+    C.UnloadTexture(res["noise_tex"])
+    C.UnloadTexture(res["normal_tex"])
+
+
 class VFXSystem:
-    def __init__(self) -> None:
-        self.trail_sh = ShaderProgram(None, "weapon_trail.fs")
-        self.spark_sh = ShaderProgram(None, "clash_spark.fs")
-        self.burn_sh = ShaderProgram(None, "burn_decal.fs")
-        self.gale_sh = ShaderProgram(None, "gale_refraction.fs")
-        self.arc_sh = ShaderProgram(None, "dragon_arc.fs")
-        self.soft_sh = ShaderProgram(None, "soft_particle.fs")
-        self.fireball_sh = ShaderProgram(None, "raymarch_fireball.fs")
-        img = C.GenImagePerlinNoise(128, 128, 0, 0, 6.0)
-        self.noise_tex = C.LoadTextureFromImage(img)
-        C.SetTextureWrap(self.noise_tex, C.TEXTURE_WRAP_REPEAT)
-        C.SetTextureFilter(self.noise_tex, C.TEXTURE_FILTER_BILINEAR)
-        self.normal_tex = self._normal_from_height(img)
-        C.UnloadImage(img)
+    def __init__(self, assets=None) -> None:
+        if assets is not None and hasattr(assets, "get_vfx_resources"):
+            res = assets.get_vfx_resources()
+            self._owns_gpu = False
+        else:
+            res = create_vfx_gpu_resources()
+            self._owns_gpu = True
+        self._gpu_res = res
+        self.trail_sh = res["trail_sh"]
+        self.spark_sh = res["spark_sh"]
+        self.burn_sh = res["burn_sh"]
+        self.gale_sh = res["gale_sh"]
+        self.arc_sh = res["arc_sh"]
+        self.soft_sh = res["soft_sh"]
+        self.fireball_sh = res["fireball_sh"]
+        self.noise_tex = res["noise_tex"]
+        self.normal_tex = res["normal_tex"]
 
         self.trails: dict[tuple, WeaponTrail] = {}
         self.particles: list[Particle] = []
@@ -144,30 +206,12 @@ class VFXSystem:
     @staticmethod
     def _normal_from_height(img):
         """Flow normal map for the gale shader, computed once from the noise image."""
-        w, h = img.width, img.height
-        cols = C.LoadImageColors(img)
-        hgt = [[cols[y * w + x].r / 255.0 for x in range(w)] for y in range(h)]
-        C.UnloadImageColors(cols)
-        out = C.GenImageColor(w, h, (128, 128, 255, 255))
-        for y in range(h):
-            for x in range(w):
-                dx = hgt[y][(x + 1) % w] - hgt[y][(x - 1) % w]
-                dy = hgt[(y + 1) % h][x] - hgt[(y - 1) % h][x]
-                n = norm((-dx * 4.0, -dy * 4.0, 1.0))
-                C.ImageDrawPixel(ffi.addressof(out), x, y,
-                                  (int((n[0] * 0.5 + 0.5) * 255), int((n[1] * 0.5 + 0.5) * 255),
-                                   int((n[2] * 0.5 + 0.5) * 255), 255))
-        tex = C.LoadTextureFromImage(out)
-        C.UnloadImage(out)
-        C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-        C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
-        return tex
+        return _normal_from_height(img)
 
     def unload(self) -> None:
-        for s in (self.trail_sh, self.spark_sh, self.burn_sh, self.gale_sh, self.arc_sh, self.soft_sh, self.fireball_sh):
-            s.unload()
-        C.UnloadTexture(self.noise_tex)
-        C.UnloadTexture(self.normal_tex)
+        if self._owns_gpu:
+            unload_vfx_gpu_resources(self._gpu_res)
+            self._owns_gpu = False
 
     def clear(self) -> None:
         for lst in (self.particles, self.sparks, self.burns, self.arcs, self.slashes, self.stabs, self.shockwaves,
@@ -226,8 +270,27 @@ class VFXSystem:
         from the facing, + = left, height h0 -> h1) that fades over `life`, with smoke
         drifting off it."""
         f = norm((forward[0], 0.0, forward[2]))
-        self.slashes.append([center, f, a0, a1, r_in, r_out, h0, h1, 0.0, life, color, glow])
         left = (f[2], 0.0, -f[0])
+        cx, _, cz = center
+        fx, _, fz = f
+        lx, _, lz = left
+        n = 24
+        pts = []
+        tapers = []
+        for j in range(n + 1):
+            u = j / n
+            ang = math.radians(a0 + (a1 - a0) * u)
+            ca, sa = math.cos(ang), math.sin(ang)
+            dx, dz = fx * ca + lx * sa, fz * ca + lz * sa
+            h = h0 + (h1 - h0) * u
+            pts.append(((cx + dx * r_out, h, cz + dz * r_out), (cx + dx * r_in, h, cz + dz * r_in)))
+            tapers.append(int(255 * _taper(u)))
+        verts = tuple(
+            (pts[j][0], pts[j + 1][0], pts[j + 1][1], pts[j][1],
+             1.0 - j / n, 1.0 - (j + 1) / n, tapers[j], tapers[j + 1])
+            for j in range(n)
+        )
+        self.slashes.append([center, f, a0, a1, r_in, r_out, h0, h1, 0.0, life, color, glow, verts])
         for i in range(smoke):
             u = random.random()
             a = math.radians(a0 + (a1 - a0) * u)
@@ -327,19 +390,33 @@ class VFXSystem:
     # ── Update ──────────────────────────────────────────────────────────────
     def update(self, dt: float, terrain=None) -> None:
         self.time += dt
+        smoke_drag = math.exp(-dt * 2.0)
+        smoke_lift = 0.6 * dt
         for p in self.particles:
             p.life -= dt
-            p.vel = (p.vel[0], p.vel[1] - p.gravity * dt, p.vel[2])
-            if p.kind == "smoke":
-                p.vel = mul(p.vel, math.exp(-dt * 2.0))
-                p.vel = (p.vel[0], p.vel[1] + 0.6 * dt, p.vel[2])
-            p.pos = add(p.pos, mul(p.vel, dt))
-            if p.kind == "blood" and p.pos[1] < 0.02 and p.vel[1] < 0.0:
-                p.pos, p.vel, p.gravity = (p.pos[0], 0.02, p.pos[2]), (0.0, 0.0, 0.0), 0.0   # splat
-                p.life = min(p.life, 0.22)
-            if p.kind == "chunk" and p.pos[1] < 0.03:
-                p.pos = (p.pos[0], 0.03, p.pos[2])
-                p.vel = (p.vel[0] * 0.5, -p.vel[1] * 0.3, p.vel[2] * 0.5)
+            vx, vy, vz = p.vel
+            vy -= p.gravity * dt
+            kind = p.kind
+            if kind == "smoke":
+                vx *= smoke_drag
+                vy = vy * smoke_drag + smoke_lift
+                vz *= smoke_drag
+            px = p.pos[0] + vx * dt
+            py = p.pos[1] + vy * dt
+            pz = p.pos[2] + vz * dt
+            if kind == "blood" and py < 0.02 and vy < 0.0:
+                py = 0.02
+                vx = vy = vz = 0.0
+                p.gravity = 0.0   # splat
+                if p.life > 0.22:
+                    p.life = 0.22
+            elif kind == "chunk" and py < 0.03:
+                py = 0.03
+                vx *= 0.5
+                vy *= -0.3
+                vz *= 0.5
+            p.vel = (vx, vy, vz)
+            p.pos = (px, py, pz)
             p.size += p.grow * dt
         self.particles = [p for p in self.particles if p.life > 0]
         if len(self.particles) > MAX_PARTICLES:          # worst-case ult moments stay cheap
@@ -464,34 +541,32 @@ class VFXSystem:
     def _draw_slashes(self) -> None:
         """Residue ribbons: brightest at the end of the sweep, thinning toward its start,
         flaring briefly then fading out over their life."""
-        for center, f, a0, a1, r_in, r_out, h0, h1, age, life, color, gain in self.slashes:
+        if not self.slashes:
+            return
+        rlColor4ub = C.rlColor4ub
+        rlTexCoord2f = C.rlTexCoord2f
+        rlVertex3f = C.rlVertex3f
+        for sl in self.slashes:
+            age, life, color, gain, verts = sl[8], sl[9], sl[10], sl[11], sl[12]
             t = age / life
             glow = (1.0 - t) ** 1.4 * (1.0 + 1.5 * max(0.0, 0.12 - age) / 0.12)
             self.trail_sh.set_vec("u_trailColor", color)
             self.trail_sh.set_vec("u_tailColor", (0.0, 0.0, 0.0))
             self.trail_sh.set_float("u_intensity", 0.9 * glow * gain)
-            left = (f[2], 0.0, -f[0])
             C.BeginShaderMode(self.trail_sh.shader)
             C.rlBegin(rl.RL_QUADS)
-            n = 24
-            pts = []
-            for j in range(n + 1):
-                u = j / n
-                a = math.radians(a0 + (a1 - a0) * u)
-                d = add(mul(f, math.cos(a)), mul(left, math.sin(a)))
-                h = h0 + (h1 - h0) * u
-                pts.append(((center[0] + d[0] * r_out, h, center[2] + d[2] * r_out),
-                            (center[0] + d[0] * r_in, h, center[2] + d[2] * r_in)))
-            for j in range(n):
-                (o0, i0), (o1, i1) = pts[j], pts[j + 1]
-                x0, x1 = 1.0 - j / n, 1.0 - (j + 1) / n          # 0 = end of the sweep (brightest)
-                # Soft end (22): the bright end tapers out over its last ~35% instead of
-                # stopping dead; the start already fades via the shader.
-                a0, a1 = _taper(j / n), _taper((j + 1) / n)
-                for (p, uv, al) in ((o0, (x0, 0), a0), (o1, (x1, 0), a1), (i1, (x1, 1), a1), (i0, (x0, 1), a0)):
-                    C.rlColor4ub(255, 255, 255, int(255 * al))
-                    C.rlTexCoord2f(*uv)
-                    C.rlVertex3f(*p)
+            for o0, o1, i1, i0, x0, x1, ab0, ab1 in verts:
+                rlColor4ub(255, 255, 255, ab0)
+                rlTexCoord2f(x0, 0.0)
+                rlVertex3f(o0[0], o0[1], o0[2])
+                rlColor4ub(255, 255, 255, ab1)
+                rlTexCoord2f(x1, 0.0)
+                rlVertex3f(o1[0], o1[1], o1[2])
+                rlTexCoord2f(x1, 1.0)
+                rlVertex3f(i1[0], i1[1], i1[2])
+                rlColor4ub(255, 255, 255, ab0)
+                rlTexCoord2f(x0, 1.0)
+                rlVertex3f(i0[0], i0[1], i0[2])
             C.rlEnd()
             C.EndShaderMode()
 
@@ -537,29 +612,75 @@ class VFXSystem:
             C.EndShaderMode()
 
     def _draw_particles(self, right, up, additive: bool) -> None:
+        particles = self.particles
+        if not particles:
+            return
+        rx, ry, rz = right
+        ux, uy, uz = up
+        ru_x, ru_y, ru_z = rx + ux, ry + uy, rz + uz
+        rmu_x, rmu_y, rmu_z = rx - ux, ry - uy, rz - uz
+        rlColor4ub = C.rlColor4ub
+        rlTexCoord2f = C.rlTexCoord2f
+        rlVertex3f = C.rlVertex3f
+
         C.BeginShaderMode(self.soft_sh.shader)
         C.rlBegin(rl.RL_QUADS)
-        for p in self.particles:
-            t = p.life / p.max_life
-            if p.kind in ("ember",) and additive:
-                self._billboard(p.pos, right, up, p.size, _c(p.color, 255 * t))
-            elif p.kind == "smoke" and not additive:
-                self._billboard(p.pos, right, up, p.size, _c(p.color, 150 * t))
-            elif p.kind == "droplet" and not additive:
-                self._billboard(p.pos, right, up, p.size, _c(p.color, 210 * min(1.0, t * 1.5)))
-            elif p.kind == "blood":
-                # (30) team-coloured gel drops: a dense core, plus a soft glow in the additive pass
-                if additive:
-                    self._billboard(p.pos, right, up, p.size * 2.2, _c(p.color, 70 * t))
+        if additive:
+            for p in particles:
+                kind = p.kind
+                if kind == "ember":
+                    s = p.size
+                    a = int(max(0.0, min(255.0, 255.0 * (p.life / p.max_life))))
+                elif kind == "blood":
+                    s = p.size * 2.2
+                    a = int(max(0.0, min(255.0, 70.0 * (p.life / p.max_life))))
                 else:
-                    self._billboard(p.pos, right, up, p.size, _c(p.color, 235 * min(1.0, t * 1.6)))
+                    continue
+                px, py, pz = p.pos
+                cr, cg, cb = p.color[0], p.color[1], p.color[2]
+                rlColor4ub(int(cr), int(cg), int(cb), a)
+                rlTexCoord2f(0.0, 0.0)
+                rlVertex3f(px - ru_x * s, py - ru_y * s, pz - ru_z * s)
+                rlTexCoord2f(1.0, 0.0)
+                rlVertex3f(px + rmu_x * s, py + rmu_y * s, pz + rmu_z * s)
+                rlTexCoord2f(1.0, 1.0)
+                rlVertex3f(px + ru_x * s, py + ru_y * s, pz + ru_z * s)
+                rlTexCoord2f(0.0, 1.0)
+                rlVertex3f(px - rmu_x * s, py - rmu_y * s, pz - rmu_z * s)
+        else:
+            for p in particles:
+                kind = p.kind
+                if kind == "smoke":
+                    a = int(max(0.0, min(255.0, 150.0 * (p.life / p.max_life))))
+                elif kind == "droplet":
+                    t = p.life / p.max_life
+                    a = int(max(0.0, min(255.0, 210.0 * (1.0 if t * 1.5 > 1.0 else t * 1.5))))
+                elif kind == "blood":
+                    t = p.life / p.max_life
+                    a = int(max(0.0, min(255.0, 235.0 * (1.0 if t * 1.6 > 1.0 else t * 1.6))))
+                else:
+                    continue
+                s = p.size
+                px, py, pz = p.pos
+                cr, cg, cb = p.color[0], p.color[1], p.color[2]
+                rlColor4ub(int(cr), int(cg), int(cb), a)
+                rlTexCoord2f(0.0, 0.0)
+                rlVertex3f(px - ru_x * s, py - ru_y * s, pz - ru_z * s)
+                rlTexCoord2f(1.0, 0.0)
+                rlVertex3f(px + rmu_x * s, py + rmu_y * s, pz + rmu_z * s)
+                rlTexCoord2f(1.0, 1.0)
+                rlVertex3f(px + ru_x * s, py + ru_y * s, pz + ru_z * s)
+                rlTexCoord2f(0.0, 1.0)
+                rlVertex3f(px - rmu_x * s, py - rmu_y * s, pz - rmu_z * s)
         C.rlEnd()
         C.EndShaderMode()
+
         if additive:
             C.rlBegin(rl.RL_QUADS)
-            for p in self.particles:
-                t = p.life / p.max_life
-                if p.kind == "plus":                  # floating plus signs (pickups, boost)
+            for p in particles:
+                kind = p.kind
+                if kind == "plus":                  # floating plus signs (pickups, boost)
+                    t = p.life / p.max_life
                     s = p.size
                     col = _c(p.color, 255 * min(1.0, t * 2.0))
                     c = p.pos
@@ -569,7 +690,8 @@ class VFXSystem:
                     self._quad(add(sub(c, mul(right, s * 0.28)), mul(up, s)), add(add(c, mul(right, s * 0.28)), mul(up, s)),
                                sub(add(c, mul(right, s * 0.28)), mul(up, s)), sub(sub(c, mul(right, s * 0.28)), mul(up, s)),
                                color=col)
-                elif p.kind == "glitter":             # twinkling four-point stars (stun, dissolve)
+                elif kind == "glitter":             # twinkling four-point stars (stun, dissolve)
+                    t = p.life / p.max_life
                     tw = 0.5 + 0.5 * math.sin(self.time * 30.0 + p.pos[0] * 50.0)
                     s = p.size * (0.6 + tw)
                     col = _c(p.color, 255 * t * (0.4 + 0.6 * tw))
@@ -579,12 +701,12 @@ class VFXSystem:
                     self._quad(sub(c, mul(up, s * 2)), add(c, mul(right, s * 0.25)), add(c, mul(up, s * 2)),
                                sub(c, mul(right, s * 0.25)), color=col)
             C.rlEnd()
-            for p in self.particles:
+            for p in particles:
                 if p.kind == "spark":
-                    tail = sub(p.pos, mul(p.vel, 0.025))
+                    tail = (p.pos[0] - p.vel[0] * 0.025, p.pos[1] - p.vel[1] * 0.025, p.pos[2] - p.vel[2] * 0.025)
                     C.DrawLine3D(p.pos, tail, _c(p.color, 255 * p.life / p.max_life))
         else:
-            for p in self.particles:
+            for p in particles:
                 if p.kind == "chunk":
                     C.DrawCube(p.pos, p.size, p.size, p.size, _c(p.color))
 

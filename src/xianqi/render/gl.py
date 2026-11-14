@@ -32,6 +32,7 @@ class ShaderProgram:
         if not self.valid:
             log.error("shader %s failed to compile; falling back to default", self.name)
         self._locs: dict[str, int] = {}
+        self._vals: dict[int, object] = {}
         self._buf_f = ffi.new("float[4]")
         self._buf_fv = ffi.new("float[128]")  # up to 32 vec4 elements
         self._buf_i = ffi.new("int[1]")
@@ -54,7 +55,11 @@ class ShaderProgram:
     def set_float(self, name: str, v: float) -> None:
         l = self.loc(name)
         if l >= 0:
-            self._buf_f[0] = v
+            v_f = float(v)
+            if self._vals.get(l) == v_f:
+                return
+            self._vals[l] = v_f
+            self._buf_f[0] = v_f
             C.SetShaderValue(self.shader, l, self._buf_f, rl.SHADER_UNIFORM_FLOAT)
 
     def set_vec(self, name: str, v: Sequence[float]) -> None:
@@ -62,8 +67,17 @@ class ShaderProgram:
         if l < 0:
             return
         n = len(v)
+        if n == 2:
+            vt = (float(v[0]), float(v[1]))
+        elif n == 3:
+            vt = (float(v[0]), float(v[1]), float(v[2]))
+        else:
+            vt = (float(v[0]), float(v[1]), float(v[2]), float(v[3]))
+        if self._vals.get(l) == vt:
+            return
+        self._vals[l] = vt
         for i in range(n):
-            self._buf_f[i] = v[i]
+            self._buf_f[i] = vt[i]
         kind = (rl.SHADER_UNIFORM_VEC2, rl.SHADER_UNIFORM_VEC3, rl.SHADER_UNIFORM_VEC4)[n - 2]
         C.SetShaderValue(self.shader, l, self._buf_f, kind)
 
@@ -89,7 +103,11 @@ class ShaderProgram:
     def set_int(self, name: str, v: int) -> None:
         l = self.loc(name)
         if l >= 0:
-            self._buf_i[0] = v
+            v_i = int(v)
+            if self._vals.get(l) == v_i:
+                return
+            self._vals[l] = v_i
+            self._buf_i[0] = v_i
             C.SetShaderValue(self.shader, l, self._buf_i, rl.SHADER_UNIFORM_INT)
 
     def set_mat(self, name: str, m) -> None:
@@ -98,6 +116,7 @@ class ShaderProgram:
             rl.set_shader_value_matrix(self.shader, l, m)
 
     def unload(self) -> None:
+        self._vals.clear()
         if self.valid:
             rl.unload_shader(self.shader)
 

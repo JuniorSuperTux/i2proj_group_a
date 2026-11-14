@@ -250,6 +250,7 @@ class RenderAssets:
         self._textures = []
         self._meshes: list[GpuMesh] = []
         self._programs: list[ShaderProgram] = []
+        self._arena_bundles: dict[tuple[str, str], dict] = {}
         self.ready = False
         self.env = Env.SEA
         self.ray_tracing = True
@@ -637,6 +638,12 @@ class RenderAssets:
     def unload(self) -> None:
         if hasattr(self, "light"):
             self.light.unload()
+        for bundle in self._arena_bundles.values():
+            m = bundle["model"]
+            for idx, orig_sh in bundle.get("orig_shaders", ()):
+                m.materials[idx].shader = orig_sh
+            C.UnloadModel(m)
+        self._arena_bundles.clear()
         for m in self._meshes:
             m.unload()
         for t in self._textures:

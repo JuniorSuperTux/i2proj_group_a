@@ -31,8 +31,13 @@ class SkillRenderer:
     def __init__(self, combat_assets, vfx) -> None:
         self.ca = combat_assets
         self.vfx = vfx
-        self.ground = ShaderProgram(None, "ground_fx.fs")
-        self.field_sh = ShaderProgram(None, "raymarch_field.fs")
+        if hasattr(combat_assets, "get_skill_shaders"):
+            self.ground, self.field_sh = combat_assets.get_skill_shaders()
+            self._owns_shaders = False
+        else:
+            self.ground = ShaderProgram(None, "ground_fx.fs")
+            self.field_sh = ShaderProgram(None, "raymarch_field.fs")
+            self._owns_shaders = True
         self.time = 0.0
         spear = combat_assets.manifest["weapons"].get("horse/spear")
         self.spear_model = combat_assets.weapon_model(spear["file"]) if spear else None
@@ -40,8 +45,10 @@ class SkillRenderer:
         self.blade_model = combat_assets.weapon_model(jian["file"]) if jian else None
 
     def unload(self) -> None:
-        self.ground.unload()
-        self.field_sh.unload()
+        if self._owns_shaders:
+            self.ground.unload()
+            self.field_sh.unload()
+            self._owns_shaders = False
 
     def _sphere_billboard(self, center, radius: float, mode: int, color, intensity: float = 1.0) -> None:
         cam = self.ca.render.camera
