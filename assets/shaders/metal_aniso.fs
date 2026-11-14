@@ -19,14 +19,16 @@ uniform vec3 u_lightColor;
 uniform vec3 u_bounceColor;
 
 uniform float u_metallic;        // glTF metalness
-uniform float u_emissive;        // >0 for the Queen's lava blades
+uniform float u_roughness;       // 0.12 = honed weapon blade, 0.48 = brushed forged armor
+uniform int u_isWeapon;          // 0 = armor plate, 1 = weapon / metal projectile
+uniform float u_emissive;        // >0 for the Queen's lava blades & glowing projectiles
 uniform vec3 u_emissiveColor;
 uniform float u_time;
 uniform float u_hitFlash;
 uniform float u_dissolve;        // 0 = solid, 1 = gone (weapon vanish / appear, 19.2)
 uniform vec3 u_dissolveColor;    // glowing edge colour (team)
 uniform int u_rayTracing;
-uniform vec3 u_teamColor;        // Dragon eye glow (25)
+uniform vec3 u_teamColor;        // Wearer team color (also Dragon eye glow, 25)
 
 uniform vec3 u_flashPos;
 uniform vec3 u_flashColor;
@@ -37,6 +39,11 @@ uniform vec3 u_gelBase[2];
 uniform vec3 u_gelTop[2];
 uniform vec3 u_gelColor[2];
 uniform int u_gelCount;
+
+// Active glowing projectile emitters in the arena
+uniform vec4 u_emitPos[16];
+uniform vec4 u_emitCol[16];
+uniform int u_emitCount;
 
 const vec2 POISSON[12] = vec2[12](
     vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
@@ -102,39 +109,67 @@ void main() {
     vec3 L = normalize(u_spotlightPos - fragPosition);
     vec3 H = normalize(L + V);
 
+    bool isWeapon = (u_isWeapon != 0);
+    float baseRough = (u_roughness > 0.001) ? u_roughness : (isWeapon ? 0.14 : 0.46);
+    float brush = dnoise(fragPosition * vec3(42.0, 14.0, 42.0));
+    float rough = clamp(baseRough + (brush - 0.5) * (isWeapon ? 0.04 : 0.12), 0.06, 0.85);
+    float smoothK = 1.0 - rough;
+
     float theta = dot(-L, normalize(u_spotlightDir));
     float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
     spot = spot * spot * (3.0 - 2.0 * spot);
     float lit = (1.0 - shadowAt(fragPosLightSpace, N, L)) * spot;
     float diff = max(dot(N, L), 0.0);
 
-    // Kajiya-Kay anisotropic streak along a brushed tangent + clear-coat glint.
+    // Brushed metallic anisotropic highlight + sharpness modulated by surface roughness.
     vec3 T = normalize(cross(N, vec3(0.0, 1.0, 0.001)));
     float TdotH = dot(T, H);
-    float aniso = pow(sqrt(max(1.0 - TdotH * TdotH, 0.0)), 64.0);
-    float coat = pow(max(dot(N, H), 0.0), 140.0);
+    float anisoExp = mix(20.0, 96.0, smoothK);
+    float coatExp = mix(28.0, 180.0, smoothK);
+    float aniso = pow(sqrt(max(1.0 - TdotH * TdotH, 0.0)), anisoExp);
+    float coat = pow(max(dot(N, H), 0.0), coatExp);
 
     float NdotV = max(dot(N, V), 0.0);
-    vec3 F0 = mix(vec3(0.04), albedo, u_metallic);
+    float effMetal = isWeapon ? max(u_metallic, 0.72) : min(u_metallic, 0.80);
+    vec3 F0 = mix(vec3(0.04), isWeapon ? max(albedo, vec3(0.32)) : albedo, effMetal);
     vec3 fresnel = F0 + (vec3(1.0) - F0) * pow(1.0 - NdotV, 5.0);
 
-    vec3 diffuse = albedo * (1.0 - u_metallic * 0.8) * diff * u_lightColor * 1.4;
-    vec3 specular = u_lightColor * fresnel * (aniso * 1.5 + coat * 1.2);
+    vec3 diffuse = albedo * (1.0 - effMetal * 0.76) * diff * u_lightColor * (isWeapon ? 1.05 : 1.15);
+    float specScale = isWeapon ? 1.75 : (0.36 + 0.42 * smoothK);
+    vec3 specular = u_lightColor * fresnel * (aniso * specScale + coat * (isWeapon ? 1.45 : 0.22));
 
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
-    vec3 ambient = albedo * vec3(0.08, 0.06, 0.12)
-                 + albedo * u_bounceColor * (0.9 + 1.6 * side)
-                 + mix(albedo, vec3(1.0), 0.3) * u_bounceColor * pow(1.0 - NdotV, 3.0) * (0.6 + u_metallic);
+    vec3 ambient = albedo * vec3(0.07, 0.06, 0.10)
+                 + albedo * u_bounceColor * (0.55 + 0.85 * side);
 
-    // Soft spot fill so side-on plates read under the overhead spotlight.
-    vec3 fill = albedo * u_lightColor * spot * (0.28 + 0.22 * NdotV) * (1.0 - 0.5 * u_metallic)
-              + F0 * u_lightColor * spot * 0.35 * pow(1.0 - NdotV, 2.0);
-    vec3 color = ambient * 0.6 + fill + lit * (diffuse + specular);
+    // Subtle directional fill without washing armor plates out into shiny plastic.
+    vec3 fill = albedo * u_lightColor * spot * (0.14 + 0.12 * NdotV) * (1.0 - 0.55 * effMetal);
+
+    // Procedural Arena / Studio Environment Reflection (high-contrast chrome streaks
+    // along R on honed blades & metal projectiles, restrained satin bounce on armor plates).
+    vec3 R = reflect(-V, N);
+    float envUp = smoothstep(-0.10, 0.78, R.y);
+    float skySpot = pow(max(dot(R, L), 0.0), mix(14.0, 96.0, smoothK));
+    float az = atan(R.z, R.x);
+    float studioBand = smoothstep(0.35, 0.95, sin(az * 2.0 + R.y * 5.0));
+    float horizonStrip = pow(clamp(1.0 - abs(R.y - 0.18) * 4.5, 0.0, 1.0), 2.5);
+    float rimStrip = pow(clamp(1.0 - abs(R.y + 0.06) * 5.5, 0.0, 1.0), 2.5);
+    vec3 envSky = mix(vec3(0.02, 0.05, 0.10), vec3(0.18, 0.28, 0.42), envUp)
+                + u_lightColor * skySpot * (isWeapon ? 2.4 : 0.42)
+                + vec3(0.48, 0.70, 0.95) * horizonStrip * (isWeapon ? (0.85 + 0.95 * studioBand) : 0.18)
+                + vec3(0.85, 0.56, 0.30) * rimStrip * (isWeapon ? 0.65 : 0.12);
+    vec3 envGround = mix(vec3(0.05, 0.03, 0.03), u_bounceColor * 1.5, 0.70);
+    vec3 envCol = mix(envGround, envSky, smoothstep(-0.18, 0.18, R.y));
+    float envGain = isWeapon ? (0.68 + 0.78 * smoothK) : (0.08 + 0.14 * smoothK);
+    vec3 envRefl = envCol * fresnel * envGain * mix(0.65, 1.0, spot * 0.65 + 0.35);
+
+    vec3 color = ambient * 0.58 + fill + envRefl + lit * (diffuse + specular);
     if (u_rayTracing != 0 && u_gelCount > 0) {
-        vec3 R = reflect(-V, N);
         for (int i = 0; i < 2; ++i) {
             if (i >= u_gelCount) break;
             vec3 a = u_gelBase[i], b = u_gelTop[i], gCol = u_gelColor[i];
+            // Prevent wearer's own inner gel capsule from tinting armor helmets/plates neon pink/cyan.
+            bool isSelfGel = !isWeapon && (dot(gCol - u_teamColor, gCol - u_teamColor) < 0.06);
             vec3 ba = b - a;
             float baba = max(dot(ba, ba), 1e-4);
             vec3 oa = fragPosition - a;
@@ -150,16 +185,48 @@ void main() {
             vec3 nearPt = a + ba * clamp(dot(fragPosition - a, ba) / baba, 0.1, 0.9);
             vec3 toG = nearPt - fragPosition;
             float distG = length(toG);
+            if (isSelfGel) {
+                // Only faint grazing rim glint from own energy core
+                color += gCol * fresnel * 0.08;
+                continue;
+            }
             vec3 Lg = toG / max(distG, 1e-4);
             float att = clamp(1.0 - distG / 8.5, 0.0, 1.0);
-            float rayHit = exp(-max(0.0, dRay - 0.12) * max(0.0, dRay - 0.12) / (0.42 * 0.42));
+            float coneW = isWeapon ? 0.30 : 0.52;
+            float rayHit = exp(-max(0.0, dRay - 0.10) * max(0.0, dRay - 0.10) / (coneW * coneW))
+                         * step(0.0, dot(R, Lg));
             vec3 Hg = normalize(Lg + V);
-            float specG = pow(max(dot(N, Hg), 0.0), 32.0);
+            float specG = pow(max(dot(N, Hg), 0.0), mix(18.0, 64.0, smoothK));
             float diffG = max(dot(N, Lg), 0.0);
-            color += gCol * att * (
-                rayHit * fresnel * (0.45 + 0.55 * u_metallic)
-              + (specG * 0.65 + diffG * 0.28) * mix(vec3(1.0), albedo, 0.4)
+            float gelGain = isWeapon ? 1.15 : 0.42;
+            color += gCol * att * gelGain * (
+                rayHit * fresnel * (0.50 + 0.65 * effMetal)
+              + specG * (isWeapon ? 0.72 : 0.25) * F0
+              + diffG * (isWeapon ? 0.12 : 0.08) * albedo
             );
+        }
+    }
+    if (u_rayTracing != 0 && u_emitCount > 0) {
+        for (int e = 0; e < 16; ++e) {
+            if (e >= u_emitCount) break;
+            vec3 ep = u_emitPos[e].xyz;
+            vec3 toE = ep - fragPosition;
+            float d2 = dot(toE, toE);
+            if (d2 > 42.25) continue; // > 6.5m
+            float dist = sqrt(d2);
+            vec3 Le = toE / max(dist, 1e-4);
+            float att = clamp(1.0 - dist / 6.5, 0.0, 1.0);
+            att *= att;
+            float tR = max(0.0, dot(toE, R));
+            float dRay = length((fragPosition + R * tR) - ep);
+            float er = max(u_emitPos[e].w, 0.18);
+            float rHit = (tR > 0.0) ? exp(-dRay * dRay / (er * er * (isWeapon ? 2.2 : 3.2))) : 0.0;
+            vec3 He = normalize(Le + V);
+            float specE = pow(max(dot(N, He), 0.0), mix(20.0, 72.0, smoothK));
+            vec3 ec = u_emitCol[e].rgb * u_emitCol[e].a;
+            color += ec * att * (rHit * fresnel * (isWeapon ? 1.45 : 0.45)
+                   + specE * F0 * (isWeapon ? 1.15 : 0.35)
+                   + max(dot(N, Le), 0.0) * albedo * (isWeapon ? 0.22 : 0.16));
         }
     }
     if (u_emissive > 0.0) {

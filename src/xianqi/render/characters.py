@@ -100,11 +100,12 @@ class CombatAssets:
             self._props[name] = C.LoadModel(_p(f)) if f else None
         return self._props[name]
 
-    def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=(), gels=()) -> None:
+    def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=(), gels=(), emitters=()) -> None:
         """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light, gel capsules."""
         light = self.render.light
         rt_flag = 1 if getattr(self.render, "ray_tracing", True) else 0
         gels = list(gels)[:2]
+        emits = list(emitters)[:16]
         for prog in self.lit_programs:
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
@@ -113,12 +114,20 @@ class CombatAssets:
             prog.set_vec("u_flashColor", flash.color)
             prog.set_float("u_flashIntensity", flash.intensity)
             prog.set_int("u_rayTracing", rt_flag)
+        self.armor.set_float("u_roughness", 0.48)
+        self.armor.set_int("u_isWeapon", 0)
+        self.metal.set_float("u_roughness", 0.12)
+        self.metal.set_int("u_isWeapon", 1)
         for prog in (self.armor, self.metal):
             prog.set_int("u_gelCount", len(gels))
             for i, (g_base, g_top, g_col) in enumerate(gels):
                 prog.set_vec(f"u_gelBase[{i}]", g_base)
                 prog.set_vec(f"u_gelTop[{i}]", g_top)
                 prog.set_vec(f"u_gelColor[{i}]", g_col)
+            prog.set_int("u_emitCount", len(emits))
+            if emits:
+                prog.set_vec4_array("u_emitPos", [ep for ep, _ in emits], 16)
+                prog.set_vec4_array("u_emitCol", [ec for _, ec in emits], 16)
 
     def unload(self) -> None:
         for arr, n in self._clip_arrays:
@@ -683,8 +692,10 @@ class CharacterRig:
             prog.set_float("u_hpRatio", self.hp_ratio)
             prog.set_float("u_hitFlash", self.hit_flash)
             prog.set_float("u_shatter", self.shatter)
-            prog.set_float("u_metallic", 0.9)
+            prog.set_float("u_metallic", 0.78)
             prog.set_float("u_emissive", 0.0)
+        a.armor.set_float("u_roughness", 0.48)
+        a.armor.set_int("u_isWeapon", 0)
         if opp_gel is not None:
             a.gel.set_vec("u_oppGelBase", opp_gel[0])
             a.gel.set_vec("u_oppGelTop", opp_gel[1])
@@ -725,9 +736,12 @@ class CharacterRig:
 
     def draw_weapons(self) -> None:
         prog = self.assets.metal
+        prog.set_vec("u_teamColor", TEAM_RGB[self.side])
         prog.set_float("u_hitFlash", self.hit_flash)
         prog.set_vec("u_emissiveColor", (1.0, 0.45, 0.08))
         prog.set_vec("u_dissolveColor", TEAM_RGB[self.side])
+        prog.set_float("u_roughness", 0.12)
+        prog.set_int("u_isWeapon", 1)
         for part in self.weapons:
             if not self.part_visible(part):
                 continue
@@ -737,7 +751,7 @@ class CharacterRig:
                 mi = m.meshMaterial[i]
                 mat = m.materials[mi]
                 mat.shader = prog.shader
-                prog.set_float("u_metallic", float(mat.maps[rl.MATERIAL_MAP_METALNESS].value))
+                prog.set_float("u_metallic", max(0.75, float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)))
                 emissive = mi < len(part.emissive) and part.emissive[mi]
                 prog.set_float("u_emissive", 2.5 if emissive else 0.0)
                 C.DrawMesh(m.meshes[i], mat, part.matrix)

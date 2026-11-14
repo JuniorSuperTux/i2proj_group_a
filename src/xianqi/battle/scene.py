@@ -76,6 +76,98 @@ class BattleConfig:
                          self.env.value if self.env else "")
 
 
+def _collect_combat_emitters(engine, vfx):
+    """Collect active projectiles, waves, weapon trails & slashes as 3D emitters for floor/water/weapon reflections."""
+    from ..combat import entities as E
+    from ..render.skill_fx import TEAM
+    out = []
+    # Live weapon swing ribbons
+    for key, tr in vfx.trails.items():
+        s = list(tr.samples)
+        if len(s) < 2:
+            continue
+        col = key[2] if len(key) > 2 else (1.0, 0.8, 0.5)
+        for idx, g in ((-1, 1.85), (-max(2, len(s) // 2), 1.15)):
+            t_p, b_p = s[idx]
+            mp = ((t_p[0] + b_p[0]) * 0.5, max(0.28, (t_p[1] + b_p[1]) * 0.5), (t_p[2] + b_p[2]) * 0.5)
+            out.append(((*mp, 0.36), (col[0], col[1], col[2], g)))
+    # Lingering slash residue crescents
+    for center, f, a0, a1, r_in, r_out, h0, h1, age, life, color, gain in vfx.slashes:
+        fade = max(0.0, 1.0 - age / max(life, 1e-4)) * gain
+        if fade < 0.08:
+            continue
+        left = (f[2], 0.0, -f[0])
+        r_mid = 0.5 * (r_in + r_out)
+        for u in (0.25, 0.60, 0.90):
+            ang = math.radians(a0 + (a1 - a0) * u)
+            d = add(mul(f, math.cos(ang)), mul(left, math.sin(ang)))
+            h = max(0.28, h0 + (h1 - h0) * u)
+            out.append(((center[0] + d[0] * r_mid, h, center[2] + d[2] * r_mid, 0.44),
+                        (color[0], color[1], color[2], 1.85 * fade)))
+    # Spear / sword thrust after-images
+    for a, b, width, age, life, color in vfx.stabs:
+        fade = max(0.0, 1.0 - age / max(life, 1e-4))
+        if fade < 0.08:
+            continue
+        mid = ((a[0] + b[0]) * 0.5, max(0.28, (a[1] + b[1]) * 0.5), (a[2] + b[2]) * 0.5)
+        out.append(((*mid, 0.35), (color[0], color[1], color[2], 1.4 * fade)))
+        out.append(((b[0], max(0.28, b[1]), b[2], 0.35), (color[0], color[1], color[2], 1.7 * fade)))
+    # General flying dragon wind arcs
+    for origin, f, age, life, size, speed in vfx.arcs:
+        fade = max(0.0, 1.0 - age / max(life, 1e-4))
+        if fade < 0.08:
+            continue
+        c = add(origin, mul(f, speed * age))
+        side = (f[2], 0.0, -f[0])
+        spread = (1.0 + 2.2 * (age / max(life, 1e-4))) * size * 0.25
+        for lat in (-spread, 0.0, spread):
+            p = add(c, mul(side, lat))
+            out.append(((p[0], max(0.32, p[1]), p[2], 0.52 * size), (1.0, 0.45, 0.16, 2.0 * fade)))
+    # Projectiles (waves, shells, bolts) + mid-trail sample for elongated reflection streak
+    for p in vfx.projectiles:
+        if p.done:
+            continue
+        col_f = (p.color[0] / 255.0, p.color[1] / 255.0, p.color[2] / 255.0)
+        if p.kind == "wave":
+            f = norm(p.vel)
+            side = (f[2], 0.0, -f[0])
+            for lat in (-0.95 * p.big, 0.0, 0.95 * p.big):
+                wp = add(p.pos, mul(side, lat))
+                out.append(((wp[0], max(0.30, wp[1]), wp[2], 0.46 * p.big), (*col_f, 1.95)))
+        else:
+            out.append(((p.pos[0], max(0.25, p.pos[1]), p.pos[2], 0.28 * p.big), (*col_f, 1.85)))
+            if len(p.trail) >= 3:
+                tp = p.trail[len(p.trail) // 2]
+                out.append(((tp[0], max(0.25, tp[1]), tp[2], 0.24 * p.big), (*col_f, 1.05)))
+    for e in engine.entities:
+        if len(out) >= 32:
+            break
+        col = TEAM.get(e.owner, (1.0, 0.6, 0.2))
+        if e.kind == "bolt":
+            ec = (min(1.0, col[0] + 0.3), min(1.0, col[1] + 0.35), min(1.0, col[2] + 0.25)) if e.ult else (1.0, 0.72, 0.24)
+            out.append(((e.p[0], max(0.25, e.p[1]), e.p[2], 0.28), (*ec, 2.0 if e.ult else 1.55)))
+            if len(e.trail) >= 3:
+                tp = e.trail[len(e.trail) // 2]
+                out.append(((tp[0], max(0.25, tp[1]), tp[2], 0.22), (*ec, 1.0)))
+        elif e.kind == "kunai":
+            out.append(((e.p[0], max(0.25, e.p[1]), e.p[2], 0.26), (*col, 1.85)))
+            if len(e.trail) >= 3:
+                tp = e.trail[len(e.trail) // 2]
+                out.append(((tp[0], max(0.25, tp[1]), tp[2], 0.22), (*col, 1.0)))
+        elif e.kind == "nuke" and not e.done:
+            out.append(((e.p[0], max(0.30, e.p[1]), e.p[2], 0.48), (1.0, 0.50, 0.10, 2.3)))
+        elif e.kind == "bubble":
+            out.append(((e.x, max(0.35, e.y), e.z, 0.55), (*col, 1.9)))
+        elif e.kind == "spears":
+            for hx, hy, hz, _ in e.heads(engine):
+                out.append(((hx, max(0.28, hy), hz, 0.28), (*col, 1.6)))
+        elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL:
+            u = min(1.0, max(0.0, e.age / E.MiniMeteor.FALL))
+            mp = (e.x - 2.0 * (1 - u), max(0.35, 12.0 * (1 - u) + 0.3), e.z - 1.5 * (1 - u))
+            out.append(((mp[0], mp[1], mp[2], 0.45), (1.0, 0.48, 0.12, 2.1)))
+    return out[:32]
+
+
 class SparringAI:
     """Minimal test opponent: closes to weapon reach (the Cannon keeps its
     distance and shoots), attacks on a timer, fires its ultimate when full."""
@@ -517,8 +609,9 @@ class DuelScene(Scene):
             g_entry = ((px, py + 0.12, pz), (px, h_top, pz), TEAM_RGB[f.rig.side])
             gel_by_id[id(f)] = g_entry
             gels.append(g_entry)
-        a.set_sdf_scene(boxes=boxes, flash=self.flash, gels=gels)
-        self.combat.apply_frame(view_pos, t, self.flash, gels=gels)
+        emitters = _collect_combat_emitters(self.sim.engine, self.vfx)
+        a.set_sdf_scene(boxes=boxes, flash=self.flash, gels=gels, emitters=emitters)
+        self.combat.apply_frame(view_pos, t, self.flash, gels=gels, emitters=emitters)
 
         rl.begin_mode_3d(self.camera.cam)
         a.capture_camera(view_pos)

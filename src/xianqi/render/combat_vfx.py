@@ -408,7 +408,7 @@ class VFXSystem:
         self._draw_slashes()
         self._draw_stabs(up)
         self._draw_arcs()
-        self._draw_projectiles()
+        self._draw_projectiles(fwd, up)
         self._draw_particles(right, up, additive=True)
         self._draw_sparks(right, up)
         C.EndBlendMode()
@@ -429,6 +429,7 @@ class VFXSystem:
                 continue
             color = key[2] if len(key) > 2 else (1.0, 0.8, 0.5)
             self.trail_sh.set_vec("u_trailColor", color)
+            self.trail_sh.set_vec("u_tailColor", (0.0, 0.0, 0.0))
             self.trail_sh.set_float("u_intensity", 1.0)
             C.BeginShaderMode(self.trail_sh.shader)
             C.rlBegin(rl.RL_QUADS)
@@ -447,6 +448,7 @@ class VFXSystem:
             t = age / life
             glow = (1.0 - t) ** 1.4 * (1.0 + 1.5 * max(0.0, 0.12 - age) / 0.12)
             self.trail_sh.set_vec("u_trailColor", color)
+            self.trail_sh.set_vec("u_tailColor", (0.0, 0.0, 0.0))
             self.trail_sh.set_float("u_intensity", 0.9 * glow * gain)
             left = (f[2], 0.0, -f[0])
             C.BeginShaderMode(self.trail_sh.shader)
@@ -474,6 +476,7 @@ class VFXSystem:
             C.EndShaderMode()
 
     def _draw_stabs(self, up) -> None:
+        self.trail_sh.set_vec("u_tailColor", (0.0, 0.0, 0.0))
         for a, b, width, age, life, color in self.stabs:
             t = age / life
             self.trail_sh.set_vec("u_trailColor", color)
@@ -599,6 +602,7 @@ class VFXSystem:
 
     def _draw_arcs(self) -> None:
         self.arc_sh.set_float("u_time", self.time)
+        self.arc_sh.set_vec("u_arcColor", (0.0, 0.0, 0.0))
         for origin, f, age, life, size, speed in self.arcs:
             center = add(origin, mul(f, speed * age))
             r_out = (1.0 + 2.2 * (age / life)) * size
@@ -634,25 +638,69 @@ class VFXSystem:
             C.DrawSphere(end, 0.05, _c((255, 255, 220), 255 * (1 - t)))
         C.EndBlendMode()
 
-    def _draw_projectiles(self) -> None:
+    def draw_ribbon_trail(self, pts, width: float, color, fwd=(0.0, 0.0, 1.0), intensity: float = 1.65,
+                          tail_color=(0.0, 0.0, 0.0)) -> None:
+        """Render a thick, tapered, glowy 3D chromatic trail along pts[0=head..n=tail]."""
+        if len(pts) < 2:
+            return
+        self.trail_sh.set_vec("u_trailColor", color)
+        self.trail_sh.set_vec("u_tailColor", tail_color)
+        self.trail_sh.set_float("u_intensity", intensity)
+        n = len(pts) - 1
+        sides = []
+        for i in range(len(pts)):
+            a = pts[max(0, i - 1)]
+            b = pts[min(n, i + 1)]
+            t = sub(b, a)
+            s = cross(t, fwd)
+            if length(s) < 1e-4:
+                s = cross(t, (0.0, 1.0, 0.0))
+            if length(s) < 1e-4:
+                s = (1.0, 0.0, 0.0)
+            s = norm(s)
+            u = i / n
+            w = width * (1.0 - 0.72 * u)
+            sides.append(mul(s, w))
+        C.BeginShaderMode(self.trail_sh.shader)
+        C.rlBegin(rl.RL_QUADS)
+        for i in range(n):
+            p0, p1 = pts[i], pts[i + 1]
+            s0, s1 = sides[i], sides[i + 1]
+            x0, x1 = i / n, (i + 1) / n
+            a0, a1 = (1.0 - x0 * 0.4), (1.0 - x1 * 0.4)
+            for p, uv, al in ((add(p0, s0), (x0, 0), a0), (add(p1, s1), (x1, 0), a1),
+                              (sub(p1, s1), (x1, 1), a1), (sub(p0, s0), (x0, 1), a0)):
+                C.rlColor4ub(255, 255, 255, int(255 * al))
+                C.rlTexCoord2f(*uv)
+                C.rlVertex3f(*p)
+        C.rlEnd()
+        C.EndShaderMode()
+
+    def _draw_projectiles(self, fwd=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0)) -> None:
         for p in self.projectiles:
-            pts = list(p.trail)
-            for i in range(len(pts) - 1):
-                a = 255 * (1.0 - i / len(pts))
-                C.DrawLine3D(pts[i], pts[i + 1], _c(p.color, a))
+            col_f = (p.color[0] / 255.0, p.color[1] / 255.0, p.color[2] / 255.0)
+            tail_f = (min(1.0, col_f[0] * 0.45 + 0.55), min(1.0, col_f[1] * 0.35 + 0.15), min(1.0, col_f[2] * 0.5 + 0.45))
+            pts = [p.pos] + list(p.trail) if not p.done else list(p.trail)
+            w = (0.12 if p.kind == "bolt" else 0.15) * p.big
+            self.draw_ribbon_trail(pts, w, col_f, fwd, intensity=1.18 * p.big, tail_color=tail_f)
             if p.kind == "bolt":
-                tail = sub(p.pos, mul(norm(p.vel), 0.35))
-                C.DrawCylinderEx(tail, p.pos, 0.012, 0.02, 6, _c(p.color))
-                C.DrawSphere(p.pos, 0.05, _c((200, 255, 255)))
+                d = norm(p.vel)
+                tail = sub(p.pos, mul(d, 0.45 * p.big))
+                C.DrawCylinderEx(tail, p.pos, 0.022 * p.big, 0.034 * p.big, 6, _c(p.color, 240))
+                C.DrawSphere(p.pos, 0.06 * p.big, _c((min(255, p.color[0] + 90), min(255, p.color[1] + 90), min(255, p.color[2] + 90)), 220))
+                C.DrawSphere(p.pos, 0.15 * p.big, _c(p.color, 110))
             elif p.kind == "wave":
                 f = norm(p.vel)
                 fade = min(1.0, p.life / 0.3)
                 self.arc_sh.set_float("u_time", self.time)
+                self.arc_sh.set_vec("u_arcColor", col_f)
                 for h, k in ((0.0, 1.0), (0.55, 0.8), (-0.55, 0.8)):      # stacked crescents = a wall of wind
                     self._crescent(add(p.pos, (0.0, h * p.big, 0.0)), f, 2.0 * p.big * k, 0.7 * p.big, fade)
+                self.arc_sh.set_vec("u_arcColor", (0.0, 0.0, 0.0))
             elif not p.done:
-                C.DrawSphere(p.pos, 0.09 * p.big, _c((255, 200, 120)))
-                C.DrawSphere(p.pos, 0.18 * p.big, _c(p.color, 90))
+                C.DrawSphere(p.pos, 0.095 * p.big, _c((255, 210, 95), 220))
+                C.DrawSphere(p.pos, 0.21 * p.big, _c(p.color, 125))
+                C.DrawSphere(p.pos, 0.33 * p.big, _c(p.color, 55))
 
     # ── Gale refraction post pass (screen space) ────────────────────────────
     def has_gale(self) -> bool:

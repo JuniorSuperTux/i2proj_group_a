@@ -107,19 +107,25 @@ class SkillRenderer:
         C.rlEnd()
         C.EndShaderMode()
 
+    _METAL_PROPS = frozenset({"mini_nuke", "atomic_bomb", "siege_missile"})
+
     def prop(self, name: str, m, emissive: float = 0.0, emissive_col=(1.0, 0.45, 0.08)) -> None:
         model = self.ca.prop(name)
         if model is None:
             return
         prog = self.ca.metal
+        is_ord = name in self._METAL_PROPS
         prog.set_float("u_hitFlash", 0.0)
         prog.set_float("u_dissolve", 0.0)
         prog.set_vec("u_emissiveColor", emissive_col)
+        prog.set_int("u_isWeapon", 1 if is_ord else 0)
+        prog.set_float("u_roughness", 0.15 if is_ord else 0.48)
         for i in range(model.meshCount):
             mi = model.meshMaterial[i]
             mat = model.materials[mi]
             mat.shader = prog.shader
-            prog.set_float("u_metallic", float(mat.maps[rl.MATERIAL_MAP_METALNESS].value))
+            metal = float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)
+            prog.set_float("u_metallic", max(0.80, metal) if is_ord else metal)
             prog.set_float("u_emissive", emissive)
             C.DrawMesh(model.meshes[i], mat, m)
         prog.set_float("u_emissive", 0.0)
@@ -186,10 +192,13 @@ class SkillRenderer:
         prog.set_float("u_hitFlash", 0.0)
         prog.set_float("u_dissolve", 0.0)
         prog.set_vec("u_emissiveColor", col)
+        prog.set_vec("u_teamColor", col)
+        prog.set_int("u_isWeapon", 1)
+        prog.set_float("u_roughness", 0.12)
         for i in range(model.meshCount):
             mat = model.materials[model.meshMaterial[i]]
             mat.shader = prog.shader
-            prog.set_float("u_metallic", float(mat.maps[rl.MATERIAL_MAP_METALNESS].value))
+            prog.set_float("u_metallic", max(0.84, float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)))
             prog.set_float("u_emissive", emissive)
             C.DrawMesh(model.meshes[i], mat, m)
         prog.set_float("u_emissive", 0.0)
@@ -310,14 +319,12 @@ class SkillRenderer:
                 y = 24.0 * (1.0 - u) ** 1.6 + 0.8
                 self.prop("atomic_bomb", compose(rot_axis("X", 180.0), rot_y(e.age), translate((e.x, y, e.z))))
             elif e.kind == "spears" and self.spear_model is not None:
+                spear_col = TEAM.get(e.owner, (0.7, 0.9, 1.0))
                 for hx, hy, hz, a in e.heads(engine):
                     spin = e.age * 18.0
                     m = compose(scale((1.2, 1.2, 2.2)), rot_axis("Z", math.degrees(spin)),
                                 rot_y(math.pi / 2 - a), translate((hx - math.cos(a) * 1.1, hy, hz - math.sin(a) * 1.1)))
-                    for i in range(self.spear_model.meshCount):
-                        mat = self.spear_model.materials[self.spear_model.meshMaterial[i]]
-                        mat.shader = self.ca.metal.shader
-                        C.DrawMesh(self.spear_model.meshes[i], mat, m)
+                    self._model(self.spear_model, m, emissive=0.55, col=spear_col)
         self._draw_rider_props(engine)
 
     def draw_depth(self, engine, terrain, depth_mat) -> None:
@@ -351,6 +358,9 @@ class SkillRenderer:
             col = tuple(c / 255 for c in PICKUP_COL[pk.kind])
             self._floor_quad(pk.x, pk.z, 1.0, 3, col, fill=0.6 + 0.2 * math.sin(t * 3.0))
         spikes, arrows = [], []
+        cam = self.ca.render.camera
+        fwd = norm(sub((cam.target.x, cam.target.y, cam.target.z), (cam.position.x, cam.position.y, cam.position.z))) if cam is not None else (0.0, 0.0, 1.0)
+        C.rlDisableBackfaceCulling()
         C.BeginBlendMode(C.BLEND_ADDITIVE)
         for e in engine.entities:
             col = TEAM.get(e.owner, (1.0, 0.6, 0.2))
@@ -370,9 +380,13 @@ class SkillRenderer:
             elif e.kind == "net":
                 self._draw_net(e, col)
             elif e.kind == "kunai":
-                tr = e.trail
-                for i in range(len(tr) - 1):
-                    C.DrawLine3D(tr[i], tr[i + 1], _c([v * 255 for v in col], 230 * (1 - i / 10)))
+                tail_c = (1.0, 0.65, 0.15) if e.owner == 0 else (0.55, 0.25, 1.0)
+                self.vfx.draw_ribbon_trail([e.p] + list(e.trail), 0.13, col, fwd, intensity=1.25, tail_color=tail_c)
+                C.DrawSphere(e.p, 0.048, _c([min(255, int(v * 255 + 75)) for v in col], 210))
+                C.DrawSphere(e.p, 0.145, _c([v * 255 for v in col], 115))
+            elif e.kind == "nuke" and not e.done:
+                C.DrawSphere(e.p, 0.19, (255, 185, 70, 170))
+                C.DrawSphere(e.p, 0.38, (255, 75, 20, 80))
             elif e.kind == "lasers":
                 self._draw_lasers(e, col)
             elif e.kind == "bubble":
@@ -389,14 +403,17 @@ class SkillRenderer:
             elif e.kind == "spikes":
                 spikes.append(e)
             elif e.kind == "bolt":                          # arrows (20.3)
-                tr = e.trail
-                glow = TEAM8.get(e.owner, (255, 255, 255)) if e.ult else (255, 240, 210)   # ult: team trail (24)
-                for i in range(len(tr) - 1):
-                    C.DrawLine3D(tr[i], tr[i + 1], _c(glow, 200 * (1 - i / 8)))
+                glow = TEAM8.get(e.owner, (255, 255, 255)) if e.ult else (255, 190, 60)   # ult: team trail (24)
+                head_c = col if e.ult else (1.0, 0.68, 0.15)
+                tail_c = (1.0, 0.78, 0.18) if (e.ult and e.owner == 0) else ((0.65, 0.25, 1.0) if e.ult else (col[0], max(0.22, col[1]), max(0.35, col[2])))
+                self.vfx.draw_ribbon_trail([e.p] + list(e.trail), 0.16 if e.ult else 0.10, head_c, fwd,
+                                           intensity=1.30 if e.ult else 1.10, tail_color=tail_c)
+                C.DrawSphere(e.p, 0.06 if e.ult else 0.04, _c(glow, 200))
+                C.DrawSphere(e.p, 0.15 if e.ult else 0.10, _c(glow, 105))
                 L = math.sqrt(sum(v * v for v in e.v)) or 1.0
                 d = (e.v[0] / L, e.v[1] / L, e.v[2] / L)
                 tail = (e.p[0] - d[0] * 0.8, e.p[1] - d[1] * 0.8, e.p[2] - d[2] * 0.8)
-                arrows.append((tail, e.p, d, e.ult))
+                arrows.append((tail, e.p, d, e.ult, glow))
             elif e.kind == "push" and e.age < 0.6:
                 rr = 5.5 * e.age / 0.6
                 C.DrawCircle3D((e.x, 0.1, e.z), rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 255 * (1 - e.age / 0.6)))
@@ -417,16 +434,18 @@ class SkillRenderer:
                     C.DrawCylinderEx(m, tgt, 0.04, 0.04, 6, (255, 40, 30, 70))
                     C.DrawSphere(tgt, 0.12 + 0.03 * math.sin(t * 12.0), (255, 40, 30, 220))
         C.EndBlendMode()
+        C.rlEnableBackfaceCulling()
         C.rlEnableDepthMask()
         for e in spikes:                                           # solid rock spikes
             self._draw_spikes(e)
-        for tail, tip, d, ult in arrows:                           # solid arrows: shaft, head, fletching
-            C.DrawCylinderEx(tail, tip, 0.014, 0.014, 5, (120, 82, 44, 255))
-            C.DrawCylinderEx(tip, (tip[0] + d[0] * 0.12, tip[1] + d[1] * 0.12, tip[2] + d[2] * 0.12), 0.035, 0.0, 6,
-                             (210, 215, 225, 255))
+        for tail, tip, d, ult, glow in arrows:                     # solid luminous/metallic arrows
+            shaft_c = (235, 245, 255, 255) if ult else (225, 195, 130, 255)
+            C.DrawCylinderEx(tail, tip, 0.018, 0.018, 6, shaft_c)
+            C.DrawCylinderEx(tip, (tip[0] + d[0] * 0.14, tip[1] + d[1] * 0.14, tip[2] + d[2] * 0.14), 0.042, 0.0, 6,
+                             (240, 248, 255, 255))
             for k in (-1, 1):
-                C.DrawCylinderEx(tail, (tail[0] + d[0] * 0.16, tail[1] + d[1] * 0.16 + 0.03 * k, tail[2] + d[2] * 0.16),
-                                 0.004, 0.03, 3, (90, 255, 190, 255) if ult else (220, 40, 50, 255))
+                C.DrawCylinderEx(tail, (tail[0] + d[0] * 0.18, tail[1] + d[1] * 0.18 + 0.038 * k, tail[2] + d[2] * 0.18),
+                                 0.005, 0.036, 4, _c(glow, 255))
 
     def _draw_net(self, e, col) -> None:
         """Elephant net (24): a rope mesh in flight / on the ground, wrapped round whoever it caught."""

@@ -27,6 +27,9 @@ uniform float u_calmMargin;
 
 uniform vec4 u_discs[32];
 uniform int u_discCount;
+uniform vec4 u_emitPos[32];
+uniform vec4 u_emitCol[32];
+uniform int u_emitCount;
 
 const vec2 POISSON[8] = vec2[8](
     vec2(-0.326, -0.406), vec2(-0.840,  0.074), vec2(-0.203,  0.621), vec2( 0.962, -0.195),
@@ -193,6 +196,24 @@ void main() {
     vec4 sceneRefl = marchWaterReflection(fragPosition, R);
     vec3 reflColor = mix(sky, sceneRefl.rgb, sceneRefl.a);
     vec3 waterColor = mix(body, reflColor, clamp(fresnel * 0.88 + sceneRefl.a * 0.22, 0.0, 0.80));
+    if (u_rayTracing != 0 && u_emitCount > 0) {
+        for (int i = 0; i < 32; ++i) {
+            if (i >= u_emitCount) break;
+            vec3 epos = u_emitPos[i].xyz;
+            vec3 toE = epos - fragPosition;
+            float dist2 = dot(toE, toE);
+            if (dist2 > 42.25) continue;
+            float er = max(u_emitPos[i].w, 0.16);
+            float tR = dot(toE, R);
+            if (tR <= 0.0) continue;
+            float dRay = length((fragPosition + R * tR) - epos);
+            float rHit = exp(-dRay * dRay / (er * er * 3.4)) * exp(-tR * 0.16);
+            float dist = sqrt(dist2);
+            float attW = clamp(1.0 - dist / 6.5, 0.0, 1.0);
+            vec3 ec = u_emitCol[i].rgb * u_emitCol[i].a;
+            waterColor += ec * (rHit * (0.65 + 0.75 * fresnel) + attW * attW * 0.16);
+        }
+    }
 
     vec3 L = normalize(vec3(0.3, 1.0, 0.4));
     float spec = pow(max(dot(N, normalize(L + V)), 0.0), 160.0);
