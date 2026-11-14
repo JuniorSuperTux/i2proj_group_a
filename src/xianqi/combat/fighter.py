@@ -235,7 +235,6 @@ class Fighter:
     step_visual_x: float = 0.0      # smoothed visual offset across step-ups & ledge vaults
     step_visual_y: float = 0.0
     step_visual_z: float = 0.0
-    nuke_ready: bool = False        # Cannon ult (26): the next basic fires the loaded nuke
 
     @property
     def visual_position(self) -> tuple[float, float, float]:
@@ -287,7 +286,7 @@ class Fighter:
     def invulnerable(self) -> bool:
         if self.kit.kit == "spear" and self.state == State.DASH:
             return True                                 # Horse dashes are fully immune (24)
-        return False                                    # the Cannon's nuke ult gives no invulnerability (25)
+        return self.state == State.ULT_TARGET           # cannon nuke targeting (19.5)
 
     @property
     def stunned(self) -> bool:
@@ -381,10 +380,6 @@ class Fighter:
             return "Anim_Cannon_Fire" if k == "cannon" else "Anim_Air_Swing"
         if st == State.SPECIAL:
             return SPECIAL_CLIP.get(k, "Anim_Combo_1")
-        if st == State.SHOOT and k == "cannon":
-            return "Anim_Cannon_Fire"                    # nuke fired (24)
-        if st == State.ULT_TARGET and "Anim_Nuke_Load" in self.rig.assets.clips[self.family]:
-            return "Anim_Nuke_Load"                      # slot the mini nuke, then hold the aim (25)
         if st == State.SHOOT and k == "pawn":
             return "Anim_Throw"                          # Advisor blade throw (24)
         if st == State.AIRBORNE:                     # rising jump / falling (22)
@@ -462,8 +457,6 @@ class Fighter:
             cap = RUN_SPEED * self.kit.move
             if hs > cap:
                 self.velocity = (vx * cap / hs, vy, vz * cap / hs)
-        if self.state == State.ULT_TARGET and st != State.ULT_TARGET and st != State.DEATH:
-            self.nuke_ready = True                    # the nuke stays loaded even if the load is cut short
         self.state = st
         self.state_time = 0.0
         self.hit_targets.clear()
@@ -548,7 +541,6 @@ class Fighter:
         if self.state != State.DEATH:
             self.enter(State.DEATH)
             self.ult_left = 0.0
-            self.nuke_ready = False
 
     def start_dash(self, move) -> None:
         if self.airborne:
@@ -721,15 +713,8 @@ class Fighter:
             if self.state_time >= data.MISSILE_ARM and (it.light or it.special or it.heavy or it.jump or it.dash):
                 self._missile_boom(*self.position)                 # detonate on demand (25)
             return
-        if it.heavy and self.ult_left <= 0.0 and st != State.ULT_TARGET and not self.nuke_ready:
+        if it.heavy and self.ult_left <= 0.0 and st != State.ULT_TARGET:
             self.activate_ult()
-            return
-        if self.nuke_ready and self.ult_left <= 0.0 and self.free():
-            # time's up: the loaded nuke goes off on its own (26)
-            if self.airborne:
-                self.enter(State.AIR_ATTACK)
-            else:
-                self._start_basic()
             return
         if it.dash and self.can_dash():
             self.start_dash(it.move)
@@ -751,9 +736,10 @@ class Fighter:
                 return
             # (27) attack / special / jump out of the dash: handled by the free-state code below
         if st == State.ULT_TARGET:
-            # (26) Only the loading animation: then the Cannon is back to normal, with the nuke
-            # as its next basic attack.
-            if self.rig.clip_done() or self.state_time >= data.NUKE_LOAD + 0.15:
+            self.timer -= dt
+            if it.light or self.timer <= 0.0:
+                self.events.append(("release", st, self.aim_point))     # drop the bomb (19.5)
+                self.ult_left = 0.0
                 self.enter(State.AIRBORNE if self.airborne else State.IDLE)
             return
         if st == State.CLIMB:
@@ -1141,6 +1127,8 @@ class Fighter:
                 vy = 0.0                                     # flies level above 18 m (25)
         elif st == State.PLUNGE:
             vx, vz = self.plunge_dir[0] * data.RIPTIDE_SPEED, self.plunge_dir[2] * data.RIPTIDE_SPEED
+        elif st == State.ULT_TARGET:
+            vx = vz = 0.0
         else:
             moving = length((it.move[0], 0.0, it.move[1])) > 0.1
             m = norm((it.move[0], 0.0, it.move[1])) if moving else (0.0, 0.0, 0.0)
@@ -1186,7 +1174,6 @@ class Fighter:
                     vx, vz = vx * decay, vz * decay
             elif moving and controllable:
                 f = ATTACK_MOVE_FACTOR if st in ATTACK_STATES else (AIM_MOVE_FACTOR if st == State.AIM else 1.0)
-                # (26) the Cannon aims its nuke at full run speed
                 k = min(1.0, dt * GROUND_CONTROL)
                 vx += (m[0] * run * f - vx) * k
                 vz += (m[2] * run * f - vz) * k
@@ -1197,7 +1184,7 @@ class Fighter:
         # Decay step_visual_* inside _sync_rig (after sampling visual_position) so climb vaults stay 100% continuous.
         was_grounded = not self.airborne
         prev_y = y
-        if st not in (State.DASH, State.MISSILE):
+        if st not in (State.DASH, State.MISSILE, State.ULT_TARGET):
             if self.flying:
                 # Elephant ult (20.4): hovers at FLIGHT_ALT (+ SPACE climbs) without pressing anything.
                 want = self.ground + FLIGHT_ALT + self.fly_extra
@@ -1367,7 +1354,7 @@ class Fighter:
             rig.leg_clip, rig.leg_speed = "Anim_Air_Idle", 1.0
             rig.leg_w += (1.0 - rig.leg_w) * min(1.0, dt * 12.0)
             return
-        on = (self.state in (State.ATTACK, State.SPECIAL, State.SHOOT, State.ULT_TARGET) and not self.airborne and s > 1.6
+        on = (self.state in (State.ATTACK, State.SPECIAL, State.SHOOT) and not self.airborne and s > 1.6
               and "Anim_Walk" in rig.assets.clips[self.family])
         if on:
             fw = rig.forward()
@@ -1524,7 +1511,7 @@ def pack_fighter(f: Fighter) -> list:
             r(f.rig.clip_time), r(f.hover_left), r(f.hitstop), r(f.stun), r(f.hit_flash),
             r(aim[0]), r(aim[1]), r(aim[2]), r(f.ult_left),
             r(f.stun_t), r(f.burn_t), r(f.buff_t), r(f.charge), f.combo_step, r(f.timer), f.blades_left,
-            r(f.slow_t), r(f.missile_dir[0]), r(f.missile_dir[1]), r(f.missile_dir[2]), int(f.nuke_ready)]
+            r(f.slow_t), r(f.missile_dir[0]), r(f.missile_dir[1]), r(f.missile_dir[2])]
 
 
 def unpack_fighter(v) -> dict | None:
@@ -1541,8 +1528,7 @@ def unpack_fighter(v) -> dict | None:
                 aim=unpack_aim(v[14:17]) if len(v) >= 17 else None, ult=g(17),
                 stun_t=g(18), burn_t=g(19), buff_t=g(20), charge=g(21, 0.0, 0.0, 5.0),
                 combo=int(g(22, -1.0, -1.0, 8.0)), timer=g(23), blades=int(g(24, 0.0, 0.0, 6.0)),
-                slow=g(25), mdir=(g(26, 0.0, -1.0, 1.0), g(27, 0.0, -1.0, 1.0), g(28, 1.0, -1.0, 1.0)),
-                nuke=g(29, 0.0, 0.0, 1.0) >= 0.5)
+                slow=g(25), mdir=(g(26, 0.0, -1.0, 1.0), g(27, 0.0, -1.0, 1.0), g(28, 1.0, -1.0, 1.0)))
 
 
 def unpack_aim(v) -> tuple | None:
@@ -1577,7 +1563,6 @@ def _statuses(f: Fighter, s: dict) -> None:
     f.timer = s.get("timer", f.timer)
     f.blades_left = s.get("blades", f.blades_left)
     f.slow_t = s.get("slow", f.slow_t)
-    f.nuke_ready = s.get("nuke", f.nuke_ready)
     if "mdir" in s and length(s["mdir"]) > 0.5:
         f.missile_dir = norm(s["mdir"])
 

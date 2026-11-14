@@ -154,8 +154,10 @@ def _collect_combat_emitters(engine, vfx):
             if len(e.trail) >= 3:
                 tp = e.trail[len(e.trail) // 2]
                 out.append(((tp[0], max(0.25, tp[1]), tp[2], 0.22), (*col, 1.0)))
-        elif e.kind == "nuke" and not e.done:
-            out.append(((e.p[0], max(0.30, e.p[1]), e.p[2], 0.48), (1.0, 0.50, 0.10, 2.3)))
+        elif e.kind == "bomb" and e.age < E.BOMB_DELAY:
+            u = e.age / E.BOMB_DELAY
+            by = 24.0 * (1.0 - u) ** 1.6 + 0.8
+            out.append(((e.x, max(0.30, by), e.z, 0.48), (1.0, 0.50, 0.10, 2.3)))
         elif e.kind == "bubble":
             out.append(((e.x, max(0.35, e.y), e.z, 0.55), (*col, 1.9)))
         elif e.kind == "spears":
@@ -185,8 +187,9 @@ class SparringAI:
         d = norm((to[0], 0.0, to[2]))
         self.cooldown -= dt
         it.heavy = self.rng.random() < dt * 0.5          # gated: only fires on a full gauge
-        if me.state == State.ULT_TARGET:                 # cannon loading its nuke
+        if me.state == State.ULT_TARGET:                 # cannon nuke: aim at the foe, drop after a beat
             it.aim = foe.position
+            it.light = me.timer < 4.5
             return it
         if me.state == State.AIM:                        # crossbow: hold for a while, then release
             it.light_held = me.charge < self.rng.uniform(0.4, 1.2)
@@ -415,9 +418,9 @@ class DuelScene(Scene):
         if self.overlay is None:
             self._keep_captured()
         me = self.sim.local
-        targeting = False                                 # the nuke now aims with the normal crosshair (24)
+        targeting = me.state == State.ULT_TARGET
         self.camera.freeze_look = targeting or (self.overlay is not None)   # pause menu freezes the view
-        if targeting and self.overlay is None:            # (old bird's-eye nuke targeting, unused)
+        if targeting and self.overlay is None:            # nuke: the mouse slides the blast circle (20.5)
             if self._nuke_aim is None:
                 p = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
                 self._nuke_aim = (p[0], p[2])
@@ -656,7 +659,7 @@ class DuelScene(Scene):
         me = self.sim.local
         from ..combat.fighter import CHARGE_MAX
         overlay.update(charge=(me.charge / CHARGE_MAX) if me.state == State.AIM else 0.0,
-                       targeting=me.nuke_ready, target_left=me.ult_left,
+                       targeting=me.state == State.ULT_TARGET, target_left=me.timer,
                        stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t)
         self.hud.draw(self.sim.state, self.app.time, overlay)
         w, h = rl.get_screen_width(), rl.get_screen_height()

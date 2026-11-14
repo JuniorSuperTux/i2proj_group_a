@@ -27,7 +27,7 @@ BUBBLE_R, BUBBLE_SPEED, BUBBLE_LIFE, BUBBLE_DMG = 0.5, 9.0, 5.0, 20.0
 FIELD_R, FIELD_LIFE, FIELD_PULL, FIELD_PUSH = 6.0, 3.5, 16.0, 14.0
 SPIKE_SWEEP, SPIKE_HALF_W, SPIKE_DMG, SPIKE_STUN = 1.4, 1.2, 30.0, 1.2
 SPEAR_OUT, SPEAR_HOLD, SPEAR_R, SPEAR_DMG = 0.9, 0.4, 9.0, 16.0
-BOMB_DELAY, BOMB_R, BOMB_DMG = 2.0, 6.5, 80.0
+BOMB_DELAY, BOMB_R, BOMB_DMG = 1.2, 6.5, 80.0
 BOLT_SPEED = 42.0
 
 
@@ -509,57 +509,6 @@ class AimedChariot(Ent):
             self.alive = False
 
 
-def nuke_blast(eng, owner, x, z) -> None:
-    """Cannon nuke detonation (shared by the old drop and the fired shell)."""
-    p = (x, 0.0, z)
-    eng.fx_impact(p, BOMB_R, "nuke", owner)
-    for f in eng.all_fighters():
-        if f is eng.fighter_of(owner):
-            continue
-        if _planar(f.position, p) < BOMB_R:
-            away = eng.away(p, f.position)
-            eng.damage_side(owner, f, BOMB_DMG, burn=(12.0, 4.0), knock=(away[0] * 16.0, 0.0, away[2] * 16.0))
-    if eng.authoritative:
-        eng.spawn(Zone(owner, [x, z, BOMB_R * 0.7, 10.0, 4.0]))
-        eng.add_mark(x, z, BOMB_R, "scorch", owner)
-
-
-class NukeShell(Ent):
-    """Cannon ult (24): the loaded nuke, fired at the laser point; detonates on arrival or impact."""
-    kind = "nuke"
-
-    def __init__(self, owner, args):            # sx, sy, sz, tx, ty, tz
-        super().__init__(owner, args)
-        sx, sy, sz, tx, ty, tz = args
-        from ..battle.data import NUKE_SPEED
-        self.p = (sx, sy, sz)
-        self.t = (tx, max(0.0, ty), tz)
-        d = (tx - sx, self.t[1] - sy, tz - sz)
-        L = math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2) or 1.0
-        self.d = (d[0] / L, d[1] / L, d[2] / L)
-        self.left = L
-        self.speed = NUKE_SPEED
-        self.done = False
-
-    def update(self, dt, eng):
-        super().update(dt, eng)
-        if self.done:
-            self.alive = False
-            return
-        # (25) Flies out of the mortar like a cannonball and goes off on whatever it meets.
-        step = self.speed * dt
-        nxt = (self.p[0] + self.d[0] * step, self.p[1] + self.d[1] * step, self.p[2] + self.d[2] * step)
-        hit_wall = eng.terrain is not None and eng.terrain.blocks(nxt)
-        hit_f = next((f for f in eng.enemies_of(self.owner) if f.state.name != "DEATH" and math.dist(
-            (f.position[0], f.position[1] + 0.9, f.position[2]), nxt) < 0.95), None)
-        self.left -= step
-        if self.left <= 0.0 or hit_wall or hit_f is not None or nxt[1] <= 0.02 or self.age > 4.0:
-            at = hit_f.position if hit_f is not None else (self.t if self.left <= 0.0 else self.p)
-            nuke_blast(eng, self.owner, at[0], at[2])
-            self.done = True
-        self.p = nxt
-
-
 class Net(Ent):
     """Elephant special (24): a thrown net; whoever it catches (or lands close to) is held
     still, then slowed."""
@@ -640,7 +589,7 @@ class Blast(Ent):
 
 
 KINDS = {c.kind: c for c in (Zone, Meteor, ChariotRun, Lasers, Bubble, ForceField, SpikeWave, Spears, Bomb, Bolt,
-                             PushField, Kunai, MiniMeteor, AimedChariot, NukeShell, Net, Blast)}
+                             PushField, Kunai, MiniMeteor, AimedChariot, Net, Blast)}
 
 
 def make(kind: str, owner: int, args: list) -> Ent | None:

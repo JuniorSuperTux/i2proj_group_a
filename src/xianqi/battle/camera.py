@@ -77,11 +77,12 @@ class ThirdPersonCamera:
         a = self.aim_t
         if self.aerial is not None:                      # bird's-eye view over the blast zone
             ax, az = self.aerial
-            want = (ax - f[0] * 7.0, 24.0, az - f[2] * 7.0)
-            self._aer = want if self._aer is None else tuple(damp(self._aer[i], want[i], 6.0, dt) for i in range(3))
+            floor_y = self.terrain.surface_y(ax, az) if self.terrain is not None else 0.0
+            want = (ax - f[0] * 3.2, max(floor_y + 6.0, 11.0), az - f[2] * 3.2)
+            self._aer = want if self._aer is None else tuple(damp(self._aer[i], want[i], 8.0, dt) for i in range(3))
             self.cam.position = rl.Vector3(*self._aer)
-            self.cam.target = rl.Vector3(ax, 0.0, az)
-            self.cam.fovy = damp(self.cam.fovy, 55.0, 6.0, dt)
+            self.cam.target = rl.Vector3(ax, floor_y, az)
+            self.cam.fovy = damp(self.cam.fovy, 55.0, 8.0, dt)
             self._pivot = None
             self.fp_t = 0.0
             return

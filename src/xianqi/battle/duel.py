@@ -249,9 +249,11 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
     # fires the first frame it can (cooldown permitting) instead of being dropped.
     pressed = it.light
     if it.light or f.buf_light > 0.0:
-        if True:
-            # Free, or late in a combo swing (queues the next step, 19.4). The Cannon's loaded
-            # nuke (26) is an ordinary basic: same cooldown.
+        if f.state == State.ULT_TARGET:
+            it.light = pressed                                      # drop the nuke (19.5)
+            f.buf_light = 0.0
+        else:
+            # Free, or late in a combo swing (queues the next step, 19.4).
             it.light = (f.free() or f.can_buffer() or f.dash_cancel()) and basic.try_trigger()
             f.buf_light = 0.0 if it.light else (INPUT_BUFFER if pressed else f.buf_light)
             if it.light and f.flying:

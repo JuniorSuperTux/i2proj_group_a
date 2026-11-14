@@ -97,7 +97,9 @@ class _DummyAssets:
                                   "Anim_Climb_Enter": None, "Anim_Climb_Exit": None,
                                   "Anim_Dash": None, "Anim_Jump": None, "Anim_Fall": None},
                       "crossbow": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
-                                   "Anim_Aim_Hold": None, "Anim_Aim_Walk": None, "Anim_Shoot": None}}
+                                   "Anim_Aim_Hold": None, "Anim_Aim_Walk": None, "Anim_Shoot": None},
+                      "cannon": {"Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
+                                 "Anim_Cannon_Fire": None, "Anim_Air_Idle": None}}
 
 
 class _DummyRig:
@@ -127,7 +129,14 @@ class _DummyRig:
         self.extend = 0.0
         self.ext_droop = 0.0
         self.chain_mode = "idle"
+        self.weapons = []
         self._math = math
+
+    def bone_world(self, name: str):
+        return (self.position[0], self.position[1] + 1.0, self.position[2])
+
+    def flinch(self, strength: float = 1.0) -> None:
+        pass
 
     def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
         self.clip = clip
@@ -341,6 +350,124 @@ class TestTerrainLocomotionAndTransitions(unittest.TestCase):
         self.assertLess(max_vis_step, 0.25)
         self.assertGreater(f.position[1], 2.9)
         self.assertIn(f.rig.clip, ("Anim_Walk", "Anim_Run"))
+
+
+class TestCannonUlt(unittest.TestCase):
+    def test_cannon_ult_targets_invulnerably_and_drops_fast_burning_bomb(self):
+        from xianqi.battle.duel import gate
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import ULT_TARGET_SEC, Fighter, Intent, State
+        from xianqi.game.pieces import Side
+
+        self.assertAlmostEqual(ULT_TARGET_SEC, 5.0)
+
+        class _VfxStub:
+            def __init__(self):
+                self.particles, self.projectiles, self.trails = [], [], {}
+                self.nukes, self.burns, self.shockwaves = [], [], []
+            def trail(self, *a, **kw): pass
+            def flash(self, *a, **kw): pass
+            def nuke(self, p, r): self.nukes.append((p, r))
+            def explosion(self, *a, **kw): pass
+
+        state = BattleState.create(Kind.CANNON, Kind.SOLDIER, seed=1)
+        state.ults[Side.RED].add(100.0)
+        cannon = Fighter(_DummyRig("cannon"), Kind.CANNON, position=(-4.0, 0.0, 0.0))
+        foe = Fighter(_DummyRig("polearm"), Kind.SOLDIER, position=(3.0, 0.0, 0.0))
+        eng = CombatEngine(state, {Side.RED: cannon, Side.BLACK: foe}, _VfxStub(), CameraShake(), authoritative=True)
+
+        # Q enters ULT_TARGET, makes Cannon invulnerable, and freezes movement
+        it, acc = gate(state, Side.RED, cannon, Intent(heavy=True, move=(1.0, 0.0)))
+        self.assertTrue(acc.get("ULT"))
+        cannon.update(1 / 60, it, foe)
+        self.assertEqual(cannon.state, State.ULT_TARGET)
+        self.assertTrue(cannon.invulnerable)
+        self.assertEqual(cannon.rig.clip, "Anim_Idle")
+        self.assertEqual(cannon.velocity, (0.0, 0.0, 0.0))
+
+        # Stale buf_light does NOT drop the bomb on its own
+        cannon.buf_light = 0.2
+        it_no_click, _ = gate(state, Side.RED, cannon, Intent(aim=(3.0, 0.0, 0.0)))
+        self.assertFalse(it_no_click.light)
+
+        # LMB drops the bomb at the aimed point without consuming basic cooldown
+        it_drop, acc_drop = gate(state, Side.RED, cannon, Intent(light=True, aim=(3.0, 0.0, 0.0)))
+        self.assertTrue(it_drop.light)
+        self.assertTrue(acc_drop.get("BASIC"))
+        cannon.update(1 / 60, it_drop, foe)
+        foe.update(1 / 60, Intent(), cannon)
+        eng.update(1 / 60)
+        self.assertEqual(cannon.state, State.IDLE)
+        self.assertFalse(cannon.invulnerable)
+        self.assertEqual(cannon.ult_left, 0.0)
+        bombs = [e for e in eng.entities if e.kind == "bomb"]
+        self.assertEqual(len(bombs), 1)
+
+        # Bomb delay is 1.2s: still falling before 1.2s, detonates at 1.2s with 80 dmg + burn + ground Zone
+        self.assertAlmostEqual(E.BOMB_DELAY, 1.2)
+        hp_before = state.fighters[Side.BLACK].hp
+        for _ in range(70):
+            cannon.update(1 / 60, Intent(), foe)
+            foe.update(1 / 60, Intent(), cannon)
+            eng.update(1 / 60)
+        self.assertEqual(state.fighters[Side.BLACK].hp, hp_before)
+
+        for _ in range(4):
+            cannon.update(1 / 60, Intent(), foe)
+            foe.update(1 / 60, Intent(), cannon)
+            eng.update(1 / 60)
+        hp_after_blast = state.fighters[Side.BLACK].hp
+        self.assertLessEqual(hp_after_blast, hp_before - E.BOMB_DMG)
+        self.assertGreater(foe.burn_t, 3.0)
+        zones = [e for e in eng.entities if e.kind == "zone"]
+        self.assertEqual(len(zones), 1)
+        self.assertGreater(zones[0].dps, 0.0)
+
+        # Ground burn + body burn continue ticking damage
+        for _ in range(60):
+            cannon.update(1 / 60, Intent(), foe)
+            foe.update(1 / 60, Intent(), cannon)
+            eng.update(1 / 60)
+        self.assertLess(state.fighters[Side.BLACK].hp, hp_after_blast)
+
+    def test_cannon_ult_auto_drops_after_5s_timeout(self):
+        from xianqi.battle.duel import gate
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import Fighter, Intent, State
+        from xianqi.game.pieces import Side
+
+        class _VfxStub:
+            def __init__(self):
+                self.particles, self.projectiles, self.trails = [], [], {}
+                self.nukes, self.burns, self.shockwaves = [], [], []
+            def trail(self, *a, **kw): pass
+            def flash(self, *a, **kw): pass
+            def nuke(self, p, r): self.nukes.append((p, r))
+            def explosion(self, *a, **kw): pass
+
+        state = BattleState.create(Kind.CANNON, Kind.SOLDIER, seed=2)
+        state.ults[Side.RED].add(100.0)
+        cannon = Fighter(_DummyRig("cannon"), Kind.CANNON, position=(0.0, 0.0, 0.0))
+        foe = Fighter(_DummyRig("polearm"), Kind.SOLDIER, position=(5.0, 0.0, 0.0))
+        eng = CombatEngine(state, {Side.RED: cannon, Side.BLACK: foe}, _VfxStub(), CameraShake(), authoritative=True)
+
+        it, _ = gate(state, Side.RED, cannon, Intent(heavy=True))
+        cannon.update(1 / 60, it, foe)
+        self.assertEqual(cannon.state, State.ULT_TARGET)
+
+        # Still targeting before 5.0s
+        for _ in range(290):
+            cannon.update(1 / 60, Intent(aim=(5.0, 0.0, 0.0)), foe)
+            eng.update(1 / 60)
+        self.assertEqual(cannon.state, State.ULT_TARGET)
+        self.assertEqual([e for e in eng.entities if e.kind == "bomb"], [])
+
+        # Timeout at 5.0s auto-drops the bomb
+        for _ in range(15):
+            cannon.update(1 / 60, Intent(aim=(5.0, 0.0, 0.0)), foe)
+            eng.update(1 / 60)
+        self.assertEqual(cannon.state, State.IDLE)
+        self.assertEqual(len([e for e in eng.entities if e.kind == "bomb"]), 1)
 
 
 if __name__ == "__main__":

@@ -152,10 +152,6 @@ class SkillRenderer:
                 p = self._mini_pos(e)
                 v.particles.append(Particle(p, (random.uniform(-0.5, 0.5), 1.0, random.uniform(-0.5, 0.5)), 0.3, 0.3,
                                             0.18, (255, random.randint(110, 180), 30), "ember", grow=0.4))
-            elif e.kind == "nuke" and not e.done:
-                v.particles.append(Particle(e.p, (random.uniform(-0.4, 0.4), 0.6, random.uniform(-0.4, 0.4)), 0.9, 0.9,
-                                            0.3, (110, 105, 100), "smoke", grow=1.0))
-                v.particles.append(Particle(e.p, mul(e.d, -4.0), 0.25, 0.25, 0.14, (255, 160, 50), "ember"))
             elif e.kind == "kunai":
                 team = TEAM8.get(e.owner, (190, 240, 255))              # team smoke trail (25)
                 for _ in range(2):
@@ -228,35 +224,8 @@ class SkillRenderer:
                     self._model(self.blade_model, self._aim_matrix(d, base, 0.85), emissive=0.6, col=team)
             if f.mounted:
                 self._draw_horse(f)
-            if f.kit.kit == "cannon" and (f.state == State.ULT_TARGET or f.nuke_ready):
-                self._draw_cannon_nuke(f)
             if f.state == State.MISSILE:
                 self._draw_missile(f)
-
-    def _draw_cannon_nuke(self, f) -> None:
-        """Cannon ult (25): the free hand takes a mini nuke from the hip and slots it down the
-        mortar (Anim_Nuke_Load); afterwards its nose peeks out of the muzzle while aiming."""
-        part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
-        if part is None or part.matrix is None:
-            return
-        from ..combat.mathx import norm as _n, xform_point
-        muzzle = xform_point(part.matrix, part.meta["muzzle"])
-        grip = xform_point(part.matrix, (0.0, 0.0, 0.0))
-        d = _n(sub(muzzle, grip))
-        fr = f.frame if (f.state == State.ULT_TARGET and f.rig.clip == "Anim_Nuke_Load") else 99.0
-        inside = add(muzzle, mul(d, -0.12))                 # nose just out of the bore
-        if fr < 5.0:
-            return
-        if fr < 19.0:
-            hand = add(f.rig.bone_world("Hand_L"), (0.0, 0.05, 0.0))
-            u = max(0.0, min(1.0, (fr - 9.0) / 8.0))
-            nd = _n(add(mul((0.0, 1.0, 0.0), 1.0 - u), mul(d, u)))
-            self.prop("mini_nuke", self._aim_matrix(nd, hand))
-            return
-        u = min(1.0, (fr - 19.0) / 5.0)
-        above = add(muzzle, mul(d, 0.22))
-        p = add(mul(above, 1.0 - u), mul(inside, u))        # dropped down the barrel
-        self.prop("mini_nuke", self._aim_matrix(d, p))
 
     def _draw_missile(self, f) -> None:
         """Chariot ult (25): the rocket the Chariot became, rolling as it flies."""
@@ -298,10 +267,6 @@ class SkillRenderer:
             elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL + 0.02:
                 p = self._mini_pos(e)
                 self.prop("meteor", compose(scale(0.42), rot_axis("X", e.age * 600.0), translate(p)), emissive=1.4)
-            elif e.kind == "nuke" and not e.done:
-                s = min(1.7, 1.0 + e.age * 6.0)                        # mini nuke out of the mortar (25)
-                self.prop("mini_nuke", compose(rot_axis("Z", math.degrees(e.age * 9.0)), self._aim_matrix(e.d, e.p, s)),
-                          emissive=0.15)
             elif e.kind == "kunai" and self.blade_model is not None:
                 team = TEAM.get(e.owner, (0.8, 0.95, 1.0))
                 self._model(self.blade_model, self._aim_matrix(e.d, e.p, 0.85), emissive=0.8, col=team)
@@ -384,9 +349,6 @@ class SkillRenderer:
                 self.vfx.draw_ribbon_trail([e.p] + list(e.trail), 0.13, col, fwd, intensity=1.25, tail_color=tail_c)
                 C.DrawSphere(e.p, 0.048, _c([min(255, int(v * 255 + 75)) for v in col], 210))
                 C.DrawSphere(e.p, 0.145, _c([v * 255 for v in col], 115))
-            elif e.kind == "nuke" and not e.done:
-                C.DrawSphere(e.p, 0.19, (255, 185, 70, 170))
-                C.DrawSphere(e.p, 0.38, (255, 75, 20, 80))
             elif e.kind == "lasers":
                 self._draw_lasers(e, col)
             elif e.kind == "bubble":
@@ -417,22 +379,11 @@ class SkillRenderer:
             elif e.kind == "push" and e.age < 0.6:
                 rr = 5.5 * e.age / 0.6
                 C.DrawCircle3D((e.x, 0.1, e.z), rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 255 * (1 - e.age / 0.6)))
-        for f in fighters:                                         # nuke laser sight, seen by both players (24)
-            loaded = f.kit.kit == "cannon" and (f.nuke_ready or f.state == State.ULT_TARGET)
-            if loaded and f.aim_point is not None and f.state != State.DEATH:
-                from ..battle.data import NUKE_LOAD
+        for f in fighters:                                         # nuke targeting circle, seen by both players
+            if f.state == State.ULT_TARGET and f.aim_point is not None:
                 ax, az = max(-14.5, min(14.5, f.aim_point[0])), max(-14.5, min(14.5, f.aim_point[2]))
-                ready = f.nuke_ready or f.state_time >= NUKE_LOAD
-                self._floor_quad(ax, az, E.BOMB_R, 3, (1.0, 0.08, 0.05),
-                                 fill=(0.3 + 0.15 * math.sin(t * 8.0)) if ready else 0.1, life=1.0 if ready else 0.4)
-                part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
-                if ready and part is not None and part.matrix is not None:
-                    from ..combat.mathx import xform_point
-                    m = xform_point(part.matrix, part.meta["muzzle"])
-                    tgt = (ax, max(0.03, f.aim_point[1]), az)
-                    C.DrawCylinderEx(m, tgt, 0.012, 0.012, 6, (255, 30, 20, 255))
-                    C.DrawCylinderEx(m, tgt, 0.04, 0.04, 6, (255, 40, 30, 70))
-                    C.DrawSphere(tgt, 0.12 + 0.03 * math.sin(t * 12.0), (255, 40, 30, 220))
+                owner = 0 if f.rig.side is Side.RED else 1
+                self._floor_quad(ax, az, E.BOMB_R, 3, TEAM[owner], fill=0.25 + 0.15 * math.sin(t * 6.0))
         C.EndBlendMode()
         C.rlEnableBackfaceCulling()
         C.rlEnableDepthMask()

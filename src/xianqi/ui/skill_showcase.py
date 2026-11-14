@@ -203,9 +203,9 @@ SHOWCASE_META: dict[Kind, dict] = {
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
-                "title": "Loaded Nuke",
-                "metrics": "80 DMG + 12 DPS BURN  |  6.5m ZONE  |  0.65s LOAD",
-                "desc": "Slots a mini nuke into the mortar: the next basic fires it. A red laser marks where it lands.",
+                "title": "Tactical Dragon Nuke",
+                "metrics": "80 DMG + 12 DPS BURN  |  6.5m ZONE  |  1.2s DROP",
+                "desc": "Guided aerial strike dropping an atomic warhead and scorching fire zone.",
             },
         ],
     },
@@ -545,9 +545,9 @@ class ShowcaseLane:
                 return it
 
             if self.kind is Kind.CANNON:
-                # Loaded nuke: wait for the load, hold the laser on the dummy, then fire
+                # Tactical Nuke: aim at dummy in ULT_TARGET and drop at t >= 0.70s
                 it.aim = (foe.position[0], 0.0, foe.position[2])
-                if me.nuke_ready and t >= 1.05:
+                if me.state == State.ULT_TARGET and t >= 0.70:
                     it.light = True
                 return it
 

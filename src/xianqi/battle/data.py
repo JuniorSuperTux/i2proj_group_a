@@ -150,7 +150,7 @@ KIT: dict[Kind, DuelKit] = {
     Kind.ELEPHANT: DuelKit("crossbow", 1.25, 1.25, 12.0, 6.0),
     Kind.HORSE: DuelKit("spear", 1.25, 1.25, 18.0, 7.5),        # ult: 7.5 s movement buff (24)
     Kind.CHARIOT: DuelKit("guandao", 1.25, 1.25, 22.0, 3.6),
-    Kind.CANNON: DuelKit("cannon", 1.25, 1.25, SHELL_INNER_DMG, 7.0),   # ult: 7 s to fire the loaded nuke (26)
+    Kind.CANNON: DuelKit("cannon", 1.25, 1.25, SHELL_INNER_DMG, 7.0),
     Kind.GENERAL: DuelKit("gspear", 1.25, 1.25, 20.0, 5.0),     # spear (23); ult: aimed meteor rain
     Kind.QUEEN: DuelKit("queen", 1.25, 1.25, 20.0, ULT_QUEEN_SEC),
 }
@@ -209,7 +209,6 @@ MISSILE_R, MISSILE_DMG = 4.5, 75.0
 NET_SPEED, NET_R, NET_STUN, NET_SLOW = 17.0, 1.4, 1.5, 1.5   # Elephant special (24)
 SLOW_FACTOR = 0.45            # movement while slowed
 BOW_ULT_CHARGE, BOW_ULT_MULT = 0.3, 2.0      # Elephant ult: full charge in 0.3 s, double damage
-NUKE_LOAD, NUKE_SPEED = 0.65, 26.0           # Cannon ult: load time, shell speed (25: a cannonball)
 MOUNT_DASH_CD = 0.75          # dash cooldown x0.75 while mounted
 MOUNT_SEAT = 0.62             # m the rider is lifted onto the saddle
 DRAGON_SWING_SPEED = 0.75     # basic / air swings play 25% slower

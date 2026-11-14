@@ -655,12 +655,10 @@ class CombatEngine:
                 d = norm(sub(aim, src))
                 src = add(src, mul(d, 0.4))
                 self.spawn(E.Kunai(owner, [src[0], src[1], src[2], d[0], d[1], d[2]]))
-            elif kind == "release" and self.authoritative:                  # fire the loaded nuke (24)
-                aim = extra or add(f.position, mul(f.rig.forward(), 10.0))
+            elif kind == "release" and self.authoritative:
+                aim = extra or f.position
                 x, z = max(-14.5, min(14.5, aim[0])), max(-14.5, min(14.5, aim[2]))
-                src = self._muzzle(f)
-                self.spawn(E.NukeShell(owner, [src[0], src[1], src[2], x, max(0.0, aim[1]), z]))
-                self.vfx.muzzle(src, norm(sub((x, aim[1], z), src)))
+                self.spawn(E.Bomb(owner, [x, z]))
             if kind != "active":
                 continue
             fwd = f.rig.forward()
@@ -859,12 +857,6 @@ class CombatEngine:
                 dmg = f.kit.damage * data.FLURRY_COMBO_MULT if f.state == State.ATTACK else data.FLURRY_DMG
                 self.damage(f, opp, dmg, point=add(s0, mul(seg, t)), shake=0.03)
                 return
-
-    def _muzzle(self, f: Fighter):
-        part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
-        if part is not None and part.matrix is not None:
-            return xform_point(part.matrix, part.meta["muzzle"])
-        return add(f.position, (0.0, 1.4, 0.0))
 
     def _launch_chariot(self, f: Fighter, owner: int) -> None:
         """Chariot special (24): one war chariot launched toward the crosshair."""
@@ -1204,17 +1196,6 @@ class CombatEngine:
             if part is None:
                 return
             src = xform_point(part.matrix, part.meta["muzzle"])
-            if f.nuke_ready and not special:
-                # (26) The loaded nuke leaves like a shell, toward the laser point.
-                f.nuke_ready = False
-                f.ult_left = 0.0
-                tgt = self.aim_target(f, src)
-                if self.authoritative:
-                    owner = int(self.side_of[id(f)])
-                    self.spawn(E.NukeShell(owner, [src[0], src[1], src[2], tgt[0], tgt[1], tgt[2]]))
-                self.vfx.muzzle(src, norm(sub(tgt, src)))
-                self.shake.kick(0.08)
-                return
         else:
             blades = self._socket_parts(f)
             if not blades:
