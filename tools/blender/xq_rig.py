@@ -75,13 +75,38 @@ def _mirror(entry):
     return (m(name), m(parent), (-h[0], h[1], h[2]), (-t[0], t[1], t[2]), deform)
 
 
+JIG_BONES = [
+    ("Jig_Cape_01",     "Chest",        (0.0,  0.14, 1.44), (0.0,  0.21, 1.15), True),
+    ("Jig_Cape_02",     "Jig_Cape_01",  (0.0,  0.21, 1.15), (0.0,  0.25, 0.80), True),
+    ("Jig_Cape_03",     "Jig_Cape_02",  (0.0,  0.25, 0.80), (0.0,  0.28, 0.42), True),
+    ("Jig_Plume_01",    "Head",         (0.0,  0.07, 1.82), (0.0,  0.24, 1.85), True),
+    ("Jig_Plume_02",    "Jig_Plume_01", (0.0,  0.24, 1.85), (0.0,  0.42, 1.72), True),
+    ("Jig_HatWing_L",   "Head",         (0.09, 0.02, 1.76), (0.24, 0.07, 1.75), True),
+    ("Jig_HatWing_R",   "Head",         (-0.09, 0.02, 1.76), (-0.24, 0.07, 1.75), True),
+    ("Jig_Pauldron_L",  "Clavicle_L",   (0.20, 0.0,  1.49), (0.31, 0.0,  1.40), True),
+    ("Jig_Pauldron_R",  "Clavicle_R",   (-0.20, 0.0, 1.49), (-0.31, 0.0, 1.40), True),
+    ("Jig_Sleeve_L",    "LowerArm_L",   (0.62, 0.0,  1.41), (0.66, 0.04, 1.16), True),
+    ("Jig_Sleeve_R",    "LowerArm_R",   (-0.62, 0.0, 1.41), (-0.66, 0.04, 1.16), True),
+    ("Jig_Skirt_F_01",  "Hips",         (0.0, -0.13, 0.96), (0.0, -0.17, 0.68), True),
+    ("Jig_Skirt_F_02",  "Jig_Skirt_F_01", (0.0, -0.17, 0.68), (0.0, -0.19, 0.42), True),
+    ("Jig_Skirt_B_01",  "Hips",         (0.0,  0.13, 0.96), (0.0,  0.19, 0.68), True),
+    ("Jig_Skirt_B_02",  "Jig_Skirt_B_01", (0.0,  0.19, 0.68), (0.0,  0.23, 0.42), True),
+    ("Jig_Hip_L",       "Hips",         (0.15, 0.0,  0.96), (0.20, 0.03, 0.68), True),
+    ("Jig_Hip_R",       "Hips",         (-0.15, 0.0, 0.96), (-0.20, 0.03, 0.68), True),
+    ("Jig_Pack",        "Chest",        (0.0,  0.15, 1.33), (0.0,  0.24, 1.18), True),
+    ("Jig_Pendant",     "Chest",        (0.0, -0.15, 1.38), (0.0, -0.18, 1.24), True),
+]
+
+
 def bone_table() -> list[tuple]:
     left = _LEFT + _finger_bones()
-    return _CORE + left + [_mirror(b) for b in left]
+    return _CORE + left + [_mirror(b) for b in left] + JIG_BONES
 
 
+CORE_BONE_NAMES = [b[0] for b in (_CORE + _LEFT + _finger_bones() + [_mirror(b) for b in (_LEFT + _finger_bones())])]
 BONE_NAMES = [b[0] for b in bone_table()]
-assert len(BONE_NAMES) == 54, len(BONE_NAMES)
+assert len(CORE_BONE_NAMES) == 54, len(CORE_BONE_NAMES)
+assert len(BONE_NAMES) == 54 + len(JIG_BONES), len(BONE_NAMES)
 
 
 def build_armature(name: str = ARMATURE_NAME, col_name: str = "XQ_Rig") -> bpy.types.Object:

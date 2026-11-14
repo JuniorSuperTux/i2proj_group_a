@@ -18,6 +18,7 @@ import json
 import math
 import os
 import random
+import struct
 from dataclasses import dataclass, field
 
 import pyray as rl
@@ -73,17 +74,24 @@ class CombatAssets:
                     self.clips[family][name] = arr[0]
         self.gel = ShaderProgram("skinned.vs", "gel_character.fs")
         self.armor = ShaderProgram("skinned.vs", "metal_aniso.fs")
+        self.cloth = ShaderProgram("skinned.vs", "cloth_velvet.fs")
+        self.glow = ShaderProgram("skinned.vs", "rune_glow.fs")
         self.metal = ShaderProgram("lit.vs", "metal_aniso.fs")
         self.depth_skinned = ShaderProgram("skinned_depth.vs", "depth.fs")
-        for p in (self.gel, self.armor, self.metal):
+        for p in (self.gel, self.armor, self.cloth, self.metal):
             p.set_int("u_shadowMap", SHADOW_SLOT)
         self.gel.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_emblemTex")
+        for p in (self.armor, self.cloth, self.metal):
+            p.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
+            p.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")
+            p.bind_map(rl.SHADER_LOC_MAP_NORMAL, "texture2")
+            p.bind_map(rl.SHADER_LOC_MAP_ROUGHNESS, "u_roughnessMap")
         self._weapon_models: dict[str, object] = {}
         self._props: dict[str, object] = {}
 
     @property
     def lit_programs(self):
-        return (self.gel, self.armor, self.metal)
+        return (self.gel, self.armor, self.cloth, self.metal)
 
     def clip_meta(self, family: str, name: str) -> dict:
         return self.manifest["clips"][family][name]
@@ -114,11 +122,13 @@ class CombatAssets:
             prog.set_vec("u_flashColor", flash.color)
             prog.set_float("u_flashIntensity", flash.intensity)
             prog.set_int("u_rayTracing", rt_flag)
+        self.glow.set_vec("u_viewPos", view_pos)
+        self.glow.set_float("u_time", t)
         self.armor.set_float("u_roughness", 0.48)
         self.armor.set_int("u_isWeapon", 0)
         self.metal.set_float("u_roughness", 0.12)
         self.metal.set_int("u_isWeapon", 1)
-        for prog in (self.armor, self.metal):
+        for prog in (self.armor, self.cloth, self.metal):
             prog.set_int("u_gelCount", len(gels))
             for i, (g_base, g_top, g_col) in enumerate(gels):
                 prog.set_vec(f"u_gelBase[{i}]", g_base)
@@ -137,7 +147,7 @@ class CombatAssets:
         for m in self._props.values():
             if m is not None:
                 C.UnloadModel(m)
-        for p in (self.gel, self.armor, self.metal, self.depth_skinned):
+        for p in (self.gel, self.armor, self.cloth, self.glow, self.metal, self.depth_skinned):
             p.unload()
 
 
@@ -223,7 +233,14 @@ class CharacterRig:
         self.leg_time = 0.0
         self.leg_speed = 1.0
         self.rest = assets.manifest["bone_rest"]
+        self._glb_path = os.path.join(config.ASSET_DIR, info["model"])
         self._assign_materials()
+        self._sub_model = ffi.new("Model *")
+        self._sub_model[0] = self.model
+        self._sub_model[0].meshCount = 1
+        self._sub_mat = ffi.new("int[1]")
+        self._sub_model[0].meshMaterial = self._sub_mat
+        self._init_secondary_bones()
 
         self.position = (0.0, 0.0, 0.0)
         self.yaw = 0.0
@@ -278,37 +295,326 @@ class CharacterRig:
         self.update_pose(0.0)
 
     # -- setup -------------------------------------------------------------------
+    @staticmethod
+    def _parse_glb_materials(path: str) -> list[dict]:
+        try:
+            with open(path, "rb") as f:
+                hdr = f.read(20)
+                if len(hdr) < 20 or hdr[:4] != b"glTF":
+                    return []
+                jlen = struct.unpack_from("<I", hdr, 12)[0]
+                return json.loads(f.read(jlen).decode("utf-8")).get("materials", [])
+        except OSError:
+            return []
+
     def _assign_materials(self) -> None:
         emblem = self.assets.render.glyph_tex[(self.kind, self.side)]
-        # ShaderPrograms per material (not raw Shader structs: a cffi struct field is a
-        # live view into the material, so it would follow the depth-pass swap).
+        glb_mats = self._parse_glb_materials(self._glb_path)
+        offset = 1 if (glb_mats and self.model.materialCount == len(glb_mats) + 1) else 0
+        dragon = self.kind == Kind.QUEEN
+        # ShaderPrograms + per-material PBR/cloth/glow params (never rely solely on RGBA).
         self._mat_progs = []
+        self._mat_params = []
         for i in range(self.model.materialCount):
             mat = self.model.materials[i]
+            gidx = i - offset
+            gmeta = glb_mats[gidx] if 0 <= gidx < len(glb_mats) else {}
+            name = gmeta.get("name", "")
+            pbr = gmeta.get("pbrMetallicRoughness", {})
             c = mat.maps[rl.MATERIAL_MAP_ALBEDO].color
-            is_gel = c.r > 200 and c.g > 200 and c.b > 200
-            dragon = self.kind == Kind.QUEEN
-            if dragon and c.g > 240 and c.r < 120 and c.b < 200:
-                # Dragon (26): the glowing gel core inside the helm, seen through the hollow eyes
+            is_gel_col = c.r > 200 and c.g > 200 and c.b > 200
+
+            has_alb = 1 if mat.maps[rl.MATERIAL_MAP_ALBEDO].texture.id > 1 else 0
+            has_nrm = 1 if mat.maps[rl.MATERIAL_MAP_NORMAL].texture.id > 0 else 0
+            has_mr = 1 if (
+                mat.maps[rl.MATERIAL_MAP_METALNESS].texture.id > 0
+                and mat.maps[rl.MATERIAL_MAP_ROUGHNESS].texture.id > 0
+            ) else 0
+
+            params = {
+                "kind": "armor",
+                "has_alb": has_alb,
+                "has_nrm": has_nrm,
+                "has_mr": has_mr,
+                "metallic": 0.78,
+                "roughness": 0.44,
+                "sheen": 0.45,
+                "sheen_col": (0.9, 0.85, 0.85),
+                "subsurface": 0.2,
+                "glow_col": (1.0, 0.55, 0.15),
+                "glow_int": 2.5,
+                "glow_mode": 0,
+            }
+
+            if name == "XQ_Armor_Core" or (dragon and c.g > 240 and c.r < 120 and c.b < 200):
+                # Dragon: glowing gel core inside the helm seen through hollow eyes
                 prog = self.assets.gel
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.WHITE
-            elif dragon and is_gel:
-                # Dragon (25): no glowing gel - the whole body is the polished gold plate.
+                params["kind"] = "gel"
+            elif dragon and (name == "XQ_Gel" or is_gel_col):
+                # Dragon body stays polished gold armor plate (hollow-eyed gold silhouette)
                 prog = self.assets.armor
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].color = (255, 172, 44, 255)
                 mat.maps[rl.MATERIAL_MAP_METALNESS].value = 1.0
-            elif dragon and c.r > 150 and c.g < 40 and c.b < 40:
-                prog = self.assets.armor                              # eye lining: alpha marks team glow
-                mat.maps[rl.MATERIAL_MAP_ALBEDO].color = (c.r, c.g, c.b, 8)
-            elif is_gel:
+                params.update(metallic=0.95, roughness=0.18)
+            elif name == "XQ_Gel" or (not glb_mats and is_gel_col):
                 prog = self.assets.gel
-                mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem     # glyph inlay -> chest emblem
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.WHITE
+                params["kind"] = "gel"
+            elif dragon and (name == "XQ_Armor_Ruby" or (c.r > 150 and c.g < 40 and c.b < 40)):
+                prog = self.assets.armor
+                mat.maps[rl.MATERIAL_MAP_ALBEDO].color = (c.r, c.g, c.b, 8)
+                params.update(metallic=0.55, roughness=0.14)
+            elif name.startswith("XQ_Glow_"):
+                prog = self.assets.glow
+                params["kind"] = "glow"
+                if "Lantern" in name:
+                    params.update(glow_col=(1.0, 0.56, 0.14), glow_int=1.45, glow_mode=0)
+                elif "Arcane" in name:
+                    params.update(glow_col=(0.15, 0.88, 1.0), glow_int=1.40, glow_mode=1)
+                elif "Ember" in name:
+                    params.update(glow_col=(1.0, 0.30, 0.08), glow_int=1.45, glow_mode=1)
+                else:
+                    params.update(glow_col=(1.0, 0.42, 0.14), glow_int=1.35, glow_mode=2)
+            elif (name.startswith("PH_Cloth_") or name.startswith("PH_Leather_")
+                  or name in ("rubber_boots", "fishermans_hat", "old_gas_mask", "stick_grenade")):
+                prog = self.assets.cloth
+                params["kind"] = "cloth"
+                if "Velvet" in name:
+                    params.update(roughness=0.72, sheen=0.88, sheen_col=(1.0, 0.36, 0.44), subsurface=0.40)
+                elif "Silk" in name:
+                    params.update(roughness=0.34, sheen=0.82, sheen_col=(1.0, 0.86, 0.50), subsurface=0.35)
+                elif "Jacquard" in name or "Floral" in name:
+                    params.update(roughness=0.46, sheen=0.68, sheen_col=(0.95, 0.82, 0.62), subsurface=0.22)
+                elif "Denim" in name or "Linen" in name or "fishermans_hat" in name:
+                    params.update(roughness=0.78, sheen=0.42, sheen_col=(0.84, 0.88, 0.94), subsurface=0.18)
+                elif "boots" in name:
+                    params.update(roughness=0.36, sheen=0.14, sheen_col=(0.75, 0.78, 0.82), subsurface=0.02)
+                else:
+                    params.update(roughness=0.52, sheen=0.18, sheen_col=(0.92, 0.80, 0.70), subsurface=0.05)
             else:
                 prog = self.assets.armor
+                met_f = pbr.get("metallicFactor")
+                rgh_f = pbr.get("roughnessFactor")
+                if name == "kite_shield_body":
+                    met, rgh = 0.06, 0.60
+                elif name == "pocket_watch_glass":
+                    met, rgh = 0.14, 0.12
+                elif name == "PH_Metal_Worn":
+                    met, rgh = 0.72, 0.42
+                else:
+                    met = float(met_f) if met_f is not None else 0.86
+                    rgh = float(rgh_f) if rgh_f is not None else (0.28 if has_mr else 0.44)
+                params.update(metallic=met, roughness=rgh)
+
             mat.shader = prog.shader
             self._mat_progs.append(prog)
+            self._mat_params.append(params)
+
+    _JIG_SPECS = {
+        "Jig_Cape_01":    (4.2, 0.52, (-0.03, 0.24), (-0.22, 0.22), (-0.30, 0.30)),
+        "Jig_Cape_02":    (3.4, 0.44, (-0.08, 0.30), (-0.26, 0.26), (-0.34, 0.34)),
+        "Jig_Cape_03":    (2.8, 0.38, (-0.12, 0.34), (-0.30, 0.30), (-0.38, 0.38)),
+        "Jig_Plume_01":   (5.8, 0.32, (-0.50, 0.55), (-0.55, 0.55), (-0.35, 0.35)),
+        "Jig_Plume_02":   (4.8, 0.28, (-0.55, 0.65), (-0.65, 0.65), (-0.40, 0.40)),
+        "Jig_HatWing_L":  (6.4, 0.28, (-0.20, 0.20), (-0.45, 0.45), (-0.32, 0.52)),
+        "Jig_HatWing_R":  (6.4, 0.28, (-0.20, 0.20), (-0.45, 0.45), (-0.52, 0.32)),
+        "Jig_Pauldron_L": (7.6, 0.52, (-0.18, 0.18), (-0.14, 0.14), (-0.14, 0.28)),
+        "Jig_Pauldron_R": (7.6, 0.52, (-0.18, 0.18), (-0.14, 0.14), (-0.28, 0.14)),
+        "Jig_Sleeve_L":   (4.6, 0.38, (-0.50, 0.50), (-0.28, 0.28), (-0.42, 0.42)),
+        "Jig_Sleeve_R":   (4.6, 0.38, (-0.50, 0.50), (-0.28, 0.28), (-0.42, 0.42)),
+        "Jig_Skirt_F_01": (5.0, 0.46, (-0.55, 0.05), (-0.25, 0.25), (-0.32, 0.32)),
+        "Jig_Skirt_F_02": (4.0, 0.38, (-0.62, 0.12), (-0.30, 0.30), (-0.36, 0.36)),
+        "Jig_Skirt_B_01": (4.8, 0.45, (-0.04, 0.60), (-0.25, 0.25), (-0.34, 0.34)),
+        "Jig_Skirt_B_02": (3.9, 0.37, (-0.10, 0.68), (-0.30, 0.30), (-0.38, 0.38)),
+        "Jig_Hip_L":      (4.4, 0.35, (-0.45, 0.52), (-0.30, 0.30), (-0.04, 0.55)),
+        "Jig_Hip_R":      (4.4, 0.35, (-0.45, 0.52), (-0.30, 0.30), (-0.55, 0.04)),
+        "Jig_Pack":       (7.2, 0.48, (-0.04, 0.22), (-0.14, 0.14), (-0.18, 0.18)),
+        "Jig_Pendant":    (5.6, 0.34, (-0.48, 0.04), (-0.35, 0.35), (-0.45, 0.45)),
+    }
+
+    def _init_secondary_bones(self) -> None:
+        sk = self.model.skeleton
+        self._jigs = []
+        for idx, name in enumerate(self.bone_names):
+            spec = self._JIG_SPECS.get(name)
+            if spec is None:
+                continue
+            parent = int(sk.bones[idx].parent)
+            tr = sk.bindPose[idx].translation
+            piv = (float(tr.x), float(tr.y), float(tr.z))
+            self._jigs.append([
+                idx, parent, name,
+                translate((-piv[0], -piv[1], -piv[2])),
+                translate(piv),
+                spec,
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],  # [rx, vx, ry, vy, rz, vz]
+            ])
+        self._sec_init = False
+        self._sec_time = 0.0
+        self._sec_prev_pos = (0.0, 0.0, 0.0)
+        self._sec_prev_yaw = 0.0
+        self._sec_prev_vy = 0.0
+        self._sec_hands = {"Hand_L": (0.0, 0.0, 0.0), "Hand_R": (0.0, 0.0, 0.0), "Chest": (0.0, 0.0, 0.0)}
+        self._idx_chest = self.bone_index.get("Chest", -1)
+        self._idx_hand_l = self.bone_index.get("Hand_L", -1)
+        self._idx_hand_r = self.bone_index.get("Hand_R", -1)
+        self._idx_knee_l = self.bone_index.get("Knee_L", -1)
+        self._idx_knee_r = self.bone_index.get("Knee_R", -1)
+        self._idx_thigh_l = self.bone_index.get("Thigh_L", -1)
+        self._idx_thigh_r = self.bone_index.get("Thigh_R", -1)
+
+    @staticmethod
+    def _spring_axis(x: float, v: float, target: float, w: float, zeta: float,
+                     lo: float, hi: float, h: float) -> tuple[float, float]:
+        acc = (w * w) * (target - x) - (2.0 * zeta * w) * v
+        v += acc * h
+        x += v * h
+        if x < lo:
+            x, v = lo, max(0.0, -0.25 * v)
+        elif x > hi:
+            x, v = hi, min(0.0, -0.25 * v)
+        return x, v
+
+    def _step_secondary_bones(self, dt: float) -> None:
+        if not self._jigs:
+            return
+        pose = self.model.currentPose
+
+        def _ppos(idx: int) -> tuple[float, float, float]:
+            if idx < 0:
+                return (0.0, 0.0, 0.0)
+            tr = pose[idx].translation
+            return (float(tr.x), float(tr.y), float(tr.z))
+
+        if not self._sec_init:
+            self._sec_prev_pos = self.position
+            self._sec_prev_yaw = self.yaw
+            self._sec_prev_vy = 0.0
+            self._sec_hands["Hand_L"] = _ppos(self._idx_hand_l)
+            self._sec_hands["Hand_R"] = _ppos(self._idx_hand_r)
+            self._sec_hands["Chest"] = _ppos(self._idx_chest)
+            self._sec_init = True
+
+        if dt > 1e-4 and not self.frozen:
+            clamped_dt = min(dt, 0.05)
+            inv_dt = 1.0 / max(clamped_dt, 1e-4)
+            dx = self.position[0] - self._sec_prev_pos[0]
+            dy = self.position[1] - self._sec_prev_pos[1]
+            dz = self.position[2] - self._sec_prev_pos[2]
+            vx, vy, vz = dx * inv_dt, dy * inv_dt, dz * inv_dt
+            ay = max(-30.0, min(30.0, (vy - self._sec_prev_vy) * inv_dt))
+            self._sec_prev_pos = self.position
+            self._sec_prev_vy = vy
+
+            dyaw = (self.yaw - self._sec_prev_yaw + math.pi) % (2.0 * math.pi) - math.pi
+            w_yaw = max(-14.0, min(14.0, dyaw * inv_dt))
+            self._sec_prev_yaw = self.yaw
+
+            sy, cy = math.sin(self.yaw), math.cos(self.yaw)
+            v_fwd = max(-14.0, min(14.0, vx * sy + vz * cy))
+            v_lat = max(-14.0, min(14.0, vx * cy - vz * sy))
+            speed = math.hypot(v_fwd, v_lat)
+
+            cur_hl, cur_hr, cur_ch = _ppos(self._idx_hand_l), _ppos(self._idx_hand_r), _ppos(self._idx_chest)
+            vhl = mul(sub(cur_hl, self._sec_hands["Hand_L"]), inv_dt)
+            vhr = mul(sub(cur_hr, self._sec_hands["Hand_R"]), inv_dt)
+            vch = mul(sub(cur_ch, self._sec_hands["Chest"]), inv_dt)
+            self._sec_hands["Hand_L"] = cur_hl
+            self._sec_hands["Hand_R"] = cur_hr
+            self._sec_hands["Chest"] = cur_ch
+
+            kl, kr = _ppos(self._idx_knee_l), _ppos(self._idx_knee_r)
+            tl, tr_ = _ppos(self._idx_thigh_l), _ppos(self._idx_thigh_r)
+            leg_fwd = max(0.0, kl[2] - tl[2] - 0.04, kr[2] - tr_[2] - 0.04)
+            leg_back = max(0.0, tl[2] - kl[2] - 0.06, tr_[2] - kr[2] - 0.06)
+            leg_flare = min(0.28, max(abs(kl[0] - tl[0]), abs(kr[0] - tr_[0])) * 0.65)
+
+            self._sec_time += clamped_dt
+            t = self._sec_time
+            n_sub = max(1, min(4, int(math.ceil(clamped_dt / 0.016))))
+            h = clamped_dt / n_sub
+            imp_kick = 0.018 * ay - 0.08 * vch[1]
+
+            for item in self._jigs:
+                _, _, name, _, _, (f_hz, zeta, rxl, ryl, rzl), st = item
+                w = 2.0 * math.pi * f_hz
+                wave_a = 0.045 + 0.028 * min(speed, 7.0)
+
+                if name.startswith("Jig_Cape_"):
+                    ph = (int(name[-1]) - 1) * 0.85
+                    tx = (0.05 + 0.075 * max(v_fwd, 0.0) + 0.03 * max(-v_fwd, 0.0)
+                          + 0.055 * max(-vy, 0.0) + 0.35 * leg_back
+                          + wave_a * math.sin(t * 4.2 - ph))
+                    ty = -0.045 * w_yaw + 0.45 * wave_a * math.cos(t * 3.1 - ph)
+                    tz = -0.055 * v_lat + 0.04 * w_yaw + 0.5 * wave_a * math.sin(t * 3.7 - ph)
+                elif name.startswith("Jig_Plume_"):
+                    ph = (int(name[-1]) - 1) * 0.7
+                    tx = (0.06 - 0.055 * max(-6.0, min(6.0, vy)) + 0.035 * abs(v_fwd)
+                          - 0.025 * ay + 0.06 * math.sin(t * 5.8 - ph))
+                    ty = -0.075 * v_lat + 0.085 * w_yaw + 0.05 * math.cos(t * 4.9 - ph)
+                    tz = 0.035 * v_lat + 0.03 * math.sin(t * 4.3 - ph)
+                elif name.startswith("Jig_HatWing_"):
+                    sgn = 1.0 if name.endswith("_L") else -1.0
+                    tx = -0.012 * ay + 0.03 * math.sin(t * 5.0)
+                    ty = sgn * (0.04 + 0.048 * max(v_fwd, 0.0)) + 0.04 * w_yaw
+                    tz = sgn * (0.035 - 0.035 * max(-6.0, min(6.0, vy))
+                                + 0.022 * ay + 0.055 * math.sin(t * 6.4)) - 0.025 * v_lat
+                elif name.startswith("Jig_Pauldron_"):
+                    sgn = 1.0 if name.endswith("_L") else -1.0
+                    hv = vhl if sgn > 0 else vhr
+                    tx = -0.04 * max(-4.0, min(4.0, hv[2]))
+                    ty = 0.02 * w_yaw
+                    tz = sgn * (0.03 + 0.04 * max(0.0, hv[1]) + 0.012 * abs(ay))
+                elif name.startswith("Jig_Sleeve_"):
+                    sgn = 1.0 if name.endswith("_L") else -1.0
+                    hv = vhl if sgn > 0 else vhr
+                    tx = (0.06 * max(-6.0, min(6.0, -hv[2] + v_fwd))
+                          + 0.045 * math.sin(t * 5.0 + sgn))
+                    ty = 0.035 * w_yaw
+                    tz = (sgn * (0.04 + 0.045 * max(-6.0, min(6.0, -hv[1] - vy)))
+                          - 0.045 * v_lat + 0.03 * math.cos(t * 4.4))
+                elif name.startswith("Jig_Skirt_F_"):
+                    ph = (int(name[-1]) - 1) * 0.75
+                    tx = -(0.04 + 1.05 * leg_fwd + 0.04 * max(-v_fwd, 0.0)
+                           + 0.035 * max(-vy, 0.0) + 0.03 * math.sin(t * 4.6 - ph))
+                    ty = -0.03 * w_yaw
+                    tz = -0.04 * v_lat + 0.03 * math.sin(t * 3.8 - ph)
+                elif name.startswith("Jig_Skirt_B_"):
+                    ph = (int(name[-1]) - 1) * 0.75
+                    tx = (0.05 + 1.05 * leg_back + 0.065 * max(v_fwd, 0.0)
+                          + 0.04 * max(-vy, 0.0) + 0.035 * math.sin(t * 4.4 - ph))
+                    ty = -0.035 * w_yaw
+                    tz = -0.045 * v_lat + 0.03 * math.sin(t * 3.6 - ph)
+                elif name.startswith("Jig_Hip_"):
+                    sgn = 1.0 if name.endswith("_L") else -1.0
+                    tx = 0.065 * max(-5.0, min(6.0, v_fwd)) + 0.04 * math.sin(t * 4.2 + sgn)
+                    ty = -0.045 * w_yaw + 0.035 * math.cos(t * 3.5 + sgn)
+                    tz = (sgn * (0.05 + leg_flare + 0.045 * abs(w_yaw) + 0.035 * max(-vy, 0.0))
+                          - 0.05 * v_lat + 0.03 * math.sin(t * 4.8))
+                elif name == "Jig_Pack":
+                    tx = 0.02 + 0.018 * max(v_fwd, 0.0) + 0.010 * max(-8.0, min(8.0, abs(ay)))
+                    ty = -0.015 * w_yaw
+                    tz = -0.018 * v_lat + 0.015 * imp_kick
+                else:  # Jig_Pendant
+                    tx = -(0.04 + 0.05 * max(-v_fwd, 0.0) + 0.04 * max(-vy, 0.0)
+                           + abs(0.05 * math.sin(t * 4.0)) + max(0.0, -imp_kick))
+                    ty = -0.04 * w_yaw
+                    tz = -0.055 * v_lat + 0.04 * w_yaw + 0.035 * math.sin(t * 3.9)
+
+                for _ in range(n_sub):
+                    st[0], st[1] = self._spring_axis(st[0], st[1], tx, w, zeta, rxl[0], rxl[1], h)
+                    st[2], st[3] = self._spring_axis(st[2], st[3], ty, w, zeta, ryl[0], ryl[1], h)
+                    st[4], st[5] = self._spring_axis(st[4], st[5], tz, w, zeta, rzl[0], rzl[1], h)
+
+        mats = self.model.boneMatrices
+        for idx, parent, _, p_inv, p_fwd, _, st in self._jigs:
+            r_spring = compose(C.MatrixRotateZ(st[4]), C.MatrixRotateY(st[2]), C.MatrixRotateX(st[0]))
+            d_b = compose(p_inv, r_spring, p_fwd, self.bone_delta(parent))
+            self._deltas[idx] = d_b
+            mats[idx] = d_b
 
     # -- animation -----------------------------------------------------------------
     def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
@@ -385,6 +691,7 @@ class CharacterRig:
         if abs(a) > 1e-3:
             self._tilt_upper(a)
         self._deltas.clear()
+        self._step_secondary_bones(dt)
 
     def flinch(self, strength: float = 1.0) -> None:
         self.flinch_t, self.flinch_k = 0.0, strength
@@ -559,6 +866,9 @@ class CharacterRig:
         if seg is None or not self._ext_mats or self.weapon_alpha < 0.5:
             return
         prog = self.assets.metal
+        prog.set_int("u_hasAlbedoMap", 0)
+        prog.set_int("u_hasNormalMap", 0)
+        prog.set_int("u_hasMRMap", 0)
         prev = None
         for m, root, tip in self._ext_mats:
             for i in range(seg.model.meshCount):
@@ -687,24 +997,60 @@ class CharacterRig:
         if not self.visible:
             return
         a = self.assets
-        for prog in (a.gel, a.armor):
-            prog.set_vec("u_teamColor", TEAM_RGB[self.side])
-            prog.set_float("u_hpRatio", self.hp_ratio)
+        team_col = TEAM_RGB[self.side]
+        for prog in (a.gel, a.armor, a.cloth, a.glow):
+            prog.set_vec("u_teamColor", team_col)
             prog.set_float("u_hitFlash", self.hit_flash)
-            prog.set_float("u_shatter", self.shatter)
-            prog.set_float("u_metallic", 0.78)
-            prog.set_float("u_emissive", 0.0)
-        a.armor.set_float("u_roughness", 0.48)
+        a.gel.set_float("u_hpRatio", self.hp_ratio)
+        a.gel.set_float("u_shatter", self.shatter)
+        for prog in (a.armor, a.cloth, a.glow):
+            prog.set_float("u_dissolve", self.shatter)
+            prog.set_vec("u_dissolveColor", team_col)
         a.armor.set_int("u_isWeapon", 0)
+        a.armor.set_float("u_emissive", 0.0)
         if opp_gel is not None:
             a.gel.set_vec("u_oppGelBase", opp_gel[0])
             a.gel.set_vec("u_oppGelTop", opp_gel[1])
             a.gel.set_vec("u_oppGelColor", opp_gel[2])
         else:
             a.gel.set_vec("u_oppGelColor", (0.0, 0.0, 0.0))
-        self.model.transform = self.world
-        C.DrawModel(self.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
-        self.model.transform = rl.matrix_identity()
+
+        m = self.model
+        sub = self._sub_model
+        sub_mat = self._sub_mat
+        sub[0].transform = self.world
+        for mesh_i in range(m.meshCount):
+            mi = m.meshMaterial[mesh_i]
+            mp = self._mat_params[mi]
+            kind = mp["kind"]
+            if kind == "armor":
+                p = a.armor
+                p.set_int("u_hasAlbedoMap", mp["has_alb"])
+                p.set_int("u_hasNormalMap", mp["has_nrm"])
+                p.set_int("u_hasMRMap", mp["has_mr"])
+                p.set_float("u_metallic", mp["metallic"])
+                p.set_float("u_roughness", mp["roughness"])
+            elif kind == "cloth":
+                p = a.cloth
+                p.set_int("u_hasAlbedoMap", mp["has_alb"])
+                p.set_int("u_hasNormalMap", mp["has_nrm"])
+                p.set_int("u_hasMRMap", mp["has_mr"])
+                p.set_float("u_roughness", mp["roughness"])
+                p.set_float("u_sheenStrength", mp["sheen"])
+                p.set_vec("u_sheenColor", mp["sheen_col"])
+                p.set_float("u_subsurface", mp["subsurface"])
+            elif kind == "glow":
+                p = a.glow
+                p.set_vec("u_glowColor", mp["glow_col"])
+                p.set_float("u_glowIntensity", mp["glow_int"])
+                p.set_int("u_glowMode", mp["glow_mode"])
+            sub[0].meshes = m.meshes + mesh_i
+            sub_mat[0] = mi
+            if kind == "cloth":
+                C.rlDisableBackfaceCulling()
+            C.DrawModel(sub[0], (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
+            if kind == "cloth":
+                C.rlEnableBackfaceCulling()
         self.draw_weapons()
         self._draw_extension()
         self.draw_chains()
@@ -736,6 +1082,9 @@ class CharacterRig:
 
     def draw_weapons(self) -> None:
         prog = self.assets.metal
+        prog.set_int("u_hasAlbedoMap", 0)
+        prog.set_int("u_hasNormalMap", 0)
+        prog.set_int("u_hasMRMap", 0)
         prog.set_vec("u_teamColor", TEAM_RGB[self.side])
         prog.set_float("u_hitFlash", self.hit_flash)
         prog.set_vec("u_emissiveColor", (1.0, 0.45, 0.08))

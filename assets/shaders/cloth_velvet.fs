@@ -1,0 +1,220 @@
+#version 330
+// AAA Woven Cloth, Jacquard Brocade, Velvet, Silk & Oiled Leather Shader
+// for skinned character apparel (capes, coats, sleeves, hats, leather boots).
+in vec3 fragPosition;
+in vec3 fragNormal;
+in vec2 fragTexCoord;
+in vec4 fragPosLightSpace;
+in vec3 fragLocalPos;
+
+out vec4 finalColor;
+
+uniform vec4 colDiffuse;
+uniform sampler2D texture0;       // Albedo / Diffuse
+uniform sampler2D texture1;       // Metallic (unused on cloth, kept for uniform layout)
+uniform sampler2D texture2;       // Tangent-space normal map (+Y GL)
+uniform sampler2D u_roughnessMap; // Roughness map (G channel)
+uniform int u_hasAlbedoMap;
+uniform int u_hasNormalMap;
+uniform int u_hasMRMap;
+
+uniform vec3 u_viewPos;
+uniform sampler2D u_shadowMap;
+uniform vec3 u_spotlightPos;
+uniform vec3 u_spotlightDir;
+uniform float u_cosInner;
+uniform float u_cosOuter;
+uniform vec3 u_lightColor;
+uniform vec3 u_bounceColor;
+
+uniform float u_roughness;
+uniform float u_sheenStrength;    // 0.15 leather, 0.45 linen, 0.85 velvet/satin
+uniform vec3 u_sheenColor;
+uniform float u_subsurface;       // thin-cloth backlit rim transmittance
+uniform float u_time;
+uniform float u_hitFlash;
+uniform float u_dissolve;
+uniform vec3 u_dissolveColor;
+uniform int u_rayTracing;
+uniform vec3 u_teamColor;
+
+uniform vec3 u_flashPos;
+uniform vec3 u_flashColor;
+uniform float u_flashIntensity;
+
+uniform vec3 u_gelBase[2];
+uniform vec3 u_gelTop[2];
+uniform vec3 u_gelColor[2];
+uniform int u_gelCount;
+
+uniform vec4 u_emitPos[16];
+uniform vec4 u_emitCol[16];
+uniform int u_emitCount;
+
+const vec2 POISSON[12] = vec2[12](
+    vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
+    vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
+    vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2( 0.507,  0.064),
+    vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598)
+);
+
+float ign(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+float dhash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float dnoise(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(mix(dhash(i), dhash(i + vec3(1, 0, 0)), f.x), mix(dhash(i + vec3(0, 1, 0)), dhash(i + vec3(1, 1, 0)), f.x), f.y);
+    float b = mix(mix(dhash(i + vec3(0, 0, 1)), dhash(i + vec3(1, 0, 1)), f.x), mix(dhash(i + vec3(0, 1, 1)), dhash(i + vec3(1, 1, 1)), f.x), f.y);
+    return mix(a, b, f.z);
+}
+
+vec3 perturbNormal(vec3 N, vec3 V, vec2 uv) {
+    vec3 mapN = texture(texture2, uv).xyz * 2.0 - 1.0;
+    mapN.xy *= 0.95;
+    vec3 dp1 = dFdx(fragPosition);
+    vec3 dp2 = dFdy(fragPosition);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float maxL = max(dot(T, T), dot(B, B));
+    if (maxL < 1e-8) return N;
+    float invmax = inversesqrt(maxL);
+    return normalize(mat3(T * invmax, B * invmax, N) * mapN);
+}
+
+float shadowAt(vec4 ls, vec3 N, vec3 L) {
+    vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
+    if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
+    float bias = max(0.0016 * (1.0 - dot(N, L)), 0.0005);
+    vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
+
+    if (u_rayTracing == 0) {
+        float s = 0.0;
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                s += p.z - bias > texture(u_shadowMap, p.xy + vec2(x, y) * texel).r ? 1.0 : 0.0;
+        return s / 9.0;
+    }
+
+    float ang = ign(gl_FragCoord.xy) * 6.2831853;
+    float ca = cos(ang), sa = sin(ang);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+
+    float blockerSum = 0.0;
+    int blockers = 0;
+    for (int i = 0; i < 6; ++i) {
+        float d = texture(u_shadowMap, p.xy + rot * POISSON[i * 2] * texel * 2.2).r;
+        if (p.z - bias > d) {
+            blockerSum += d;
+            blockers++;
+        }
+    }
+    if (blockers == 0) return 0.0;
+    float avgBlocker = blockerSum / float(blockers);
+    float penumbra = clamp((p.z - avgBlocker) * 28.0 / max(avgBlocker, 0.05), 0.7, 2.5);
+
+    float s = 0.0;
+    for (int i = 0; i < 12; ++i)
+        s += p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r ? 1.0 : 0.0;
+    return s / 12.0;
+}
+
+void main() {
+    vec3 albedo = colDiffuse.rgb;
+    if (u_hasAlbedoMap != 0) {
+        albedo *= texture(texture0, fragTexCoord).rgb;
+    }
+    vec3 N = normalize(fragNormal);
+    if (!gl_FrontFacing) N = -N;
+    vec3 V = normalize(u_viewPos - fragPosition);
+    if (u_hasNormalMap != 0) {
+        N = perturbNormal(N, V, fragTexCoord);
+    }
+    vec3 L = normalize(u_spotlightPos - fragPosition);
+    vec3 H = normalize(L + V);
+
+    float rough = clamp(u_roughness, 0.12, 0.96);
+    if (u_hasMRMap != 0) {
+        rough = clamp(mix(rough, texture(u_roughnessMap, fragTexCoord).g, 0.80), 0.14, 0.96);
+    }
+
+    float theta = dot(-L, normalize(u_spotlightDir));
+    float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
+    spot = spot * spot * (3.0 - 2.0 * spot);
+    float lit = (1.0 - shadowAt(fragPosLightSpace, N, L)) * spot;
+
+    // Wrapped tactile diffuse scattering + broad specular sheen (leather / satin / velvet)
+    float wrap = mix(0.15, 0.42, rough);
+    float diffWrap = clamp((dot(N, L) + wrap) / (1.0 + wrap), 0.0, 1.0);
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotH = max(dot(N, H), 0.0);
+
+    float specPow = mix(64.0, 10.0, rough);
+    float specAmt = mix(0.45, 0.04, rough);
+    vec3 specLobe = u_lightColor * pow(NdotH, specPow) * specAmt * (0.25 + 0.75 * max(dot(N, L), 0.0));
+
+    // Charlie-style retro-reflective velvet / silk fuzz rim sheen
+    float fuzz = pow(1.0 - NdotV, mix(2.2, 3.8, 1.0 - rough));
+    vec3 sheen = u_sheenColor * u_sheenStrength * fuzz * (0.35 + 0.65 * spot);
+
+    // Backlit fabric translucency for thin capes & sash silhouettes
+    float backlit = pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 2.4) * pow(1.0 - NdotV, 1.6);
+    vec3 sss = albedo * u_lightColor * backlit * u_subsurface * spot;
+
+    float side = 1.0 - clamp(N.y, 0.0, 1.0);
+    vec3 ambient = albedo * vec3(0.08, 0.07, 0.11)
+                 + albedo * u_bounceColor * (0.65 + 0.90 * side);
+    vec3 fill = albedo * u_lightColor * spot * 0.14 * (0.4 + 0.6 * NdotV);
+
+    vec3 color = ambient * 0.65 + fill + lit * (albedo * diffWrap * u_lightColor * 1.15 + specLobe) + sheen + sss;
+
+    // RT gel proximity tint + active arena emitters
+    if (u_rayTracing != 0 && u_gelCount > 0) {
+        for (int i = 0; i < 2; ++i) {
+            if (i >= u_gelCount) break;
+            vec3 a = u_gelBase[i], b = u_gelTop[i], gCol = u_gelColor[i];
+            vec3 ba = b - a;
+            vec3 nearPt = a + ba * clamp(dot(fragPosition - a, ba) / max(dot(ba, ba), 1e-4), 0.1, 0.9);
+            vec3 toG = nearPt - fragPosition;
+            float distG = length(toG);
+            float att = clamp(1.0 - distG / 6.5, 0.0, 1.0);
+            float rimG = pow(1.0 - NdotV, 2.0) * max(dot(N, toG / max(distG, 1e-4)) * 0.5 + 0.5, 0.0);
+            color += gCol * att * (rimG * 0.35 + max(dot(N, toG / max(distG, 1e-4)), 0.0) * albedo * 0.14);
+        }
+    }
+    if (u_rayTracing != 0 && u_emitCount > 0) {
+        for (int e = 0; e < 16; ++e) {
+            if (e >= u_emitCount) break;
+            vec3 ep = u_emitPos[e].xyz;
+            vec3 toE = ep - fragPosition;
+            float d2 = dot(toE, toE);
+            if (d2 > 36.0) continue;
+            float dist = sqrt(d2);
+            float att = clamp(1.0 - dist / 6.0, 0.0, 1.0);
+            att *= att;
+            vec3 Le = toE / max(dist, 1e-4);
+            vec3 ec = u_emitCol[e].rgb * u_emitCol[e].a;
+            color += ec * att * (max(dot(N, Le), 0.0) * albedo * 0.45 + pow(1.0 - NdotV, 2.2) * 0.25);
+        }
+    }
+    if (u_flashIntensity > 0.0) {
+        vec3 d = u_flashPos - fragPosition;
+        float att = clamp(1.0 - length(d) / 4.5, 0.0, 1.0);
+        color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, normalize(d)), 0.0);
+    }
+
+    color = mix(color, vec3(1.45), u_hitFlash * 0.65);
+    if (u_dissolve > 0.0) {
+        float n = 0.65 * dnoise(fragLocalPos * 12.0) + 0.35 * dhash(floor(fragLocalPos * 36.0));
+        if (n < u_dissolve) discard;
+        float edge = 1.0 - smoothstep(u_dissolve, u_dissolve + 0.12, n);
+        color += u_dissolveColor * edge * 5.5;
+    }
+    finalColor = vec4(color, 1.0);
+}

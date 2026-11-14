@@ -57,7 +57,26 @@
   "Ring_02_R",
   "Ring_03_R",
   "Pinky_01_R",
-  "Pinky_02_R"
+  "Pinky_02_R",
+  "Jig_Cape_01",
+  "Jig_Cape_02",
+  "Jig_Cape_03",
+  "Jig_Plume_01",
+  "Jig_Plume_02",
+  "Jig_HatWing_L",
+  "Jig_HatWing_R",
+  "Jig_Pauldron_L",
+  "Jig_Pauldron_R",
+  "Jig_Sleeve_L",
+  "Jig_Sleeve_R",
+  "Jig_Skirt_F_01",
+  "Jig_Skirt_F_02",
+  "Jig_Skirt_B_01",
+  "Jig_Skirt_B_02",
+  "Jig_Hip_L",
+  "Jig_Hip_R",
+  "Jig_Pack",
+  "Jig_Pendant"
  ],
  "bone_rest": {
   "Root": {
@@ -1600,78 +1619,7 @@
    "weapons": [
     "advisor/sword"
    ],
-   "chains": [
-    {
-     "name": "Bone_Sleeve_L",
-     "parent_bone": "LowerArm_L",
-     "behavior": "cloth",
-     "bones": [
-      "Bone_Sleeve_L_01",
-      "Bone_Sleeve_L_02",
-      "Bone_Sleeve_L_03"
-     ],
-     "segment": 0.07,
-     "width": 0.12,
-     "color": "silk_red",
-     "nodes": [
-      [
-       0.64,
-       1.4,
-       -0.0
-      ],
-      [
-       0.65373,
-       1.33136,
-       -0.0
-      ],
-      [
-       0.66746,
-       1.26272,
-       -0.0
-      ],
-      [
-       0.68118,
-       1.19408,
-       -0.0
-      ]
-     ]
-    },
-    {
-     "name": "Bone_Sleeve_R",
-     "parent_bone": "LowerArm_R",
-     "behavior": "cloth",
-     "bones": [
-      "Bone_Sleeve_R_01",
-      "Bone_Sleeve_R_02",
-      "Bone_Sleeve_R_03"
-     ],
-     "segment": 0.07,
-     "width": 0.12,
-     "color": "silk_red",
-     "nodes": [
-      [
-       -0.64,
-       1.4,
-       -0.0
-      ],
-      [
-       -0.65373,
-       1.33136,
-       -0.0
-      ],
-      [
-       -0.66746,
-       1.26272,
-       -0.0
-      ],
-      [
-       -0.68118,
-       1.19408,
-       -0.0
-      ]
-     ]
-    }
-   ]
+   "chains": []
   },
   "elephant": {
    "model": "models/characters/character_elephant.glb",
@@ -1689,43 +1637,7 @@
    "weapons": [
     "horse/spear"
    ],
-   "chains": [
-    {
-     "name": "Bone_Sash",
-     "parent_bone": "Hips",
-     "behavior": "sash",
-     "bones": [
-      "Bone_Sash_01",
-      "Bone_Sash_02",
-      "Bone_Sash_03"
-     ],
-     "segment": 0.13,
-     "width": 0.07,
-     "color": "silk_red",
-     "nodes": [
-      [
-       0.15,
-       0.98,
-       -0.03
-      ],
-      [
-       0.16287,
-       0.85128,
-       -0.04287
-      ],
-      [
-       0.17574,
-       0.72256,
-       -0.05574
-      ],
-      [
-       0.18862,
-       0.59384,
-       -0.06862
-      ]
-     ]
-    }
-   ]
+   "chains": []
   },
   "chariot": {
    "model": "models/characters/character_chariot.glb",
@@ -1752,49 +1664,7 @@
    "weapons": [
     "general/spear"
    ],
-   "chains": [
-    {
-     "name": "Bone_Cape",
-     "parent_bone": "Chest",
-     "behavior": "cloth",
-     "bones": [
-      "Bone_Cape_01",
-      "Bone_Cape_02",
-      "Bone_Cape_03",
-      "Bone_Cape_04"
-     ],
-     "segment": 0.17,
-     "width": 0.4,
-     "color": "silk_red",
-     "nodes": [
-      [
-       0.0,
-       1.44,
-       -0.13
-      ],
-      [
-       0.0,
-       1.27188,
-       -0.15522
-      ],
-      [
-       0.0,
-       1.10376,
-       -0.18044
-      ],
-      [
-       0.0,
-       0.93564,
-       -0.20565
-      ],
-      [
-       0.0,
-       0.76752,
-       -0.23087
-      ]
-     ]
-    }
-   ]
+   "chains": []
   },
   "queen": {
    "model": "models/characters/character_queen.glb",
@@ -1804,78 +1674,7 @@
     "queen/sword",
     "queen/segment"
    ],
-   "chains": [
-    {
-     "name": "Bone_Sash_L",
-     "parent_bone": "Hips",
-     "behavior": "sash",
-     "bones": [
-      "Bone_Sash_L_01",
-      "Bone_Sash_L_02",
-      "Bone_Sash_L_03"
-     ],
-     "segment": 0.15,
-     "width": 0.08,
-     "color": "engraved_gold",
-     "nodes": [
-      [
-       0.12,
-       1.0,
-       -0.1
-      ],
-      [
-       0.1343,
-       0.85698,
-       -0.14291
-      ],
-      [
-       0.1486,
-       0.71396,
-       -0.18581
-      ],
-      [
-       0.16291,
-       0.57094,
-       -0.22872
-      ]
-     ]
-    },
-    {
-     "name": "Bone_Sash_R",
-     "parent_bone": "Hips",
-     "behavior": "sash",
-     "bones": [
-      "Bone_Sash_R_01",
-      "Bone_Sash_R_02",
-      "Bone_Sash_R_03"
-     ],
-     "segment": 0.15,
-     "width": 0.08,
-     "color": "engraved_gold",
-     "nodes": [
-      [
-       -0.12,
-       1.0,
-       -0.1
-      ],
-      [
-       -0.1343,
-       0.85698,
-       -0.14291
-      ],
-      [
-       -0.1486,
-       0.71396,
-       -0.18581
-      ],
-      [
-       -0.16291,
-       0.57094,
-       -0.22872
-      ]
-     ]
-    }
-   ]
+   "chains": []
   }
  },
  "props": {

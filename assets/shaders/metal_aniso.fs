@@ -9,6 +9,14 @@ in vec4 fragPosLightSpace;
 out vec4 finalColor;
 
 uniform vec4 colDiffuse;         // glTF base colour
+uniform sampler2D texture0;      // Albedo / Diffuse texture
+uniform sampler2D texture1;      // Metallic texture (glTF B channel)
+uniform sampler2D texture2;      // Tangent-space normal map (+Y GL)
+uniform sampler2D u_roughnessMap;// Roughness texture (glTF G channel)
+uniform int u_hasAlbedoMap;
+uniform int u_hasNormalMap;
+uniform int u_hasMRMap;
+
 uniform vec3 u_viewPos;
 uniform sampler2D u_shadowMap;
 uniform vec3 u_spotlightPos;
@@ -102,17 +110,45 @@ float shadowAt(vec4 ls, vec3 N, vec3 L) {
     return s / 12.0;
 }
 
+vec3 perturbNormal(vec3 N, vec3 V, vec2 uv) {
+    vec3 mapN = texture(texture2, uv).xyz * 2.0 - 1.0;
+    mapN.xy *= 0.85;
+    vec3 dp1 = dFdx(fragPosition);
+    vec3 dp2 = dFdy(fragPosition);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float maxL = max(dot(T, T), dot(B, B));
+    if (maxL < 1e-8) return N;
+    float invmax = inversesqrt(maxL);
+    return normalize(mat3(T * invmax, B * invmax, N) * mapN);
+}
+
 void main() {
     vec3 albedo = colDiffuse.rgb;
+    if (u_hasAlbedoMap != 0) {
+        albedo *= texture(texture0, fragTexCoord).rgb;
+    }
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(u_viewPos - fragPosition);
+    if (u_hasNormalMap != 0) {
+        N = perturbNormal(N, V, fragTexCoord);
+    }
     vec3 L = normalize(u_spotlightPos - fragPosition);
     vec3 H = normalize(L + V);
 
     bool isWeapon = (u_isWeapon != 0);
     float baseRough = (u_roughness > 0.001) ? u_roughness : (isWeapon ? 0.14 : 0.46);
+    float mapMetal = u_metallic;
+    if (u_hasMRMap != 0) {
+        baseRough = clamp(mix(baseRough, texture(u_roughnessMap, fragTexCoord).g, 0.78), 0.06, 0.92);
+        mapMetal = clamp(mix(u_metallic, texture(texture1, fragTexCoord).b, 0.75), 0.0, 1.0);
+    }
     float brush = dnoise(fragPosition * vec3(42.0, 14.0, 42.0));
-    float rough = clamp(baseRough + (brush - 0.5) * (isWeapon ? 0.04 : 0.12), 0.06, 0.85);
+    float rough = clamp(baseRough + (brush - 0.5) * (isWeapon ? 0.04 : 0.10), 0.06, 0.88);
     float smoothK = 1.0 - rough;
 
     float theta = dot(-L, normalize(u_spotlightDir));
@@ -130,7 +166,7 @@ void main() {
     float coat = pow(max(dot(N, H), 0.0), coatExp);
 
     float NdotV = max(dot(N, V), 0.0);
-    float effMetal = isWeapon ? max(u_metallic, 0.72) : min(u_metallic, 0.80);
+    float effMetal = isWeapon ? max(mapMetal, 0.72) : min(mapMetal, 0.86);
     vec3 F0 = mix(vec3(0.04), isWeapon ? max(albedo, vec3(0.32)) : albedo, effMetal);
     vec3 fresnel = F0 + (vec3(1.0) - F0) * pow(1.0 - NdotV, 5.0);
 

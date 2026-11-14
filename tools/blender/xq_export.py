@@ -28,30 +28,16 @@ COMMON = dict(export_format="GLB", use_selection=True, use_active_scene=True, ex
               export_skins=True, export_influence_nb=4, export_def_bones=False,
               export_morph=False, export_cameras=False, export_lights=False)
 
-# Character secondary-physics chains (Spec §1.3): Verlet ribbons anchored to body bones.
-# anchor in Blender rest coordinates; dir is the rest hang direction.
-CHAR_CHAINS = {
-    "general": [dict(name="Bone_Cape", parent="Chest", anchor=(0, 0.13, 1.44), dir=(0, 0.15, -1), count=4,
-                     seg=0.17, width=0.40, color="silk_red", behavior="cloth")],
-    "horse":   [dict(name="Bone_Sash", parent="Hips", anchor=(0.15, 0.03, 0.98), dir=(0.1, 0.1, -1), count=3,
-                     seg=0.13, width=0.07, color="silk_red", behavior="sash")],
-    "advisor": [dict(name="Bone_Sleeve_L", parent="LowerArm_L", anchor=(0.64, 0.0, 1.40), dir=(0.2, 0, -1),
-                     count=3, seg=0.07, width=0.12, color="silk_red", behavior="cloth"),
-                dict(name="Bone_Sleeve_R", parent="LowerArm_R", anchor=(-0.64, 0.0, 1.40), dir=(-0.2, 0, -1),
-                     count=3, seg=0.07, width=0.12, color="silk_red", behavior="cloth")],
-    "queen":   [dict(name="Bone_Sash_L", parent="Hips", anchor=(0.12, 0.10, 1.00), dir=(0.1, 0.3, -1), count=3,
-                     seg=0.15, width=0.08, color="engraved_gold", behavior="sash"),
-                dict(name="Bone_Sash_R", parent="Hips", anchor=(-0.12, 0.10, 1.00), dir=(-0.1, 0.3, -1), count=3,
-                     seg=0.15, width=0.08, color="engraved_gold", behavior="sash")],
-}
+# Character secondary-physics now lives directly on rigged Jig_* mesh bones in each GLB.
+CHAR_CHAINS = {}
 
 
 def _rel(path: str, base: str) -> str:
     return os.path.relpath(path, base).replace("\\", "/")
 
 
-def _align_skin_joints(glb_path: str, ref_order: list[str]) -> None:
-    """Keep skins[0].joints and inverseBindMatrices in the exact order of character_*.glb."""
+def _align_skin_joints(glb_path: str, ref_order: list[str], remap_meshes: bool = False) -> None:
+    """Keep skins[0].joints and inverseBindMatrices in ref_order (+ any trailing extra bones)."""
     with open(glb_path, "rb") as f:
         f.read(12)
         jlen, _ = struct.unpack("<II", f.read(8))
@@ -61,10 +47,15 @@ def _align_skin_joints(glb_path: str, ref_order: list[str]) -> None:
     skin = g["skins"][0]
     nodes = g["nodes"]
     cur = [nodes[j]["name"] for j in skin["joints"]]
-    if cur == ref_order:
+    extra = [n for n in cur if n not in ref_order]
+    target_order = [n for n in ref_order if n in cur] + extra
+    if cur == target_order:
         return
     by_name = {name: i for i, name in enumerate(cur)}
-    perm = [by_name[name] for name in ref_order]
+    perm = [by_name[name] for name in target_order]
+    inv_perm = [0] * len(cur)
+    for ni, oi in enumerate(perm):
+        inv_perm[oi] = ni
     skin["joints"] = [skin["joints"][i] for i in perm]
     acc = g["accessors"][skin["inverseBindMatrices"]]
     bv = g["bufferViews"][acc["bufferView"]]
@@ -72,6 +63,25 @@ def _align_skin_joints(glb_path: str, ref_order: list[str]) -> None:
     mats = [buf[base + i * 64 : base + (i + 1) * 64] for i in range(len(perm))]
     for ni, oi in enumerate(perm):
         buf[base + ni * 64 : base + (ni + 1) * 64] = mats[oi]
+    if remap_meshes:
+        seen_accs = set()
+        for mesh in g.get("meshes", []):
+            for prim in mesh.get("primitives", []):
+                j_acc_idx = prim.get("attributes", {}).get("JOINTS_0")
+                if j_acc_idx is None or j_acc_idx in seen_accs:
+                    continue
+                seen_accs.add(j_acc_idx)
+                j_acc = g["accessors"][j_acc_idx]
+                j_bv = g["bufferViews"][j_acc["bufferView"]]
+                j_base = j_bv.get("byteOffset", 0) + j_acc.get("byteOffset", 0)
+                ctype = j_acc["componentType"]
+                fmt = "B" if ctype == 5121 else "H"
+                bpe = 1 if ctype == 5121 else 2
+                stride = j_bv.get("byteStride") or (4 * bpe)
+                for v in range(j_acc["count"]):
+                    off = j_base + v * stride
+                    j4 = struct.unpack_from("<4" + fmt, buf, off)
+                    struct.pack_into("<4" + fmt, buf, off, *(inv_perm[j] if j < len(inv_perm) else j for j in j4))
     jb = json.dumps(g, separators=(",", ":")).encode("utf-8")
     while len(jb) % 4:
         jb += b" "
@@ -99,11 +109,26 @@ def _export(path, objs, **kw):
 
 
 def _show_all_char_collections():
+    def _walk(lc):
+        lc.hide_viewport = False
+        lc.exclude = False
+        for c in lc.children:
+            _walk(c)
+    _walk(bpy.context.view_layer.layer_collection)
     for col in bpy.data.collections:
-        lc = bpy.context.view_layer.layer_collection.children.get(col.name)
-        if lc is not None:
-            lc.hide_viewport = False
-            lc.exclude = False
+        col.hide_viewport = False
+        col.hide_render = False
+
+
+def _core_joint_order() -> list[str] | None:
+    sample_anim = os.path.join(ANIM_DIR, "polearm", "Anim_Idle.glb")
+    if os.path.exists(sample_anim):
+        with open(sample_anim, "rb") as f:
+            f.read(12)
+            jlen, _ = struct.unpack("<II", f.read(8))
+            ag = json.loads(f.read(jlen))
+        return [ag["nodes"][j]["name"] for j in ag["skins"][0]["joints"]]
+    return None
 
 
 def export_characters(arm):
@@ -111,12 +136,15 @@ def export_characters(arm):
     arm.data.pose_position = "REST"
     if arm.animation_data:
         arm.animation_data.action = None
+    ref_order = _core_joint_order()
     out = {}
     for piece in xq_body.PIECE_MORPHS:
         col = bpy.data.collections[f"XQ_Char_{piece}"]
         meshes = [o for o in col.objects if o.type == "MESH"]
         path = os.path.join(CHAR_DIR, f"character_{piece}.glb")
         _export(path, [arm, *meshes], export_animations=False, export_materials="EXPORT")
+        if ref_order:
+            _align_skin_joints(path, ref_order, remap_meshes=True)
         out[piece] = _rel(path, ASSETS)
     arm.data.pose_position = "POSE"
     return out

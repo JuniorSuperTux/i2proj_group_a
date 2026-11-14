@@ -277,49 +277,16 @@ ACCESSORY_PARTS = {
 
 
 def build_armor(piece: str, armature: bpy.types.Object, col: bpy.types.Collection):
+    import importlib
+    import xq_wardrobe
+    importlib.reload(xq_wardrobe)
     morph = PIECE_MORPHS[piece]
     if "dragon_scale_armor" in morph.accessories:
-        return _build_generated_armor(piece, morph, armature, col)
-    parts = [p for acc in morph.accessories for p in ACCESSORY_PARTS[acc]]
-    if not parts:
-        return None
-    bm = bmesh.new()
-    groups: list[tuple[str, list[int]]] = []
-    for fn, bone, loc, scale, rot in parts:
-        tmp = bmesh.new()
-        kw = {"R": 1.0, "r": 0.1} if fn is _torus else {}
-        if fn is _cone:
-            kw = {"r1": 1.0, "r2": 0.55 if scale[2] > 0.09 else 0.0}
-        fn(tmp, **kw)
-        from mathutils import Euler, Matrix
-        g = morph.girth * (morph.torso if bone in ("Chest", "Spine_02", "Hips") else 1.0)
-        mat = (Matrix.Translation(Vector(loc) * Vector((g, g if bone in ("Chest", "Spine_02", "Hips") else 1, 1)))
-               @ Euler(rot).to_matrix().to_4x4()
-               @ Matrix.Diagonal((scale[0] * g, scale[1] * g, scale[2], 1.0)))
-        bmesh.ops.transform(tmp, matrix=mat, verts=tmp.verts)
-        start = len(bm.verts)
-        tmp_mesh = bpy.data.meshes.new("tmp")
-        tmp.to_mesh(tmp_mesh)
-        tmp.free()
-        bm.from_mesh(tmp_mesh)
-        bpy.data.meshes.remove(tmp_mesh)
-        bm.verts.ensure_lookup_table()
-        groups.append((bone, list(range(start, len(bm.verts)))))
-    mesh = bpy.data.meshes.new(f"{piece}_armor")
-    bm.to_mesh(mesh)
-    bm.free()
-    obj = bpy.data.objects.new(f"{piece.capitalize()}_Armor", mesh)
-    link(obj, col)
-    for p in mesh.polygons:
-        p.use_smooth = True
-    mesh.materials.append(material("XQ_Armor", (0.55, 0.5, 0.42), metallic=0.9, roughness=0.35))
-    for bone, idx in groups:
-        vg = obj.vertex_groups.get(bone) or obj.vertex_groups.new(name=bone)
-        vg.add(idx, 1.0, "REPLACE")
-    obj.parent = armature
-    mod = obj.modifiers.new("Armature", "ARMATURE")
-    mod.object = armature
-    return obj
+        armor = _build_generated_armor(piece, morph, armature, col)
+        xq_wardrobe.reweight_queen_armor(armor)
+        xq_wardrobe.build_outfit(piece, morph, armature, col)
+        return armor
+    return xq_wardrobe.build_outfit(piece, morph, armature, col)
 
 
 def _build_generated_armor(piece, morph, armature, col):
