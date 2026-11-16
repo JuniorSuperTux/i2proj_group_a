@@ -12,11 +12,16 @@ draw_transparent). Used for every Arena until the three Section 4 arenas exist.
 from __future__ import annotations
 
 
+import copy
 import json
 import os
 import struct
+import tempfile
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import pyray as rl
+from raylib import ffi
 from raylib import rl as C
 
 from .. import config
@@ -45,17 +50,20 @@ WATER_STYLES = {
 }
 
 
-def _partition_arena_meshes(m, model_path: str, aw) -> dict:
+def _partition_arena_meshes(m, gltf_mats_or_path, aw) -> dict:
     """Separate opaque vs translucent meshes and swap custom water shader."""
     blend_mats: set[int] = set()
     water_mats: dict[int, dict] = {}
     exact_map = False
     try:
-        with open(model_path, "rb") as f:
-            f.read(12)
-            clen, _ = struct.unpack("<II", f.read(8))
-            gltf = json.loads(f.read(clen))
-        gltf_mats = gltf.get("materials", [])
+        if isinstance(gltf_mats_or_path, str):
+            with open(gltf_mats_or_path, "rb") as f:
+                f.read(12)
+                clen, _ = struct.unpack("<II", f.read(8))
+                gltf = json.loads(f.read(clen))
+            gltf_mats = gltf.get("materials", [])
+        else:
+            gltf_mats = gltf_mats_or_path or []
         exact_map = len(gltf_mats) > 0 and m.materialCount in (len(gltf_mats), len(gltf_mats) + 1)
         mat_offset = (m.materialCount - len(gltf_mats)) if exact_map else 0
         for idx, mat_def in enumerate(gltf_mats):
@@ -109,6 +117,169 @@ def _partition_arena_meshes(m, model_path: str, aw) -> dict:
     }
 
 
+def _decode_arena_img(item: tuple[str, tuple[bytes, bytes]]):
+    tex_key, (ext, data) = item
+    buf = ffi.from_buffer("unsigned char[]", data)
+    img = C.LoadImageFromMemory(ext, buf, len(data))
+    return tex_key, img
+
+
+def prepare_arena_cpu(slug: str, env_val: str, existing_tex_keys: set[str] | frozenset[str] = frozenset(),
+                      parallel_decode: bool = True) -> dict | None:
+    """Parse, compact geometry, and CPU-decode baseColor textures for one arena GLB (no GL calls)."""
+    model_path = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{env_val}.glb")
+    if not os.path.exists(model_path):
+        return None
+    with open(model_path, "rb") as f:
+        hdr = f.read(20)
+        if len(hdr) < 20 or hdr[:4] != b"glTF":
+            raise ValueError(f"Not glTF binary: {model_path}")
+        jlen = struct.unpack_from("<I", hdr, 12)[0]
+        j = json.loads(f.read(jlen).decode("utf-8"))
+        f.read(8)
+        bin_start = 28 + jlen
+        bviews = j.get("bufferViews", [])
+        imgs = j.get("images", [])
+        texs = j.get("textures", [])
+        mats = j.get("materials", [])
+        orig_mats = copy.deepcopy(mats)
+
+        mat_albedo_keys: list[str | None] = []
+        pending_raw: dict[str, tuple[bytes, bytes]] = {}
+        for mat in mats:
+            pbr = mat.get("pbrMetallicRoughness", {})
+            tinfo = pbr.get("baseColorTexture")
+            tex_key = None
+            if tinfo and "index" in tinfo:
+                src = texs[tinfo["index"]].get("source")
+                if src is not None:
+                    im = imgs[src]
+                    bvi = im.get("bufferView")
+                    if bvi is not None:
+                        bv = bviews[bvi]
+                        f.seek(bin_start + bv["byteOffset"])
+                        raw = f.read(bv["byteLength"])
+                        nm = im.get("name") or f"{slug}_{env_val}_{src}"
+                        tex_key = f"{nm}:{len(raw)}:{zlib.crc32(raw):08x}"
+                        if tex_key not in existing_tex_keys and tex_key not in pending_raw:
+                            ext = b".jpg" if "jpeg" in im.get("mimeType", "") else b".png"
+                            pending_raw[tex_key] = (ext, raw)
+            mat_albedo_keys.append(tex_key)
+            mat.pop("normalTexture", None)
+            mat.pop("emissiveTexture", None)
+            mat.pop("occlusionTexture", None)
+            pbr.pop("baseColorTexture", None)
+            pbr.pop("metallicRoughnessTexture", None)
+
+        used_bvs = sorted({acc["bufferView"] for acc in j.get("accessors", []) if "bufferView" in acc})
+        used_set = set(used_bvs)
+        chunks = []
+        offset = 0
+        for bv_i in used_bvs:
+            bv = bviews[bv_i]
+            f.seek(bin_start + bv["byteOffset"])
+            length = bv["byteLength"]
+            chunks.append(f.read(length))
+            bv["byteOffset"] = offset
+            pad = (4 - (length % 4)) % 4
+            if pad:
+                chunks.append(b"\x00" * pad)
+            offset += length + pad
+        for bv_i, bv in enumerate(bviews):
+            if bv_i not in used_set:
+                bv["byteOffset"] = 0
+                bv["byteLength"] = 0
+        j.pop("images", None)
+        j.pop("textures", None)
+        if j.get("buffers"):
+            j["buffers"][0]["byteLength"] = max(4, offset)
+        geom_blob = b"".join(chunks) or b"\x00\x00\x00\x00"
+
+    jbytes = json.dumps(j).encode("utf-8")
+    if len(jbytes) % 4 != 0:
+        jbytes += b" " * (4 - (len(jbytes) % 4))
+    total_len = 12 + 8 + len(jbytes) + 8 + len(geom_blob)
+    glb_bytes = b"".join((
+        struct.pack("<4sII", b"glTF", 2, total_len),
+        struct.pack("<I4s", len(jbytes), b"JSON"),
+        jbytes,
+        struct.pack("<I4s", len(geom_blob), b"BIN\x00"),
+        geom_blob,
+    ))
+
+    decoded_images: list[tuple[str, object]] = []
+    if pending_raw:
+        if parallel_decode and len(pending_raw) > 1:
+            with ThreadPoolExecutor(max_workers=min(8, len(pending_raw))) as ex:
+                decoded_images = list(ex.map(_decode_arena_img, pending_raw.items()))
+        else:
+            decoded_images = [_decode_arena_img(item) for item in pending_raw.items()]
+
+    return {
+        "slug": slug,
+        "env_val": env_val,
+        "glb_bytes": glb_bytes,
+        "orig_mats": orig_mats,
+        "mat_albedo_keys": mat_albedo_keys,
+        "decoded_images": decoded_images,
+    }
+
+
+def upload_arena_texture(assets, tex_key: str, img) -> None:
+    """Upload one CPU-decoded arena Image to VRAM on RenderAssets._arena_textures."""
+    tex_cache = getattr(assets, "_arena_textures", None)
+    if tex_cache is None or tex_key in tex_cache:
+        C.UnloadImage(img)
+        return
+    tex = C.LoadTextureFromImage(img)
+    C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+    C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+    tex_cache[tex_key] = tex
+    C.UnloadImage(img)
+
+
+def finalize_arena_model(assets, cpu_data: dict) -> dict:
+    """Upload remaining textures + compacted geometry GLB to VRAM and cache bundle."""
+    bundle_cache = getattr(assets, "_arena_bundles", None)
+    key = (cpu_data["slug"], cpu_data["env_val"])
+    if bundle_cache is not None and key in bundle_cache:
+        for _tk, img in cpu_data["decoded_images"]:
+            C.UnloadImage(img)
+        cpu_data["decoded_images"].clear()
+        return bundle_cache[key]
+
+    tex_cache = getattr(assets, "_arena_textures", None)
+    local_textures: dict[str, object] = {}
+    for tex_key, img in cpu_data["decoded_images"]:
+        if tex_cache is not None:
+            upload_arena_texture(assets, tex_key, img)
+        else:
+            if tex_key not in local_textures:
+                tex = C.LoadTextureFromImage(img)
+                C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+                C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+                local_textures[tex_key] = tex
+            C.UnloadImage(img)
+    cpu_data["decoded_images"].clear()
+    tex_map = tex_cache if tex_cache is not None else local_textures
+
+    with tempfile.NamedTemporaryFile(suffix=".glb") as tf:
+        tf.write(cpu_data["glb_bytes"])
+        tf.flush()
+        m = C.LoadModel(tf.name.encode())
+
+    orig_mats = cpu_data["orig_mats"]
+    offset = (m.materialCount - len(orig_mats)) if orig_mats and m.materialCount in (len(orig_mats), len(orig_mats) + 1) else 0
+    for idx, tex_key in enumerate(cpu_data["mat_albedo_keys"]):
+        if tex_key is not None and tex_key in tex_map:
+            m.materials[idx + offset].maps[rl.MATERIAL_MAP_ALBEDO].texture = tex_map[tex_key]
+
+    bundle = _partition_arena_meshes(m, orig_mats, getattr(assets, "arena_water", None))
+    if bundle_cache is not None:
+        bundle_cache[key] = bundle
+    return bundle
+
+
 def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
     """Load (or return cached) custom 3D arena bundle on RenderAssets._arena_bundles."""
     cache = getattr(assets, "_arena_bundles", None)
@@ -121,14 +292,18 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
             for idx in bundle["water_mat_indices"]:
                 m.materials[idx].shader = aw.shader
         return bundle
-    model_path = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{env_val}.glb")
-    if not os.path.exists(model_path):
+
+    preloader = getattr(assets, "_preloader", None)
+    if preloader is not None:
+        cpu_data = preloader.pop_arena_cpu(slug, env_val)
+        if cpu_data is not None:
+            return finalize_arena_model(assets, cpu_data)
+
+    existing = frozenset(getattr(assets, "_arena_textures", {}).keys())
+    cpu_data = prepare_arena_cpu(slug, env_val, existing_tex_keys=existing)
+    if cpu_data is None:
         return None
-    m = C.LoadModel(model_path.encode())
-    bundle = _partition_arena_meshes(m, model_path, getattr(assets, "arena_water", None))
-    if cache is not None:
-        cache[key] = bundle
-    return bundle
+    return finalize_arena_model(assets, cpu_data)
 
 
 def preload_arena(assets, env: Env | str, arena: Arena | str) -> None:

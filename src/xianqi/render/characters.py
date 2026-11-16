@@ -50,6 +50,122 @@ def _p(path: str) -> bytes:
     return os.path.join(config.ASSET_DIR, path).encode()
 
 
+def load_clips_cpu(manifest: dict) -> list[tuple[str, str, object, int]]:
+    """Load all animation clips in parallel on CPU (no GL calls)."""
+    clip_tasks = [
+        (family, name, meta["file"])
+        for family, table in manifest["clips"].items()
+        for name, meta in table.items()
+    ]
+
+    def _load_clip(item):
+        family, name, file = item
+        cnt = ffi.new("int *")
+        arr = C.LoadModelAnimations(_p(file), cnt)
+        return family, name, arr, cnt[0]
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        return list(ex.map(_load_clip, clip_tasks))
+
+
+def prepare_character_cpu(pk: str, rel_path: str) -> tuple[bytes | None, list[dict], list[tuple], dict[str, bytes]]:
+    """Parse character GLB, extract PNG blobs, and compact geometry into a small GLB buffer (no GL calls)."""
+    full_path = os.path.join(config.ASSET_DIR, rel_path)
+    try:
+        with open(full_path, "rb") as f:
+            hdr = f.read(20)
+            if len(hdr) < 20 or hdr[:4] != b"glTF":
+                raise ValueError("not glTF binary")
+            jlen = struct.unpack_from("<I", hdr, 12)[0]
+            j = json.loads(f.read(jlen).decode("utf-8"))
+            f.read(8)
+            bin_start = 28 + jlen
+            bviews = j.get("bufferViews", [])
+            imgs = j.get("images", [])
+            texs = j.get("textures", [])
+            mats = j.get("materials", [])
+            orig_mats = copy.deepcopy(mats)
+
+            def _img_name(tinfo, _texs=texs, _imgs=imgs):
+                if not tinfo or "index" not in tinfo:
+                    return None
+                src = _texs[tinfo["index"]].get("source")
+                return _imgs[src].get("name") if src is not None else None
+
+            raw_pngs: dict[str, bytes] = {}
+            mat_tex_names: list[tuple[str | None, str | None, str | None]] = []
+            for mat in mats:
+                pbr = mat.get("pbrMetallicRoughness", {})
+                alb = _img_name(pbr.get("baseColorTexture"))
+                mr = _img_name(pbr.get("metallicRoughnessTexture"))
+                nrm = _img_name(mat.get("normalTexture"))
+                mat_tex_names.append((alb, mr, nrm))
+                for nm in (alb, mr, nrm):
+                    if nm and nm not in raw_pngs:
+                        for im in imgs:
+                            if im.get("name") == nm and "bufferView" in im:
+                                bv = bviews[im["bufferView"]]
+                                f.seek(bin_start + bv["byteOffset"])
+                                raw_pngs[nm] = f.read(bv["byteLength"])
+                                break
+                mat.pop("normalTexture", None)
+                pbr.pop("baseColorTexture", None)
+                pbr.pop("metallicRoughnessTexture", None)
+
+            used_bvs = sorted({acc["bufferView"] for acc in j.get("accessors", []) if "bufferView" in acc})
+            used_set = set(used_bvs)
+            chunks = []
+            offset = 0
+            for bv_i in used_bvs:
+                bv = bviews[bv_i]
+                f.seek(bin_start + bv["byteOffset"])
+                length = bv["byteLength"]
+                chunks.append(f.read(length))
+                bv["byteOffset"] = offset
+                pad = (4 - (length % 4)) % 4
+                if pad:
+                    chunks.append(b"\x00" * pad)
+                offset += length + pad
+            for bv_i, bv in enumerate(bviews):
+                if bv_i not in used_set:
+                    bv["byteOffset"] = 0
+                    bv["byteLength"] = 0
+            j.pop("images", None)
+            j.pop("textures", None)
+            if j.get("buffers"):
+                j["buffers"][0]["byteLength"] = max(4, offset)
+            geom_blob = b"".join(chunks) or b"\x00\x00\x00\x00"
+
+        jbytes = json.dumps(j).encode("utf-8")
+        if len(jbytes) % 4 != 0:
+            jbytes += b" " * (4 - (len(jbytes) % 4))
+        total_len = 12 + 8 + len(jbytes) + 8 + len(geom_blob)
+        glb_bytes = b"".join((
+            struct.pack("<4sII", b"glTF", 2, total_len),
+            struct.pack("<I4s", len(jbytes), b"JSON"),
+            jbytes,
+            struct.pack("<I4s", len(geom_blob), b"BIN\x00"),
+            geom_blob,
+        ))
+        return glb_bytes, orig_mats, mat_tex_names, raw_pngs
+    except Exception:
+        return None, [], [], {}
+
+
+def decode_char_png_cpu(name: str, data: bytes) -> tuple[str, object]:
+    """Decode an embedded character PNG bytes blob into a CPU Image (no GL calls)."""
+    buf = ffi.from_buffer("unsigned char[]", data)
+    img = C.LoadImageFromMemory(b".png", buf, len(data))
+    if img.format in (
+        C.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE,
+        C.PIXELFORMAT_UNCOMPRESSED_R16,
+        C.PIXELFORMAT_UNCOMPRESSED_R16G16B16,
+        C.PIXELFORMAT_UNCOMPRESSED_R16G16B16A16,
+    ):
+        C.ImageFormat(ffi.addressof(img), C.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
+    return name, img
+
+
 @dataclass
 class FlashLight:
     """The single dynamic flash light (clash sparks / muzzle flash, CLAUDE.md 14.7)."""
@@ -61,29 +177,15 @@ class FlashLight:
 class CombatAssets:
     """Shared, load-once combat resources. Create after the boot screen has run."""
 
-    def __init__(self, assets) -> None:
+    def __init__(self, assets, defer_clips: bool = False) -> None:
         self.render = assets                 # the board's RenderAssets (spotlight, glyph inlays)
         with open(MANIFEST_PATH, encoding="utf-8") as f:
             self.manifest = json.load(f)
-        self.clips: dict[str, dict[str, object]] = {family: {} for family in self.manifest["clips"]}
+        self._clips: dict[str, dict[str, object]] = {family: {} for family in self.manifest["clips"]}
         self._clip_arrays = []
-        clip_tasks = [
-            (family, name, meta["file"])
-            for family, table in self.manifest["clips"].items()
-            for name, meta in table.items()
-        ]
-
-        def _load_clip(item):
-            family, name, file = item
-            cnt = ffi.new("int *")
-            arr = C.LoadModelAnimations(_p(file), cnt)
-            return family, name, arr, cnt[0]
-
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            for family, name, arr, count in ex.map(_load_clip, clip_tasks):
-                if count > 0:
-                    self._clip_arrays.append((arr, count))
-                    self.clips[family][name] = arr[0]
+        self._clips_loaded = False
+        if not defer_clips:
+            self.ensure_clips()
 
         self.gel = ShaderProgram("skinned.vs", "gel_character.fs")
         self.armor = ShaderProgram("skinned.vs", "metal_aniso.fs")
@@ -162,123 +264,94 @@ class CombatAssets:
             "legs": legs,
         }
 
+    @property
+    def clips(self) -> dict[str, dict[str, object]]:
+        if not self._clips_loaded:
+            self.ensure_clips()
+        return self._clips
+
+    def ensure_clips(self, preloaded_clips: list | None = None) -> None:
+        if self._clips_loaded:
+            return
+        if preloaded_clips is None:
+            preloader = getattr(self.render, "_preloader", None)
+            if preloader is not None:
+                preloaded_clips = preloader.pop_clips_cpu()
+        if preloaded_clips is None:
+            preloaded_clips = load_clips_cpu(self.manifest)
+        for family, name, arr, count in preloaded_clips:
+            if count > 0:
+                self._clip_arrays.append((arr, count))
+                self._clips[family][name] = arr[0]
+        self._clips_loaded = True
+
+    def upload_char_texture(self, name: str, img) -> None:
+        if name in self._char_textures:
+            C.UnloadImage(img)
+            return
+        tex = C.LoadTextureFromImage(img)
+        C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+        C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+        self._char_textures[name] = tex
+        C.UnloadImage(img)
+
+    def upload_char_model(self, pk: str, glb_bytes: bytes | None, orig_mats: list[dict],
+                          mat_tex_names: list[tuple]) -> None:
+        if pk in self._char_models:
+            return
+        if glb_bytes is None:
+            rel_path = self.manifest["pieces"][pk]["model"]
+            full_path = os.path.join(config.ASSET_DIR, rel_path)
+            m = C.LoadModel(_p(rel_path))
+            orig_mats = CharacterRig._parse_glb_materials(full_path)
+            self._char_models[pk] = self._build_char_entry(m, orig_mats)
+            return
+        with tempfile.NamedTemporaryFile(suffix=".glb") as tf:
+            tf.write(glb_bytes)
+            tf.flush()
+            m = C.LoadModel(tf.name.encode())
+        offset = 1 if (orig_mats and m.materialCount == len(orig_mats) + 1) else 0
+        for idx, (alb, mr, nrm) in enumerate(mat_tex_names):
+            mi = idx + offset
+            maps = m.materials[mi].maps
+            if alb and alb in self._char_textures:
+                maps[rl.MATERIAL_MAP_ALBEDO].texture = self._char_textures[alb]
+            if mr and mr in self._char_textures:
+                maps[rl.MATERIAL_MAP_METALNESS].texture = self._char_textures[mr]
+                maps[rl.MATERIAL_MAP_ROUGHNESS].texture = self._char_textures[mr]
+            if nrm and nrm in self._char_textures:
+                maps[rl.MATERIAL_MAP_NORMAL].texture = self._char_textures[nrm]
+        self._char_models[pk] = self._build_char_entry(m, orig_mats)
+
     def _load_characters(self, piece_keys: list[str]) -> None:
         missing = [pk for pk in piece_keys if pk not in self._char_models]
         if not missing:
             return
+        preloader = getattr(self.render, "_preloader", None)
         pending_pngs: dict[str, bytes] = {}
-        glb_meta: dict[str, tuple] = {}
+        char_data: list[tuple[str, bytes | None, list[dict], list[tuple]]] = []
 
         for pk in missing:
-            rel_path = self.manifest["pieces"][pk]["model"]
-            full_path = os.path.join(config.ASSET_DIR, rel_path)
-            try:
-                with open(full_path, "rb") as f:
-                    hdr = f.read(20)
-                    if len(hdr) < 20 or hdr[:4] != b"glTF":
-                        raise ValueError("not glTF binary")
-                    jlen = struct.unpack_from("<I", hdr, 12)[0]
-                    j = json.loads(f.read(jlen).decode("utf-8"))
-                    f.read(8)
-                    bin_start = 28 + jlen
-                    bviews = j.get("bufferViews", [])
-                    imgs = j.get("images", [])
-                    texs = j.get("textures", [])
-                    mats = j.get("materials", [])
-                    orig_mats = copy.deepcopy(mats)
-
-                    def _img_name(tinfo, _texs=texs, _imgs=imgs):
-                        if not tinfo or "index" not in tinfo:
-                            return None
-                        src = _texs[tinfo["index"]].get("source")
-                        return _imgs[src].get("name") if src is not None else None
-
-                    mat_tex_names = []
-                    for mat in mats:
-                        pbr = mat.get("pbrMetallicRoughness", {})
-                        alb = _img_name(pbr.get("baseColorTexture"))
-                        mr = _img_name(pbr.get("metallicRoughnessTexture"))
-                        nrm = _img_name(mat.get("normalTexture"))
-                        mat_tex_names.append((alb, mr, nrm))
-                        for nm in (alb, mr, nrm):
-                            if nm and nm not in self._char_textures and nm not in pending_pngs:
-                                for im in imgs:
-                                    if im.get("name") == nm and "bufferView" in im:
-                                        bv = bviews[im["bufferView"]]
-                                        f.seek(bin_start + bv["byteOffset"])
-                                        pending_pngs[nm] = f.read(bv["byteLength"])
-                                        break
-                        mat.pop("normalTexture", None)
-                        pbr.pop("baseColorTexture", None)
-                        pbr.pop("metallicRoughnessTexture", None)
-
-                    used_bvs = {acc["bufferView"] for acc in j.get("accessors", []) if "bufferView" in acc}
-                    max_end = max((bviews[bv]["byteOffset"] + bviews[bv]["byteLength"] for bv in used_bvs), default=0)
-                    max_end = (max_end + 3) & ~3
-                    for bv_i, bv in enumerate(bviews):
-                        if bv_i not in used_bvs:
-                            bv["byteOffset"] = 0
-                            bv["byteLength"] = min(4, max_end)
-                    j.pop("images", None)
-                    j.pop("textures", None)
-                    if j.get("buffers"):
-                        j["buffers"][0]["byteLength"] = max_end
-                    f.seek(bin_start)
-                    geom_blob = f.read(max_end)
-                    glb_meta[pk] = (j, orig_mats, mat_tex_names, geom_blob)
-            except Exception:
-                m = C.LoadModel(_p(rel_path))
-                orig_mats = CharacterRig._parse_glb_materials(full_path)
-                self._char_models[pk] = self._build_char_entry(m, orig_mats)
+            prep = preloader.pop_char_cpu(pk, self) if preloader is not None else None
+            if prep is None:
+                glb_bytes, orig_mats, mat_tex_names, raw_pngs = prepare_character_cpu(
+                    pk, self.manifest["pieces"][pk]["model"]
+                )
+            else:
+                glb_bytes, orig_mats, mat_tex_names, raw_pngs = prep
+            for nm, data in raw_pngs.items():
+                if nm not in self._char_textures and nm not in pending_pngs:
+                    pending_pngs[nm] = data
+            char_data.append((pk, glb_bytes, orig_mats, mat_tex_names))
 
         if pending_pngs:
-            def _decode_png(item):
-                name, data = item
-                buf = ffi.from_buffer("unsigned char[]", data)
-                img = C.LoadImageFromMemory(b".png", buf, len(data))
-                if img.format in (
-                    C.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE,
-                    C.PIXELFORMAT_UNCOMPRESSED_R16,
-                    C.PIXELFORMAT_UNCOMPRESSED_R16G16B16,
-                    C.PIXELFORMAT_UNCOMPRESSED_R16G16B16A16,
-                ):
-                    C.ImageFormat(ffi.addressof(img), C.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
-                return name, img
-
             with ThreadPoolExecutor(max_workers=8) as ex:
-                decoded = list(ex.map(_decode_png, pending_pngs.items()))
+                decoded = list(ex.map(lambda it: decode_char_png_cpu(it[0], it[1]), pending_pngs.items()))
             for name, img in decoded:
-                tex = C.LoadTextureFromImage(img)
-                C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-                C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
-                self._char_textures[name] = tex
-                C.UnloadImage(img)
+                self.upload_char_texture(name, img)
 
-        for pk, (j, orig_mats, mat_tex_names, geom_blob) in glb_meta.items():
-            jbytes = json.dumps(j).encode("utf-8")
-            if len(jbytes) % 4 != 0:
-                jbytes += b" " * (4 - (len(jbytes) % 4))
-            with tempfile.NamedTemporaryFile(suffix=".glb") as tf:
-                total_len = 12 + 8 + len(jbytes) + 8 + len(geom_blob)
-                tf.write(struct.pack("<4sII", b"glTF", 2, total_len))
-                tf.write(struct.pack("<I4s", len(jbytes), b"JSON"))
-                tf.write(jbytes)
-                tf.write(struct.pack("<I4s", len(geom_blob), b"BIN\x00"))
-                tf.write(geom_blob)
-                tf.flush()
-                m = C.LoadModel(tf.name.encode())
-            offset = 1 if (orig_mats and m.materialCount == len(orig_mats) + 1) else 0
-            for idx, (alb, mr, nrm) in enumerate(mat_tex_names):
-                mi = idx + offset
-                maps = m.materials[mi].maps
-                if alb and alb in self._char_textures:
-                    maps[rl.MATERIAL_MAP_ALBEDO].texture = self._char_textures[alb]
-                if mr and mr in self._char_textures:
-                    maps[rl.MATERIAL_MAP_METALNESS].texture = self._char_textures[mr]
-                    maps[rl.MATERIAL_MAP_ROUGHNESS].texture = self._char_textures[mr]
-                if nrm and nrm in self._char_textures:
-                    maps[rl.MATERIAL_MAP_NORMAL].texture = self._char_textures[nrm]
-            self._char_models[pk] = self._build_char_entry(m, orig_mats)
+        for pk, glb_bytes, orig_mats, mat_tex_names in char_data:
+            self.upload_char_model(pk, glb_bytes, orig_mats, mat_tex_names)
 
     def character_model(self, piece_key: str) -> dict:
         if piece_key not in self._char_models:
@@ -312,8 +385,28 @@ class CombatAssets:
             self._refraction_rt_size = (w, h)
         return self._refraction_rt
 
+    def ensure_duel_ready(self, kinds=()) -> None:
+        """Ensure clips, requested fighters' models/weapons, props, and shared FX are ready."""
+        from ..battle import data
+        self.ensure_clips()
+        piece_keys = [data.PIECE_KEY[k] for k in dict.fromkeys(kinds)]
+        if piece_keys:
+            self._load_characters(piece_keys)
+            weapons = self.manifest.get("weapons", {})
+            for pk in piece_keys:
+                for wkey in self.manifest["pieces"][pk].get("weapons", ()):
+                    wmeta = weapons.get(wkey)
+                    if wmeta and "file" in wmeta:
+                        self.weapon_model(wmeta["file"])
+        for pname in self.manifest.get("props", {}):
+            self.prop(pname)
+        self.get_vfx_resources()
+        self.get_skill_shaders()
+        self.get_vignette_shader()
+
     def preload_all(self) -> None:
         """Preload all 8 character models, shared PBR textures, weapons, arena props, and shared FX."""
+        self.ensure_clips()
         self._load_characters(list(self.manifest["pieces"].keys()))
         for wmeta in self.manifest.get("weapons", {}).values():
             if "file" in wmeta:

@@ -262,7 +262,8 @@ class DuelScene(Scene):
             # Windows audio device around every duel stalled whole processes (16.6).
             rl.init_audio_device()
         if hasattr(self.app, "get_combat_assets"):
-            self.combat = self.app.get_combat_assets(preload=True)
+            self.combat = self.app.get_combat_assets(preload=False)
+            self.combat.ensure_duel_ready((self.setup.attacker_kind, self.setup.defender_kind))
             self._own_combat = False
         else:
             self.combat = CombatAssets(a)

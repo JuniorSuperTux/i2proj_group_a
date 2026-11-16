@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import os
+import time
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Optional
 
 import pyray as rl
+from raylib import rl as C
 
 from .. import config
 from ..render.assets import DEPTH_SLOT, RenderAssets
@@ -15,8 +21,364 @@ from ..render.menu_world import MenuWorld
 from ..ui.fonts import load_fonts
 from .profile import Profile
 from .scene import Scene, SceneManager
+from .tween import damp
 
 log = logging.getLogger("xianqi.app")
+
+
+class CombatPreloader:
+    """Streams combat clips, compacted models, and arenas in the background without boot stalls."""
+
+    GPU_BUDGET_SEC = 0.0045
+
+    def __init__(self, app: "App") -> None:
+        self.app = app
+        self._ex: ThreadPoolExecutor | None = None
+        self._started = False
+        self._done = False
+        self._clips_future: Future | None = None
+        self._clips_pending: list | None = None
+        self._clips_consumed = False
+        self._char_futures: dict[str, Future] = {}
+        self._char_cpu: dict[str, tuple] = {}
+        self._char_png_futures: dict[str, Future] = {}
+        self._char_png_imgs: dict[str, object] = {}
+        self._char_reqs: dict[str, list[str]] = {}
+        self._queued_char_models: set[str] = set()
+        self._arena_futures: dict[tuple[str, str], Future] = {}
+        self._arena_cpu: dict[tuple[str, str], dict] = {}
+        self._arena_tex_imgs: dict[str, object] = {}
+        self._queued_arena_models: set[tuple[str, str]] = set()
+        self._gpu_tasks: deque[tuple[str, object]] = deque()
+        self.alpha: float = 0.0
+        self.progress: float = 0.0
+        self._peak_work: int = 1
+        self._hold_done: float = 0.0
+
+    @property
+    def done(self) -> bool:
+        return self._done
+
+    def _pending_units(self) -> int:
+        return (
+            len(self._gpu_tasks)
+            + (4 if (self._clips_future is not None or self._clips_pending is not None) else 0)
+            + len(self._char_futures) * 3
+            + len(self._char_png_futures)
+            + len(self._char_cpu)
+            + len(self._arena_futures) * 8
+            + len(self._arena_cpu) * 2
+        )
+
+    def start(self) -> None:
+        if self._started:
+            return
+        from ..render.characters import MANIFEST_PATH, load_clips_cpu, prepare_character_cpu
+
+        self._started = True
+        self._done = False
+        self._hold_done = 0.25
+        with open(MANIFEST_PATH, encoding="utf-8") as f:
+            manifest = json.load(f)
+        self._ex = ThreadPoolExecutor(max_workers=4)
+        self._clips_future = self._ex.submit(load_clips_cpu, manifest)
+        for pk, pinfo in manifest.get("pieces", {}).items():
+            self._char_futures[pk] = self._ex.submit(prepare_character_cpu, pk, pinfo["model"])
+        self.queue_env(self.app.env.value)
+        for wmeta in manifest.get("weapons", {}).values():
+            if "file" in wmeta:
+                self._gpu_tasks.append(("weapon", wmeta["file"]))
+        for pname in manifest.get("props", {}):
+            self._gpu_tasks.append(("prop", pname))
+        self._peak_work = max(self._peak_work, self._pending_units(), 1)
+        self.app.assets._preloader = self
+        if self.tick not in self.app.frame_hooks:
+            self.app.frame_hooks.append(self.tick)
+
+    def queue_env(self, env_val: str) -> None:
+        if not self._started or self._ex is None:
+            return
+        from ..battle.arena_view import prepare_arena_cpu
+
+        existing_tex = frozenset(self.app.assets._arena_textures.keys())
+        bundles = self.app.assets._arena_bundles
+        was_done = self._done
+        added = False
+        for slug in ("imperial_palace", "riverside", "scarred_land"):
+            key = (slug, env_val)
+            if key in bundles or key in self._arena_futures or key in self._arena_cpu:
+                continue
+            self._arena_futures[key] = self._ex.submit(prepare_arena_cpu, slug, env_val, existing_tex, False)
+            added = True
+        if added:
+            self._done = False
+            self._hold_done = 0.25
+            if was_done:
+                self._peak_work = 1
+                self.progress = 0.0
+            self._peak_work = max(self._peak_work, self._pending_units(), 1)
+
+    def pop_clips_cpu(self):
+        if self._clips_consumed:
+            return None
+        if self._clips_pending is not None:
+            res = self._clips_pending
+            self._clips_pending = None
+            self._clips_consumed = True
+            return res
+        if self._clips_future is not None:
+            res = self._clips_future.result()
+            self._clips_future = None
+            self._clips_consumed = True
+            return res
+        return None
+
+    def pop_char_cpu(self, pk: str, ca):
+        if pk in self._char_futures:
+            data = self._char_futures.pop(pk).result()
+        elif pk in self._char_cpu:
+            data = self._char_cpu.pop(pk)
+        else:
+            return None
+        for nm in self._char_reqs.pop(pk, ()):
+            if nm in self._char_png_futures:
+                _, img = self._char_png_futures.pop(nm).result()
+                ca.upload_char_texture(nm, img)
+            elif nm in self._char_png_imgs:
+                ca.upload_char_texture(nm, self._char_png_imgs.pop(nm))
+        return data
+
+    def pop_arena_cpu(self, slug: str, env_val: str):
+        from ..battle.arena_view import upload_arena_texture
+
+        key = (slug, env_val)
+        if key in self._arena_futures:
+            cpu_data = self._arena_futures.pop(key).result()
+        elif key in self._arena_cpu:
+            cpu_data = self._arena_cpu.pop(key)
+        else:
+            return None
+        if cpu_data is not None:
+            for tk in cpu_data["mat_albedo_keys"]:
+                if tk is not None and tk in self._arena_tex_imgs:
+                    upload_arena_texture(self.app.assets, tk, self._arena_tex_imgs.pop(tk))
+        return cpu_data
+
+    def _drain_futures(self, ca) -> None:
+        from ..render.characters import decode_char_png_cpu
+
+        if self._clips_future is not None and self._clips_future.done():
+            fut = self._clips_future
+            self._clips_future = None
+            if not self._clips_consumed:
+                self._clips_pending = fut.result()
+                self._gpu_tasks.appendleft(("clips", None))
+
+        for pk in list(self._char_futures):
+            fut = self._char_futures[pk]
+            if not fut.done():
+                continue
+            del self._char_futures[pk]
+            if pk in ca._char_models:
+                continue
+            glb_bytes, orig_mats, mat_tex_names, raw_pngs = fut.result()
+            self._char_cpu[pk] = (glb_bytes, orig_mats, mat_tex_names, {})
+            self._char_reqs[pk] = list(raw_pngs.keys())
+            for nm, blob in raw_pngs.items():
+                if nm not in ca._char_textures and nm not in self._char_png_imgs and nm not in self._char_png_futures:
+                    self._char_png_futures[nm] = self._ex.submit(decode_char_png_cpu, nm, blob)
+
+        for nm in list(self._char_png_futures):
+            fut = self._char_png_futures[nm]
+            if not fut.done():
+                continue
+            del self._char_png_futures[nm]
+            _, img = fut.result()
+            if nm in ca._char_textures or nm in self._char_png_imgs:
+                C.UnloadImage(img)
+            else:
+                self._char_png_imgs[nm] = img
+                self._gpu_tasks.append(("char_tex", nm))
+
+        for pk in list(self._char_cpu):
+            if pk in self._queued_char_models:
+                continue
+            reqs = self._char_reqs.get(pk, ())
+            if all(nm in ca._char_textures or nm in self._char_png_imgs for nm in reqs):
+                self._queued_char_models.add(pk)
+                self._gpu_tasks.append(("char_model", pk))
+
+        for key in list(self._arena_futures):
+            fut = self._arena_futures[key]
+            if not fut.done():
+                continue
+            del self._arena_futures[key]
+            cpu_data = fut.result()
+            if cpu_data is None or key in self.app.assets._arena_bundles:
+                if cpu_data is not None:
+                    for _, img in cpu_data["decoded_images"]:
+                        C.UnloadImage(img)
+                continue
+            decoded = cpu_data["decoded_images"]
+            cpu_data["decoded_images"] = []
+            for tk, img in decoded:
+                if tk in self.app.assets._arena_textures or tk in self._arena_tex_imgs:
+                    C.UnloadImage(img)
+                else:
+                    self._arena_tex_imgs[tk] = img
+                    self._gpu_tasks.append(("arena_tex", tk))
+            self._arena_cpu[key] = cpu_data
+            if key not in self._queued_arena_models:
+                self._queued_arena_models.add(key)
+                self._gpu_tasks.append(("arena_model", key))
+
+    def tick(self, app: "App", _dt: float) -> None:
+        if not self._started or self._done or not getattr(app, "booted", False):
+            return
+        from ..battle.arena_view import finalize_arena_model, upload_arena_texture
+
+        ca = app.get_combat_assets(preload=False, defer_clips=True)
+        self._drain_futures(ca)
+        budget_end = time.perf_counter() + self.GPU_BUDGET_SEC
+        while self._gpu_tasks:
+            kind, payload = self._gpu_tasks.popleft()
+            if kind == "clips":
+                res = self.pop_clips_cpu()
+                if res is not None:
+                    ca.ensure_clips(res)
+            elif kind == "char_tex":
+                img = self._char_png_imgs.pop(payload, None)
+                if img is not None:
+                    ca.upload_char_texture(payload, img)
+            elif kind == "char_model":
+                data = self._char_cpu.pop(payload, None)
+                if data is not None:
+                    glb_bytes, orig_mats, mat_tex_names, _ = data
+                    self._char_reqs.pop(payload, None)
+                    ca.upload_char_model(payload, glb_bytes, orig_mats, mat_tex_names)
+            elif kind == "weapon":
+                ca.weapon_model(payload)
+            elif kind == "prop":
+                ca.prop(payload)
+            elif kind == "arena_tex":
+                img = self._arena_tex_imgs.pop(payload, None)
+                if img is not None:
+                    upload_arena_texture(app.assets, payload, img)
+            elif kind == "arena_model":
+                cpu_data = self._arena_cpu.pop(payload, None)
+                if cpu_data is not None:
+                    finalize_arena_model(app.assets, cpu_data)
+            if time.perf_counter() >= budget_end:
+                break
+        if (
+            not self._gpu_tasks
+            and self._clips_future is None
+            and self._clips_pending is None
+            and not self._char_futures
+            and not self._char_png_futures
+            and not self._arena_futures
+            and not self._char_cpu
+            and not self._arena_cpu
+        ):
+            self._done = True
+
+    def draw_ui(self, app: "App", dt: float) -> None:
+        if not self._started or not getattr(app, "booted", False):
+            return
+        rem = self._pending_units()
+        if rem > self._peak_work:
+            self._peak_work = rem
+        tgt = 1.0 if self._done else max(0.05, min(0.99, 1.0 - rem / max(1, self._peak_work)))
+        self.progress = damp(self.progress, tgt, 10.0, dt)
+        if not self._done:
+            self._hold_done = 0.25
+            self.alpha = min(1.0, self.alpha + dt / 0.16)
+        elif self._hold_done > 0.0:
+            self._hold_done = max(0.0, self._hold_done - dt)
+            self.alpha = min(1.0, self.alpha + dt / 0.16)
+        else:
+            self.alpha = max(0.0, self.alpha - dt / 0.32)
+        if self.alpha <= 0.005:
+            return
+
+        from ..ui.widgets import C as UIC
+        from ..ui.widgets import glow_line, text, ui_scale
+
+        sc = ui_scale()
+        cx, cy = 28.0 * sc, 26.0 * sc
+        r = 11.0 * sc
+        t = app.time
+        a = self.alpha
+
+        C.DrawCircleV((cx, cy), r + 2.5 * sc, (6, 6, 10, int(135 * a)))
+        C.DrawRing((cx, cy), r - 1.2 * sc, r, 0.0, 360.0, 36, (212, 175, 102, int(55 * a)))
+        C.DrawRing((cx, cy), r - 1.2 * sc, r, -90.0, -90.0 + 360.0 * self.progress, 36, (255, 196, 92, int(190 * a)))
+
+        C.BeginBlendMode(C.BLEND_ADDITIVE)
+        a0 = (t * 260.0) % 360.0
+        C.DrawRing((cx, cy), r - 2.5 * sc, r + 2.5 * sc, a0, a0 + 110.0, 24, (0, 229, 255, int(65 * a)))
+        C.DrawRing((cx, cy), r - 1.0 * sc, r + 1.2 * sc, a0, a0 + 110.0, 24, (0, 229, 255, int(230 * a)))
+        b0 = (-t * 190.0) % 360.0
+        C.DrawRing((cx, cy), r - 4.8 * sc, r - 3.0 * sc, b0, b0 + 95.0, 20, (255, 42, 75, int(215 * a)))
+        pulse = 0.85 + 0.25 * math.sin(t * 6.0)
+        C.DrawCircleV((cx, cy), 2.1 * sc * pulse, (255, 196, 92, int(220 * a)))
+        C.EndBlendMode()
+
+        tx = cx + r + 10.0 * sc
+        pct = int(round(self.progress * 100))
+        lbl = f"LOADING ASSETS  {pct}%"
+        lw, _ = text(app.font, lbl, tx, cy - 6.0 * sc, 9.5 * sc, UIC(config.TEXT_DIM, a * 0.92), spacing=1.5)
+        bar_w = max(4.0, lw * self.progress)
+        glow_line(tx + bar_w * 0.5, cy + 6.5 * sc, bar_w, config.RED_ACCENT, config.CYAN_ACCENT, 0.65 * a)
+
+    def shutdown(self) -> None:
+        if self.tick in self.app.frame_hooks:
+            self.app.frame_hooks.remove(self.tick)
+        if getattr(self.app.assets, "_preloader", None) is self:
+            self.app.assets._preloader = None
+        ex = self._ex
+        self._ex = None
+        if ex is not None:
+            ex.shutdown(wait=True, cancel_futures=True)
+        if self._clips_pending is not None and not self._clips_consumed:
+            for _fam, _nm, arr, cnt in self._clips_pending:
+                if cnt > 0:
+                    C.UnloadModelAnimations(arr, cnt)
+        self._clips_pending = None
+        if self._clips_future is not None and self._clips_future.done() and not self._clips_future.cancelled():
+            if not self._clips_consumed:
+                for _fam, _nm, arr, cnt in self._clips_future.result():
+                    if cnt > 0:
+                        C.UnloadModelAnimations(arr, cnt)
+        self._clips_future = None
+        for fut in self._char_png_futures.values():
+            if fut.done() and not fut.cancelled():
+                _, img = fut.result()
+                C.UnloadImage(img)
+        self._char_png_futures.clear()
+        for img in self._char_png_imgs.values():
+            C.UnloadImage(img)
+        self._char_png_imgs.clear()
+        for fut in self._arena_futures.values():
+            if fut.done() and not fut.cancelled():
+                d = fut.result()
+                if d:
+                    for _, img in d["decoded_images"]:
+                        C.UnloadImage(img)
+                    d["decoded_images"].clear()
+        self._arena_futures.clear()
+        for d in self._arena_cpu.values():
+            for _, img in d["decoded_images"]:
+                C.UnloadImage(img)
+            d["decoded_images"].clear()
+        self._arena_cpu.clear()
+        for img in self._arena_tex_imgs.values():
+            C.UnloadImage(img)
+        self._arena_tex_imgs.clear()
+        self._char_futures.clear()
+        self._char_cpu.clear()
+        self._char_reqs.clear()
+        self._gpu_tasks.clear()
 
 
 class App:
@@ -40,6 +402,7 @@ class App:
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
         self.assets.ray_tracing = self.profile.ray_tracing
         self.combat_assets = None
+        self.preloader: Optional[CombatPreloader] = None
         self.booted = False
         self.menu_world = MenuWorld()
         self.scenes = SceneManager()
@@ -91,6 +454,7 @@ class App:
     def set_env(self, env) -> None:
         self.profile.env = env.value
         self.profile.save()
+        self.queue_env_preload(env)
 
     def default_env_value(self) -> str:
         return self.profile.default_env
@@ -100,6 +464,7 @@ class App:
         self.profile.default_env = value
         self.profile.env = self.profile.last_env if value == "last" else value
         self.profile.save()
+        self.queue_env_preload(self.env)
 
     def reset_env_to_default(self) -> None:
         p = self.profile
@@ -107,6 +472,7 @@ class App:
         if p.env != env:
             p.env = env
             p.save()
+        self.queue_env_preload(self.env)
 
     def note_battle_env(self, env) -> None:
         """Record the battlefield of a match that is starting (for 'follow last battle')."""
@@ -114,6 +480,7 @@ class App:
         if self.profile.default_env == "last":
             self.profile.env = env.value
         self.profile.save()
+        self.queue_env_preload(self.env)
 
     def set_fxaa(self, enabled: bool) -> None:
         self.fxaa = bool(enabled)
@@ -153,11 +520,28 @@ class App:
     def set_preferred_side(self, side) -> None:
         self.set_default_side(side)
 
-    def get_combat_assets(self, preload: bool = False):
+    def start_background_preload(self) -> None:
+        if self.preloader is None:
+            self.preloader = CombatPreloader(self)
+        self.preloader.start()
+
+    def queue_env_preload(self, env) -> None:
+        if self.preloader is not None:
+            val = env.value if hasattr(env, "value") else str(env)
+            self.preloader.queue_env(val)
+
+    def shutdown_preload(self) -> None:
+        if self.preloader is not None:
+            self.preloader.shutdown()
+            self.preloader = None
+
+    def get_combat_assets(self, preload: bool = False, defer_clips: bool = False):
         if self.combat_assets is None:
             from ..render.characters import CombatAssets
 
-            self.combat_assets = CombatAssets(self.assets)
+            self.combat_assets = CombatAssets(self.assets, defer_clips=defer_clips)
+        elif not defer_clips:
+            self.combat_assets.ensure_clips()
         if preload:
             self.combat_assets.preload_all()
         return self.combat_assets
@@ -269,6 +653,8 @@ class App:
             else:
                 scene.draw_ui()
         self.scenes.draw_fade()
+        if self.preloader is not None:
+            self.preloader.draw_ui(self, dt)
         if self.show_fps:
             tags = f"{'  RT' if self.ray_tracing else ''}{'  FXAA' if self.fxaa else ''}"
             rl.draw_text_ex(self.font, f"{rl.get_fps()} FPS{tags}",
@@ -305,6 +691,7 @@ class App:
             except Exception:  # pragma: no cover
                 log.exception("scene exit failed")
         self.profile.save()
+        self.shutdown_preload()
         if self._post_rt is not None:
             unload_post_target(self._post_rt)
             self._post_rt = None

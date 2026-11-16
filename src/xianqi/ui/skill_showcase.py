@@ -342,6 +342,15 @@ class FlatShowcaseSlab:
         rl.unload_texture(self.inlay)
 
 
+def get_showcase_slab(assets) -> FlatShowcaseSlab:
+    slab = getattr(assets, "_showcase_slab", None)
+    if slab is None:
+        slab = FlatShowcaseSlab(assets)
+        if hasattr(assets, "_arena_bundles"):
+            assets._showcase_slab = slab
+    return slab
+
+
 # -----------------------------------------------------------------------------
 # Single Skill Showcase Lane (Normal / Special / Ult)
 # -----------------------------------------------------------------------------
@@ -805,11 +814,13 @@ class ShowcaseManager:
     def __init__(self) -> None:
         self.current_kind: Optional[Kind] = None
         self.slab: Optional[FlatShowcaseSlab] = None
+        self._owns_slab: bool = False
         self.lanes: list[ShowcaseLane] = []
 
     def ensure_kind(self, kind: Kind, assets, ca: CombatAssets) -> None:
         if self.slab is None:
-            self.slab = FlatShowcaseSlab(assets)
+            self.slab = get_showcase_slab(assets)
+            self._owns_slab = not hasattr(assets, "_arena_bundles")
         if self.current_kind == kind and len(self.lanes) == 3:
             return
         self.current_kind = kind
@@ -847,5 +858,7 @@ class ShowcaseManager:
     def unload(self) -> None:
         self._unload_lanes()
         if self.slab is not None:
-            self.slab.unload()
+            if getattr(self, "_owns_slab", False):
+                self.slab.unload()
             self.slab = None
+            self._owns_slab = False

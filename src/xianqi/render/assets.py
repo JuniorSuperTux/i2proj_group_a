@@ -251,6 +251,8 @@ class RenderAssets:
         self._meshes: list[GpuMesh] = []
         self._programs: list[ShaderProgram] = []
         self._arena_bundles: dict[tuple[str, str], dict] = {}
+        self._arena_textures: dict[str, object] = {}
+        self._showcase_slab = None
         self.ready = False
         self.env = Env.SEA
         self.ray_tracing = True
@@ -636,14 +638,23 @@ class RenderAssets:
         return tex
 
     def unload(self) -> None:
+        if getattr(self, "_showcase_slab", None) is not None:
+            self._showcase_slab.unload()
+            self._showcase_slab = None
         if hasattr(self, "light"):
             self.light.unload()
         for bundle in self._arena_bundles.values():
             m = bundle["model"]
             for idx, orig_sh in bundle.get("orig_shaders", ()):
                 m.materials[idx].shader = orig_sh
+            for i in range(m.materialCount):
+                if m.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].texture.id > 1:
+                    m.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].texture.id = 0
             C.UnloadModel(m)
         self._arena_bundles.clear()
+        for tex in self._arena_textures.values():
+            C.UnloadTexture(tex)
+        self._arena_textures.clear()
         for m in self._meshes:
             m.unload()
         for t in self._textures:
