@@ -858,13 +858,13 @@
    },
    "Anim_Climb_Enter": {
     "file": "anims/blade/Anim_Climb_Enter.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    },
    "Anim_Climb_Exit": {
     "file": "anims/blade/Anim_Climb_Exit.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    }
@@ -1004,13 +1004,13 @@
    },
    "Anim_Climb_Enter": {
     "file": "anims/polearm/Anim_Climb_Enter.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    },
    "Anim_Climb_Exit": {
     "file": "anims/polearm/Anim_Climb_Exit.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    }
@@ -1126,13 +1126,13 @@
    },
    "Anim_Climb_Enter": {
     "file": "anims/chains/Anim_Climb_Enter.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    },
    "Anim_Climb_Exit": {
     "file": "anims/chains/Anim_Climb_Exit.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    }
@@ -1236,13 +1236,13 @@
    },
    "Anim_Climb_Enter": {
     "file": "anims/bow/Anim_Climb_Enter.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    },
    "Anim_Climb_Exit": {
     "file": "anims/bow/Anim_Climb_Exit.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    }
@@ -1340,13 +1340,13 @@
    },
    "Anim_Climb_Enter": {
     "file": "anims/cannon/Anim_Climb_Enter.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    },
    "Anim_Climb_Exit": {
     "file": "anims/cannon/Anim_Climb_Exit.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    }
@@ -1468,13 +1468,13 @@
    },
    "Anim_Climb_Enter": {
     "file": "anims/sword/Anim_Climb_Enter.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    },
    "Anim_Climb_Exit": {
     "file": "anims/sword/Anim_Climb_Exit.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    }
@@ -1590,13 +1590,13 @@
    },
    "Anim_Climb_Enter": {
     "file": "anims/csword/Anim_Climb_Enter.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    },
    "Anim_Climb_Exit": {
     "file": "anims/csword/Anim_Climb_Exit.glb",
-    "frames": 17,
+    "frames": 25,
     "fps": 60,
     "loop": false
    }

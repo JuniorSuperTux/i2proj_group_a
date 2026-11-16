@@ -220,143 +220,169 @@ def _climb_hand(side, z, x, reach):
     return h if side == "R" else mirror_hand(h)
 
 
-def climb_keys(g, family, top=False):
-    """56-frame loop: R hand reaches, L foot steps up, L hand reaches, R foot steps up.
-    Planted hands and feet slide down in body space (the body is rising past them),
-    so in game they look fixed on the wall while the climber moves up."""
-    N = 72
-    # Big moves (22): each reach goes from chest height to a full overhead stretch and each
-    # step brings the knee high, so one action climbs ~0.85 m (slower, fewer moves).
-    HI, LO = 1.95, 1.10               # hand contact range (z)
-    # Feet: capped at knee-to-hip height so the leg IK never folds flat (it flipped wildly),
-    # with a longer stepping share so the feet still climb as fast as the hands.
-    FHI, FLO = 0.68, 0.08
-    FREACH = 1.0 - 0.6 * (FHI - FLO) / (HI - LO)
-    if top:
-        N = 56
-        FREACH = 0.26
-        # Near the top of the wall (22): hands stay low on the face with the elbows bent
-        # hard in toward the body, so nothing reaches up into empty air above the edge.
-        HI, LO = 1.42, 1.12
-        FHI, FLO = 0.50, 0.13
+def _climb_pose(g, t, top=False):
+    HI, LO = (1.42, 1.12) if top else (1.95, 1.10)
+    FHI, FLO = (0.50, 0.13) if top else (0.68, 0.08)
+    FREACH = 0.26 if top else 1.0 - 0.6 * (FHI - FLO) / (HI - LO)
 
-    def limb(t, start, reach_len, hi, lo):
+    def limb(u_t, start, reach_len, hi, lo):
         """Contact for most of the cycle (sliding hi -> lo), then a quick reach back up."""
-        u = (t - start) % 1.0
+        u = (u_t - start) % 1.0
         if u < reach_len:                        # reaching: lo -> hi with ease
             r = ease(u / reach_len)
             return lerp(lo, hi + 0.03, r) - 0.03 * r * r, u / reach_len
         v = (u - reach_len) / (1.0 - reach_len)
         return lerp(hi, lo, v), 0.0
 
-    def pose_at(t):
-        zR, rR = limb(t, 0.00, 0.40, HI, LO)
-        zL, rL = limb(t, 0.50, 0.40, HI, LO)
-        fLz, sL = limb(t, 0.22, FREACH, FHI, FLO)
-        fRz, sR = limb(t, 0.72, FREACH, FHI, FLO)
-        # Weight shifts toward the supporting side; the hips rise as a leg pushes.
-        shift = 0.05 * math.sin(TAU * (t - 0.12))
-        lift = 0.03 * math.sin(2 * TAU * (t - 0.18))
-        look = 14.0 * math.cos(TAU * t)          # head turns toward the reaching hand
-        pose = P(g, hips=(shift, -0.07, -0.02 + lift),
-                 hipsrot=[("Y", -6.0 * math.sin(TAU * (t - 0.12))), ("Z", 4.0 * math.cos(TAU * t))],
-                 spine=[("X", -6.0), ("Y", 5.0 * math.sin(TAU * (t - 0.05)))],
-                 chest=[("Z", -6.0 * math.cos(TAU * t)), ("X", -2.0)],
-                 head=[("X", -24.0 - 6.0 * max(rR, rL)), ("Z", look)],
-                 hR=_climb_hand("R", zR, (0.26 if top else 0.20) + 0.03 * rR, rR),
-                 hL=_climb_hand("L", zL, (0.26 if top else 0.20) + 0.03 * rL, rL),
-                 fL=(0.15, -0.26 + 0.05 * math.sin(math.pi * sL), fLz),
-                 fR=(-0.15, -0.26 + 0.05 * math.sin(math.pi * sR), fRz),
-                 # elbows down and out, knees out to the sides (frog stance)
-                 pole_R=(-0.50, 0.30, 0.80) if top else (-0.55, -0.05, 1.00),
-                 pole_L=(0.50, 0.30, 0.80) if top else (0.55, -0.05, 1.00),
-                 lpole_L=(0.32, -0.70, 0.50), lpole_R=(-0.32, -0.70, 0.50),
-                 gripR=0.30 + 0.45 * rR, gripL=0.30 + 0.45 * rL)        # fingers curl while reaching, open to grip
-        return pose
+    zR, rR = limb(t, 0.00, 0.40, HI, LO)
+    zL, rL = limb(t, 0.50, 0.40, HI, LO)
+    fLz, sL = limb(t, 0.22, FREACH, FHI, FLO)
+    fRz, sR = limb(t, 0.72, FREACH, FHI, FLO)
+    # Weight shifts toward the supporting side; the hips rise as a leg pushes.
+    shift = 0.05 * math.sin(TAU * (t - 0.12))
+    lift = 0.03 * math.sin(2 * TAU * (t - 0.18))
+    look = 14.0 * math.cos(TAU * t)          # head turns toward the reaching hand
+    return P(g, hips=(shift, -0.07, -0.02 + lift),
+             hipsrot=[("Y", -6.0 * math.sin(TAU * (t - 0.12))), ("Z", 4.0 * math.cos(TAU * t))],
+             spine=[("X", -6.0), ("Y", 5.0 * math.sin(TAU * (t - 0.05)))],
+             chest=[("Z", -6.0 * math.cos(TAU * t)), ("X", -2.0)],
+             head=[("X", -24.0 - 6.0 * max(rR, rL)), ("Z", look)],
+             hR=_climb_hand("R", zR, (0.26 if top else 0.20) + 0.03 * rR, rR),
+             hL=_climb_hand("L", zL, (0.26 if top else 0.20) + 0.03 * rL, rL),
+             fL=(0.15, -0.26 + 0.05 * math.sin(math.pi * sL), fLz),
+             fR=(-0.15, -0.26 + 0.05 * math.sin(math.pi * sR), fRz),
+             # elbows down and out, knees out to the sides (frog stance)
+             pole_R=(-0.50, 0.30, 0.80) if top else (-0.55, -0.05, 1.00),
+             pole_L=(0.50, 0.30, 0.80) if top else (0.55, -0.05, 1.00),
+             lpole_L=(0.32, -0.70, 0.50), lpole_R=(-0.32, -0.70, 0.50),
+             gripR=0.30 + 0.45 * rR, gripL=0.30 + 0.45 * rL)        # fingers curl while reaching, open to grip
 
-    return _loop(pose_at, N, step=2)
+
+def climb_keys(g, family, top=False):
+    """72-frame (56-frame near top) loop: R hand reaches, L foot steps up, L hand reaches, R foot steps up.
+    Planted hands and feet slide down in body space (the body is rising past them),
+    so in game they look fixed on the wall while the climber moves up."""
+    N = 56 if top else 72
+    return _loop(lambda t: _climb_pose(g, t, top=top), N, step=2)
+
+
+_CLIMB_LEFT_GRIP = {"blade": -0.10, "polearm": -0.38, "cannon": 0.24}
+
+
+def _guard_hands(g, family):
+    hR = g["hR"]
+    if "hL" in g:
+        return hR, g["hL"]
+    p, d, n = hR
+    d = Vector(d).normalized()
+    return hR, (Vector(p) + d * _CLIMB_LEFT_GRIP[family], d, -Vector(n))
+
+
+def _lerp_hand(ha, hb, t, z_lift=0.0):
+    pa, da, na = ha
+    pb, db, nb = hb
+    p = Vector(pa).lerp(Vector(pb), t) + Vector((0.0, 0.0, z_lift))
+    d = Vector(da).lerp(Vector(db), t)
+    d = d.normalized() if d.length > 1e-4 else Vector(db).normalized()
+    n = Vector(na).lerp(Vector(nb), t)
+    n = n.normalized() if n.length > 1e-4 else Vector(nb).normalized()
+    return (p, d, n)
 
 
 def climb_enter_keys(g, family):
-    """Snappy 16-frame (~0.27s) transition from upright standing/running into wall climb.
-    Arms sweep cleanly in front of the torso and knees bend with outward poles so
-    meshes never pinch or deform."""
-    gather = P(
-        g, hips=(0.0, -0.02, -0.06), hipsrot=[], spine=[("X", 12.0)], chest=[("X", 2.0)], head=[("X", -12.0)],
-        hR=(V(-0.23, -0.30, 1.18), V(0.85, -0.42, 0.31).normalized(), V(0.0, -1.0, 0.0)),
-        hL=(V(0.23, -0.30, 1.20), V(-0.85, -0.42, 0.31).normalized(), V(0.0, -1.0, 0.0)),
-        fL=(0.14, -0.14, 0.11), fR=(-0.14, 0.08, 0.11),
-        pole_R=(-0.50, 0.14, 0.90), pole_L=(0.50, 0.14, 0.90),
-        lpole_L=(0.24, -0.70, 0.55), lpole_R=(-0.24, -0.70, 0.55),
+    """0.40s (24-frame) transition from locomotion into wall climb.
+    Right hand braces on the wall at chest height while the left hand arcs cleanly overhead
+    to grab the high hold, then pulls in smoothly to frame 0 of Anim_Climb."""
+    approach = P(
+        g, hips=(0.0, -0.01, -0.06), hipsrot=[("Z", -3.0)],
+        spine=[("X", 10.0)], chest=[("Z", -3.0), ("X", 2.0)], head=[("X", -12.0)],
+        hR=(V(-0.22, -0.26, 1.18), V(0.70, -0.60, 0.38).normalized(), V(0.0, -1.0, 0.0)),
+        hL=(V(0.22, -0.26, 1.24), V(-0.70, -0.60, 0.38).normalized(), V(0.0, -1.0, 0.0)),
+        fL=(0.14, -0.18, 0.11), fR=(-0.14, 0.10, 0.12),
+        pole_R=(-0.48, 0.18, 0.92), pole_L=(0.48, 0.18, 0.92),
+        lpole_L=(0.20, -0.70, 0.55), lpole_R=(-0.20, -0.70, 0.55),
         gripR=0.55, gripL=0.55,
     )
-    lunge = P(
-        gather, hips=(0.01, -0.06, -0.05), spine=[("X", 3.0)], chest=[("X", -1.0)], head=[("X", -18.0)],
-        hR=_climb_hand("R", 1.66, 0.21, 0.28),
-        hL=_climb_hand("L", 1.24, 0.22, 0.05),
-        fL=(0.15, -0.25, 0.32), fR=(-0.15, -0.10, 0.14),
-        pole_R=(-0.54, 0.04, 0.96), pole_L=(0.54, 0.04, 0.96),
-        lpole_L=(0.30, -0.70, 0.52), lpole_R=(-0.30, -0.70, 0.52),
-        gripR=0.45, gripL=0.35,
+    plant_reach = P(
+        approach, hips=(-0.01, -0.05, -0.05), hipsrot=[("Y", 2.0), ("Z", 2.0)],
+        spine=[("X", 3.0), ("Y", -1.0)], chest=[("Z", -3.0), ("X", 0.0)], head=[("X", -18.0), ("Z", 6.0)],
+        hR=_climb_hand("R", 1.24, 0.21, 0.04),
+        hL=_climb_hand("L", 1.54, 0.22, 0.25),
+        fL=(0.15, -0.25, 0.30), fR=(-0.15, -0.06, 0.16),
+        pole_R=(-0.52, 0.04, 0.96), pole_L=(0.52, 0.04, 0.96),
+        lpole_L=(0.28, -0.70, 0.52), lpole_R=(-0.28, -0.70, 0.52),
+        gripR=0.35, gripL=0.48,
     )
-    pull = P(
-        lunge, hips=(-0.02, -0.07, -0.04), hipsrot=[("Y", 3.0), ("Z", 2.0)],
-        spine=[("X", -3.0), ("Y", -1.0)], chest=[("Z", -3.0), ("X", -2.0)],
-        head=[("X", -20.0), ("Z", 8.0)],
-        hR=_climb_hand("R", 1.22, 0.20, 0.05),
-        hL=_climb_hand("L", 1.70, 0.20, 0.15),
-        fL=(0.15, -0.26, 0.22), fR=(-0.15, -0.24, 0.36),
-        pole_R=(-0.55, -0.04, 0.98), pole_L=(0.55, -0.04, 0.98),
-        lpole_L=(0.32, -0.70, 0.50), lpole_R=(-0.32, -0.70, 0.50),
-        gripR=0.35, gripL=0.40,
+    high_grab = P(
+        plant_reach, hips=(-0.022, -0.065, -0.045), hipsrot=[("Y", 3.5), ("Z", 3.5)],
+        spine=[("X", -4.0), ("Y", -1.4)], chest=[("Z", -5.0), ("X", -1.5)], head=[("X", -22.0), ("Z", 11.0)],
+        hR=_climb_hand("R", 1.15, 0.20, 0.0),
+        hL=_climb_hand("L", 1.85, 0.20, 0.12),
+        fL=(0.15, -0.26, 0.36), fR=(-0.15, -0.22, 0.32),
+        pole_R=(-0.54, -0.04, 0.99), pole_L=(0.54, -0.04, 0.99),
+        lpole_L=(0.31, -0.70, 0.50), lpole_R=(-0.31, -0.70, 0.50),
+        gripR=0.31, gripL=0.40,
     )
-    latch = P(
-        pull, hips=(-0.03, -0.07, -0.04), hipsrot=[("Y", 4.0), ("Z", 3.0)],
-        spine=[("X", -5.0), ("Y", -1.5)], chest=[("Z", -5.0), ("X", -2.0)],
-        head=[("X", -22.0), ("Z", 12.0)],
-        hR=_climb_hand("R", 1.14, 0.20, 0.0),
-        hL=_climb_hand("L", 1.72, 0.20, 0.0),
-        fL=(0.15, -0.26, 0.18), fR=(-0.15, -0.23, 0.34),
-        pole_R=(-0.55, -0.05, 1.00), pole_L=(0.55, -0.05, 1.00),
-        lpole_L=(0.32, -0.70, 0.50), lpole_R=(-0.32, -0.70, 0.50),
-        gripR=0.32, gripL=0.32,
+    latch = _climb_pose(g, 0.0)
+    pull_in = P(
+        latch, hips=(-0.030, -0.07, -0.045),
+        hR=_climb_hand("R", 1.12, 0.20, 0.0),
+        hL=_climb_hand("L", 1.82, 0.20, 0.03),
+        fL=(0.15, -0.26, 0.38), fR=(-0.15, -0.215, 0.36),
+        gripR=0.30, gripL=0.34,
     )
-    return (16, [(0, gather), (5, lunge), (11, pull), (16, latch)])
+    return (24, [(0, approach), (6, plant_reach), (13, high_grab), (19, pull_in), (24, latch)])
 
 
 def climb_exit_keys(g, family):
-    """Snappy 16-frame (~0.27s) transition from climbing back to upright stance."""
-    brace = P(
-        g, hips=(0.0, -0.06, -0.07), hipsrot=[], spine=[("X", 12.0)], chest=[("X", 2.0)], head=[("X", -12.0)],
-        hR=_climb_hand("R", 1.16, 0.24, 0.15),
-        hL=_climb_hand("L", 1.20, 0.24, 0.15),
-        fL=(0.15, -0.22, 0.30), fR=(-0.15, -0.14, 0.18),
-        pole_R=(-0.50, 0.25, 0.85), pole_L=(0.50, 0.25, 0.85),
-        lpole_L=(0.24, -0.70, 0.55), lpole_R=(-0.24, -0.70, 0.55),
+    """0.40s (24-frame) mantle/vault transition from climbing onto the ledge and back to weapon guard."""
+    g_hR, g_hL = _guard_hands(g, family)
+    ledge_catch = P(
+        g, hips=(0.0, -0.07, -0.05), hipsrot=[("Y", 2.0), ("Z", 2.0)],
+        spine=[("X", -2.0)], chest=[("Z", -2.0), ("X", 0.0)], head=[("X", -16.0), ("Z", 4.0)],
+        hR=_climb_hand("R", 1.28, 0.22, 0.04),
+        hL=_climb_hand("L", 1.36, 0.22, 0.04),
+        fL=(0.15, -0.26, 0.44), fR=(-0.15, -0.21, 0.26),
+        pole_R=(-0.52, 0.12, 0.92), pole_L=(0.52, 0.12, 0.92),
+        lpole_L=(0.28, -0.70, 0.52), lpole_R=(-0.28, -0.70, 0.52),
         gripR=0.35, gripL=0.35,
     )
+    press_R = (V(-0.24, -0.32, 0.95), V(0.10, -0.96, -0.24).normalized(), V(0.0, 0.24, -0.97).normalized())
+    press_L = (V(0.24, -0.32, 0.97), V(-0.10, -0.96, -0.24).normalized(), V(0.0, 0.24, -0.97).normalized())
+    mantle_press = P(
+        ledge_catch, hips=(0.015, -0.04, -0.10), hipsrot=[("Y", -4.0), ("Z", 4.0)],
+        spine=[("X", 20.0)], chest=[("Z", -4.0), ("X", 6.0)], head=[("X", -14.0), ("Z", 2.0)],
+        hR=press_R, hL=press_L,
+        fL=(0.16, -0.25, 0.36), fR=(-0.14, 0.02, 0.20),
+        pole_R=(-0.46, 0.34, 1.08), pole_L=(0.46, 0.34, 1.08),
+        lpole_L=(0.24, -0.70, 0.55), lpole_R=(-0.24, -0.70, 0.55),
+        gripR=0.45, gripL=0.45,
+    )
     step_up = P(
-        brace, hips=(0.0, -0.03, -0.08), spine=[("X", 9.0)], chest=[("Z", -3.0), ("X", 2.0)],
-        head=[("Z", 2.0), ("X", -6.0)],
-        hR=(V(-0.23, -0.32, 1.12), V(0.25, -0.72, 0.65).normalized(), V(1.0, 0.0, 0.0)),
-        hL=(V(0.23, -0.32, 1.14), V(-0.25, -0.72, 0.65).normalized(), V(-1.0, 0.0, 0.0)),
-        fL=(0.16, -0.16, 0.16), fR=(-0.14, 0.08, 0.10),
-        pole_R=(-0.52, 0.35, 0.90), pole_L=(0.52, 0.35, 0.90),
-        lpole_L=(0.20, -0.70, 0.55), lpole_R=(-0.20, -0.70, 0.55),
-        gripR=0.75, gripL=0.75,
+        g, hips=(0.01, 0.0, -0.11), hipsrot=[("Z", -4.0)],
+        spine=[("X", 14.0)], chest=[("Z", -6.0), ("X", 2.0)], head=[("X", -6.0), ("Z", 4.0)],
+        hR=_lerp_hand(press_R, g_hR, 0.52, z_lift=0.05),
+        hL=_lerp_hand(press_L, g_hL, 0.52, z_lift=0.05),
+        fL=(0.16, -0.20, 0.10), fR=(-0.14, 0.14, 0.18),
+        pole_R=(-0.52, 0.40, 0.95), pole_L=(0.52, 0.40, 0.95),
+        lpole_L=(0.17, -0.70, 0.55), lpole_R=(-0.17, -0.70, 0.55),
+        gripR=0.78, gripL=0.78,
     )
     settle = P(
-        g, hips=(0.0, 0.0, -0.06), spine=[("X", 6.0)], chest=[("Z", -8.0)], head=[("Z", 6.0)],
-        fL=(0.16, -0.12, 0.09), fR=(-0.14, 0.14, 0.09),
-        pole_R=(-0.55, 0.42, 0.94), pole_L=(0.55, 0.42, 0.94),
-        lpole_L=(0.14, -0.70, 0.55), lpole_R=(-0.14, -0.70, 0.55),
+        g, hips=(0.0, 0.015, -0.085),
+        hR=_lerp_hand(press_R, g_hR, 0.90),
+        hL=_lerp_hand(press_L, g_hL, 0.90),
+        fL=(0.16, -0.14, 0.09), fR=(-0.14, 0.16, 0.09),
+        pole_R=(-0.55, 0.44, 0.95), pole_L=(0.55, 0.44, 0.95),
+        lpole_L=(0.13, -0.70, 0.55), lpole_R=(-0.13, -0.70, 0.55),
+        gripR=0.95, gripL=0.95,
     )
     stand = P(
         g,
         pole_R=(-0.55, 0.45, 0.95), pole_L=(0.55, 0.45, 0.95),
         lpole_L=(0.12, -0.70, 0.55), lpole_R=(-0.12, -0.70, 0.55),
     )
-    return (16, [(0, brace), (6, step_up), (11, settle), (16, stand)])
+    return (24, [(0, ledge_catch), (6, mantle_press), (13, step_up), (19, settle), (24, stand)])
 
 
 # ── mocap run (Quaternius UAL Sprint_Loop, CC0) ──────────────────────────────

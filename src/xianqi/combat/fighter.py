@@ -448,6 +448,11 @@ class Fighter:
             and self.rig.clip == "Anim_Climb_Exit"
             and not self.rig.clip_done()
         )
+        leaving_climb = (
+            self.state == State.CLIMB
+            and st in (State.IDLE, State.RUN)
+            and "Anim_Climb_Exit" in self.rig.assets.clips[self.family]
+        )
         leaving_attack = self.state == State.ATTACK and st != State.ATTACK
         if self.dash_left > 0.0 and st != State.DASH and not (self.state in (State.DASH, *DASH_CARRY)
                                                              and st in DASH_CARRY):
@@ -493,7 +498,7 @@ class Fighter:
             fw = self.rig.forward()                 # step into the swing (22)
             self.velocity = (fw[0] * ATTACK_STEP, self.velocity[1], fw[2] * ATTACK_STEP)
         if not keep_climb_exit:
-            clip = self.clip_for(st)
+            clip = "Anim_Climb_Exit" if leaving_climb else self.clip_for(st)
             if st == State.CLIMB:
                 self.rig.leg_w = 0.0
                 self.rig.pitch_w = 0.0
@@ -641,7 +646,12 @@ class Fighter:
             self.yaw += dt * HELI_SPIN
             return
         if st == State.CLIMB:
-            self.yaw = math.atan2(-self.climb_n[0], -self.climb_n[2])
+            target = math.atan2(-self.climb_n[0], -self.climb_n[2])
+            if self.rig.clip == "Anim_Climb_Enter" and not self.rig.clip_done():
+                dyaw = (target - self.yaw + math.pi) % (2 * math.pi) - math.pi
+                self.yaw += dyaw * min(1.0, dt * 26.0)
+            else:
+                self.yaw = target
             return
         if st == State.MISSILE:
             self.yaw = math.atan2(self.missile_dir[0], self.missile_dir[2])
@@ -1068,7 +1078,7 @@ class Fighter:
             self.position = (x, max(min_y, min(y, b.top - 0.45)), z)
             self.velocity = (0.0, 0.0, 0.0)
 
-        if self.rig.clip == "Anim_Climb_Enter":
+        if self.rig.clip == "Anim_Climb_Enter" and not self.rig.clip_done():
             self.rig.speed = 1.0
             return
         ref = CLIMB_REF_TOP if self.rig.clip == "Anim_Climb_Top" else CLIMB_REF
@@ -1088,8 +1098,6 @@ class Fighter:
         self.climb_cd = CLIMB_COOLDOWN
         self.climb_box = None
         self.enter(st)
-        if st in (State.IDLE, State.RUN) and "Anim_Climb_Exit" in self.rig.assets.clips[self.family]:
-            self.rig.play("Anim_Climb_Exit", restart=True, speed=1.0)
         self.events.append(("climb", State.CLIMB, False))
 
     def _physics(self, dt: float, it: Intent) -> None:
@@ -1489,7 +1497,7 @@ class Fighter:
             running = rig.clip == "Anim_Run"
             want = "Anim_Run" if s > full * (WALK_TO_RUN - (0.08 if running else 0.0)) else "Anim_Walk"
             if rig.clip != want:
-                rig.blend_loop(want)
+                rig.blend_loop(want) if rig.clip in ("Anim_Walk", "Anim_Run") else rig.play(want)
             rig.speed = max(0.45, min(2.6, s / (RUN_REF if want == "Anim_Run" else WALK_REF)))
         elif self.state == State.AIRBORNE and rig.clip == "Anim_Jump" and self.velocity[1] < -0.5                 and "Anim_Fall" in clips:
             rig.play("Anim_Fall")

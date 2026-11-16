@@ -41,7 +41,7 @@ from .gl import ShaderProgram
 MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
 CROSSFADE_SEC = 0.12
 CLIMB_TRANSITION_CLIPS = {"Anim_Climb_Enter", "Anim_Climb_Exit"}
-CLIMB_TRANSITION_FADE = 0.08
+CLIMB_TRANSITION_FADE = 0.07
 GRIP_CLEAR = 0.08            # melee hit boxes start this far past the grip (weapon-local m)
 TEAM_RGB = {Side.RED: (1.0, 0.16, 0.29), Side.BLACK: (0.0, 0.9, 1.0)}
 

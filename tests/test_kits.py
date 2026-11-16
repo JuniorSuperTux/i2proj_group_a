@@ -111,7 +111,9 @@ class _DummyRig:
         self.yaw = 0.0
         self.position = (0.0, 0.0, 0.0)
         self.clip = "Anim_Idle"
+        self.prev_clip = None
         self.clip_time = 0.0
+        self.play_history = []
         self.speed = 1.0
         self.frozen = False
         self.hit_flash = 0.0
@@ -139,20 +141,24 @@ class _DummyRig:
         pass
 
     def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
+        if clip == self.clip and not restart:
+            return
+        self.prev_clip = self.clip
         self.clip = clip
         if restart:
             self.clip_time = 0.0
         self.speed = speed
+        self.play_history.append((self.prev_clip, self.clip))
 
     def blend_loop(self, clip: str) -> None:
-        self.clip = clip
+        self.play(clip)
 
     def clip_frame(self) -> float:
         return self.clip_time * 30.0
 
     def clip_length(self, clip: str | None = None) -> float:
         c = clip or self.clip
-        return 16.0 / 60.0 if c in ("Anim_Climb_Enter", "Anim_Climb_Exit") else 1.0
+        return 24.0 / 60.0 if c in ("Anim_Climb_Enter", "Anim_Climb_Exit") else 1.0
 
     def clip_done(self) -> bool:
         return self.clip_time >= self.clip_length()
@@ -314,7 +320,7 @@ class TestTerrainLocomotionAndTransitions(unittest.TestCase):
                 self.assertIn(cname, clips, fam)
                 meta = clips[cname]
                 self.assertFalse(meta["loop"])
-                self.assertLessEqual(meta["frames"], 18)
+                self.assertLessEqual((meta["frames"] - 1) / meta["fps"], 0.40 + 1e-6)
                 self.assertTrue(os.path.exists(os.path.join(config.ASSET_DIR, meta["file"])), meta["file"])
 
         # Runtime state & clip transitions against a climbable wall
@@ -343,9 +349,13 @@ class TestTerrainLocomotionAndTransitions(unittest.TestCase):
         self.assertIn("Anim_Climb_Enter", clips_only)
         self.assertIn("Anim_Climb", clips_only)
         self.assertIn("Anim_Climb_Exit", clips_only)
+        # Anim_Climb_Exit transitions directly from climbing (not through Anim_Idle)
+        exit_plays = [p for p in f.rig.play_history if p[1] == "Anim_Climb_Exit"]
+        self.assertEqual(len(exit_plays), 1)
+        self.assertIn(exit_plays[0][0], ("Anim_Climb", "Anim_Climb_Top"))
         # Anim_Climb_Exit survives IDLE -> RUN transition instead of being cancelled on frame 1
         exit_frames = sum(1 for c in clips_only if c == "Anim_Climb_Exit")
-        self.assertGreaterEqual(exit_frames, 12)
+        self.assertGreaterEqual(exit_frames, 20)
         # Camera / visual position never teleports across a climb vault (< 0.25m in one 1/60s step)
         self.assertLess(max_vis_step, 0.25)
         self.assertGreater(f.position[1], 2.9)
