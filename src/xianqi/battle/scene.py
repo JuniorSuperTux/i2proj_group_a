@@ -44,6 +44,7 @@ from .arena_view import HALF, SPOT_HEIGHT, ArenaView
 from .camera import ThirdPersonCamera, crosshair_target, sample_intent
 from .duel import RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
 from .hud import BattleHUD
+from .suit_ring import SuitRingRenderer
 from .water import ArenaWater
 
 DEBUG_DAMAGE = 15.0
@@ -297,6 +298,8 @@ class DuelScene(Scene):
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
+        if getattr(self, "suit_rings", None) is None:
+            self.suit_rings = SuitRingRenderer(self.app.fonts)
         self.vfx.clear()
         self.water = ArenaWater()
         self._clashes_seen = 0
@@ -318,6 +321,9 @@ class DuelScene(Scene):
         self.sim.unload()
         self.arena.unload()
         self.hud.unload()
+        if getattr(self, "suit_rings", None) is not None:
+            self.suit_rings.unload()
+            self.suit_rings = None
         self.vfx.unload()
         self.skill.unload()
         if self._own_sound:
@@ -744,6 +750,17 @@ class DuelScene(Scene):
                 })
         return out
 
+    def _suit_ring_alpha(self) -> float:
+        d = self.driver
+        if d.phase not in ("fight", "result", "done"):
+            return 0.0
+        if self._intro_skip:
+            return 1.0
+        if self._fight_t < 6.40:
+            return 0.0
+        u = min(1.0, (self._fight_t - 6.40) / 1.00)
+        return u * u * (3.0 - 2.0 * u)
+
     def _return_to_board(self) -> None:
         if self._returned:
             return
@@ -891,6 +908,13 @@ class DuelScene(Scene):
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
         self.vfx.draw_ghosts()
         self.vfx.draw_world(self.camera.cam)
+        ring_alpha = self._suit_ring_alpha()
+        if ring_alpha > 0.01 and getattr(self, "suit_rings", None) is not None:
+            visible_fighters = {
+                s: f for s, f in self.sim.fighters.items()
+                if not (f is self.sim.local and self.camera.first_person)
+            }
+            self.suit_rings.draw(self.sim.state, visible_fighters, view_pos, t, ring_alpha)
         if self.show_hitboxes:
             self._draw_hitboxes()
         rl.rl_enable_depth_mask()
