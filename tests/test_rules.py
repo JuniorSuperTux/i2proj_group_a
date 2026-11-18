@@ -135,10 +135,33 @@ class MovementTests(unittest.TestCase):
         self.assertEqual(len(self.targets(b, 4, 4)), 8 + 9 + 4 + 4 + 4 + 4)
 
     def test_promotion(self):
+        # Chaos (unrestricted=True): Soldier promotes to Queen (Dragon) on enemy baseline
         m = Match(start_fen="4k4/2P6/9/9/9/9/9/9/9/4K4 r")
         rec = m.apply(Move(2, 8, 2, 9))
         self.assertTrue(rec.promoted)
         self.assertEqual(m.board.get(2, 9), Piece(Kind.QUEEN, Side.RED))
+
+    def test_no_promotion_in_standard_xiangqi(self):
+        # Standard Xiangqi (unrestricted=False): Soldiers do not promote on enemy baseline
+        red_fen = "4k4/2P6/9/9/9/9/9/9/9/4K4 r"
+        m_std = Match(start_fen=red_fen, unrestricted=False)
+        rec = m_std.apply(Move(2, 8, 2, 9))
+        self.assertFalse(rec.promoted)
+        self.assertEqual(m_std.board.get(2, 9), Piece(Kind.SOLDIER, Side.RED))
+        self.assertFalse(rules.promotes(Piece(Kind.SOLDIER, Side.RED), 9, unrestricted=False))
+        # Soldier on enemy baseline can still move sideways along the baseline, not off-board
+        self.assertEqual(set(rules.piece_targets(m_std.board, 2, 9, unrestricted=False)), {(1, 9), (3, 9)})
+
+        # Black soldier reaching rank 0 also stays a Soldier in standard mode
+        black_fen = "4k4/9/9/9/9/9/9/9/2p6/4K4 b"
+        m_blk = Match(start_fen=black_fen, unrestricted=False)
+        rec_b = m_blk.apply(Move(2, 1, 2, 0))
+        self.assertFalse(rec_b.promoted)
+        self.assertEqual(m_blk.board.get(2, 0), Piece(Kind.SOLDIER, Side.BLACK))
+
+        # Replay preserves non-promotion in standard mode
+        m_rep = Match.replay(["2829"], start_fen=red_fen, unrestricted=False)
+        self.assertEqual(m_rep.board.get(2, 9), Piece(Kind.SOLDIER, Side.RED))
 
 
 class MatchTests(unittest.TestCase):
@@ -273,6 +296,35 @@ class ArenaTests(unittest.TestCase):
         self.assertIs(select_arena(4, 6), Arena.RIVERSIDE)
         self.assertIs(select_arena(0, 0), Arena.BATTLE_SCARRED_LAND)
         self.assertIs(select_arena(8, 8), Arena.BATTLE_SCARRED_LAND)
+
+
+class LobbyLayoutTests(unittest.TestCase):
+    def test_page_columns_stay_within_narrow_windows(self):
+        from xianqi.ui.widgets import page_columns
+        for w, sc in ((1600, 1.0), (900, 0.65), (640, 0.6), (500, 0.6), (400, 0.6)):
+            left, right, lw, rw = page_columns(w, sc)
+            self.assertGreaterEqual(left, 16.0 - 1e-6)
+            self.assertLessEqual(left + lw, right)
+            self.assertLessEqual(right + rw, w - 16.0 + 1e-6)
+
+    def test_join_lobby_meta_wraps_without_overflow(self):
+        from unittest import mock
+        from xianqi.scenes import join_lobby
+        from xianqi.ui import widgets
+
+        # Emulate PressStart2P snapping sizes in [6.4, 9.6] to 8 px (~9 px/char at spacing=1)
+        def fake_measure(font, text, size, spacing=1.0):
+            px = 8.0 if 6.4 <= size <= 9.6 else max(6.0, round(size))
+            return widgets._TextSize(len(text) * (px + spacing), px)
+
+        segs = ["192.168.100.123:47800", "LAVA", "STANDARD", "YOU PLAY: BLACK"]
+        with mock.patch.object(widgets, "measure", side_effect=fake_measure), \
+             mock.patch.object(join_lobby, "measure", side_effect=fake_measure):
+            for lw in (540.0, 432.0, 349.0, 324.0, 240.0):
+                lines, sz = join_lobby._pack_meta(None, segs, 9.0, lw)
+                self.assertGreaterEqual(len(lines), 1)
+                for ln in lines:
+                    self.assertLessEqual(fake_measure(None, ln, sz, 1.0).x, lw)
 
 
 if __name__ == "__main__":

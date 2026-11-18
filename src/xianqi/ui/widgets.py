@@ -533,18 +533,29 @@ class TextInput:
     def draw(self, font, x: float, y: float, width: float, label_size: Optional[float] = None,
              value_size: Optional[float] = None) -> None:
         sc = ui_scale()
-        ls = 11 * sc if label_size is None else label_size
+        ls_base = 11 * sc if label_size is None else label_size
+        ls = ls_base
         vs = 16 * sc if value_size is None else value_size
-        text(font, self.label.upper(), x, y, ls, C(config.TEXT_DIM), spacing=2)
-        vy = y + ls + 6 * sc
+        lbl = self.label.upper()
+        lbl_sp = 2.0
+        if measure(font, lbl, ls, lbl_sp).x > width:
+            lbl_sp = 1.0
+            ls = fit_size(font, lbl, ls, width, lbl_sp)
+            if measure(font, lbl, ls, lbl_sp).x > width:
+                lbl = ellipsize(font, lbl, ls, width, lbl_sp)
+        text(font, lbl, x, y, ls, C(config.TEXT_DIM), spacing=lbl_sp)
+        vy = y + ls_base + 6 * sc
         shown = self.value or self.placeholder
         col = C(config.TEXT) if self.value else C(config.TEXT_FAINT)
+        vs = fit_size(font, shown, vs, width, 1.0)
+        if measure(font, shown, vs, 1.0).x > width:
+            shown = ellipsize(font, shown, vs, width, 1.0, keep_tail=bool(self.value and self.active))
         w, h = text(font, shown, x, vy, vs, col, spacing=1)
-        self.rect = rl.Rectangle(x - 6, y - 4, width + 12, ls + vs + 18 * sc)
+        self.rect = rl.Rectangle(x - 6, y - 4, width + 12, ls_base + (16 * sc if value_size is None else value_size) + 18 * sc)
         if self.active and int(self.blink * 2) % 2 == 0:
-            cx = x + (w if self.value else 0) + 3
+            cx = min(x + width - 2, x + (w if self.value else 0) + 3)
             rl.draw_rectangle(int(cx), int(vy + 2), max(2, int(2 * sc)), int(vs), C(config.CYAN_ACCENT))
-        line_y = vy + vs + 6 * sc
+        line_y = vy + (16 * sc if value_size is None else value_size) + 6 * sc
         rl.draw_rectangle(int(x), int(line_y), int(width), 1, C(config.TEXT_FAINT, 0.6))
         glow_line(x + width / 2, line_y, width * (0.3 + 0.7 * self.glow), config.RED_ACCENT, config.CYAN_ACCENT,
                   0.2 + 0.8 * self.glow)
@@ -587,14 +598,24 @@ def page_columns(w: float, sc: float) -> tuple[float, float, float, float]:
     """(left_x, right_x, left_w, right_w): the two-column frame shared by the join lobby,
     start lobby and settings pages so every page sits the same distance from the window edge."""
     col_gap = 40 * sc
-    total = (540 + 440) * sc + col_gap
-    if w < total + 40:
+    lw = 540 * sc
+    rw = 440 * sc
+    total = lw + rw + col_gap
+    avail = max(240.0, w - 32.0)
+    if total > avail:
+        k = avail / total
+        lw *= k
+        rw *= k
+        col_gap *= k
+        left = 16.0
+        right = left + lw + col_gap
+    elif w < total + 40:
         left = max(16.0, (w - total) / 2)
-        right = left + 540 * sc + col_gap
+        right = left + lw + col_gap
     else:
         left = w / 2 - 540 * sc
         right = w / 2 + 80 * sc
-    return left, right, 540 * sc, 440 * sc
+    return left, right, lw, rw
 
 
 def wrap_text(font, para: str, size: float, width: float, spacing: float = 1.0) -> list[str]:
@@ -610,6 +631,38 @@ def wrap_text(font, para: str, size: float, width: float, spacing: float = 1.0) 
     if cur:
         out.append(cur)
     return out
+
+
+def ellipsize(font, s: str, size: float, width: float, spacing: float = 1.0, keep_tail: bool = False) -> str:
+    """Trim `s` with an ellipsis so its measured width fits within `width`."""
+    if not s or measure(font, s, size, spacing).x <= width:
+        return s
+    ell = "..."
+    if measure(font, ell, size, spacing).x > width:
+        return ""
+    if keep_tail:
+        lo, hi = 0, len(s)
+        best = ell
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = ell + s[len(s) - mid:]
+            if measure(font, cand, size, spacing).x <= width:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
+    lo, hi = 0, len(s)
+    best = ell
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = s[:mid] + ell
+        if measure(font, cand, size, spacing).x <= width:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
 
 
 def fit_size(font, strings, size: float, width: float, spacing: float = 1.0, min_size: float = 8.0) -> float:

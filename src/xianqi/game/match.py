@@ -170,7 +170,7 @@ class Match:
             captured, promoted = None, False
             duel_lost = True
         else:
-            captured, promoted = rules.apply_unchecked(b, move)
+            captured, promoted = rules.apply_unchecked(b, move, unrestricted=self.unrestricted)
 
         mover = piece.side
         self.plies_since_capture = 0 if captured else self.plies_since_capture + 1

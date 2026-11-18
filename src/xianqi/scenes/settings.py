@@ -58,8 +58,8 @@ class SettingsScene(BackdropScene):
                           "BATTLE reuses the battlefield of your previous match."),
                 self._row("DEFAULT RULESET", ["UNRESTRICTED (CHAOS)", "STANDARD (XIANGQI)"],
                           lambda d: self._toggle_movement(), self._ruleset_value,
-                          "Ruleset used when creating a lobby: Unrestricted (CHAOS) frees the General, Advisor and "
-                          "Elephant, Standard follows classic Xiangqi rules."),
+                          "Ruleset used when creating a lobby: Unrestricted (CHAOS) frees the General, Advisor & "
+                          "Elephant and promotes Soldiers to Dragon; Standard follows classic Xiangqi rules."),
                 self._row("DEFAULT SIDE", ["RED", "BLACK"], lambda d: self._toggle_side(), self._side_value,
                           "Side you take when creating a lobby: Red moves first, Black moves second."),
             ],

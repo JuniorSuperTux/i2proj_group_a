@@ -187,17 +187,17 @@ def in_check(board: Board, side: Side, unrestricted: bool = True) -> bool:
     return g is not None and is_attacked(board, g, side.opponent, unrestricted=unrestricted)
 
 
-def promotes(piece: Piece, ty: int) -> bool:
-    return piece.kind is Kind.SOLDIER and ty == baseline(piece.side)
+def promotes(piece: Piece, ty: int, unrestricted: bool = True) -> bool:
+    return unrestricted and piece.kind is Kind.SOLDIER and ty == baseline(piece.side)
 
 
-def apply_unchecked(board: Board, move: Move) -> tuple[Optional[Piece], bool]:
+def apply_unchecked(board: Board, move: Move, unrestricted: bool = True) -> tuple[Optional[Piece], bool]:
     """Mutate `board` by `move`. Returns (captured piece, promoted?)."""
     p = board.get(move.fx, move.fy)
     if p is None:
         raise ValueError(f"no piece at {move.src}")
     captured = board.get(move.tx, move.ty)
-    promoted = promotes(p, move.ty)
+    promoted = promotes(p, move.ty, unrestricted=unrestricted)
     board.set(move.fx, move.fy, None)
     board.set(move.tx, move.ty, Piece(Kind.QUEEN, p.side) if promoted else p)
     board.turn = board.turn.opponent
@@ -214,7 +214,7 @@ def legal_targets(board: Board, x: int, y: int, strict: bool = False, unrestrict
     keep = []
     for tx, ty in targets:
         b = board.copy()
-        captured, _ = apply_unchecked(b, Move(x, y, tx, ty))
+        captured, _ = apply_unchecked(b, Move(x, y, tx, ty), unrestricted=unrestricted)
         if captured is not None and captured.kind is Kind.GENERAL:
             keep.append((tx, ty))  # winning capture is always allowed
         elif not in_check(b, p.side, unrestricted=unrestricted):

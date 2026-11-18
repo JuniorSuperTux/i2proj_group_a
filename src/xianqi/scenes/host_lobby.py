@@ -223,8 +223,8 @@ class HostLobbyScene(BackdropScene):
         env = self.app.env
         blurbs = [
             env_spec(env).blurb,
-            ("General, Advisor & Elephant unbounded across board and river" if self.unrestricted
-             else "General & Advisor confined to Palace · Elephant cannot cross River"),
+            ("Free General, Advisor & Elephant · Soldiers promote to Dragon" if self.unrestricted
+             else "Palace-bound General & Advisor · River-bound Elephant · No promotion"),
             ("You command Red and move first · Guest commands Black" if self.side is Side.RED
              else "Guest commands Red and moves first · You command Black"),
         ]

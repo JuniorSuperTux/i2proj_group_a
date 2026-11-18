@@ -10,9 +10,33 @@ from ..game import Side
 from ..game.board import START_FEN
 from ..net import ClientLink, ClientSession, LobbyBrowser
 from ..net import protocol as P
-from ..ui.widgets import (C, TextButton, TextInput, _ui_sfx, fit_size, glow_line, glow_text, measure, page_columns,
-                          text, ui_scale, wrap_text)
+from ..ui.widgets import (C, TextButton, TextInput, _ui_sfx, ellipsize, fit_size, glow_line, glow_text, measure,
+                          page_columns, text, ui_scale, wrap_text)
 from .backdrop import BackdropScene
+
+
+def _pack_meta(font, segs: list[str], pref_size: float, max_w: float) -> tuple[list[str], float]:
+    """Fit lobby metadata segments onto 1 line if they fit cleanly, otherwise wrap by segment."""
+    full_wide = "  ·  ".join(segs)
+    sz = fit_size(font, full_wide, pref_size, max_w, 1.0)
+    if measure(font, full_wide, sz, 1.0).x <= max_w:
+        return [full_wide], sz
+    full_compact = " · ".join(segs)
+    sz = fit_size(font, full_compact, pref_size, max_w, 1.0)
+    if measure(font, full_compact, sz, 1.0).x <= max_w:
+        return [full_compact], sz
+    lines: list[str] = []
+    cur = ""
+    for seg in segs:
+        cand = seg if not cur else f"{cur} · {seg}"
+        if cur and measure(font, cand, sz, 1.0).x > max_w:
+            lines.append(ellipsize(font, cur, sz, max_w, 1.0))
+            cur = seg
+        else:
+            cur = cand
+    if cur:
+        lines.append(ellipsize(font, cur, sz, max_w, 1.0))
+    return lines, sz
 
 
 def parse_address(s: str) -> tuple[str, int] | None:
@@ -46,7 +70,7 @@ class JoinLobbyScene(BackdropScene):
         self.target_label = ""
         self.t = 0.0
         self.name_input = TextInput("Your name", app.profile.name, max_len=20)
-        self.addr_input = TextInput("Direct address  (ip[:port])", app.profile.last_address, max_len=40,
+        self.addr_input = TextInput("Direct address (ip[:port])", app.profile.last_address, max_len=40,
                                     allowed="0123456789.:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-",
                                     placeholder=f"192.168.1.20:{config.GAME_PORT}")
         self.addr_input.on_submit = lambda v: self.connect_manual()
@@ -144,12 +168,19 @@ class JoinLobbyScene(BackdropScene):
 
         self.app.go(GameScene(self.app, link))
 
-    def _lobby_rects(self, left: float, top: float, lw: float, sc: float) -> list[tuple]:
+    def _lobby_rows(self, font, left: float, top: float, lw: float, sc: float) -> list[tuple]:
         y = top + 34 * sc
-        row_h = 74 * sc
+        meta_off = max(20.0, 34.0 * sc)
+        max_meta_w = max(80.0, lw - 12.0 * sc)
         out = []
         for lobby in self.lobbies[:6]:
-            out.append((rl.Rectangle(left - 10, y - 6, lw + 20, row_h), lobby))
+            you_side = "RED" if getattr(lobby, "host_side", 0) == 1 else "BLACK"
+            mode_str = "CHAOS" if lobby.unrestricted else "STANDARD"
+            segs = [f"{lobby.address}:{lobby.port}", lobby.env.upper(), mode_str, f"YOU PLAY: {you_side}"]
+            meta_lines, meta_sz = _pack_meta(font, segs, 11 * sc, max_meta_w)
+            line_h = max(12.0, meta_sz * 1.45)
+            row_h = max(74.0 * sc, meta_off + len(meta_lines) * line_h + 14.0 * sc)
+            out.append((rl.Rectangle(left - 10, y - 6, lw + 20, row_h), lobby, meta_lines, meta_sz, meta_off, line_h))
             y += row_h + 10 * sc
         return out
 
@@ -180,7 +211,8 @@ class JoinLobbyScene(BackdropScene):
         sc = ui_scale()
         left, _right, lw, _rw = page_columns(w, sc)
         top = h * 0.23
-        self.row_rects = self._lobby_rects(left, top, lw, sc)
+        rows = self._lobby_rows(self.app.font, left, top, lw, sc)
+        self.row_rects = [(r, lob) for r, lob, *_ in rows]
         self.back_btn.layout(w / 2, h * 0.88)
         if self.app.scenes.transitioning:
             return
@@ -237,26 +269,32 @@ class JoinLobbyScene(BackdropScene):
                 accent = config.TEXT_DIM
 
         glow_text(f, "JOIN LOBBY", w / 2, h * 0.08, 36 * sc, C(config.TEXT), C(accent), spacing=4)
-        sub_sz = fit_size(f, side_text, 13 * sc, (right + rw) - left, 2.0)
-        text(f, side_text, w / 2, h * 0.08 + 50 * sc, sub_sz, C(accent), spacing=2, align="center")
+        span = max(120.0, (right + rw) - left)
+        sub_sp = 2.0 if measure(f, side_text, 8.0, 2.0).x <= span else 1.0
+        sub_sz = fit_size(f, side_text, 13 * sc, span, sub_sp)
+        text(f, side_text, w / 2, h * 0.08 + 50 * sc, sub_sz, C(accent), spacing=sub_sp, align="center")
 
         # -- left column: lobby list ------------------------------------------
-        text(f, "LOBBIES ON YOUR NETWORK", left, top, 13 * sc, C(config.TEXT_DIM), spacing=2)
-        self.row_rects = self._lobby_rects(left, top, lw, sc)
+        hdr = "LOBBIES ON YOUR NETWORK"
+        hdr_sp = 2.0 if measure(f, hdr, 8.0, 2.0).x <= lw else 1.0
+        hdr_sz = fit_size(f, hdr, 13 * sc, lw, hdr_sp)
+        text(f, hdr, left, top, hdr_sz, C(config.TEXT_DIM), spacing=hdr_sp)
+        rows = self._lobby_rows(f, left, top, lw, sc)
+        self.row_rects = [(r, lob) for r, lob, *_ in rows]
         y = top + 34 * sc
         if not self.lobbies:
             dots = "." * (int(self.t * 2) % 4)
-            text(f, f"No lobbies found yet{dots}", left, y + 10 * sc, 18 * sc, C(config.TEXT_FAINT))
+            empty_msg = f"No lobbies found yet{dots}"
+            text(f, empty_msg, left, y + 10 * sc, fit_size(f, empty_msg, 18 * sc, lw, 1.0), C(config.TEXT_FAINT))
             for j, ln in enumerate(wrap_text(f, "Ask your opponent to press START LOBBY on the same network.",
                                              12 * sc, lw)):
                 text(f, ln, left, y + 46 * sc + j * 18 * sc, 12 * sc, C(config.TEXT_FAINT), spacing=1)
-        for rect, lobby in self.row_rects:
+        for rect, lobby, meta_lines, meta_sz, meta_off, line_h in rows:
             row_h = rect.height
             g = self.row_glow.get(lobby.lobby_id, 0.0)
             is_cur = self._is_current_lobby(lobby)
             hov = rl.check_collision_point_rec(mouse, rect) and (lobby.joinable or is_cur)
             you_is_red = getattr(lobby, "host_side", 0) == 1
-            you_side = "RED" if you_is_red else "BLACK"
             side_col = config.RED_ACCENT if you_is_red else config.CYAN_ACCENT
 
             if is_cur:
@@ -273,11 +311,14 @@ class JoinLobbyScene(BackdropScene):
                     state_txt = f"INCOMPATIBLE v{lobby.version}"
                 state_col = config.CYAN_ACCENT if lobby.joinable else config.TEXT_FAINT
 
-            state_sz = 12 * sc
+            state_sz = fit_size(f, state_txt, 12 * sc, lw * 0.45, 1.0)
             state_w = measure(f, state_txt, state_sz, 1.0).x
-            name_max_w = max(120.0, lw - state_w - 28 * sc)
+            max_shift = 8 * sc
+            name_max_w = max(40.0, lw - state_w - 18 * sc - max_shift)
             name_str = lobby.name.upper()
             name_sz = fit_size(f, name_str, (20 + 2 * g) * sc, name_max_w, 1.0)
+            if measure(f, name_str, name_sz, 1.0).x > name_max_w:
+                name_str = ellipsize(f, name_str, name_sz, name_max_w, 1.0)
             shift = 8 * g * sc
             if is_cur:
                 glow_text(f, name_str, left + shift, y + 2 * sc, name_sz, C(config.TEXT), C(side_col),
@@ -288,10 +329,8 @@ class JoinLobbyScene(BackdropScene):
 
             text(f, state_txt, left + lw, y + 5 * sc, state_sz, C(state_col), spacing=1, align="right")
 
-            mode_str = "CHAOS" if lobby.unrestricted else "STANDARD"
-            meta = f"{lobby.address}:{lobby.port}  ·  {lobby.env.upper()}  ·  {mode_str}  ·  YOU PLAY: {you_side}"
-            meta_sz = fit_size(f, meta, 11 * sc, lw - 16 * sc, 1.0)
-            text(f, meta, left + shift, y + 36 * sc, meta_sz, C(config.TEXT_DIM), spacing=1)
+            for mi, mline in enumerate(meta_lines):
+                text(f, mline, left + shift, y + meta_off + mi * line_h, meta_sz, C(config.TEXT_DIM), spacing=1)
 
             if is_cur:
                 glow_line(left + lw / 2, y + row_h - 8 * sc, lw, side_col, config.GOLD, 0.85)
