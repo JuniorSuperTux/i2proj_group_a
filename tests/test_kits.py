@@ -480,5 +480,169 @@ class TestCannonUlt(unittest.TestCase):
         self.assertEqual(len([e for e in eng.entities if e.kind == "bomb"]), 1)
 
 
+class TestTerrainConformingEffects(unittest.TestCase):
+    def test_floor_y_and_decal_y_across_arenas(self):
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        # Sky Imperial Palace: central Bagua Octagon Dais + 0.33 m astrolabe ring
+        t_sky_pal = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.SKY)
+        self.assertAlmostEqual(t_sky_pal.floor_y(0.0, 0.0), 0.33, places=3)
+        self.assertGreaterEqual(t_sky_pal.decal_y(0.0, 0.0), 0.33 + 0.04)
+
+        # Sea Imperial Palace: central Sanctuary Dais (0.22), hydro-pool (0.31), bridge (0.36)
+        t_sea_pal = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.SEA)
+        self.assertAlmostEqual(t_sea_pal.floor_y(0.0, 0.0), 0.22, places=3)
+        self.assertAlmostEqual(t_sea_pal.floor_y(-8.8, -3.4), 0.31, places=3)
+        self.assertAlmostEqual(t_sea_pal.floor_y(-8.8, 0.0), 0.36, places=3)
+
+        # Sculpted arenas: decal_y stays strictly above both terrain surface and water level
+        for env in (Env.LAVA, Env.SEA, Env.SKY):
+            for arena in (Arena.RIVERSIDE, Arena.BATTLE_SCARRED_LAND):
+                t = Terrain.for_arena(arena, env)
+                for px, pz in ((0.0, 0.0), (-9.5, 6.2), (10.5, 9.5), (-12.0, -11.0)):
+                    self.assertGreaterEqual(t.decal_y(px, pz), t.floor_y(px, pz) + 0.04,
+                                            f"{env.value}/{arena.value} at ({px},{pz})")
+
+    def test_floor_grid_clears_terrain_across_all_nine_arenas(self):
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+        from xianqi.render.skill_fx import SkillRenderer
+
+        sr = SkillRenderer.__new__(SkillRenderer)
+        sr._terrain = None
+        sr._quad_cache = {}
+        sr.time = 0.0
+
+        for env in (Env.LAVA, Env.SEA, Env.SKY):
+            for arena in (Arena.IMPERIAL_PALACE, Arena.RIVERSIDE, Arena.BATTLE_SCARRED_LAND):
+                t = Terrain.for_arena(arena, env)
+                for r in (E.BOMB_R * 0.7, E.BOMB_R):
+                    for cx, cz in ((0.0, 0.0), (-5.0, 5.0), (8.0, -8.0), (10.5, 9.5)):
+                        quads = sr._build_floor_grid(t, cx, cz, r, 0.045)
+                        self.assertGreater(len(quads), 1)
+                        self.assertIs(sr._build_floor_grid(t, cx, cz, r, 0.045), quads)
+                        for p00, _, _, p01, _, _, p11, _, _, p10, _, _ in quads:
+                            for px, py, pz in (p00, p01, p11, p10):
+                                self.assertGreaterEqual(
+                                    py,
+                                    t.floor_y(px, pz, pad=0.45, max_step=0.95) + 0.03,
+                                    f"corner buried in {env.value}/{arena.value} r={r} ({px:.2f},{pz:.2f})",
+                                )
+                            mx = 0.25 * (p00[0] + p01[0] + p11[0] + p10[0])
+                            my = 0.25 * (p00[1] + p01[1] + p11[1] + p10[1])
+                            mz = 0.25 * (p00[2] + p01[2] + p11[2] + p10[2])
+                            self.assertGreaterEqual(
+                                my,
+                                t.floor_y(mx, mz, pad=0.45, max_step=0.95) + 0.03,
+                                f"midpoint buried in {env.value}/{arena.value} r={r} ({mx:.2f},{mz:.2f})",
+                            )
+
+    def test_pickups_spawn_render_and_collect_on_elevated_terrain(self):
+        from types import SimpleNamespace
+        from xianqi.battle.duel import DuelSim
+        from xianqi.battle.state import Pickup
+        from xianqi.game.pieces import Side
+        from xianqi.render.skill_fx import SkillRenderer
+
+        elev_t = Terrain(boxes=[], height_fn=lambda x, z: 3.5)
+        st = BattleState.create(Kind.SOLDIER, Kind.ADVISOR, seed=7)
+        st.terrain = elev_t
+
+        pk = st.spawn_pickup("heal", terrain=elev_t)
+        self.assertIsNotNone(pk)
+        pk_boost = st.spawn_pickup("boost", terrain=elev_t)
+        self.assertIsNotNone(pk_boost)
+
+        # draw_pickups lifts pill/soda above floor_y(pk.x, pk.z)
+        sr = SkillRenderer.__new__(SkillRenderer)
+        sr._terrain = elev_t
+        drawn = []
+        sr.prop = lambda name, m, **kw: drawn.append((name, m.m13))
+        sr.draw_pickups(st, 0.0, terrain=elev_t)
+        self.assertEqual(len(drawn), 2)
+        for _name, y_pos in drawn:
+            self.assertGreater(y_pos, 4.3)
+
+        # DuelSim._collect_pickups collects at y=3.5, rejects when fighter is far below at y=0.0
+        st.pickups = [Pickup(2.0, 2.0, "heal", 0.0)]
+        st.fighters[Side.RED].hp = 50.0
+        sim = DuelSim.__new__(DuelSim)
+        sim.state = st
+        sim.terrain = elev_t
+        sim.vfx = SimpleNamespace(pickup=lambda *a, **kw: None)
+        sim.engine = SimpleNamespace(net_events=[])
+        f_red = SimpleNamespace(position=(2.0, 0.0, 2.0), buff_t=0.0)
+        f_blk = SimpleNamespace(position=(-8.0, 3.5, -8.0), buff_t=0.0)
+        sim.fighters = {Side.RED: f_red, Side.BLACK: f_blk}
+
+        sim._collect_pickups()
+        self.assertEqual(len(st.pickups), 1)
+        f_red.position = (2.0, 3.5, 2.0)
+        sim._collect_pickups()
+        self.assertEqual(len(st.pickups), 0)
+        self.assertGreater(st.fighters[Side.RED].hp, 50.0)
+
+    def test_bomb_meteor_chain_burn_and_aerial_camera_on_elevated_terrain(self):
+        from xianqi.battle.camera import ThirdPersonCamera
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import Fighter, Intent
+        from xianqi.game.pieces import Side
+        from xianqi.render.combat_vfx import VFXSystem
+
+        elev_t = Terrain(boxes=[], height_fn=lambda x, z: 3.2)
+        vfx = VFXSystem.__new__(VFXSystem)
+        vfx._terrain = elev_t
+        vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
+        vfx.nukes, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], []
+        vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
+        vfx.cones, vfx.ghosts, vfx.gales = [], [], []
+        vfx.time = 0.0
+
+        state = BattleState.create(Kind.CANNON, Kind.GENERAL, seed=4)
+        state.terrain = elev_t
+        red = Fighter(_DummyRig("cannon"), Kind.CANNON, position=(-4.0, 3.2, 0.0), terrain=elev_t)
+        blk = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(3.0, 3.2, 0.0), terrain=elev_t)
+        eng = CombatEngine(state, {Side.RED: red, Side.BLACK: blk}, vfx, CameraShake(),
+                           authoritative=True, terrain=elev_t)
+
+        # Bomb detonates at elevated y=3.2 and damages foe at y=3.2
+        hp0 = state.fighters[Side.BLACK].hp
+        eng.spawn(E.Bomb(int(Side.RED), [3.0, 0.0]))
+        for _ in range(int((E.BOMB_DELAY + 0.1) * 60)):
+            eng.update(1 / 60)
+        self.assertLessEqual(state.fighters[Side.BLACK].hp, hp0 - E.BOMB_DMG)
+        self.assertEqual(len(vfx.nukes), 1)
+        self.assertAlmostEqual(vfx.nukes[0][0][1], 3.2, places=3)
+
+        # Meteor impacts at elevated y=3.2 and damages foe at y=3.2
+        hp1 = state.fighters[Side.RED].hp
+        eng.spawn(E.Meteor(int(Side.BLACK), [-4.0, 0.0, 0.0]))
+        for _ in range(int((E.METEOR_FALL + 0.1) * 60)):
+            eng.update(1 / 60)
+        self.assertLessEqual(state.fighters[Side.RED].hp, hp1 - E.METEOR_DMG)
+
+        # VFXSystem.burn records BurnDecal at terrain floor_y + 0.015
+        vfx.burn((1.0, 0.0, 1.0), int(Side.RED))
+        self.assertEqual(len(vfx.burns), 1)
+        self.assertAlmostEqual(vfx.burns[0].pos[1], 3.215, places=3)
+
+        # _chain_floor_burn checks chain_tips relative to terrain floor_y
+        blk.rig.chain_tips = lambda: [(6.0, 4.5, 6.0)]
+        eng._chain_floor_burn(blk)
+        self.assertFalse(any(e.kind == "zone" and abs(e.x - 6.0) < 0.1 for e in eng.entities))
+        blk.rig.chain_tips = lambda: [(6.0, 3.25, 6.0)]
+        eng._chain_floor_burn(blk)
+        self.assertTrue(any(e.kind == "zone" and abs(e.x - 6.0) < 0.1 for e in eng.entities))
+
+        # Aerial camera tracks elevated floor_y
+        cam = ThirdPersonCamera(0.0)
+        cam.terrain = elev_t
+        cam.aerial = (3.0, 0.0)
+        cam.update(1 / 60, red.position, 1.0)
+        self.assertAlmostEqual(cam.cam.target.y, 3.2, places=3)
+        self.assertGreaterEqual(cam.cam.position.y, 11.19)
+
+
 if __name__ == "__main__":
     unittest.main()

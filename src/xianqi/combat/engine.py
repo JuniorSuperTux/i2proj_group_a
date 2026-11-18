@@ -201,7 +201,7 @@ class CombatEngine:
         col = TEAM_RGB[Side(int(owner))] if owner in (0, 1) else (255, 160, 60)
         if kind == "meteor":
             v.explosion(p, size=1.5)
-            v.shockwaves.append([(p[0], 0.02, p[2]), 0.0, 0.8, (255, 140, 40)])
+            v.shockwaves.append([(p[0], p[1] + 0.02, p[2]), 0.0, 0.8, (255, 140, 40)])
             self.shake.kick(0.08)
         elif kind == "nuke":
             v.nuke(p, r)
@@ -211,7 +211,7 @@ class CombatEngine:
                 v.particles.append(Particle(p, mul(rand_unit(), random.uniform(1.5, 4.0)), 0.5, 0.5, 0.05, col,
                                             "spark", gravity=3.0))
         elif kind == "field_push":
-            v.shockwaves.append([(p[0], 0.05, p[2]), 0.0, r / 4.0, col])
+            v.shockwaves.append([(p[0], p[1] + 0.05, p[2]), 0.0, r / 4.0, col])
             self.shake.kick(0.1)
         elif kind == "bolt_hit":
             v.clash(p)
@@ -236,7 +236,7 @@ class CombatEngine:
             self.shake.kick(0.16)
         elif kind == "missile":                           # chariot missile explosion (24)
             v.explosion(p, size=2.4)
-            v.shockwaves.append([(p[0], 0.02, p[2]), 0.0, 1.2, (255, 140, 40)])
+            v.shockwaves.append([(p[0], p[1] + 0.02, p[2]), 0.0, 1.2, (255, 140, 40)])
             v.flash(p, (1.0, 0.6, 0.2), 40.0, 0.25)
             self.shake.kick(0.3)
         elif kind == "net":
@@ -596,7 +596,8 @@ class CombatEngine:
                 self.spawn(E.Zone(owner, [x, z, 1.1, 12.0, 3.0]))
                 self.add_mark(x, z, 0.9, "scorch", owner)
         for tip in f.rig.chain_tips():
-            if tip[1] > 0.12:
+            floor_y = self.terrain.floor_y(tip[0], tip[2]) if self.terrain is not None else 0.0
+            if tip[1] > floor_y + 0.15:
                 continue
             if all(math.hypot(tip[0] - x, tip[2] - z) > 1.1 for x, z in lst):
                 lst.append((tip[0], tip[2]))

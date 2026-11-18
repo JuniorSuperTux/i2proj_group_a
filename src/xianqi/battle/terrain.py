@@ -502,6 +502,46 @@ class Terrain:
                 return None
         return wy
 
+    @staticmethod
+    def _effective_box_top(b: Box) -> float:
+        # Sky Imperial Palace Bagua Octagon Dais carries a 0.33 m astrolabe ring on top.
+        return 0.33 if (b.top == 0.24 and b.x0 == -4.30) else b.top
+
+    def floor_y(
+        self,
+        x: float,
+        z: float,
+        *,
+        include_water: bool = True,
+        pad: float = 0.0,
+        max_step: float = STEP_UP,
+    ) -> float:
+        """Walkable surface or low platform/water elevation at (x, z) for ground VFX, targeting & pickups."""
+        g = self.surface_y(x, z)
+        if include_water:
+            wy = self.water_level(x, z)
+            if wy is not None and wy > g:
+                g = wy
+        for b in self.boxes:
+            if b.top <= g + max_step and b.contains_xz(x, z, pad):
+                top = self._effective_box_top(b)
+                if top > g:
+                    g = top
+        return g
+
+    def decal_y(self, x: float, z: float, sample_r: float = 0.35, lift: float = 0.045) -> float:
+        """Conservative elevation over a local footprint so ground decals stay above sloped meshes."""
+        if sample_r > 1e-3:
+            d = sample_r
+            pts = (
+                (x, z),
+                (x - d, z - d), (x + d, z - d), (x - d, z + d), (x + d, z + d),
+                (x - d, z), (x + d, z), (x, z - d), (x, z + d),
+            )
+        else:
+            pts = ((x, z),)
+        return max(self.floor_y(px, pz, include_water=True, pad=0.45, max_step=0.95) for px, pz in pts) + lift
+
     def surface_normal(self, x: float, z: float) -> tuple[float, float, float]:
         """Unit surface normal of the ground mesh at (x, z)."""
         if self.height_fn is None:

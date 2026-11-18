@@ -119,10 +119,11 @@ class DuelSim:
     def _collect_pickups(self) -> None:
         """Heal pill: +35 HP. Soda can: damage x1.3 / damage taken x0.7 for 7 s (19.6)."""
         for pk in list(self.state.pickups):
+            base_y = self.terrain.floor_y(pk.x, pk.z) if self.terrain is not None else 0.0
             for side, f in self.fighters.items():
                 status = self.state.fighters[side]
                 near = math.hypot(f.position[0] - pk.x, f.position[2] - pk.z) < PICKUP_RADIUS
-                if near and f.position[1] < 2.5 and status.alive:
+                if near and -0.8 <= f.position[1] - base_y < 2.5 and status.alive:
                     self.state.pickups.remove(pk)
                     if pk.kind == "heal":
                         status.heal(data.PILL_HEAL)

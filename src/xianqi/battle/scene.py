@@ -159,8 +159,9 @@ def _collect_combat_emitters(engine, vfx):
                 out.append(((tp[0], max(0.25, tp[1]), tp[2], 0.22), (*col, 1.0)))
         elif e.kind == "bomb" and e.age < E.BOMB_DELAY:
             u = e.age / E.BOMB_DELAY
-            by = 24.0 * (1.0 - u) ** 1.6 + 0.8
-            out.append(((e.x, max(0.30, by), e.z, 0.48), (1.0, 0.50, 0.10, 2.3)))
+            base_y = engine.terrain.floor_y(e.x, e.z) if engine.terrain is not None else 0.0
+            by = base_y + 24.0 * (1.0 - u) ** 1.6 + 0.8
+            out.append(((e.x, max(base_y + 0.30, by), e.z, 0.48), (1.0, 0.50, 0.10, 2.3)))
         elif e.kind == "bubble":
             out.append(((e.x, max(0.35, e.y), e.z, 0.55), (*col, 1.9)))
         elif e.kind == "spears":
@@ -168,7 +169,8 @@ def _collect_combat_emitters(engine, vfx):
                 out.append(((hx, max(0.28, hy), hz, 0.28), (*col, 1.6)))
         elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL:
             u = min(1.0, max(0.0, e.age / E.MiniMeteor.FALL))
-            mp = (e.x - 2.0 * (1 - u), max(0.35, 12.0 * (1 - u) + 0.3), e.z - 1.5 * (1 - u))
+            base_y = engine.terrain.floor_y(e.x, e.z) if engine.terrain is not None else 0.0
+            mp = (e.x - 2.0 * (1 - u), max(base_y + 0.35, base_y + 12.0 * (1 - u) + 0.3), e.z - 1.5 * (1 - u))
             out.append(((mp[0], mp[1], mp[2], 0.45), (1.0, 0.48, 0.12, 2.1)))
     return out[:32]
 
@@ -496,7 +498,8 @@ class DuelScene(Scene):
             if d.phase != "fight":
                 intent = Intent(face_yaw=self.camera.yaw)
             elif targeting and self._nuke_aim is not None:
-                intent.aim = (self._nuke_aim[0], 0.0, self._nuke_aim[1])
+                ay = self.sim.terrain.floor_y(self._nuke_aim[0], self._nuke_aim[1]) if self.sim.terrain is not None else 0.0
+                intent.aim = (self._nuke_aim[0], ay, self._nuke_aim[1])
             elif intent.aim is None:
                 intent.aim = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
             for side, f in self.sim.fighters.items():         # HUD: remaining ult buff (17.4)
@@ -894,7 +897,7 @@ class DuelScene(Scene):
         light.bind()
         self.arena.draw_opaque(a)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
-        self.skill.draw_pickups(self.sim.state, t)
+        self.skill.draw_pickups(self.sim.state, t, terrain=self.sim.terrain)
         for f in fighter_list:
             if f is self.sim.local and self.camera.first_person:
                 continue                                  # first person: don't render our own head (21.1)

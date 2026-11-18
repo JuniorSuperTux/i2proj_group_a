@@ -77,8 +77,8 @@ class ThirdPersonCamera:
         a = self.aim_t
         if self.aerial is not None:                      # bird's-eye view over the blast zone
             ax, az = self.aerial
-            floor_y = self.terrain.surface_y(ax, az) if self.terrain is not None else 0.0
-            want = (ax - f[0] * 3.2, max(floor_y + 6.0, 11.0), az - f[2] * 3.2)
+            floor_y = self.terrain.floor_y(ax, az) if self.terrain is not None else 0.0
+            want = (ax - f[0] * 3.2, max(floor_y + 8.0, 11.0), az - f[2] * 3.2)
             self._aer = want if self._aer is None else tuple(damp(self._aer[i], want[i], 8.0, dt) for i in range(3))
             self.cam.position = rl.Vector3(*self._aer)
             self.cam.target = rl.Vector3(ax, floor_y, az)
@@ -141,7 +141,20 @@ def crosshair_target(cam: ThirdPersonCamera, spheres) -> tuple:
             t = -b - math.sqrt(disc)
             if 0.5 < t < best:
                 best = t
-    if d[1] < -1e-4:
+    if cam.terrain is not None:
+        if cam.terrain.height_fn is not None and d[1] < -1e-4:
+            t_floor = (-1.0 - o[1]) / d[1]
+            if 0.5 < t_floor < best:
+                best = t_floor
+        end = (o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best)
+        hit = cam.terrain.segment_hit(o, end)
+        if hit < 1.0 and hit * best > 0.5:
+            best = hit * best
+        elif cam.terrain.height_fn is None and d[1] < -1e-4:
+            t = -o[1] / d[1]
+            if 0.5 < t < best:
+                best = t
+    elif d[1] < -1e-4:
         t = -o[1] / d[1]
         if 0.5 < t < best:
             best = t

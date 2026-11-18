@@ -257,9 +257,13 @@ class BattleState:
         if sum(1 for p in self.pickups if p.kind == kind) >= data.PICKUP_MAX_EACH:
             return None
         lim = self.arena_half_extent - 3.0
+        t = terrain if terrain is not None else self.terrain
         for _ in range(12):
             x, z = self.rng.uniform(-lim, lim), self.rng.uniform(-lim, lim)
-            if self.terrain is None or not self.terrain.blocks((x, 0.5, z)):
+            if t is None:
+                break
+            fy = t.floor_y(x, z)
+            if t.is_walkable_slope(x, z) and not t.blocks((x, fy + 0.5, z)):
                 break
         p = Pickup(x, z, kind, self.elapsed)
         self.pickups.append(p)

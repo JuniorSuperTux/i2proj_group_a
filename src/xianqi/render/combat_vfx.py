@@ -202,6 +202,7 @@ class VFXSystem:
         self.gales: list[list] = []             # [world_pos, age]
         self.flashes: list[Flash] = []
         self.time = 0.0
+        self._terrain = None
 
     @staticmethod
     def _normal_from_height(img):
@@ -249,7 +250,7 @@ class VFXSystem:
     def explosion(self, pos, size: float = 1.0) -> None:
         """Shell blast; `size` ~ the blast radius in metres / 1.5 (17.5)."""
         self.flash(pos, (1.0, 0.55, 0.15), 30.0 * min(size, 2.5), 0.15 + 0.05 * size)
-        self.shockwaves.append([(pos[0], 0.02, pos[2]), 0.0, size, (255, 150, 60)])
+        self.shockwaves.append([(pos[0], pos[1] + 0.02, pos[2]), 0.0, size, (255, 150, 60)])
         for _ in range(int(22 * size)):
             v = mul(rand_unit(), random.uniform(1.0, 4.0) * size)
             g = random.randint(50, 90)
@@ -307,22 +308,23 @@ class VFXSystem:
         self.stabs.append([a, b, width, 0.0, life, color])
 
     def shockwave(self, pos) -> None:
-        self.shockwaves.append([(pos[0], 0.02, pos[2]), 0.0, 1.0, (200, 170, 130)])
+        self.shockwaves.append([(pos[0], pos[1] + 0.02, pos[2]), 0.0, 1.0, (200, 170, 130)])
         for _ in range(26):
             d = norm((random.uniform(-1, 1), 0.0, random.uniform(-1, 1)))
             v = add(mul(d, random.uniform(2.0, 5.0)), (0, random.uniform(2.5, 6.0), 0))
             g = random.randint(40, 70)
-            self.particles.append(Particle((pos[0], 0.05, pos[2]), v, 1.1, 1.1, random.uniform(0.04, 0.1),
+            self.particles.append(Particle((pos[0], pos[1] + 0.05, pos[2]), v, 1.1, 1.1, random.uniform(0.04, 0.1),
                                            (g + 20, g + 10, g), "chunk", gravity=9.81))
         for _ in range(14):
             d = norm((random.uniform(-1, 1), 0.0, random.uniform(-1, 1)))
-            self.particles.append(Particle((pos[0], 0.1, pos[2]), add(mul(d, 2.5), (0, 0.6, 0)), 1.3, 1.3, 0.35,
+            self.particles.append(Particle((pos[0], pos[1] + 0.1, pos[2]), add(mul(d, 2.5), (0, 0.6, 0)), 1.3, 1.3, 0.35,
                                            (110, 95, 80), "smoke", grow=1.0))
 
     def burn(self, pos, owner: int, life: float = BURN_LIFE, dps: float = BURN_DPS) -> None:
-        if any(length(sub(b.pos, pos)) < 0.7 for b in self.burns):
+        if any(math.hypot(b.pos[0] - pos[0], b.pos[2] - pos[2]) < 0.7 for b in self.burns):
             return
-        self.burns.append(BurnDecal((pos[0], 0.015, pos[2]), life, owner, dps, life))
+        by = self._terrain.floor_y(pos[0], pos[2]) if self._terrain is not None else pos[1]
+        self.burns.append(BurnDecal((pos[0], by + 0.015, pos[2]), life, owner, dps, life))
 
     def projectile(self, pos, direction, owner: int, damage: float, kind: str, blast=None,
                    self_hit: bool = False, big: float = 1.0, speed: float = 24.0, life: float = 1.6) -> None:
@@ -349,9 +351,9 @@ class VFXSystem:
 
     def nuke(self, pos, radius: float) -> None:
         """Cannon ult blast (19.5): fireball, mushroom stem and cap, ground shock ring."""
-        self.nukes.append([(pos[0], 0.0, pos[2]), radius, 0.0])
-        self.flash((pos[0], 3.0, pos[2]), (1.0, 0.7, 0.3), 60.0, 0.6)
-        self.shockwaves.append([(pos[0], 0.04, pos[2]), 0.0, radius / 2.5, (255, 200, 120)])
+        self.nukes.append([(pos[0], pos[1], pos[2]), radius, 0.0])
+        self.flash((pos[0], pos[1] + 3.0, pos[2]), (1.0, 0.7, 0.3), 60.0, 0.6)
+        self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, radius / 2.5, (255, 200, 120)])
         for _ in range(70):
             d = norm((random.uniform(-1, 1), random.uniform(0.0, 0.6), random.uniform(-1, 1)))
             g = random.randint(60, 100)
@@ -401,6 +403,7 @@ class VFXSystem:
     # ── Update ──────────────────────────────────────────────────────────────
     def update(self, dt: float, terrain=None) -> None:
         self.time += dt
+        self._terrain = terrain
         smoke_drag = math.exp(-dt * 2.0)
         smoke_lift = 0.6 * dt
         for p in self.particles:
@@ -724,6 +727,8 @@ class VFXSystem:
     def _draw_burns(self) -> None:
         self.burn_sh.set_float("u_time", self.time)
         C.rlSetTexture(self.noise_tex.id)
+        ter = self._terrain
+        has_terrain = ter is not None and (ter.height_fn is not None or ter.boxes or ter.water_fn is not None)
         for b in self.burns:
             self.burn_sh.set_float("u_lifeTime", 3.0 * b.life / max(b.max_life, 1e-3))   # shader fades over 3 s
             self.burn_sh.set_float("u_seed", (math.sin(b.pos[0] * 12.9898 + b.pos[2] * 78.233) * 43758.5453) % 1.0)
@@ -732,7 +737,31 @@ class VFXSystem:
             C.rlBegin(rl.RL_QUADS)
             x, y, z = b.pos
             R = b.radius
-            self._quad((x - R, y, z - R), (x - R, y, z + R), (x + R, y, z + R), (x + R, y, z - R))
+            if not has_terrain:
+                self._quad((x - R, y, z - R), (x - R, y, z + R), (x + R, y, z + R), (x + R, y, z - R))
+            else:
+                n = 4
+                step = (2.0 * R) / n
+                inv_n = 1.0 / n
+                verts = [
+                    [
+                        (
+                            x - R + i * step,
+                            ter.decal_y(x - R + i * step, z - R + j * step, sample_r=0.25, lift=0.04),
+                            z - R + j * step,
+                        )
+                        for j in range(n + 1)
+                    ]
+                    for i in range(n + 1)
+                ]
+                for i in range(n):
+                    u0, u1 = i * inv_n, (i + 1) * inv_n
+                    for j in range(n):
+                        v0, v1 = j * inv_n, (j + 1) * inv_n
+                        self._quad(
+                            verts[i][j], verts[i][j + 1], verts[i + 1][j + 1], verts[i + 1][j],
+                            ((u0, v0), (u0, v1), (u1, v1), (u1, v0)),
+                        )
             C.rlEnd()
             C.EndShaderMode()
         C.rlSetTexture(0)
@@ -764,6 +793,8 @@ class VFXSystem:
             self._crescent(center, f, r_out * 0.35, 0.35 * size, 1.0 - age / life)
 
     def _draw_shockwaves(self) -> None:
+        ter = self._terrain
+        has_terrain = ter is not None and (ter.height_fn is not None or ter.boxes or ter.water_fn is not None)
         for pos, age, size, rgb in self.shockwaves:
             t = age / 0.6
             R = (0.4 + 4.0 * t) * size
@@ -771,14 +802,24 @@ class VFXSystem:
             col = _c(rgb, 200 * (1.0 - t))
             C.rlBegin(rl.RL_QUADS)
             n = 40
+            lift = 0.15 * math.sin(t * math.pi)
+            base_y = pos[1]
             for j in range(n):
                 a0, a1 = 2 * math.pi * j / n, 2 * math.pi * (j + 1) / n
                 c0, s0, c1, s1 = math.cos(a0), math.sin(a0), math.cos(a1), math.sin(a1)
-                lift = 0.15 * math.sin(t * math.pi)
-                self._quad((pos[0] + c0 * (R - w), 0.03, pos[2] + s0 * (R - w)),
-                           (pos[0] + c1 * (R - w), 0.03, pos[2] + s1 * (R - w)),
-                           (pos[0] + c1 * R, 0.03 + lift, pos[2] + s1 * R),
-                           (pos[0] + c0 * R, 0.03 + lift, pos[2] + s0 * R), color=col)
+                ix0, iz0 = pos[0] + c0 * (R - w), pos[2] + s0 * (R - w)
+                ix1, iz1 = pos[0] + c1 * (R - w), pos[2] + s1 * (R - w)
+                ox1, oz1 = pos[0] + c1 * R, pos[2] + s1 * R
+                ox0, oz0 = pos[0] + c0 * R, pos[2] + s0 * R
+                if has_terrain:
+                    yi0 = max(base_y, ter.decal_y(ix0, iz0, sample_r=0.20, lift=0.035))
+                    yi1 = max(base_y, ter.decal_y(ix1, iz1, sample_r=0.20, lift=0.035))
+                    yo1 = max(base_y, ter.decal_y(ox1, oz1, sample_r=0.20, lift=0.035)) + lift
+                    yo0 = max(base_y, ter.decal_y(ox0, oz0, sample_r=0.20, lift=0.035)) + lift
+                else:
+                    yi0 = yi1 = max(0.03, base_y)
+                    yo0 = yo1 = max(0.03, base_y) + lift
+                self._quad((ix0, yi0, iz0), (ix1, yi1, iz1), (ox1, yo1, oz1), (ox0, yo0, oz0), color=col)
             C.rlEnd()
 
     def _draw_cones(self) -> None:

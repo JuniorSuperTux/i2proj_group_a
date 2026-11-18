@@ -86,10 +86,11 @@ class Meteor(Ent):
         super().update(dt, eng)
         if not self.done and self.age >= self.delay + METEOR_FALL:
             self.done = True
-            p = (self.x, 0.0, self.z)
+            by = eng.terrain.floor_y(self.x, self.z) if eng.terrain is not None else 0.0
+            p = (self.x, by, self.z)
             eng.fx_impact(p, METEOR_R, "meteor")
             for f in eng.enemies_of(self.owner):
-                if _planar(f.position, p) < METEOR_R + 0.3 and f.position[1] < 2.5:
+                if _planar(f.position, p) < METEOR_R + 0.3 and f.position[1] - by < 2.5:
                     away = eng.away(p, f.position)
                     eng.damage_side(self.owner, f, METEOR_DMG, knock=(away[0] * 7, 8.0, away[2] * 7))
             if eng.authoritative:
@@ -330,7 +331,8 @@ class Bomb(Ent):
         super().update(dt, eng)
         if not self.done and self.age >= BOMB_DELAY:
             self.done = True
-            p = (self.x, 0.0, self.z)
+            by = eng.terrain.floor_y(self.x, self.z) if eng.terrain is not None else 0.0
+            p = (self.x, by, self.z)
             eng.fx_impact(p, BOMB_R, "nuke", self.owner)
             for f in eng.all_fighters():
                 if f is eng.fighter_of(self.owner):
@@ -458,13 +460,14 @@ class MiniMeteor(Ent):
         super().update(dt, eng)
         if not self.done and self.age >= self.FALL:
             self.done = True
-            p = (self.x, 0.0, self.z)
+            by = eng.terrain.floor_y(self.x, self.z) if eng.terrain is not None else 0.0
+            p = (self.x, by, self.z)
             eng.vfx.explosion(p, size=0.6)
-            eng.vfx.shockwaves.append([(p[0], 0.02, p[2]), 0.0, 0.35, (255, 140, 40)])
+            eng.vfx.shockwaves.append([(p[0], by + 0.02, p[2]), 0.0, 0.35, (255, 140, 40)])
             eng.shake.kick(0.03)
-            eng.water_impacts.append((self.x, 0.0, self.z, self.R, 1.1))
+            eng.water_impacts.append((self.x, by, self.z, self.R, 1.1))
             for f in eng.enemies_of(self.owner):
-                if _planar(f.position, p) < self.R + 0.3 and f.position[1] < 2.5:
+                if _planar(f.position, p) < self.R + 0.3 and f.position[1] - by < 2.5:
                     away = eng.away(p, f.position)
                     eng.damage_side(self.owner, f, self.DMG, knock=(away[0] * 4, 3.5, away[2] * 4), shake=0.03)
             if eng.authoritative:

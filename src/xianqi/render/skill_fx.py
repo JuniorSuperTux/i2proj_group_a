@@ -39,6 +39,8 @@ class SkillRenderer:
             self.field_sh = ShaderProgram(None, "raymarch_field.fs")
             self._owns_shaders = True
         self.time = 0.0
+        self._terrain = None
+        self._quad_cache: dict = {}
         spear = combat_assets.manifest["weapons"].get("horse/spear")
         self.spear_model = combat_assets.weapon_model(spear["file"]) if spear else None
         jian = combat_assets.manifest["weapons"].get("advisor/sword")
@@ -76,7 +78,89 @@ class SkillRenderer:
         C.EndShaderMode()
 
     # -- helpers ------------------------------------------------------------------------
-    def _floor_quad(self, x, z, r, mode, color, life=1.0, fill=0.0, seed=0.0, y=0.03) -> None:
+    def _build_floor_grid(self, terrain, x: float, z: float, r: float, lift: float):
+        """Subdivide a floor decal over [x-r, x+r] x [z-r, z+r] so it conforms to slopes & low platforms."""
+        n = 4 if r <= 1.2 else (8 if r <= 2.8 else (12 if r <= 5.0 else 16))
+        key = (id(terrain), getattr(terrain, "version", 0), round(x, 2), round(z, 2), round(r, 2), round(lift, 3))
+        cached = self._quad_cache.get(key)
+        if cached is not None:
+            return cached
+        if len(self._quad_cache) > 256:
+            self._quad_cache.clear()
+
+        step = (2.0 * r) / n
+        hstep = 0.5 * step
+        m = 2 * n + 3
+        x0, z0 = x - r - hstep, z - r - hstep
+        x1, z1 = x + r + hstep, z + r + hstep
+        pad = 0.45
+        boxes = [
+            (
+                b.x0 - pad,
+                b.x1 + pad,
+                b.z0 - pad,
+                b.z1 + pad,
+                terrain._effective_box_top(b),
+            )
+            for b in terrain.boxes
+            if b.x1 + pad >= x0 and b.x0 - pad <= x1 and b.z1 + pad >= z0 and b.z0 - pad <= z1
+        ]
+        hfn = terrain.height_fn
+        wfn = terrain.water_fn
+        raw = []
+        for i in range(m):
+            px = x0 + i * hstep
+            p_boxes = [b for b in boxes if b[0] <= px <= b[1]]
+            row = []
+            for j in range(m):
+                pz = z0 + j * hstep
+                g = hfn(px, pz) if hfn is not None else 0.0
+                if wfn is not None:
+                    wy = wfn(px, pz)
+                    if wy is not None and wy > g:
+                        g = wy
+                for _bx0, _bx1, bz0, bz1, btop in p_boxes:
+                    if bz0 <= pz <= bz1 and btop <= g + 0.95 and btop > g:
+                        g = btop
+                row.append(g)
+            raw.append(row)
+
+        inv_n = 1.0 / n
+        bx = x - r
+        bz = z - r
+        verts = []
+        for i in range(n + 1):
+            px = bx + i * step
+            u = i * inv_n
+            vi = 2 * i
+            r0, r1, r2 = raw[vi], raw[vi + 1], raw[vi + 2]
+            vrow = []
+            for j in range(n + 1):
+                vj = 2 * j
+                py = max(
+                    r0[vj], r1[vj], r2[vj],
+                    r0[vj + 1], r1[vj + 1], r2[vj + 1],
+                    r0[vj + 2], r1[vj + 2], r2[vj + 2],
+                ) + lift
+                vrow.append(((px, py, bz + j * step), u, j * inv_n))
+            verts.append(vrow)
+
+        quads = tuple(
+            (
+                *verts[i][j],
+                *verts[i][j + 1],
+                *verts[i + 1][j + 1],
+                *verts[i + 1][j],
+            )
+            for i in range(n)
+            for j in range(n)
+        )
+        self._quad_cache[key] = quads
+        return quads
+
+    def _floor_quad(self, x, z, r, mode, color, life=1.0, fill=0.0, seed=0.0, y=None, terrain=None) -> None:
+        lift = y if y is not None else (0.035 if mode in (1, 2) else (0.05 if mode == 0 else 0.045))
+        ter = terrain if terrain is not None else self._terrain
         g = self.ground
         g.set_float("u_time", self.time)
         g.set_int("u_mode", mode)
@@ -87,32 +171,85 @@ class SkillRenderer:
         C.BeginShaderMode(g.shader)
         C.rlBegin(rl.RL_QUADS)
         C.rlColor4ub(255, 255, 255, 255)
-        for (px, pz), (u, v) in (((x - r, z - r), (0, 0)), ((x - r, z + r), (0, 1)), ((x + r, z + r), (1, 1)),
-                                 ((x + r, z - r), (1, 0))):
-            C.rlTexCoord2f(u, v)
-            C.rlVertex3f(px, y, pz)
+        if ter is None or (ter.height_fn is None and not ter.boxes and ter.water_fn is None):
+            for (px, pz), (u, v) in (((x - r, z - r), (0, 0)), ((x - r, z + r), (0, 1)), ((x + r, z + r), (1, 1)),
+                                     ((x + r, z - r), (1, 0))):
+                C.rlTexCoord2f(u, v)
+                C.rlVertex3f(px, lift, pz)
+        else:
+            for p00, u0, v0, p01, u1, v1, p11, u2, v2, p10, u3, v3 in self._build_floor_grid(ter, x, z, r, lift):
+                C.rlTexCoord2f(u0, v0)
+                C.rlVertex3f(*p00)
+                C.rlTexCoord2f(u1, v1)
+                C.rlVertex3f(*p01)
+                C.rlTexCoord2f(u2, v2)
+                C.rlVertex3f(*p11)
+                C.rlTexCoord2f(u3, v3)
+                C.rlVertex3f(*p10)
         C.rlEnd()
         C.EndShaderMode()
 
-    def _lane_quad(self, start, d, length, half_w, color, life=1.0) -> None:
+    def _lane_quad(self, start, d, length, half_w, color, life=1.0, terrain=None) -> None:
+        ter = terrain if terrain is not None else self._terrain
         g = self.ground
         g.set_float("u_time", self.time)
         g.set_int("u_mode", 4)
         g.set_vec("u_color", color)
         g.set_float("u_life", life)
         side = (-d[2], 0.0, d[0])
-        end = add(start, mul(d, length))
-        pts = [add(start, mul(side, -half_w)), add(start, mul(side, half_w)), add(end, mul(side, half_w)),
-               add(end, mul(side, -half_w))]
-        uvs = ((0, 0), (0, 1), (length / 6.0, 1), (length / 6.0, 0))
         C.BeginShaderMode(g.shader)
         C.rlBegin(rl.RL_QUADS)
         C.rlColor4ub(255, 255, 255, 255)
-        for p, (u, v) in zip(pts, uvs):
-            C.rlTexCoord2f(u, v)
-            C.rlVertex3f(p[0], 0.035, p[2])
+        if ter is None or (ter.height_fn is None and not ter.boxes and ter.water_fn is None):
+            end = add(start, mul(d, length))
+            pts = [add(start, mul(side, -half_w)), add(start, mul(side, half_w)), add(end, mul(side, half_w)),
+                   add(end, mul(side, -half_w))]
+            uvs = ((0, 0), (0, 1), (length / 6.0, 1), (length / 6.0, 0))
+            for p, (u, v) in zip(pts, uvs):
+                C.rlTexCoord2f(u, v)
+                C.rlVertex3f(p[0], 0.035, p[2])
+        else:
+            n_len = max(4, min(32, int(math.ceil(length / 0.9))))
+            n_w = 4
+            u_max = length / 6.0
+            verts = []
+            for i in range(n_len + 1):
+                frac_l = i / n_len
+                along = frac_l * length
+                u = frac_l * u_max
+                cx, cz = start[0] + d[0] * along, start[2] + d[2] * along
+                row = []
+                for j in range(n_w + 1):
+                    v = j / n_w
+                    lat = -half_w + 2.0 * half_w * v
+                    px, pz = cx + side[0] * lat, cz + side[2] * lat
+                    py = ter.decal_y(px, pz, sample_r=0.35, lift=0.045)
+                    row.append((px, py, pz, u, v))
+                verts.append(row)
+            for i in range(n_len):
+                for j in range(n_w):
+                    for px, py, pz, u, v in (verts[i][j], verts[i][j + 1], verts[i + 1][j + 1], verts[i + 1][j]):
+                        C.rlTexCoord2f(u, v)
+                        C.rlVertex3f(px, py, pz)
         C.rlEnd()
         C.EndShaderMode()
+
+    def _draw_ground_ring(self, cx: float, cz: float, r: float, color, terrain=None, lift: float = 0.08,
+                          segs: int = 36) -> None:
+        if r <= 1e-3:
+            return
+        ter = terrain if terrain is not None else self._terrain
+        if ter is None or (ter.height_fn is None and not ter.boxes and ter.water_fn is None):
+            C.DrawCircle3D((cx, lift, cz), r, (1, 0, 0), 90.0, color)
+            return
+        pts = []
+        for i in range(segs):
+            a = 2.0 * math.pi * i / segs
+            px, pz = cx + math.cos(a) * r, cz + math.sin(a) * r
+            py = ter.decal_y(px, pz, sample_r=0.20, lift=lift)
+            pts.append((px, py, pz))
+        for i in range(segs):
+            C.DrawLine3D(pts[i], pts[(i + 1) % segs], color)
 
     _METAL_PROPS = frozenset({"mini_nuke", "atomic_bomb", "siege_missile"})
 
@@ -148,15 +285,18 @@ class SkillRenderer:
     def update(self, dt: float, engine) -> None:
         """Particles that belong to entities (meteor trails, chariot dust, spike debris...)."""
         self.time += dt
+        ter = getattr(engine, "terrain", None)
+        if ter is not None:
+            self._terrain = ter
         v = self.vfx
         for e in engine.entities:
             if e.kind == "meteor" and e.delay <= e.age < e.delay + E.METEOR_FALL and random.random() < 0.9:
-                p = self._meteor_pos(e)
+                p = self._meteor_pos(e, ter)
                 v.particles.append(Particle(p, (random.uniform(-1, 1), 2.0, random.uniform(-1, 1)), 0.5, 0.5, 0.35,
                                             (255, random.randint(100, 170), 30), "ember", grow=0.5))
                 v.particles.append(Particle(p, (0, 1.0, 0), 1.0, 1.0, 0.4, (70, 60, 55), "smoke", grow=1.0))
             elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL:
-                p = self._mini_pos(e)
+                p = self._mini_pos(e, ter)
                 v.particles.append(Particle(p, (random.uniform(-0.5, 0.5), 1.0, random.uniform(-0.5, 0.5)), 0.3, 0.3,
                                             0.18, (255, random.randint(110, 180), 30), "ember", grow=0.4))
             elif e.kind == "kunai":
@@ -169,26 +309,30 @@ class SkillRenderer:
                     v.particles.append(Particle(e.p, (0, 0.3, 0), 0.25, 0.25, 0.04, (190, 240, 255), "spark"))
             elif e.kind in ("chariot", "achariot") and e.age >= e.delay_t and random.random() < 0.8:
                 p = e.pos()
-                v.particles.append(Particle(add(p, (random.uniform(-1, 1), 0.1, random.uniform(-1, 1))),
+                by = ter.floor_y(p[0], p[2]) if ter is not None else 0.0
+                v.particles.append(Particle((p[0] + random.uniform(-1, 1), by + 0.1, p[2] + random.uniform(-1, 1)),
                                             (0, 0.8, 0), 0.9, 0.9, 0.45, (150, 130, 105), "smoke", grow=1.2))
             elif e.kind == "spikes" and random.random() < 0.7:
                 fr = e.front()
                 if fr is not None:
                     axis, c = fr
                     o = random.uniform(-15, 15)
-                    p = (o, 0.1, c) if axis == "z" else (c, 0.1, o)
-                    v.particles.append(Particle(p, (random.uniform(-1, 1), random.uniform(2, 5), random.uniform(-1, 1)),
+                    px, pz = (o, c) if axis == "z" else (c, o)
+                    py = (ter.surface_y(px, pz) if ter is not None else 0.0) + 0.1
+                    v.particles.append(Particle((px, py, pz), (random.uniform(-1, 1), random.uniform(2, 5), random.uniform(-1, 1)),
                                                 0.9, 0.9, 0.08, (120, 100, 80), "chunk", gravity=9.81))
             elif e.kind == "field" and random.random() < 0.6:
                 c = e.center(engine)
                 a = random.uniform(0, 2 * math.pi)
-                p = (c[0] + math.cos(a) * E.FIELD_R, 0.4 + random.uniform(0, 1.5), c[2] + math.sin(a) * E.FIELD_R)
+                p = (c[0] + math.cos(a) * E.FIELD_R, c[1] + 0.4 + random.uniform(0, 1.5), c[2] + math.sin(a) * E.FIELD_R)
                 vel = ((c[0] - p[0]) * 1.4, 0.0, (c[2] - p[2]) * 1.4)
                 v.particles.append(Particle(p, vel, 0.7, 0.7, 0.05, TEAM8[e.owner], "spark"))
 
-    def _mini_pos(self, e):
+    def _mini_pos(self, e, terrain=None):
         u = min(1.0, max(0.0, e.age / E.MiniMeteor.FALL))
-        return (e.x - 2.0 * (1 - u), 12.0 * (1 - u) + 0.3, e.z - 1.5 * (1 - u))
+        ter = terrain if terrain is not None else self._terrain
+        by = ter.floor_y(e.x, e.z) if ter is not None else 0.0
+        return (e.x - 2.0 * (1 - u), by + 12.0 * (1 - u) + 0.3, e.z - 1.5 * (1 - u))
 
     def _model(self, model, m, emissive=0.0, col=(1.0, 0.45, 0.08)) -> None:
         prog = self.ca.metal
@@ -255,24 +399,28 @@ class SkillRenderer:
             swing = 38.0 * run * math.sin(g + ph)
             self.prop("horse_leg", compose(rot_axis("X", swing), translate((x, 0.98, z)), body))
 
-    def _meteor_pos(self, e):
+    def _meteor_pos(self, e, terrain=None):
         u = min(1.0, max(0.0, (e.age - e.delay) / E.METEOR_FALL))
-        return (e.x - 6.0 * (1 - u), 28.0 * (1 - u) + 0.4, e.z - 4.0 * (1 - u))
+        ter = terrain if terrain is not None else self._terrain
+        by = ter.floor_y(e.x, e.z) if ter is not None else 0.0
+        return (e.x - 6.0 * (1 - u), by + 28.0 * (1 - u) + 0.4, e.z - 4.0 * (1 - u))
 
     # -- drawing ----------------------------------------------------------------------------------
     def draw_opaque(self, engine, terrain) -> None:
         """Props that cast shadows and write depth (chariots, meteors, bombs, towers, spears)."""
+        self._terrain = terrain
         for b in terrain.towers() if terrain else ():
             cx, cz = b.center
-            self.prop("watchtower", translate((cx, 0.0, cz)))
+            by = terrain.surface_y(cx, cz)
+            self.prop("watchtower", translate((cx, by, cz)))
         for e in engine.entities:
             if e.kind == "meteor" and e.delay <= e.age < e.delay + E.METEOR_FALL + 0.05:
-                p = self._meteor_pos(e)
+                p = self._meteor_pos(e, terrain)
                 spin = e.age * 5.0
                 self.prop("meteor", compose(rot_axis("X", math.degrees(spin)), rot_y(spin * 0.7), translate(p)),
                           emissive=1.2)
             elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL + 0.02:
-                p = self._mini_pos(e)
+                p = self._mini_pos(e, terrain)
                 self.prop("meteor", compose(scale(0.42), rot_axis("X", e.age * 600.0), translate(p)), emissive=1.4)
             elif e.kind == "kunai" and self.blade_model is not None:
                 team = TEAM.get(e.owner, (0.8, 0.95, 1.0))
@@ -288,7 +436,8 @@ class SkillRenderer:
                     self.prop("chariot_wheel", w)
             elif e.kind == "bomb" and e.age < E.BOMB_DELAY:
                 u = e.age / E.BOMB_DELAY
-                y = 24.0 * (1.0 - u) ** 1.6 + 0.8
+                by = terrain.floor_y(e.x, e.z) if terrain is not None else 0.0
+                y = by + 24.0 * (1.0 - u) ** 1.6 + 0.8
                 self.prop("atomic_bomb", compose(rot_axis("X", 180.0), rot_y(e.age), translate((e.x, y, e.z))))
             elif e.kind == "spears" and self.spear_model is not None:
                 spear_col = TEAM.get(e.owner, (0.7, 0.9, 1.0))
@@ -302,17 +451,20 @@ class SkillRenderer:
     def draw_depth(self, engine, terrain, depth_mat) -> None:
         for b in terrain.towers() if terrain else ():
             cx, cz = b.center
-            self.prop_depth("watchtower", translate((cx, 0.0, cz)), depth_mat)
+            by = terrain.surface_y(cx, cz)
+            self.prop_depth("watchtower", translate((cx, by, cz)), depth_mat)
         for e in engine.entities:
             if e.kind in ("chariot", "achariot") and e.age >= e.delay_t:
                 yaw = math.atan2(-e.d[0], -e.d[2])
                 self.prop_depth("war_chariot", compose(rot_y(yaw), translate(e.pos())), depth_mat)
 
-    def draw_pickups(self, state, t: float) -> None:
+    def draw_pickups(self, state, t: float, terrain=None) -> None:
+        ter = terrain if terrain is not None else getattr(state, "terrain", None) or self._terrain
         for pk in state.pickups:
             col = PICKUP_COL[pk.kind]
             grow = min(1.0, (state.elapsed - pk.spawned_at) / 0.6)
-            y = 1.0 + 0.18 * math.sin(t * 2.0 + pk.x)
+            base_y = ter.floor_y(pk.x, pk.z) if ter is not None else 0.0
+            y = base_y + 1.0 + 0.18 * math.sin(t * 2.0 + pk.x)
             spin = t * 1.2 + pk.x
             m = compose(scale(1.4 * grow), rot_axis("Z", 35.0) if pk.kind == "heal" else rl.matrix_identity(),
                         rot_y(spin), translate((pk.x, y, pk.z)))
@@ -320,6 +472,7 @@ class SkillRenderer:
                       emissive_col=tuple(c / 255 for c in col))
 
     def draw_transparent(self, engine, state, fighters, t: float) -> None:
+        self._terrain = getattr(engine, "terrain", None) or getattr(state, "terrain", None)
         C.rlDisableDepthMask()
         for (x, z, r, kind, owner) in engine.marks:
             if kind == "scorch":
@@ -368,7 +521,7 @@ class SkillRenderer:
                 self._sphere_billboard(add(c, (0, 0.2, 0)), R_, 1, col, intensity=0.55 + 0.25 * pulse)
                 for k in range(3):
                     rr = E.FIELD_R * ((e.age * 0.6 + k / 3) % 1.0)
-                    C.DrawCircle3D((c[0], 0.08, c[2]), E.FIELD_R - rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 160))
+                    self._draw_ground_ring(c[0], c[2], E.FIELD_R - rr, _c([v * 255 for v in col], 160), lift=0.08)
             elif e.kind == "spikes":
                 spikes.append(e)
             elif e.kind == "bolt":                          # arrows (20.3)
@@ -385,7 +538,7 @@ class SkillRenderer:
                 arrows.append((tail, e.p, d, e.ult, glow))
             elif e.kind == "push" and e.age < 0.6:
                 rr = 5.5 * e.age / 0.6
-                C.DrawCircle3D((e.x, 0.1, e.z), rr, (1, 0, 0), 90.0, _c([v * 255 for v in col], 255 * (1 - e.age / 0.6)))
+                self._draw_ground_ring(e.x, e.z, rr, _c([v * 255 for v in col], 255 * (1 - e.age / 0.6)), lift=0.10)
         for f in fighters:                                         # nuke targeting circle, seen by both players
             if f.state == State.ULT_TARGET and f.aim_point is not None:
                 ax, az = max(-14.5, min(14.5, f.aim_point[0])), max(-14.5, min(14.5, f.aim_point[2]))
@@ -440,17 +593,20 @@ class SkillRenderer:
             C.DrawCylinderEx(o, end, w * 1.8, w * 1.8, 10, _c([v * 255 for v in col], 70 * fade))
             C.DrawCylinderEx(o, end, w * 0.6, w * 0.6, 8, _c((255, 255, 255), 220 * fade))
 
-    def _draw_spikes(self, e) -> None:
+    def _draw_spikes(self, e, terrain=None) -> None:
         fr = e.front()
         if fr is None:
             return
+        ter = terrain if terrain is not None else self._terrain
         axis, c = fr
         for i in range(-16, 17):
             for k, off in enumerate((-0.9, -0.3, 0.3, 0.9)):
                 h = 1.6 * max(0.0, 1.0 - abs(off) / 1.3) * (0.7 + 0.3 * math.sin(i * 1.7 + k))
                 if axis == "z":
-                    base = (i * 0.95 + 0.3 * k, 0.0, c + off)
+                    px, pz = i * 0.95 + 0.3 * k, c + off
                 else:
-                    base = (c + off, 0.0, i * 0.95 + 0.3 * k)
+                    px, pz = c + off, i * 0.95 + 0.3 * k
+                py = ter.surface_y(px, pz) if ter is not None else 0.0
+                base = (px, py, pz)
                 C.DrawCylinderEx(base, add(base, (0.0, h, 0.0)), 0.26, 0.0, 6, (150, 130, 110, 255))
                 C.DrawCylinderEx(base, add(base, (0.0, h * 0.4, 0.0)), 0.3, 0.2, 6, (255, 150, 60, 60))
