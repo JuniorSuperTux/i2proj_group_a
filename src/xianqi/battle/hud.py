@@ -76,6 +76,8 @@ class BattleHUD:
         else:
             self.vignette = ShaderProgram(None, "low_hp_vignette.fs")
             self._owns_shader = True
+        self.emblem_sh = ShaderProgram(None, "emblem_charm.fs")
+        self._glyph_rts: dict[str, object] = {}
         self.reset(state)
 
     def reset(self, state: BattleState) -> None:
@@ -89,6 +91,12 @@ class BattleHUD:
         if self._owns_shader:
             self.vignette.unload()
             self._owns_shader = False
+        if getattr(self, "emblem_sh", None) is not None:
+            self.emblem_sh.unload()
+            self.emblem_sh = None
+        for rt in self._glyph_rts.values():
+            _C.UnloadRenderTexture(rt)
+        self._glyph_rts.clear()
 
     def notify_pressed(self, key: str, accepted: bool) -> None:
         (self._press if accepted else self._deny)[key] = 1.0
@@ -118,20 +126,43 @@ class BattleHUD:
         ov = overlay or {}
         phase = ov.get("phase")
         self._draw_vignette(w, h, t)
+        self._draw_overhead_emblems(sc, t, ov.get("emblems"))
         self._draw_top(state, w, sc, t)
         self._draw_bottom(state, w, h, sc, t)
         if phase == "fight" and ov.get("waiting") is None:
             self._reticle(w, h, sc)
             self._kit_overlay(w, h, sc, t, ov)
+        self._draw_arena_banner(state, w, h, sc, ov)
         self.toasts.draw(self.fonts.ui, w / 2, h * 0.30)
-        if phase == "connecting":
+        if phase == "connecting" and ov.get("phase_t", 0.0) > 0.35:
             self._banner(w, h, sc, t, "PREPARING THE ARENA", "waiting for your opponent", config.CYAN_ACCENT)
         elif phase == "countdown":
             n = ov.get("countdown", 0.0)
-            label = str(int(math.ceil(n))) if n > 0.35 else "FIGHT"
-            k = 1.0 + 0.25 * ((math.ceil(n) - n) if n > 0.35 else 0.0)
-            glow_text(self.fonts.ui, label, w / 2, h * 0.36 - 40 * sc * k, 110 * sc * k, C(config.TEXT),
-                      C(config.GOLD if label == "FIGHT" else config.RED_ACCENT), spacing=8)
+            # First ~0.65 s (n > 2.15) stays open so the pieces dropping onto the field are unobstructed.
+            if n <= 2.15:
+                if n > 1.15:
+                    label = "2"
+                    frac = n - 1.15
+                elif n > 0.20:
+                    label = "1"
+                    frac = (n - 0.20) / 0.95
+                else:
+                    label = "START!"
+                    frac = 1.0
+                k = 1.0 + 0.22 * (1.0 - frac) if label != "START!" else 1.0
+                self._draw_3d_countdown(label, w / 2, h * 0.38, 108 * sc * k, sc, alpha=1.0)
+                if label != "START!":
+                    from .camera import RETICLE_Y
+                    rc = (w / 2, h * RETICLE_Y)
+                    prog = max(0.0, min(1.0, (2.15 - n) / 1.95))
+                    _C.DrawRing(rc, 28 * sc, 31 * sc, 0, 360, 64, _rgba(config.TEXT_FAINT, 70))
+                    _C.DrawRing(rc, 28 * sc, 31 * sc, -90, -90 + 360 * prog, 64, _rgba(config.GOLD, 210))
+        elif phase == "fight" and ov.get("fight_t", 99.0) < 0.55:
+            ft = ov["fight_t"]
+            u = ft / 0.55
+            a = 1.0 - u * u
+            k = 1.0 + 0.18 * u
+            self._draw_3d_countdown("START!", w / 2, h * 0.38, 108 * sc * k, sc, alpha=a)
         if ov.get("waiting") is not None and phase not in ("result", "done"):
             left = max(0.0, 10.0 - ov["waiting"])
             self._banner(w, h, sc, t, ov.get("waiting_text") or "CONNECTION LOST",
@@ -165,6 +196,112 @@ class BattleHUD:
         for lbl, col, v in badges:
             text(self.fonts.ui, f"{lbl}  {v:.1f}", 34 * sc, y, 15 * sc, C(col), spacing=3)
             y += 22 * sc
+
+    def _draw_arena_banner(self, state: BattleState, w: int, h: int, sc: float, ov: dict) -> None:
+        phase = ov.get("phase")
+        if phase in ("connecting", "countdown"):
+            pt = ov.get("phase_t", 0.0)
+            alpha = 1.0 if phase == "connecting" else min(1.0, max(0.0, pt / 0.35))
+        elif phase == "fight":
+            ft = ov.get("fight_t", 99.0)
+            if ft >= 1.45:
+                return
+            alpha = 1.0 if ft < 0.80 else max(0.0, 1.0 - (ft - 0.80) / 0.65)
+        else:
+            return
+        if alpha <= 0.01:
+            return
+        title = state.arena.title
+        y = h * 0.11
+        _, th = glow_text(self.fonts.ui, title, w / 2, y, 24 * sc, C(config.TEXT, alpha),
+                          C(config.GOLD, alpha), spacing=6, align="center", strength=0.75 * alpha)
+        glow_line(w / 2, y + th + 8 * sc, 340 * sc * (0.4 + 0.6 * alpha),
+                  config.RED_ACCENT, config.CYAN_ACCENT, 0.7 * alpha)
+
+    def _draw_3d_countdown(self, label: str, cx: float, cy: float, size: float, sc: float, alpha: float) -> None:
+        if alpha <= 0.01:
+            return
+        font = self.fonts.ui
+        spacing = 8.0
+        m = measure(font, label, size, spacing)
+        x = cx - m.x * 0.5
+        y = cy - m.y * 0.5
+        b = label.encode("utf-8")
+        # Unified radiant gold-amber 3D palette matching START!
+        face = (255, 246, 196)
+        rim = (255, 196, 64)
+        depth_back = (120, 26, 20)
+        depth_front = (240, 128, 28)
+
+        _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+        for ox, oy, ga in ((-4, 0, 0.20), (4, 0, 0.20), (0, -4, 0.20), (0, 4, 0.20),
+                           (-8, -4, 0.11), (8, 4, 0.11)):
+            _C.DrawTextEx(font, b, (x + ox * sc, y + oy * sc), size, spacing, _rgba(rim, 255 * ga * alpha))
+        _C.EndBlendMode()
+
+        layers = 8
+        for step in range(layers, 0, -1):
+            u = 1.0 - (step - 1) / layers
+            r = int(depth_back[0] + (depth_front[0] - depth_back[0]) * u)
+            g = int(depth_back[1] + (depth_front[1] - depth_back[1]) * u)
+            bl = int(depth_back[2] + (depth_front[2] - depth_back[2]) * u)
+            dx = step * 1.6 * sc
+            dy = step * 1.9 * sc
+            _C.DrawTextEx(font, b, (x + dx, y + dy), size, spacing, (r, g, bl, int(235 * alpha)))
+
+        _C.DrawTextEx(font, b, (x - 1.2 * sc, y - 1.2 * sc), size, spacing, _rgba((255, 255, 255), 140 * alpha))
+        _C.DrawTextEx(font, b, (x, y), size, spacing, _rgba(face, 255 * alpha))
+
+    def _glyph_rt(self, glyph: str):
+        rt = self._glyph_rts.get(glyph)
+        if rt is not None:
+            return rt
+        tex_sz = 256
+        font = getattr(self.fonts, "glyph", None) or self.fonts.ui
+        g_sz = 148.0
+        m = measure(font, glyph, g_sz, 0.0)
+        rt = _C.LoadRenderTexture(tex_sz, tex_sz)
+        _C.SetTextureFilter(rt.texture, _C.TEXTURE_FILTER_BILINEAR)
+        _C.BeginTextureMode(rt)
+        _C.ClearBackground((0, 0, 0, 0))
+        _C.DrawTextEx(font, glyph.encode("utf-8"), ((tex_sz - m.x) * 0.5, (tex_sz - m.y) * 0.5),
+                      g_sz, 0.0, (255, 255, 255, 255))
+        _C.EndTextureMode()
+        self._glyph_rts[glyph] = rt
+        return rt
+
+    def _draw_overhead_emblems(self, sc: float, t: float, emblems) -> None:
+        if not emblems:
+            return
+        sh = self.emblem_sh
+        sh.set_float("u_time", t)
+        for em in emblems:
+            a = em["alpha"]
+            if a <= 0.01:
+                continue
+            quad_sz = em.get("size", 320.0 * sc)
+            k_sz = quad_sz / 320.0
+            rt = self._glyph_rt(em["glyph"])
+            seed = float(int(em["side"]) + 1)
+            sway_x = math.sin(t * 2.5 + seed * 2.1) * 4.0 * k_sz
+            sway_y = math.cos(t * 3.3 + seed * 1.7) * 3.5 * k_sz
+            rot = math.sin(t * 2.2 + seed * 1.9) * 3.5
+            is_red = em["side"] is Side.RED
+            core_col = (1.0, 0.72, 0.78) if is_red else (0.76, 0.98, 1.0)
+            glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
+            accent_col = (1.0, 0.76, 0.26) if is_red else (0.42, 0.58, 1.0)
+            sh.set_float("u_seed", seed)
+            sh.set_float("u_alpha", a)
+            sh.set_vec("u_coreColor", core_col)
+            sh.set_vec("u_glowColor", glow_col)
+            sh.set_vec("u_accentColor", accent_col)
+            tex = rt.texture
+            src = (0.0, 0.0, float(tex.width), -float(tex.height))
+            dst = (em["x"] + sway_x, em["y"] + sway_y, quad_sz, quad_sz)
+            origin = (quad_sz * 0.5, quad_sz * 0.5)
+            _C.BeginShaderMode(sh.shader)
+            _C.DrawTexturePro(tex, src, dst, origin, rot, (255, 255, 255, 255))
+            _C.EndShaderMode()
 
     def _draw_vignette(self, w: int, h: int, t: float) -> None:
         if self._vig < 0.005:

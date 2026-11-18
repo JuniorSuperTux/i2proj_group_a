@@ -14,7 +14,7 @@ from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
 from ..combat.audio import sfx
 from ..render.board_view import BoardView
-from ..render.environment import Env
+from ..render.environment import Env, spec as env_spec
 from ..render.world import OrbitCamera, render_world, shadow_pass
 from ..ui.widgets import C, TextButton, Toasts, get_cjk_font, glow_line, glow_text, text, ui_scale
 
@@ -66,6 +66,7 @@ class GameScene(Scene):
             self.view.markers.local_color = GOLD_F
 
         self._suspended = False      # True while an arena duel runs on top of this scene (15.1)
+        self._duel_intro: Optional[dict] = None
         self.resign_btn = TextButton("RESIGN", self.ask_resign, size=22)
         self.menu_btn = TextButton("MENU", self.open_menu, size=22, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT)
         self.overlay_btns: list[TextButton] = []
@@ -75,6 +76,14 @@ class GameScene(Scene):
         if self._suspended:
             # Back from an arena duel: the verdict arrives as an ordinary "move" event.
             self._suspended = False
+            self._duel_intro = None
+            self.view.duel_intro = None
+            self.camera.fovy = 40.0
+            self.camera.target = [layout.CENTER_X, -1.0, layout.CENTER_Z]
+            self.camera.yaw = self.camera.goal_yaw = self._yaw_for(self.view_side)
+            self.camera.pitch = self.camera.goal_pitch = 1.05
+            self.camera.dist = self.camera.goal_dist = 17.5
+            self.camera.update(0.0)
             rl.enable_cursor()                 # the board never captures the mouse (16.6)
             if self.link.match.over and self.overlay is None:
                 self._build_overlay()
@@ -89,14 +98,63 @@ class GameScene(Scene):
         self.app.assets.set_calm_rects([])
         self.link.close()
 
-    def _start_duel(self, duel) -> None:
+    def _begin_duel_intro(self, duel) -> None:
+        if self._duel_intro is not None:
+            return
+        self._cancel_drag()
+        self._clear_selection()
+        self.overlay = None
+        att_sq = (duel.move.fx, duel.move.fy)
+        def_sq = (duel.move.tx, duel.move.ty)
+        local_side = getattr(self.link, "local_side", duel.attacker_side)
+        local_sq = att_sq if duel.attacker_side is local_side else def_sq
+        remote_sq = def_sq if local_sq == att_sq else att_sq
+        local_vis = self.view.visual_at(local_sq)
+        remote_vis = self.view.visual_at(remote_sq)
+        if local_vis is None or remote_vis is None:
+            self._start_duel(duel)
+            return
+        left_start = tuple(local_vis.pos)
+        right_start = tuple(remote_vis.pos)
+        mid = (0.5 * (left_start[0] + right_start[0]), 6.0, 0.5 * (left_start[2] + right_start[2]))
+        cam_yaw = self.camera.yaw
+        hf = layout.handoff_frame(mid, cam_yaw)
+        p0 = self.camera.cam.position
+        t0 = self.camera.cam.target
+        self.view.duel_intro = {
+            "sqs": (att_sq, def_sq),
+            "left_sq": local_sq,
+            "right_sq": remote_sq,
+            "left_start": left_start,
+            "right_start": right_start,
+            "left_goal": hf["left_pos"],
+            "right_goal": hf["right_pos"],
+            "cam_yaw": cam_yaw,
+            "right_xz": hf["right_xz"],
+            "progress": 0.0,
+        }
+        self._duel_intro = {
+            "duel": duel,
+            "t": 0.0,
+            "dur": 0.75,
+            "preloaded": False,
+            "start_pos": (p0.x, p0.y, p0.z),
+            "start_target": (t0.x, t0.y, t0.z),
+            "start_fovy": float(self.camera.cam.fovy),
+            "end_pos": hf["cam_pos"],
+            "end_target": hf["cam_target"],
+            "end_fovy": hf["fovy"],
+        }
+        sfx("piece_pick")
+
+    def _start_duel(self, duel, instant: bool = False) -> None:
         """Every capture becomes a 3D arena duel (CLAUDE.md 15.1)."""
         from ..battle.scene import DuelScene
 
         self._cancel_drag()
         self._clear_selection()
         self._suspended = True
-        self.app.go(DuelScene.networked(self.app, self.link, duel, self))
+        self.app.go(DuelScene.networked(self.app, self.link, duel, self), instant=instant)
 
     @staticmethod
     def _yaw_for(side: Side) -> float:
@@ -187,6 +245,8 @@ class GameScene(Scene):
             b.layout(w / 2, h * 0.58 + i * 70 * sc)
 
     def handle_escape(self) -> bool:
+        if self._duel_intro is not None:
+            return True
         if self.overlay in ("menu", "resign"):
             self._close_overlay()
             return True
@@ -242,8 +302,8 @@ class GameScene(Scene):
                 self._say(ev.data.get("text", ""))
             elif k == "duel_start":
                 duel = ev.data["duel"]
-        if duel is not None:
-            self._start_duel(duel)
+        if duel is not None and self._duel_intro is None:
+            self._begin_duel_intro(duel)
 
     def _on_view_events(self, events) -> None:
         for kind, rec in events:
@@ -252,12 +312,15 @@ class GameScene(Scene):
                 sfx("piece_crack", 0.8)
                 self.camera.add_shake(0.18 if not rec.flying_general else 0.35)
                 if rec.flying_general:
-                    self.toasts.push("FLYING GENERAL DUEL", rec.arena.title if rec.arena else "", config.RED_ACCENT)
+                    self.toasts.push("FLYING GENERAL VICTORY",
+                                     f"{rec.piece.side.label} {rec.piece.name.upper()} CLAIMS THE THRONE",
+                                     config.RED_ACCENT)
                 elif rec.arena is not None and rec.captured is not None:
-                    self.toasts.push(f"{rec.piece.glyph}  ×  {rec.captured.glyph}", rec.arena.title,
+                    self.toasts.push(f"{rec.piece.glyph}  CLAIMS THE SQUARE",
+                                     f"{rec.captured.side.label} {rec.captured.name.upper()} SHATTERED",
                                      side_color(rec.piece.side), 1.8)
                 elif rec.duel_lost:
-                    self.toasts.push(f"{rec.piece.glyph}  FELL IN THE ARENA", "the defender holds its square",
+                    self.toasts.push(f"{rec.piece.glyph}  REPELLED", "the defender holds its square",
                                      side_color(rec.piece.side.opponent), 1.8)
             elif kind == "promoted":
                 self.toasts.push("PROMOTED TO DRAGON", "龍  ·  the Soldier awakens", config.GOLD)
@@ -284,6 +347,32 @@ class GameScene(Scene):
     def update(self, dt: float) -> None:
         self._on_link_events()
         self._on_view_events(self.view.update(dt))
+        if self._duel_intro is not None:
+            intro = self._duel_intro
+            intro["t"] += dt
+            if not intro["preloaded"] and intro["t"] > 0.02:
+                intro["preloaded"] = True
+                if hasattr(self.app, "get_combat_assets"):
+                    duel = intro["duel"]
+                    att_p = self.match.board.get(duel.move.fx, duel.move.fy)
+                    def_p = self.match.board.get(duel.move.tx, duel.move.ty)
+                    if att_p is not None and def_p is not None:
+                        self.app.get_combat_assets(preload=False).ensure_duel_ready((att_p.kind, def_p.kind))
+            p = min(1.0, intro["t"] / intro["dur"])
+            e = p * p * (3.0 - 2.0 * p)
+            if self.view.duel_intro is not None:
+                self.view.duel_intro["progress"] = p
+            sp, ep = intro["start_pos"], intro["end_pos"]
+            st, et = intro["start_target"], intro["end_target"]
+            self.camera.cam.position = rl.Vector3(*(sp[i] + (ep[i] - sp[i]) * e for i in range(3)))
+            self.camera.cam.target = rl.Vector3(*(st[i] + (et[i] - st[i]) * e for i in range(3)))
+            self.camera.cam.fovy = intro["start_fovy"] + (intro["end_fovy"] - intro["start_fovy"]) * e
+            if p >= 1.0:
+                duel = intro["duel"]
+                self._duel_intro = None
+                self.view.duel_intro = None
+                self._start_duel(duel, instant=True)
+            return
         self.camera.update(dt)
         self.toasts.update(dt)
         self.notice_t = max(0.0, self.notice_t - dt)
@@ -477,9 +566,16 @@ class GameScene(Scene):
         shadow_pass(self.app.assets, [self.view])
 
     def draw_world(self) -> None:
-        render_world(self.app.assets, self.camera, self.app.time, [self.view])
+        water_fade = None
+        if self._duel_intro is not None:
+            fade_alpha, _ = self.view._intro_state()
+            sp = env_spec(self.env)
+            water_fade = (0.0, 0.0) if fade_alpha <= 0.01 else (sp.fade[0] * fade_alpha, max(0.01, sp.fade[1] * fade_alpha))
+        render_world(self.app.assets, self.camera, self.app.time, [self.view], water_fade=water_fade)
 
     def draw_ui(self) -> None:
+        if self._duel_intro is not None:
+            return
         f = self.app.font
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()

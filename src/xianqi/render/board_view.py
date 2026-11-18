@@ -74,6 +74,7 @@ class BoardView:
         self.splash = SplashSystem(env)
         self.markers = Markers()
         self.drag: Optional[tuple] = None   # (square, (world x, world z)) while a piece is being dragged
+        self.duel_intro: Optional[dict] = None
         self.events: list[tuple] = []   # ("impact"|"landed"|"promoted"|"splash", record)
         self._pending_records: list[tuple] = []   # (record, drop hint)
         self._active: Optional[tuple[PieceVisual, MoveRecord]] = None
@@ -97,6 +98,7 @@ class BoardView:
     def sync(self, board: Board) -> None:
         self._pending_records.clear()
         self._active = None
+        self.duel_intro = None
         rng = random.Random(7)
         self.visuals = [
             PieceVisual(piece=p, sq=(x, y), pos=self.world_pos((x, y)), uv=(rng.random(), rng.random()))
@@ -229,7 +231,33 @@ class BoardView:
         return ev
 
     # -- drawing ----------------------------------------------------------------
+    def _intro_state(self) -> tuple[float, Optional[set]]:
+        if self.duel_intro is None:
+            return 1.0, None
+        p = self.duel_intro["progress"]
+        u = max(0.0, min(1.0, (p - 0.15) / 0.57))
+        fade = 1.0 - u * u * (3.0 - 2.0 * u)
+        return fade, set(self.duel_intro["sqs"])
+
     def _piece_transform(self, v: PieceVisual):
+        if self.duel_intro is not None and v.sq in self.duel_intro["sqs"]:
+            intro = self.duel_intro
+            p = intro["progress"]
+            e = ease_in_out(p)
+            is_left = (v.sq == intro["left_sq"])
+            start = intro["left_start"] if is_left else intro["right_start"]
+            goal = intro["left_goal"] if is_left else intro["right_goal"]
+            x = start[0] + (goal[0] - start[0]) * e
+            y = start[1] + (goal[1] - start[1]) * e + math.sin(p * math.pi) * 0.55
+            z = start[2] + (goal[2] - start[2]) * e
+            base_rot = math.pi if v.piece.side is Side.BLACK else 0.0
+            d_rot = (intro["cam_yaw"] - base_rot + math.pi) % (2.0 * math.pi) - math.pi
+            rot = base_rot + d_rot * e
+            tilt = layout.HANDOFF_TILT * e
+            rx, ry, rz = intro["right_xz"]
+            m = rl.matrix_rotate_y(rot)
+            m = rl.matrix_multiply(m, rl.matrix_rotate(rl.Vector3(rx, ry, rz), tilt))
+            return rl.matrix_multiply(m, rl.matrix_translate(x, y, z))
         x, y, z = v.pos
         bob = math.sin(self.time * 1.4 + v.bob_phase) * 0.012 * (v.lift > 0.02)
         rot = math.pi if v.piece.side is Side.BLACK else 0.0
@@ -243,12 +271,17 @@ class BoardView:
         return rl.matrix_multiply(m, rl.matrix_translate(x, y + v.lift + bob, z))
 
     def draw_depth(self, assets) -> None:
-        assets.red_plateau.draw(assets.depth_mat, rl.matrix_identity())
-        assets.black_plateau.draw(assets.depth_mat, rl.matrix_identity())
+        fade_alpha, duel_sqs = self._intro_state()
+        if fade_alpha > 0.02:
+            assets.red_plateau.draw(assets.depth_mat, rl.matrix_identity())
+            assets.black_plateau.draw(assets.depth_mat, rl.matrix_identity())
         for v in self.visuals:
+            if duel_sqs is not None and fade_alpha <= 0.02 and v.sq not in duel_sqs:
+                continue
             assets.mesh_for(v.piece.kind).draw(assets.depth_mat, self._piece_transform(v))
-        self.debris.draw_depth(assets)
-        self.splash.draw_depth(assets)
+        if fade_alpha > 0.02:
+            self.debris.draw_depth(assets)
+            self.splash.draw_depth(assets)
 
     def draw_opaque(self, assets) -> None:
         r = config.PIECE_RADIUS
@@ -305,30 +338,56 @@ class BoardView:
                 (lc[0], lc[1], lc[2], 1.30 * pulse),
             ))
 
-        assets.set_sdf_scene(discs=discs, emitters=emitters)
+        fade_alpha, duel_sqs = self._intro_state()
+        assets.set_sdf_scene(discs=[] if fade_alpha <= 0.02 else discs,
+                             emitters=[] if duel_sqs is not None else emitters)
         w = assets.wood
         ident = rl.matrix_identity()
         w.set_float("u_overlayEmissive", 0.30)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvScale", (1.0, 1.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))
-        assets.red_plateau.draw(assets.plateau_mat[Side.RED], ident)
-        assets.black_plateau.draw(assets.plateau_mat[Side.BLACK], ident)
 
-        for v in self.visuals:
-            g = v.glow * (0.65 + 0.35 * math.sin(self.time * 5.0)) * 0.42 + v.flash * 0.95
-            w.set_float("u_overlayEmissive", 0.55 + v.glow * 0.85)
-            w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.82, lc[2] * g * 0.52))
-            w.set_vec("u_uvOffset", v.uv)
-            assets.draw_piece(v.piece.kind, v.piece.side, self._piece_transform(v))
+        if fade_alpha > 0.01:
+            fading = fade_alpha < 0.999
+            if fading:
+                w.set_float("u_alpha", fade_alpha)
+                rl.rl_disable_depth_mask()
+                rl.begin_blend_mode(rl.BLEND_ALPHA)
+            assets.red_plateau.draw(assets.plateau_mat[Side.RED], ident)
+            assets.black_plateau.draw(assets.plateau_mat[Side.BLACK], ident)
+            for v in self.visuals:
+                if duel_sqs is not None and v.sq in duel_sqs:
+                    continue
+                g = v.glow * (0.65 + 0.35 * math.sin(self.time * 5.0)) * 0.42 + v.flash * 0.95
+                w.set_float("u_overlayEmissive", 0.55 + v.glow * 0.85)
+                w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.82, lc[2] * g * 0.52))
+                w.set_vec("u_uvOffset", v.uv)
+                assets.draw_piece(v.piece.kind, v.piece.side, self._piece_transform(v))
+            if fading:
+                rl.end_blend_mode()
+                rl.rl_enable_depth_mask()
+                w.set_float("u_alpha", 1.0)
+
+        if duel_sqs is not None:
+            for v in self.visuals:
+                if v.sq not in duel_sqs:
+                    continue
+                w.set_float("u_overlayEmissive", 0.55)
+                w.set_vec("u_emissive", (0.0, 0.0, 0.0))
+                w.set_vec("u_uvOffset", v.uv)
+                assets.draw_piece(v.piece.kind, v.piece.side, self._piece_transform(v))
+
+        w.set_float("u_alpha", 1.0)
         w.set_float("u_overlayEmissive", 0.55)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))
-        self.debris.draw_opaque(assets)
-        self.splash.draw_opaque(assets)
-        rl.rl_disable_depth_mask()
-        self.splash.draw_under_water(assets)
-        rl.rl_enable_depth_mask()
+        if fade_alpha > 0.02:
+            self.debris.draw_opaque(assets)
+            self.splash.draw_opaque(assets)
+            rl.rl_disable_depth_mask()
+            self.splash.draw_under_water(assets)
+            rl.rl_enable_depth_mask()
 
     def _mark(self, assets, sq, style: int, color, intensity: float = 1.0, scale: float = 1.0, y: float = MARK_Y) -> None:
         x, z = layout.world_xz(*sq)
@@ -340,6 +399,8 @@ class BoardView:
         assets.quad.draw(assets.marker_mat, t)
 
     def draw_transparent(self, assets) -> None:
+        if self.duel_intro is not None:
+            return
         # River calligraphy floats just above the water (alpha blended).
         rl.begin_blend_mode(rl.BLEND_ALPHA)
         assets.decal.set_vec("u_color", (0.95, 0.80, 0.52))

@@ -92,3 +92,30 @@ def snap_drop(point, targets, origin, radius: float = SNAP_RADIUS):
     if math.dist(world_xz(*sq), point) > radius:
         return None, False
     return sq, is_origin
+
+
+# Shared board <-> arena under-piece sky handoff pose.
+HANDOFF_DIST = 4.2
+HANDOFF_PITCH_UP = 0.62
+HANDOFF_FOVY = 50.0
+HANDOFF_HALF_SEP = 0.95
+HANDOFF_TILT = 0.30
+
+
+def handoff_frame(center: tuple[float, float, float], yaw: float) -> dict:
+    """Return matching camera and left/right disc positions for the sky handoff."""
+    cx, cy, cz = center
+    fx, fz = -math.sin(yaw), -math.cos(yaw)
+    rx, rz = math.cos(yaw), -math.sin(yaw)
+    cp, sp = math.cos(HANDOFF_PITCH_UP), math.sin(HANDOFF_PITCH_UP)
+    cam_pos = (cx - fx * HANDOFF_DIST * cp, cy - HANDOFF_DIST * sp, cz - fz * HANDOFF_DIST * cp)
+    left_pos = (cx - rx * HANDOFF_HALF_SEP, cy, cz - rz * HANDOFF_HALF_SEP)
+    right_pos = (cx + rx * HANDOFF_HALF_SEP, cy, cz + rz * HANDOFF_HALF_SEP)
+    return {
+        "cam_pos": cam_pos,
+        "cam_target": (cx, cy, cz),
+        "fovy": HANDOFF_FOVY,
+        "left_pos": left_pos,
+        "right_pos": right_pos,
+        "right_xz": (rx, 0.0, rz),
+    }

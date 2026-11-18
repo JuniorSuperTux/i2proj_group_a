@@ -369,6 +369,17 @@ class VFXSystem:
             p = add(pos, (random.uniform(-0.6, 0.6), random.uniform(0.2, 1.6), random.uniform(-0.6, 0.6)))
             self.particles.append(Particle(p, (0, random.uniform(0.6, 1.3), 0), 1.2, 1.2, 0.11, color, "plus"))
 
+    def materialize(self, pos, color) -> None:
+        """Spawn ring and ember burst as a piece materializes into a fighter."""
+        self.shockwaves.append([(pos[0], pos[1] + 0.05, pos[2]), 0.0, 0.55, color])
+        self.flash(add(pos, (0, 1.0, 0)), tuple(c / 255 for c in color), 16.0, 0.45)
+        for _ in range(24):
+            ang = random.uniform(0.0, math.tau)
+            r = random.uniform(0.15, 0.75)
+            p = add(pos, (math.cos(ang) * r, random.uniform(0.1, 1.4), math.sin(ang) * r))
+            v = (math.cos(ang) * random.uniform(0.4, 1.4), random.uniform(1.0, 2.6), math.sin(ang) * random.uniform(0.4, 1.4))
+            self.particles.append(Particle(p, v, 0.9, 0.9, random.uniform(0.05, 0.09), color, "ember", gravity=-0.6))
+
     def gale(self, world_pos) -> None:
         self.gales.append([world_pos, 0.0])
 

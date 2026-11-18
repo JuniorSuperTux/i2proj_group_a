@@ -300,6 +300,17 @@ class DuelScene(Scene):
         self.vfx.clear()
         self.water = ArenaWater()
         self._clashes_seen = 0
+        self._intro_skip = False
+        self._materialized = False
+        self._intro_burst = False
+        self._prev_phase = self.driver.phase
+        self._fight_t = 0.0
+        for f in self.sim.fighters.values():
+            f.rig.shatter = 1.0
+            f.rig.weapon_alpha = 0.0
+            f.rig.weapon_target = 1.0
+        self.camera.update(0.0, self.sim.local.visual_position, self.sim.local.rig.scale, (0.0, 0.0, 0.0))
+        self._apply_intro_camera()
 
     def exit(self) -> None:
         a = self.app.assets
@@ -429,9 +440,19 @@ class DuelScene(Scene):
 
         if self.overlay is None:
             self._keep_captured()
+        if self._prev_phase == "connecting" and d.phase == "fight":
+            self._intro_skip = True
+        if d.phase == "fight":
+            self._fight_t += dt
+        else:
+            self._fight_t = 0.0
+        self._prev_phase = d.phase
+
         me = self.sim.local
         targeting = me.state == State.ULT_TARGET
-        self.camera.freeze_look = targeting or (self.overlay is not None)   # pause menu freezes the view
+        intro_cam_u = self._intro_cam_u()
+        intro_locking = (not self._intro_skip) and d.phase in ("connecting", "countdown") and intro_cam_u < 0.92
+        self.camera.freeze_look = targeting or (self.overlay is not None) or intro_locking   # pause menu freezes the view
         if targeting and self.overlay is None:            # nuke: the mouse slides the blast circle (20.5)
             if self._nuke_aim is None:
                 p = crosshair_target(self.camera, self.sim.remote.rig.hurt_spheres())
@@ -478,6 +499,7 @@ class DuelScene(Scene):
                 self._debug_keys()
 
         d.update(dt, intent)
+        self._update_intro_materialization()
         self.skill.update(dt * d.slow, self.sim.engine)
         self.sim.vfx.update(dt * d.slow, terrain=self.sim.terrain)
         self.water.update(dt * d.slow, self.sim.terrain, list(self.sim.fighters.values()), self.sim.engine, self.sim.vfx)
@@ -507,6 +529,7 @@ class DuelScene(Scene):
             self.flash.intensity = 0.0
         me = self.sim.local
         self.camera.update(dt, me.visual_position, me.rig.scale, self.sim.shake.update(dt))
+        self._apply_intro_camera()
         self.hud.update(self.sim.state, dt)
 
         if d.phase == "result":
@@ -515,6 +538,211 @@ class DuelScene(Scene):
                     self.restart()
             elif d.phase_t >= RESULT_SEC:
                 self._return_to_board()
+
+    def _intro_yaw(self) -> float:
+        return 0.0 if self.sim.setup.local_side is Side.RED else math.pi
+
+    def _intro_cam_u(self) -> float:
+        d = self.driver
+        if self._intro_skip or d.phase not in ("connecting", "countdown"):
+            return 1.0
+        if d.phase == "connecting":
+            return 0.0
+        return min(1.0, d.phase_t / 2.55)
+
+    def _apply_intro_camera(self) -> None:
+        u = self._intro_cam_u()
+        if u >= 1.0:
+            return
+        d = self.driver
+        t_intro = 0.0 if d.phase == "connecting" else d.phase_t
+        hf = layout.handoff_frame((0.0, 14.0, 0.0), self._intro_yaw())
+        yaw_sign = 1.0 if self.sim.setup.local_side is Side.RED else -1.0
+        local_x = self.sim.local.position[0]
+
+        # Mid-stage wide quarter-side showcase: follows the pieces down onto the field
+        # and frames both fighters from the side-front while their bodies construct.
+        show_pos = (local_x * 0.45, 3.35, yaw_sign * 7.4)
+        show_target = (local_x * 0.25, 1.35, 0.0)
+        show_fov = 54.0
+
+        tp_p = self.camera.cam.position
+        tp_t = self.camera.cam.target
+        tp_fov = float(self.camera.cam.fovy)
+
+        if t_intro < 0.95:
+            # Stage 1 (0.00s -> 0.95s): follow the two falling discs down onto the arena.
+            k = min(1.0, t_intro / 0.95)
+            e = k * k * (3.0 - 2.0 * k)
+            sp, st = hf["cam_pos"], hf["cam_target"]
+            pos = tuple(sp[i] + (show_pos[i] - sp[i]) * e for i in range(3))
+            # Track the actual falling piece height so both discs stay centered in frame.
+            drop_e = min(1.0, t_intro / 0.95)
+            drop_e = drop_e * drop_e * (3.0 - 2.0 * drop_e)
+            piece_y = 14.0 + (1.0 - 14.0) * drop_e
+            tgt = (
+                st[0] + (show_target[0] - st[0]) * e,
+                piece_y + (show_target[1] - piece_y) * (e * 0.65),
+                st[2] + (show_target[2] - st[2]) * e,
+            )
+            fov = hf["fovy"] + (show_fov - hf["fovy"]) * e
+        elif t_intro < 1.55:
+            # Stage 2 (0.95s -> 1.55s): gently orbit across the side-front to watch construction.
+            k = (t_intro - 0.95) / 0.60
+            e = k * k * (3.0 - 2.0 * k)
+            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
+            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
+            pos = tuple(show_pos[i] + (orbit_pos[i] - show_pos[i]) * e for i in range(3))
+            tgt = tuple(show_target[i] + (orbit_tgt[i] - show_target[i]) * e for i in range(3))
+            fov = show_fov + 1.5 * e
+        else:
+            # Stage 3 (1.55s -> 2.55s): swing behind the local fighter's shoulder.
+            k = min(1.0, (t_intro - 1.55) / 1.00)
+            e = k * k * (3.0 - 2.0 * k)
+            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
+            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
+            ep, etg = (tp_p.x, tp_p.y, tp_p.z), (tp_t.x, tp_t.y, tp_t.z)
+            pos = tuple(orbit_pos[i] + (ep[i] - orbit_pos[i]) * e for i in range(3))
+            tgt = tuple(orbit_tgt[i] + (etg[i] - orbit_tgt[i]) * e for i in range(3))
+            fov = (show_fov + 1.5) + (tp_fov - (show_fov + 1.5)) * e
+
+        self.camera.cam.position = rl.Vector3(*pos)
+        self.camera.cam.target = rl.Vector3(*tgt)
+        self.camera.cam.fovy = fov
+
+    def _update_intro_materialization(self) -> None:
+        if self._materialized:
+            return
+        d = self.driver
+        if self._intro_skip or d.phase not in ("connecting", "countdown"):
+            for f in self.sim.fighters.values():
+                f.rig.shatter = 0.0
+                f.rig.weapon_alpha = 1.0
+                f.rig.weapon_target = 1.0
+            self._materialized = True
+            return
+        t_mat = 0.0 if d.phase == "connecting" else d.phase_t
+        if t_mat >= 0.85 and not self._intro_burst:
+            self._intro_burst = True
+            for s, f in self.sim.fighters.items():
+                col = (255, 42, 75) if s is Side.RED else (0, 229, 255)
+                self.vfx.materialize(f.position, col)
+        if t_mat < 0.80:
+            sh, wa = 1.0, 0.0
+        elif t_mat < 2.20:
+            m = (t_mat - 0.80) / 1.40
+            sm = m * m * (3.0 - 2.0 * m)
+            sh = 1.0 - sm
+            wm = max(0.0, min(1.0, (m - 0.30) / 0.70))
+            wa = wm * wm * (3.0 - 2.0 * wm)
+        else:
+            sh, wa = 0.0, 1.0
+            self._materialized = True
+        for f in self.sim.fighters.values():
+            f.rig.shatter = sh
+            f.rig.weapon_alpha = wa
+            f.rig.weapon_target = 1.0
+
+    def _draw_intro_pieces(self, a) -> None:
+        if self._intro_skip or self.driver.phase not in ("connecting", "countdown"):
+            return
+        t_piece = 0.0 if self.driver.phase == "connecting" else self.driver.phase_t
+        if t_piece >= 1.32:
+            return
+        drop_k = min(1.0, t_piece / 0.95)
+        e = drop_k * drop_k * (3.0 - 2.0 * drop_k)
+        dissolve_k = max(0.0, (t_piece - 0.72) / 0.60)
+        alpha = 1.0 if dissolve_k <= 0.0 else max(0.0, 1.0 - dissolve_k)
+        yaw = self._intro_yaw()
+        hf = layout.handoff_frame((0.0, 14.0, 0.0), yaw)
+        rx, ry, rz = hf["right_xz"]
+        local_s = self.sim.setup.local_side
+        pairs = (
+            (local_s, hf["left_pos"], self.sim.local.position),
+            (local_s.opponent, hf["right_pos"], self.sim.remote.position),
+        )
+        w = a.wood
+        w.set_vec("u_uvScale", (1.0, 1.0))
+        w.set_vec("u_uvOffset", (0.0, 0.0))
+        if alpha < 0.999:
+            w.set_float("u_alpha", alpha)
+            rl.rl_disable_depth_mask()
+            rl.begin_blend_mode(rl.BLEND_ALPHA)
+        for side, p_start, spawn_pos in pairs:
+            kind = self.sim.setup.kind_of(side)
+            px = p_start[0] + (spawn_pos[0] - p_start[0]) * e
+            py = p_start[1] + (1.0 - p_start[1]) * e
+            pz = p_start[2] + (spawn_pos[2] - p_start[2]) * e
+            col = (1.0, 0.16, 0.29) if side is Side.RED else (0.0, 0.9, 1.0)
+            glow_k = 0.95 * (dissolve_k * dissolve_k)
+            w.set_float("u_overlayEmissive", 0.55 + 1.45 * dissolve_k)
+            w.set_vec("u_emissive", (col[0] * glow_k, col[1] * glow_k, col[2] * glow_k))
+            tilt = layout.HANDOFF_TILT * (1.0 - 0.55 * e)
+            m = rl.matrix_rotate_y(yaw + e * 1.2)
+            m = rl.matrix_multiply(m, rl.matrix_rotate(rl.Vector3(rx, ry, rz), tilt))
+            m = rl.matrix_multiply(m, rl.matrix_translate(px, py, pz))
+            a.draw_piece(kind, side, m)
+        if alpha < 0.999:
+            rl.end_blend_mode()
+            rl.rl_enable_depth_mask()
+            w.set_float("u_alpha", 1.0)
+        w.set_float("u_overlayEmissive", 0.55)
+        w.set_vec("u_emissive", (0.0, 0.0, 0.0))
+
+    def _overhead_emblems(self) -> list[dict]:
+        d = self.driver
+        if self._intro_skip or d.phase in ("connecting", "result", "done"):
+            return []
+        if d.phase == "countdown":
+            if d.phase_t < 0.85:
+                return []
+            alpha = min(1.0, (d.phase_t - 0.85) / 0.45)
+            extra_y = 0.0
+        elif d.phase == "fight":
+            if self._fight_t >= 7.50:
+                return []
+            alpha = 1.0 if self._fight_t < 6.50 else max(0.0, 1.0 - (self._fight_t - 6.50) / 1.00)
+            extra_y = 0.50 * max(0.0, (self._fight_t - 6.50) / 1.00)
+        else:
+            return []
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sc = ui_scale()
+        cp, ct = self.camera.cam.position, self.camera.cam.target
+        fwd = norm((ct.x - cp.x, ct.y - cp.y, ct.z - cp.z))
+        tan_half_fov = math.tan(math.radians(max(10.0, float(self.camera.cam.fovy)) * 0.5))
+        world_size = 1.50
+        out = []
+        for side, f in self.sim.fighters.items():
+            if f is self.sim.local and self.camera.first_person:
+                continue
+            scale = f.rig.scale
+            if "Head" in f.rig.bone_index:
+                hx, hy, hz = f.rig.bone_world("Head")
+            else:
+                vx, vy, vz = f.visual_position
+                hx, hy, hz = vx, vy + 1.55 * scale, vz
+            phase = int(side) * 2.1
+            wx = hx + math.sin(self.app.time * 2.1 + phase) * 0.04
+            to_head = (wx - cp.x, hy - cp.y, hz - cp.z)
+            depth = fwd[0] * to_head[0] + fwd[1] * to_head[1] + fwd[2] * to_head[2]
+            if depth <= 0.3:
+                continue
+            px_per_m = h / (2.0 * depth * tan_half_fov)
+            quad_sz = world_size * h / (2.0 * max(depth, 1.2) * tan_half_fov)
+            quad_sz = max(32.0 * sc, min(680.0 * sc, quad_sz))
+            quad_world_h = quad_sz / max(px_per_m, 1e-3)
+            wy = hy + 0.14 * scale + 0.25 * quad_world_h + extra_y + math.cos(self.app.time * 2.6 + phase) * 0.03
+            sp = rl.get_world_to_screen(rl.Vector3(wx, wy, hz), self.camera.cam)
+            if -quad_sz <= sp.x <= w + quad_sz and -quad_sz <= sp.y <= h + quad_sz:
+                out.append({
+                    "x": sp.x,
+                    "y": sp.y,
+                    "size": quad_sz,
+                    "glyph": self.sim.state.fighters[side].stats.glyph(side),
+                    "side": side,
+                    "alpha": alpha,
+                })
+        return out
 
     def _return_to_board(self) -> None:
         if self._returned:
@@ -655,6 +883,7 @@ class DuelScene(Scene):
                 continue                                  # first person: don't render our own head (21.1)
             opp = next((o for o in fighter_list if o is not f), None)
             f.rig.draw(opp_gel=gel_by_id.get(id(opp)) if opp is not None else None)
+        self._draw_intro_pieces(a)
         if not getattr(self.arena, "replaces_outer_water", False):
             draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
         rl.rl_disable_depth_mask()
@@ -682,9 +911,10 @@ class DuelScene(Scene):
 
     def draw_ui(self) -> None:
         d = self.driver
-        overlay = {"phase": d.phase, "countdown": d.countdown, "waiting": d.waiting, "waiting_text": d.waiting_text,
+        overlay = {"phase": d.phase, "countdown": d.countdown, "phase_t": d.phase_t,
+                   "waiting": d.waiting, "waiting_text": d.waiting_text,
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
-                   "forfeited": d.forfeited}
+                   "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems()}
         me = self.sim.local
         from ..combat.fighter import CHARGE_MAX
         overlay.update(charge=(me.charge / CHARGE_MAX) if me.state == State.AIM else 0.0,

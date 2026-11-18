@@ -38,8 +38,8 @@ from .terrain import Terrain
 
 SIM_HZ = 60.0
 SNAP_HZ = 60.0                # LAN: twice the old rate, ~40 KB/s (21.2)
-COUNTDOWN_SEC = 3.0
-RESULT_SEC = 3.2
+COUNTDOWN_SEC = 2.8
+RESULT_SEC = 1.8
 STALE_SEC = 0.75              # no packets for this long -> freeze + "waiting"
 DISCONNECT_LOSE_SEC = 10.0    # silent this long -> the silent side loses (15.4)
 RECONCILE_EPS = 0.05          # SPECS 3.3

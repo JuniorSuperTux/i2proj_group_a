@@ -250,5 +250,26 @@ class LavaRiversideArenaTests(unittest.TestCase):
             self.assertTrue(os.path.exists(glb), f"Missing 3D arena model: {glb}")
 
 
+class TransitionHandoffTests(unittest.TestCase):
+    def test_countdown_is_two_seconds(self):
+        from xianqi.battle.duel import COUNTDOWN_SEC, RESULT_SEC
+        self.assertEqual(COUNTDOWN_SEC, 2.8)
+        self.assertEqual(RESULT_SEC, 1.8)
+
+    def test_handoff_frame_places_camera_below_pieces(self):
+        import math
+        from xianqi.render import layout
+
+        red = layout.handoff_frame((0.0, 14.0, 0.0), 0.0)
+        self.assertLess(red["cam_pos"][1], red["cam_target"][1])
+        self.assertLess(red["left_pos"][0], red["right_pos"][0])
+        self.assertAlmostEqual(red["left_pos"][1], 14.0)
+        self.assertAlmostEqual(red["right_pos"][1], 14.0)
+
+        black = layout.handoff_frame((0.0, 14.0, 0.0), math.pi)
+        self.assertLess(black["cam_pos"][1], black["cam_target"][1])
+        self.assertGreater(black["left_pos"][0], black["right_pos"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

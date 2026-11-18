@@ -17,9 +17,9 @@ class Arena(str, Enum):
     @property
     def title(self) -> str:
         return {
-            Arena.IMPERIAL_PALACE: "IMPERIAL PALACE ARENA",
-            Arena.RIVERSIDE: "RIVERSIDE ARENA",
-            Arena.BATTLE_SCARRED_LAND: "BATTLE-SCARRED LAND ARENA",
+            Arena.IMPERIAL_PALACE: "IMPERIAL PALACE",
+            Arena.RIVERSIDE: "RIVERSIDE",
+            Arena.BATTLE_SCARRED_LAND: "SCARRED LAND",
         }[self]
 
 

@@ -150,7 +150,8 @@ def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: It
     light.bind()
     for l in layers:
         l.draw_opaque(assets)
-    draw_water(assets, t, fade=water_fade)
+    if water_fade is None or water_fade[1] > 0.005:
+        draw_water(assets, t, fade=water_fade)
     rl.rl_disable_depth_mask()
     for l in layers:
         l.draw_transparent(assets)
