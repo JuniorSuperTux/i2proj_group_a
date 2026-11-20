@@ -210,8 +210,8 @@ SHOWCASE_META: dict[Kind, dict] = {
         ],
     },
     Kind.SOLDIER: {
-        "spawn_x": {"basic": 1.05, "special": 1.15, "ult": 2.10},
-        "act_dur": {"basic": 2.10, "special": 1.85, "ult": 2.10},
+        "spawn_x": {"basic": 1.05, "special": 1.15, "ult": 2.40},
+        "act_dur": {"basic": 2.10, "special": 1.85, "ult": 2.20},
         "skills": [
             {
                 "key": "basic",
@@ -230,9 +230,9 @@ SHOWCASE_META: dict[Kind, dict] = {
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
-                "title": "200-Deg Gale Cleave",
-                "metrics": "36 ARC + 18 WAVE DMG  |  10m RANGE",
-                "desc": "Wide 5m cleave that unleashes an expanding smoky wind shockwave.",
+                "title": "Vortex Gale Cleave",
+                "metrics": "36 ARC + 18 WAVE DMG  |  6m PULL -> PUSH",
+                "desc": "Gravity vortex pulls foes into a 5m gale cleave, then blasts them outward.",
             },
         ],
     },

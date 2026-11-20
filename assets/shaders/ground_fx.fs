@@ -5,6 +5,7 @@
 //   u_mode 2  stain: translucent team-coloured splash (Pawn bubble)
 //   u_mode 3  warning circle: pulsing rim, fill grows with u_fill (0..1)
 //   u_mode 4  warning lane: hazard chevrons scrolling along the lane (x = along)
+//   u_mode 5  gravity vortex: u_fill < 1.0 = inward spiral suction; u_fill >= 1.0 = outward push burst
 in vec2 fragTexCoord;
 out vec4 finalColor;
 
@@ -61,12 +62,35 @@ void main() {
         float fill = (1.0 - smoothstep(u_fill - 0.02, u_fill, r)) * (1.0 - smoothstep(0.96, 1.0, r));
         float dash = step(0.0, sin(ang * 16.0 + u_time * 4.0));
         col = vec4(u_color * 1.6, (rim * (0.6 + 0.4 * pulse) * (0.5 + 0.5 * dash) + fill * 0.28) * u_life);
-    } else {
+    } else if (u_mode == 4) {
         float across = abs(fragTexCoord.y - 0.5) * 2.0;
         float chevron = step(0.5, fract(fragTexCoord.x * 18.0 - across * 0.6 - u_time * 2.5));
         float border = smoothstep(0.82, 0.9, across);
         float pulse = 0.6 + 0.4 * sin(u_time * 9.0);
         col = vec4(u_color * 1.5, (chevron * 0.22 + border * 0.6 * pulse) * (1.0 - smoothstep(0.95, 1.0, across)) * u_life);
+    } else {
+        float edgeMask = 1.0 - smoothstep(0.92, 1.0, r);
+        if (u_fill < 0.995) {
+            // Pull-in gravity vortex: 6 curved spiral arms + collapsing suction rings.
+            float speed = 6.0 + 6.0 * u_fill;
+            float spiral = pow(max(0.0, sin(ang * 6.0 + r * 7.5 - u_time * speed)), 3.0);
+            float suckRings = pow(max(0.0, sin(r * 18.0 + u_time * 10.0)), 4.0) * (1.0 - r * 0.4);
+            float outerRim = smoothstep(0.84, 0.93, r) * (0.45 + 0.55 * u_fill);
+            float innerCore = exp(-r * r * 14.0) * (0.35 + 0.65 * u_fill);
+            float inten = (spiral * 0.45 * (0.3 + 0.7 * (1.0 - r)) + suckRings * 0.40 + outerRim * 0.80 + innerCore * 0.70);
+            vec3 hot = mix(u_color, vec3(1.0, 0.95, 0.85), clamp(innerCore + outerRim * 0.4, 0.0, 0.75));
+            col = vec4(hot * (1.2 + 0.8 * u_fill), inten * edgeMask * u_life);
+        } else {
+            // Push-out blast: expanding shock ring + radial wind-burst rays (u_life goes 1 -> 0).
+            float p = 1.0 - u_life;
+            float shockR = 0.12 + 0.86 * p;
+            float ring = exp(-pow((r - shockR) / 0.085, 2.0));
+            float rays = pow(max(0.0, sin(ang * 14.0 + u_time * 2.0)), 4.0) * (1.0 - abs(r - shockR) * 1.8);
+            rays = max(0.0, rays) * (1.0 - p);
+            vec3 hot = mix(u_color, vec3(1.0, 0.98, 0.9), ring * 0.7);
+            float a = (ring * 1.15 + rays * 0.55) * edgeMask * (1.0 - p * 0.85);
+            col = vec4(hot * 2.0, clamp(a, 0.0, 1.0));
+        }
     }
     if (col.a < 0.01) discard;
     finalColor = col;

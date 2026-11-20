@@ -211,8 +211,17 @@ class CombatEngine:
                 v.particles.append(Particle(p, mul(rand_unit(), random.uniform(1.5, 4.0)), 0.5, 0.5, 0.05, col,
                                             "spark", gravity=3.0))
         elif kind == "field_push":
-            v.shockwaves.append([(p[0], p[1] + 0.05, p[2]), 0.0, r / 4.0, col])
-            self.shake.kick(0.1)
+            v.shockwaves.append([(p[0], p[1] + 0.05, p[2]), 0.0, r / 3.5, col])
+            v.flash(add(p, (0.0, 1.0, 0.0)), tuple(c / 255 for c in col), 24.0, 0.25)
+            for i in range(32):
+                ang = i * (2.0 * math.pi / 32.0) + random.uniform(-0.1, 0.1)
+                spd = random.uniform(9.0, 15.0)
+                vel = (math.cos(ang) * spd, random.uniform(1.2, 4.2), math.sin(ang) * spd)
+                pos = (p[0] + math.cos(ang) * 0.5, p[1] + random.uniform(0.3, 1.2), p[2] + math.sin(ang) * 0.5)
+                v.particles.append(Particle(pos, vel, 0.36, 0.36, random.uniform(0.05, 0.09), col, "ember", gravity=4.0))
+            self.shake.kick(0.14)
+            if self.sound and hasattr(self.sound, "play"):
+                self.sound.play("dash", 0.75, pitch=0.72)
         elif kind == "bolt_hit":
             v.clash(p)
         elif kind == "chariot_break":                     # chariot smashes into a wall (24)
@@ -662,6 +671,9 @@ class CombatEngine:
             elif kind == "double_jump":
                 self.vfx.shockwaves.append([(f.position[0], f.position[1] + 0.05, f.position[2]), 0.0, 0.35,
                                             (220, 230, 255)])
+            elif kind == "enter" and st == State.ULT_CAST and f.piece == Kind.SOLDIER and self.authoritative:
+                self.entities = [e for e in self.entities if not (e.kind == "field" and e.owner == owner)]
+                self.spawn(E.ForceField(owner, [E.FIELD_ULT_LIFE]))
             elif kind == "climb":
                 self._dissolve_sparks(f)
             elif kind == "blade" and self.authoritative:                 # Advisor ult throw (23)
@@ -782,7 +794,10 @@ class CombatEngine:
             self.shake.kick(0.07)
         if opp.state != State.DEATH and self._in_slice(f, opp, reach, half):
             a = self.away(f.position, opp.position)
-            if ult or idx >= 2:                 # the last spiral slash and the ult throw the target back
+            if ult and f.piece == Kind.SOLDIER:
+                # Soldier ult: ForceField delivers the post-cleave outward blast instead of the slice knockback.
+                self.damage(f, opp, f.kit.damage * mult, shake=0.12)
+            elif ult or idx >= 2:               # the last spiral slash and non-Soldier ults throw the target back
                 push = 7.0 if ult else 5.0
                 self.damage(f, opp, f.kit.damage * mult, knock=(a[0] * push, 3.5 if ult else 1.5, a[2] * push),
                             shake=0.12 if ult else 0.08)

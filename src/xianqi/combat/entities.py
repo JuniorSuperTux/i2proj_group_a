@@ -25,6 +25,7 @@ CHARIOT_DELAY, CHARIOT_SPEED, CHARIOT_HALF_W, CHARIOT_DMG = 1.6, 26.0, 1.2, 55.0
 LASER_LIFE, LASER_W, LASER_H, LASER_DMG = 0.5, 0.7, 1.5, 40.0
 BUBBLE_R, BUBBLE_SPEED, BUBBLE_LIFE, BUBBLE_DMG = 0.5, 9.0, 5.0, 20.0
 FIELD_R, FIELD_LIFE, FIELD_PULL, FIELD_PUSH = 6.0, 3.5, 16.0, 14.0
+FIELD_ULT_LIFE, FIELD_PUSH_FRAME, FIELD_BURST_SEC = 1.60, 29.0, 0.42
 SPIKE_SWEEP, SPIKE_HALF_W, SPIKE_DMG, SPIKE_STUN = 1.4, 1.2, 30.0, 1.2
 SPEAR_OUT, SPEAR_HOLD, SPEAR_R, SPEAR_DMG = 0.9, 0.4, 9.0, 16.0
 BOMB_DELAY, BOMB_R, BOMB_DMG = 1.2, 6.5, 80.0
@@ -213,37 +214,92 @@ class Bubble(Ent):
 
 
 class ForceField(Ent):
-    """Pawn ult: pulls enemies in (dash resists it), then blasts them outward."""
+    """Soldier ult: pulls enemies in during the gale cleave wind-up, then blasts them outward."""
     kind = "field"
 
     def __init__(self, owner, args):            # life
         super().__init__(owner, args)
         self.life = args[0]
         self.pushed = False
+        self.push_age = 0.0
+        self._max_frame = 0.0
 
     def center(self, eng):
         f = eng.fighter_of(self.owner)
         return f.position if f is not None else (0.0, 0.0, 0.0)
 
+    def pull_progress(self, eng) -> float:
+        if self.pushed:
+            return 1.0
+        caster = eng.fighter_of(self.owner)
+        if caster is not None and caster.state.name == "ULT_CAST":
+            return min(0.99, max(0.0, caster.frame / FIELD_PUSH_FRAME))
+        push_at = max(0.01, (self.life - 0.6) if self.life > 1.8 else 0.50)
+        return min(0.99, max(0.0, self.age / push_at))
+
+    def burst_progress(self) -> float:
+        if not self.pushed:
+            return 0.0
+        return min(1.0, max(0.0, (self.age - self.push_age) / FIELD_BURST_SEC))
+
     def update(self, dt, eng):
         super().update(dt, eng)
         c = self.center(eng)
-        push_at = self.life - 0.6
+        caster = eng.fighter_of(self.owner)
+        if not self.pushed and caster is not None and caster.state.name in ("DEATH", "STUN"):
+            self.alive = False
+            return
+        if caster is not None and caster.state.name == "ULT_CAST":
+            self._max_frame = max(self._max_frame, caster.frame)
+            should_push = caster.frame >= FIELD_PUSH_FRAME
+        elif self.life <= 1.8 and caster is not None:
+            if not self.pushed and self._max_frame < FIELD_PUSH_FRAME - 1.5:
+                self.alive = False
+                return
+            should_push = not self.pushed
+        else:
+            push_at = max(0.0, self.life - 0.6)
+            should_push = self.age >= push_at
+
         for f in eng.enemies_of(self.owner):
             d = _planar(f.position, c)
-            if d > FIELD_R or f.state.name == "DEATH":
+            if f.state.name == "DEATH":
                 continue
-            to = ((c[0] - f.position[0]) / max(d, 1e-3), 0.0, (c[2] - f.position[2]) / max(d, 1e-3))
-            if self.age < push_at and d > 1.2 and eng.authoritative:
-                k = FIELD_PULL * dt * (0.2 if f.dashing else 1.0)          # dash partly resists the pull
-                vx, vy, vz = f.velocity
-                f.velocity = (vx + to[0] * k, vy, vz + to[2] * k)
-            elif self.age >= push_at and not self.pushed:
-                eng.knock_side(self.owner, f, (-to[0] * FIELD_PUSH, 5.0, -to[2] * FIELD_PUSH))
-        if self.age >= push_at and not self.pushed:
+            if not self.pushed and not should_push:
+                if d > FIELD_R or abs(f.position[1] - c[1]) > 4.0 or f.invulnerable or f.state.name == "CLIMB":
+                    continue
+                if d > 1.35 and eng.authoritative:
+                    to = ((c[0] - f.position[0]) / max(d, 1e-3), 0.0, (c[2] - f.position[2]) / max(d, 1e-3))
+                    resist = 0.15 if f.dashing else 1.0
+                    falloff = 0.45 + 0.55 * max(0.0, 1.0 - d / FIELD_R)
+                    k = FIELD_PULL * dt * resist * falloff
+                    vx, vy, vz = f.velocity
+                    f.velocity = (vx + to[0] * k, vy, vz + to[2] * k)
+                    if not f.dashing and f.state.name == "RUN":
+                        step = min(d - 1.35, 1.4 * dt * falloff)
+                        nx = max(-ARENA + 0.3, min(ARENA - 0.3, f.position[0] + to[0] * step))
+                        nz = max(-ARENA + 0.3, min(ARENA - 0.3, f.position[2] + to[2] * step))
+                        cand = (nx, f.position[1], nz)
+                        if eng.terrain is None or not eng.terrain.blocks(cand):
+                            f.position = cand
+            elif should_push and not self.pushed:
+                if d > FIELD_R + 0.6 or abs(f.position[1] - c[1]) > 4.0:
+                    continue
+                if d > 1e-3:
+                    away = ((f.position[0] - c[0]) / d, 0.0, (f.position[2] - c[2]) / d)
+                elif caster is not None:
+                    away = caster.rig.forward()
+                else:
+                    away = (1.0, 0.0, 0.0)
+                eng.knock_side(self.owner, f, (away[0] * FIELD_PUSH, 5.0, away[2] * FIELD_PUSH))
+
+        if should_push and not self.pushed:
             self.pushed = True
+            self.push_age = self.age
             eng.fx_impact(c, FIELD_R, "field_push", self.owner)
-        if self.age >= self.life:
+        if self.pushed and self.age >= self.push_age + FIELD_BURST_SEC:
+            self.alive = False
+        elif self.age >= self.life:
             self.alive = False
 
 

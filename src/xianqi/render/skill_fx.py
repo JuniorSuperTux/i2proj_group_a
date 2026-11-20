@@ -321,12 +321,50 @@ class SkillRenderer:
                     py = (ter.surface_y(px, pz) if ter is not None else 0.0) + 0.1
                     v.particles.append(Particle((px, py, pz), (random.uniform(-1, 1), random.uniform(2, 5), random.uniform(-1, 1)),
                                                 0.9, 0.9, 0.08, (120, 100, 80), "chunk", gravity=9.81))
-            elif e.kind == "field" and random.random() < 0.6:
+            elif e.kind == "field" and not e.pushed:
                 c = e.center(engine)
-                a = random.uniform(0, 2 * math.pi)
-                p = (c[0] + math.cos(a) * E.FIELD_R, c[1] + 0.4 + random.uniform(0, 1.5), c[2] + math.sin(a) * E.FIELD_R)
-                vel = ((c[0] - p[0]) * 1.4, 0.0, (c[2] - p[2]) * 1.4)
-                v.particles.append(Particle(p, vel, 0.7, 0.7, 0.05, TEAM8[e.owner], "spark"))
+                for _ in range(3):
+                    a = random.uniform(0, 2 * math.pi)
+                    rad = random.uniform(2.0, E.FIELD_R)
+                    p = (c[0] + math.cos(a) * rad, c[1] + random.uniform(0.25, 1.6), c[2] + math.sin(a) * rad)
+                    inward = ((c[0] - p[0]) / max(rad, 1e-3), (c[1] + 0.9 - p[1]) * 0.4, (c[2] - p[2]) / max(rad, 1e-3))
+                    tang = (-math.sin(a), 0.0, math.cos(a))
+                    vel = (inward[0] * 8.5 + tang[0] * 5.0, inward[1] * 2.5, inward[2] * 8.5 + tang[2] * 5.0)
+                    v.particles.append(Particle(p, vel, 0.32, 0.32, random.uniform(0.04, 0.07), TEAM8[e.owner], "ember"))
+
+    def _draw_force_field(self, e, engine, col, fwd) -> None:
+        c = e.center(engine)
+        if not e.pushed:
+            pu = e.pull_progress(engine)
+            self._floor_quad(c[0], c[2], E.FIELD_R, 5, col, life=0.75 + 0.25 * pu, fill=pu)
+            tail_col = (col[0] * 0.45, col[1] * 0.45, col[2] * 0.45)
+            segs = 12
+            for arm in range(3):
+                base_ang = arm * (2.0 * math.pi / 3.0) + e.age * 10.5
+                pts = []
+                for i in range(segs):
+                    s = i / (segs - 1)
+                    ang = base_ang - s * 2.4
+                    rad = 1.15 + (E.FIELD_R - 1.35) * (s ** 1.1) * (1.0 - 0.35 * pu)
+                    py = c[1] + 0.55 + 0.85 * s
+                    pts.append((c[0] + math.cos(ang) * rad, py, c[2] + math.sin(ang) * rad))
+                self.vfx.draw_ribbon_trail(pts, 0.14 + 0.08 * pu, col, fwd,
+                                           intensity=0.95 + 0.6 * pu, tail_color=tail_col)
+            # Subtle inward-collapsing ground guide rings synced with the pull.
+            for k in range(2):
+                phase = (e.age * 2.2 + k * 0.5) % 1.0
+                rr = E.FIELD_R * (1.0 - phase)
+                if rr > 0.6:
+                    self._draw_ground_ring(c[0], c[2], rr, _c([v * 255 for v in col], 140 * math.sin(phase * math.pi)),
+                                           lift=0.14)
+        else:
+            bu = e.burst_progress()
+            fade = max(0.0, 1.0 - bu)
+            self._floor_quad(c[0], c[2], E.FIELD_R * (0.9 + 0.2 * bu), 5, col, life=fade, fill=1.0)
+            self._sphere_billboard(add(c, (0.0, 0.75, 0.0)), E.FIELD_R * (0.25 + 0.95 * bu), 1, col,
+                                   intensity=1.25 * fade)
+            self._draw_ground_ring(c[0], c[2], E.FIELD_R * (0.15 + 0.95 * bu),
+                                   _c([v * 255 for v in col], 235 * fade), lift=0.85 * (1.0 - bu * 0.5))
 
     def _mini_pos(self, e, terrain=None):
         u = min(1.0, max(0.0, e.age / E.MiniMeteor.FALL))
@@ -515,13 +553,7 @@ class SkillRenderer:
                 p = (e.x, e.y, e.z)
                 self._sphere_billboard(p, E.BUBBLE_R, 0, col, intensity=0.95)
             elif e.kind == "field":
-                c = e.center(engine)
-                pulse = 0.5 + 0.5 * math.sin(e.age * 8.0)
-                R_ = E.FIELD_R * (1.0 if e.age < e.life - 0.6 else 1.2)
-                self._sphere_billboard(add(c, (0, 0.2, 0)), R_, 1, col, intensity=0.55 + 0.25 * pulse)
-                for k in range(3):
-                    rr = E.FIELD_R * ((e.age * 0.6 + k / 3) % 1.0)
-                    self._draw_ground_ring(c[0], c[2], E.FIELD_R - rr, _c([v * 255 for v in col], 160), lift=0.08)
+                self._draw_force_field(e, engine, col, fwd)
             elif e.kind == "spikes":
                 spikes.append(e)
             elif e.kind == "bolt":                          # arrows (20.3)

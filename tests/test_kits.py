@@ -644,5 +644,115 @@ class TestTerrainConformingEffects(unittest.TestCase):
         self.assertGreaterEqual(cam.cam.position.y, 11.19)
 
 
+class TestSoldierUltForceField(unittest.TestCase):
+    @staticmethod
+    def _sword_rig():
+        rig = _DummyRig("sword")
+        rig.assets.clips["sword"] = {
+            "Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
+            "Anim_Special_Spiral": None, "Anim_Ult_Cast": None, "Anim_Air_Idle": None,
+            "Anim_Dash": None, "Anim_Jump": None, "Anim_Fall": None,
+        }
+        rig.clip_frame = lambda: rig.clip_time * 60.0
+        rig.clip_length = lambda clip=None: (
+            (55.0 / 60.0) if (clip or rig.clip) == "Anim_Special_Spiral"
+            else (61.0 / 60.0) if (clip or rig.clip) == "Anim_Ult_Cast"
+            else 1.0
+        )
+        return rig
+
+    @staticmethod
+    def _make_vfx(terrain):
+        from xianqi.render.combat_vfx import VFXSystem
+        vfx = VFXSystem.__new__(VFXSystem)
+        vfx._terrain = terrain
+        vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
+        vfx.nukes, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], []
+        vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
+        vfx.cones, vfx.ghosts, vfx.gales = [], [], []
+        vfx.time = 0.0
+        return vfx
+
+    def test_soldier_ult_pulls_in_with_original_pull_then_pushes_after_cleave(self):
+        import math
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import Fighter, Intent, State
+        from xianqi.game.pieces import Side
+
+        self.assertEqual(E.FIELD_PULL, 16.0)
+        t = Terrain(boxes=[])
+        vfx = self._make_vfx(t)
+        state = BattleState.create(Kind.SOLDIER, Kind.GENERAL, seed=5)
+        state.terrain = t
+        soldier = Fighter(self._sword_rig(), Kind.SOLDIER, position=(0.0, 0.0, 0.0), yaw=math.pi / 2, terrain=t)
+        foe = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(4.0, 0.0, 0.0), yaw=-math.pi / 2, terrain=t)
+        eng = CombatEngine(state, {Side.RED: soldier, Side.BLACK: foe}, vfx, CameraShake(),
+                           authoritative=True, terrain=t)
+
+        # Trigger Soldier Ultimate
+        soldier.update(1 / 60, Intent(heavy=True, face_yaw=math.pi / 2), foe)
+        foe.update(1 / 60, Intent(face_yaw=-math.pi / 2), soldier)
+        eng.update(1 / 60)
+
+        fields = [e for e in eng.entities if e.kind == "field"]
+        self.assertEqual(len(fields), 1)
+        field = fields[0]
+        self.assertFalse(field.pushed)
+
+        x_start = foe.position[0]
+        pushed_at_frame = None
+        cleave_seen = False
+        for _ in range(90):
+            if soldier.state == State.ULT_CAST and soldier.frame >= 22 and not cleave_seen:
+                cleave_seen = True
+                if soldier.frame < E.FIELD_PUSH_FRAME:
+                    self.assertFalse(field.pushed)
+            soldier.update(1 / 60, Intent(face_yaw=math.pi / 2), foe)
+            foe.update(1 / 60, Intent(face_yaw=-math.pi / 2), soldier)
+            eng.update(1 / 60)
+            if not field.pushed:
+                self.assertLess(foe.position[0], x_start)
+            elif pushed_at_frame is None:
+                pushed_at_frame = soldier.frame
+                break
+
+        self.assertTrue(cleave_seen)
+        self.assertTrue(field.pushed)
+        self.assertIsNotNone(pushed_at_frame)
+        self.assertGreaterEqual(pushed_at_frame, E.FIELD_PUSH_FRAME)
+        self.assertGreater(foe.velocity[0], 10.0)
+        self.assertGreater(foe.velocity[1], 3.0)
+
+    def test_soldier_special_reverted_to_original_third_hit_knockback_without_field(self):
+        import math
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import Fighter, Intent, State
+        from xianqi.game.pieces import Side
+
+        t = Terrain(boxes=[])
+        vfx = self._make_vfx(t)
+        state = BattleState.create(Kind.SOLDIER, Kind.GENERAL, seed=6)
+        state.terrain = t
+        soldier = Fighter(self._sword_rig(), Kind.SOLDIER, position=(0.0, 0.0, 0.0), yaw=math.pi / 2, terrain=t)
+        foe = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.5, 0.0, 0.0), yaw=-math.pi / 2, terrain=t)
+        eng = CombatEngine(state, {Side.RED: soldier, Side.BLACK: foe}, vfx, CameraShake(),
+                           authoritative=True, terrain=t)
+
+        soldier.update(1 / 60, Intent(special=True, face_yaw=math.pi / 2), foe)
+        foe.update(1 / 60, Intent(face_yaw=-math.pi / 2), soldier)
+        eng.update(1 / 60)
+        self.assertFalse(any(e.kind == "field" for e in eng.entities))
+
+        knocked_on_hit3 = False
+        for _ in range(70):
+            soldier.update(1 / 60, Intent(face_yaw=math.pi / 2), foe)
+            foe.update(1 / 60, Intent(face_yaw=-math.pi / 2), soldier)
+            eng.update(1 / 60)
+            if soldier.state == State.SPECIAL and soldier.frame >= 29 and foe.velocity[0] > 4.0:
+                knocked_on_hit3 = True
+                break
+        self.assertTrue(knocked_on_hit3)
+
+
 if __name__ == "__main__":
     unittest.main()
