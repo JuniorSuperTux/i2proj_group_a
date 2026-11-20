@@ -292,6 +292,7 @@ class BattleHUD:
             accent_col = (1.0, 0.76, 0.26) if is_red else (0.42, 0.58, 1.0)
             sh.set_float("u_seed", seed)
             sh.set_float("u_alpha", a)
+            sh.set_float("u_dissolve", float(em.get("dissolve", 0.0)))
             sh.set_vec("u_coreColor", core_col)
             sh.set_vec("u_glowColor", glow_col)
             sh.set_vec("u_accentColor", accent_col)

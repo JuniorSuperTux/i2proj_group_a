@@ -195,7 +195,6 @@ class CombatAssets:
         self.depth_skinned = ShaderProgram("skinned_depth.vs", "depth.fs")
         for p in (self.gel, self.armor, self.cloth, self.metal):
             p.set_int("u_shadowMap", SHADOW_SLOT)
-        self.gel.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "u_emblemTex")
         for p in (self.armor, self.cloth, self.metal):
             p.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             p.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")
@@ -656,7 +655,6 @@ class CharacterRig:
             return []
 
     def _assign_materials(self) -> None:
-        emblem = self.assets.render.glyph_tex[(self.kind, self.side)]
         glb_mats = self._glb_mats
         offset = 1 if (glb_mats and self.model.materialCount == len(glb_mats) + 1) else 0
         dragon = self.kind == Kind.QUEEN
@@ -697,7 +695,6 @@ class CharacterRig:
             if name == "XQ_Armor_Core" or (dragon and c.g > 240 and c.r < 120 and c.b < 200):
                 # Dragon: glowing gel core inside the helm seen through hollow eyes
                 prog = self.assets.gel
-                mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.WHITE
                 params["kind"] = "gel"
             elif dragon and (name == "XQ_Gel" or is_gel_col):
@@ -708,7 +705,6 @@ class CharacterRig:
                 params.update(metallic=0.95, roughness=0.18)
             elif name == "XQ_Gel" or (not glb_mats and is_gel_col):
                 prog = self.assets.gel
-                mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = emblem
                 mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.WHITE
                 params["kind"] = "gel"
             elif dragon and (name == "XQ_Armor_Ruby" or (c.r > 150 and c.g < 40 and c.b < 40)):

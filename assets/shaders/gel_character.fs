@@ -12,7 +12,6 @@ out vec4 finalColor;
 uniform vec3 u_viewPos;
 uniform vec3 u_teamColor;     // Crimson Red (1.0, 0.16, 0.29) or Cyan (0.0, 0.9, 1.0)
 uniform float u_time;
-uniform sampler2D u_emblemTex; // Embedded Kanji Glyph Texture (the piece's own glyph inlay)
 
 uniform sampler2D u_shadowMap;
 uniform vec3 u_spotlightPos;
@@ -104,29 +103,6 @@ float voronoiEdge(vec3 p) {
     return sqrt(d2) - sqrt(d1);
 }
 
-vec4 sampleChestEmblem(vec3 localP) {
-    float zMask = (u_rayTracing != 0)
-                ? smoothstep(0.02, 0.075, abs(localP.z))
-                : smoothstep(0.02, 0.08, localP.z);
-    float lx = (localP.z < 0.0) ? -localP.x : localP.x;
-    vec2 euv = vec2((lx + 0.17) / 0.34, 1.0 - (localP.y - 1.12) / 0.34);
-    float inside = step(0.0, euv.x) * step(euv.x, 1.0) * step(0.0, euv.y) * step(euv.y, 1.0);
-    vec2 cuv = clamp(euv, 0.0, 1.0);
-    vec4 em = texture(u_emblemTex, cuv);
-    if (u_rayTracing != 0 && inside > 0.5) {
-        // Compute a crisp surrounding halo so the glyph has a dark carved outline against the glowing gel
-        float d = 0.022;
-        float aN = max(
-            max(texture(u_emblemTex, clamp(cuv + vec2( d, 0.0), 0.0, 1.0)).a,
-                texture(u_emblemTex, clamp(cuv + vec2(-d, 0.0), 0.0, 1.0)).a),
-            max(texture(u_emblemTex, clamp(cuv + vec2(0.0,  d), 0.0, 1.0)).a,
-                texture(u_emblemTex, clamp(cuv + vec2(0.0, -d), 0.0, 1.0)).a)
-        );
-        return vec4(em.rgb, max(em.a, aN * 0.85) * zMask * inside);
-    }
-    return vec4(em.rgb, em.a * zMask * inside);
-}
-
 void main() {
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(u_viewPos - fragPosition);
@@ -161,13 +137,6 @@ void main() {
     vec3 rimGlow = u_teamColor * fresnel * (2.65 * rtBoost);
     vec3 baseGel = mix(vec3(0.02, 0.02, 0.05), u_teamColor * (0.38 * rtBoost), fresnel);
 
-    vec4 emSurf = sampleChestEmblem(fragLocalPos);
-    vec4 emDeep = (u_rayTracing != 0) ? sampleChestEmblem(fragLocalPos + R_in * 0.026) : vec4(0.0);
-    float emStroke = clamp(dot(emSurf.rgb, vec3(0.333)) * 1.35, 0.0, 1.0) * emSurf.a;
-    vec3 emblemGlow = (u_rayTracing != 0)
-                    ? vec3(0.0)
-                    : (emSurf.rgb * emSurf.a * 3.6) * u_teamColor;
-
     float theta = dot(-L, normalize(u_spotlightDir));
     float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
     spot = spot * spot * (3.0 - 2.0 * spot);
@@ -177,7 +146,7 @@ void main() {
     vec3 sheen = u_lightColor * pow(max(dot(N, H), 0.0), 48.0) * 0.55;
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
 
-    vec3 color = baseGel * (0.55 + 0.9 * wrap * lit) + innerGlow * 0.82 + rimGlow + emblemGlow
+    vec3 color = baseGel * (0.55 + 0.9 * wrap * lit) + innerGlow * 0.82 + rimGlow
                + u_teamColor * u_lightColor * wrap * lit * 0.25 + sheen * lit
                + u_bounceColor * (0.4 + 0.8 * side) * 0.35
                + u_teamColor * u_lightColor * spot * 0.22 * (0.5 + 0.5 * NdotV);
@@ -217,19 +186,6 @@ void main() {
           + rimOpp * 0.42
           + facingOpp * 0.20
         );
-    }
-
-    // High-contrast piece glyph inlay when Ray Tracing is active:
-    // Dark recessed obsidian outline + bright contrasting Gold (on Red) / Ivory-Gold (on Cyan) glyph
-    if (u_rayTracing != 0 && (emSurf.a > 0.01 || emDeep.a > 0.01)) {
-        bool isRedTeam = (u_teamColor.r > u_teamColor.b);
-        vec3 glyphCore = isRedTeam ? vec3(1.0, 0.92, 0.42) : vec3(1.0, 0.94, 0.72);
-        vec3 glyphEdge = isRedTeam ? vec3(0.12, 0.01, 0.02) : vec3(0.01, 0.04, 0.12);
-        float deepStroke = clamp(dot(emDeep.rgb, vec3(0.333)) * 1.2, 0.0, 1.0) * emDeep.a;
-        float borderMask = clamp(emSurf.a - emStroke * 0.85, 0.0, 1.0);
-        color = mix(color, glyphEdge, borderMask * 0.88);
-        color += glyphCore * deepStroke * 0.45;
-        color = mix(color, glyphCore * 1.35, clamp(emStroke * 1.15, 0.0, 1.0));
     }
 
     if (u_hpRatio <= 0.75) {

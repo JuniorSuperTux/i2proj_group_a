@@ -41,10 +41,15 @@ from ..ui.widgets import C as UIC
 from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
+from .back_emblem import (
+    EMBLEM_TRANSITION_END_SEC,
+    BackEmblemRenderer,
+    back_emblem_progress,
+    overhead_emblem_dissolve,
+)
 from .camera import ThirdPersonCamera, crosshair_target, sample_intent
 from .duel import RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
 from .hud import BattleHUD
-from .suit_ring import SuitRingRenderer
 from .water import ArenaWater
 
 DEBUG_DAMAGE = 15.0
@@ -300,12 +305,13 @@ class DuelScene(Scene):
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
-        if getattr(self, "suit_rings", None) is None:
-            self.suit_rings = SuitRingRenderer(self.app.fonts)
+        if getattr(self, "back_emblems", None) is None:
+            self.back_emblems = BackEmblemRenderer(self.app.fonts)
         self.vfx.clear()
         self.water = ArenaWater()
         self._clashes_seen = 0
         self._intro_skip = False
+        self._emblem_whoosh_played = False
         self._materialized = False
         self._intro_burst = False
         self._prev_phase = self.driver.phase
@@ -323,9 +329,9 @@ class DuelScene(Scene):
         self.sim.unload()
         self.arena.unload()
         self.hud.unload()
-        if getattr(self, "suit_rings", None) is not None:
-            self.suit_rings.unload()
-            self.suit_rings = None
+        if getattr(self, "back_emblems", None) is not None:
+            self.back_emblems.unload()
+            self.back_emblems = None
         self.vfx.unload()
         self.skill.unload()
         if self._own_sound:
@@ -509,6 +515,13 @@ class DuelScene(Scene):
 
         d.update(dt, intent)
         self._update_intro_materialization()
+        if getattr(self, "back_emblems", None) is not None:
+            em_prog = self._back_emblem_progress()
+            if (not self._intro_skip) and d.phase == "fight" and 0.0 < em_prog < 1.0 and not self._emblem_whoosh_played:
+                self._emblem_whoosh_played = True
+                if self.sound and hasattr(self.sound, "play"):
+                    self.sound.play("dash", 0.52, pitch=0.72)
+            self.back_emblems.emit_sand_stream(self.sim.vfx, self.sim.fighters, em_prog, dt * d.slow)
         self.skill.update(dt * d.slow, self.sim.engine)
         self.sim.vfx.update(dt * d.slow, terrain=self.sim.terrain)
         self.water.update(dt * d.slow, self.sim.terrain, list(self.sim.fighters.values()), self.sim.engine, self.sim.vfx)
@@ -706,12 +719,14 @@ class DuelScene(Scene):
             if d.phase_t < 0.85:
                 return []
             alpha = min(1.0, (d.phase_t - 0.85) / 0.45)
+            dissolve = 0.0
             extra_y = 0.0
         elif d.phase == "fight":
-            if self._fight_t >= 7.50:
+            if self._fight_t >= EMBLEM_TRANSITION_END_SEC:
                 return []
-            alpha = 1.0 if self._fight_t < 6.50 else max(0.0, 1.0 - (self._fight_t - 6.50) / 1.00)
-            extra_y = 0.50 * max(0.0, (self._fight_t - 6.50) / 1.00)
+            alpha = 1.0
+            dissolve = overhead_emblem_dissolve(self._fight_t)
+            extra_y = 0.22 * dissolve
         else:
             return []
         w, h = rl.get_screen_width(), rl.get_screen_height()
@@ -731,8 +746,13 @@ class DuelScene(Scene):
                 vx, vy, vz = f.visual_position
                 hx, hy, hz = vx, vy + 1.55 * scale, vz
             phase = int(side) * 2.1
-            wx = hx + math.sin(self.app.time * 2.1 + phase) * 0.04
-            to_head = (wx - cp.x, hy - cp.y, hz - cp.z)
+            fwd_f = f.rig.forward()
+            side_x = -fwd_f[2]
+            side_z = fwd_f[0]
+            gust_amt = (dissolve * dissolve) * 0.34 * scale
+            wx = hx + math.sin(self.app.time * 2.1 + phase) * 0.04 + side_x * gust_amt
+            wz = hz + side_z * gust_amt
+            to_head = (wx - cp.x, hy - cp.y, wz - cp.z)
             depth = fwd[0] * to_head[0] + fwd[1] * to_head[1] + fwd[2] * to_head[2]
             if depth <= 0.3:
                 continue
@@ -741,7 +761,7 @@ class DuelScene(Scene):
             quad_sz = max(32.0 * sc, min(680.0 * sc, quad_sz))
             quad_world_h = quad_sz / max(px_per_m, 1e-3)
             wy = hy + 0.14 * scale + 0.25 * quad_world_h + extra_y + math.cos(self.app.time * 2.6 + phase) * 0.03
-            sp = rl.get_world_to_screen(rl.Vector3(wx, wy, hz), self.camera.cam)
+            sp = rl.get_world_to_screen(rl.Vector3(wx, wy, wz), self.camera.cam)
             if -quad_sz <= sp.x <= w + quad_sz and -quad_sz <= sp.y <= h + quad_sz:
                 out.append({
                     "x": sp.x,
@@ -750,19 +770,12 @@ class DuelScene(Scene):
                     "glyph": self.sim.state.fighters[side].stats.glyph(side),
                     "side": side,
                     "alpha": alpha,
+                    "dissolve": dissolve,
                 })
         return out
 
-    def _suit_ring_alpha(self) -> float:
-        d = self.driver
-        if d.phase not in ("fight", "result", "done"):
-            return 0.0
-        if self._intro_skip:
-            return 1.0
-        if self._fight_t < 6.40:
-            return 0.0
-        u = min(1.0, (self._fight_t - 6.40) / 1.00)
-        return u * u * (3.0 - 2.0 * u)
+    def _back_emblem_progress(self) -> float:
+        return back_emblem_progress(self.driver.phase, self._fight_t, self._intro_skip)
 
     def _return_to_board(self) -> None:
         if self._returned:
@@ -911,13 +924,13 @@ class DuelScene(Scene):
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
         self.vfx.draw_ghosts()
         self.vfx.draw_world(self.camera.cam)
-        ring_alpha = self._suit_ring_alpha()
-        if ring_alpha > 0.01 and getattr(self, "suit_rings", None) is not None:
+        emblem_form = self._back_emblem_progress()
+        if emblem_form > 0.005 and getattr(self, "back_emblems", None) is not None:
             visible_fighters = {
                 s: f for s, f in self.sim.fighters.items()
                 if not (f is self.sim.local and self.camera.first_person)
             }
-            self.suit_rings.draw(self.sim.state, visible_fighters, view_pos, t, ring_alpha)
+            self.back_emblems.draw(self.sim.state, visible_fighters, t, emblem_form, view_pos=view_pos)
         if self.show_hitboxes:
             self._draw_hitboxes()
         rl.rl_enable_depth_mask()

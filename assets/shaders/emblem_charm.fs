@@ -8,6 +8,7 @@ uniform sampler2D texture0;
 uniform float u_time;
 uniform float u_seed;
 uniform float u_alpha;
+uniform float u_dissolve;
 uniform vec3 u_coreColor;
 uniform vec3 u_glowColor;
 uniform vec3 u_accentColor;
@@ -41,6 +42,7 @@ float sampleGlyph(vec2 uv) {
 }
 
 void main() {
+    if (u_alpha <= 0.004 || u_dissolve >= 0.999) discard;
     float t = u_time + u_seed * 7.13;
 
     // Candle-flame wavering warp: gentle horizontal/vertical shimmer rising upward.
@@ -79,8 +81,44 @@ void main() {
     vec3 rgb = (bodyCol * bodyMask + haloCol * (1.0 - bodyMask * 0.35)) * flicker;
     float edgeFade = smoothstep(0.00, 0.04, fragTexCoord.x) * smoothstep(1.00, 0.96, fragTexCoord.x)
                    * smoothstep(0.00, 0.04, fragTexCoord.y) * smoothstep(1.00, 0.96, fragTexCoord.y);
-    float outAlpha = clamp(core * 0.94 + auraInner * 0.55 + auraOuter * 0.28, 0.0, 1.0) * edgeFade * u_alpha;
+    float baseAlpha = clamp(core * 0.94 + auraInner * 0.55 + auraOuter * 0.28, 0.0, 1.0);
 
+    float outAlpha = baseAlpha;
+    if (u_dissolve > 0.001) {
+        float dEase = smoothstep(0.0, 1.0, u_dissolve);
+        float sandGrain = hash(floor(uv * 120.0));
+        float windField = fbm(uv * 6.5 + vec2(-t * 0.9, t * 0.6));
+        // Diagonal wind-gust sweep: erodes smoothly from bottom-right across to top-left.
+        float sweepCoord = (1.0 - uv.x) * 0.42 + (1.0 - uv.y) * 0.58;
+        float erodeField = sweepCoord * 0.56 + windField * 0.24 + sandGrain * 0.24;
+        float front = dEase * 1.28 - 0.14;
+        float remain = smoothstep(front - 0.02, front + 0.09, erodeField);
+        float crumbleRim = smoothstep(front - 0.16, front, erodeField) * (1.0 - remain);
+
+        // Motion-smeared wind-blown sand streaks whipping off the Kanji in a curved gust.
+        float windStreaks = 0.0;
+        vec2 gustDir = vec2(0.24, -0.18);
+        for (int k = 1; k <= 5; ++k) {
+            float fk = float(k);
+            float frac = fk / 5.0;
+            vec2 curve = vec2(sin(dEase * 3.8 + fk * 0.7) * 0.035, -0.04 * frac * dEase);
+            vec2 srcUv = uv - (gustDir * dEase * (0.35 + 0.85 * frac) + curve);
+            float srcGlyph = sampleGlyph(srcUv);
+            float streakMask = hash(floor((srcUv + vec2(t * 0.18, -t * 0.10)) * vec2(65.0, 130.0)));
+            float speck = step(0.84 - 0.03 * fk, streakMask);
+            windStreaks += srcGlyph * speck * (1.15 - 0.16 * fk);
+        }
+        windStreaks *= sin(clamp(u_dissolve, 0.0, 1.0) * 3.14159);
+
+        vec3 sandGlow = mix(u_accentColor, u_coreColor, 0.65)
+                      * (crumbleRim * (core + auraInner * 0.75) * 2.5 + windStreaks * 1.65);
+        rgb = rgb * remain + sandGlow * flicker;
+        float tailFade = 1.0 - smoothstep(0.82, 1.0, u_dissolve);
+        outAlpha = clamp(baseAlpha * remain + crumbleRim * (core * 0.85 + auraInner * 0.40) + windStreaks * 0.85, 0.0, 1.0)
+                 * tailFade;
+    }
+
+    outAlpha *= edgeFade * u_alpha;
     if (outAlpha < 0.005) discard;
     finalColor = vec4(rgb, outAlpha);
 }

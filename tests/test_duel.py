@@ -271,5 +271,65 @@ class TransitionHandoffTests(unittest.TestCase):
         self.assertGreater(black["left_pos"][0], black["right_pos"][0])
 
 
+class BackEmblemTests(unittest.TestCase):
+    def test_back_emblem_forms_as_overhead_emblem_dissolves_into_sand(self):
+        from xianqi.battle.back_emblem import (
+            EMBLEM_TRANSITION_END_SEC,
+            EMBLEM_TRANSITION_START_SEC,
+            back_emblem_progress,
+            overhead_emblem_dissolve,
+        )
+
+        self.assertEqual(back_emblem_progress("connecting", 0.0, False), 0.0)
+        self.assertEqual(back_emblem_progress("countdown", 2.0, False), 0.0)
+        self.assertEqual(back_emblem_progress("fight", 0.0, False), 0.0)
+        self.assertEqual(back_emblem_progress("fight", EMBLEM_TRANSITION_START_SEC, False), 0.0)
+        self.assertEqual(overhead_emblem_dissolve(EMBLEM_TRANSITION_START_SEC), 0.0)
+
+        mid_t = 0.5 * (EMBLEM_TRANSITION_START_SEC + EMBLEM_TRANSITION_END_SEC)
+        mid_form = back_emblem_progress("fight", mid_t, False)
+        mid_dissolve = overhead_emblem_dissolve(mid_t)
+        self.assertGreater(mid_form, 0.0)
+        self.assertLess(mid_form, 1.0)
+        self.assertAlmostEqual(mid_dissolve, 0.5)
+
+        self.assertEqual(back_emblem_progress("fight", EMBLEM_TRANSITION_END_SEC, False), 1.0)
+        self.assertEqual(overhead_emblem_dissolve(EMBLEM_TRANSITION_END_SEC), 1.0)
+        self.assertEqual(back_emblem_progress("fight", 0.0, True), 1.0)
+
+    def test_chest_emblem_engraving_removed_from_gel_shader(self):
+        from xianqi import config
+
+        shader_path = os.path.join(config.ASSET_DIR, "shaders", "gel_character.fs")
+        with open(shader_path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("u_emblemTex", src)
+        self.assertNotIn("sampleChestEmblem", src)
+
+    def test_emblem_transform_floats_behind_fighters_back(self):
+        import math
+        from xianqi.battle.back_emblem import BackEmblemRenderer
+        from xianqi.combat.mathx import compose, rot_y, scale, translate, xform_point
+
+        class _DummyRig:
+            def __init__(self, yaw: float):
+                self.scale = 1.0
+                self.yaw = yaw
+                self.position = (0.0, 0.0, 0.0)
+                self.bone_index = {}
+                self.world = compose(scale(self.scale), rot_y(self.yaw), translate(self.position))
+
+        # Facing +Z (yaw = 0) -> emblem sits behind back at -Z.
+        m0 = BackEmblemRenderer.emblem_transform(_DummyRig(0.0), 0.0, 1.0, 1.0)
+        p0 = xform_point(m0, (0.0, 0.0, 0.0))
+        self.assertLess(p0[2], -0.25)
+        self.assertGreater(p0[1], 1.15)
+
+        # Facing +X (yaw = pi/2) -> emblem sits behind back at -X.
+        m1 = BackEmblemRenderer.emblem_transform(_DummyRig(math.pi * 0.5), 0.0, 1.0, 1.0)
+        p1 = xform_point(m1, (0.0, 0.0, 0.0))
+        self.assertLess(p1[0], -0.25)
+
+
 if __name__ == "__main__":
     unittest.main()
