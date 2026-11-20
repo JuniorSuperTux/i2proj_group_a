@@ -263,9 +263,11 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
     cpu_data["decoded_images"].clear()
     tex_map = tex_cache if tex_cache is not None else local_textures
 
-    with tempfile.NamedTemporaryFile(suffix=".glb") as tf:
+    # Windows can't reopen a NamedTemporaryFile that is still open: close it first and let
+    # the context manager delete it afterwards (delete_on_close=False, Python 3.12).
+    with tempfile.NamedTemporaryFile(suffix=".glb", delete_on_close=False) as tf:
         tf.write(cpu_data["glb_bytes"])
-        tf.flush()
+        tf.close()
         m = C.LoadModel(tf.name.encode())
 
     orig_mats = cpu_data["orig_mats"]

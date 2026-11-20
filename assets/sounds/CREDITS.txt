@@ -5,5 +5,11 @@ Kenney "Interface Sounds" (kenney.nl)    ui_hover_* (select_001/002), ui_click_1
 OpenGameArt "Swishes Sound Pack" by artisticdude    dash_swish_* (swish-3, -7, -9), swing_swish_* (swish-1, -2, -4, -5, -6, -8)
 OpenGameArt "6 short water splashes" (ws.mp3)       splash_* (split from the recording, trimmed, faded)
 OpenGameArt "Fire Crackling" (fire-1.ogg)           lava_sizzle (1.2 s excerpt, faded)
+Kenney "Sci-fi Sounds" (kenney.nl)       cannon_boom_1, nuke_boom_1 (lowFrequency_explosion), explosion_* (explosionCrunch), laser_* (laserLarge)
+Kenney "RPG Audio" (kenney.nl)           kunai_* (knifeSlice, knifeSlice2)
+Kenney "Impact Sounds" (kenney.nl)       impactMetal_heavy_* (weapon clash)
+OpenGameArt "Medieval sound effects - Weapon Textures" (Still North Media)
+                                          crossbow_shoot_*, bolt_passby_*, katana_swing_* (single takes cut from the
+                                          192 kHz recordings, resampled to 22 kHz mono, faded)
 
 See LICENSE_kenney_*.txt for Kenney's license notes. CC0: https://creativecommons.org/publicdomain/zero/1.0/

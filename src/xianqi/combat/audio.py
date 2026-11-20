@@ -174,6 +174,16 @@ class DuelSound:
              # (31) dash, menu and board sounds (assets/sounds/CREDITS.txt)
              "dash": ("dash_swish_*.wav", 0.75),
              "swing": ("swing_swish_*.wav", 0.55),       # (32) weapon slices through the air
+             # (33) weapon sounds (assets/sounds/CREDITS.txt)
+             "swing_sword": ("katana_swing_*.wav", 0.6),   # sword blades cutting the air
+             "clash": ("impactMetal_heavy_*.ogg", 1.0),     # blade meets blade
+             "cannon": ("cannon_boom_*.ogg", 0.85),         # hand mortar shot
+             "explosion": ("explosion_*.ogg", 0.8),         # shells, meteors, missiles
+             "nuke": ("nuke_boom_*.ogg", 1.0),              # the big one
+             "crossbow": ("crossbow_shoot_*.wav", 0.9),     # crossbow release
+             "bolt_fly": ("bolt_passby_*.wav", 0.45),       # the bolt whistling away
+             "kunai": ("kunai_*.ogg", 0.7),                 # thrown blades
+             "laser": ("laser_*.ogg", 0.55),                # Chariot beams
              "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_click_*.ogg", 0.45),
              "piece_pick": ("impactWood_light_*.ogg", 0.45), "piece_place": ("impactWood_medium_*.ogg", 0.7),
              "piece_break": ("impactWood_heavy_*.ogg", 0.9), "piece_crack": ("impactPlank_medium_*.ogg", 0.55),

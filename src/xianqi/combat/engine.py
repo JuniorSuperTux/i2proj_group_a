@@ -199,6 +199,7 @@ class CombatEngine:
     def fx_impact(self, p, r: float, kind: str, owner=0) -> None:
         v = self.vfx
         col = TEAM_RGB[Side(int(owner))] if owner in (0, 1) else (255, 160, 60)
+        self._impact_sound(p, kind)
         if kind == "meteor":
             v.explosion(p, size=1.5)
             v.shockwaves.append([(p[0], p[1] + 0.02, p[2]), 0.0, 0.8, (255, 140, 40)])
@@ -317,10 +318,26 @@ class CombatEngine:
                     return True
         return False
 
+    IMPACT_SOUNDS = {                                  # (33) fx_impact kind -> (sound, volume, pitch)
+        "meteor": [("explosion", 0.9, 0.9)],
+        "nuke": [("nuke", 1.0, None), ("explosion", 1.0, 0.75)],
+        "chariot_break": [("explosion", 0.8, 1.1)],
+        "missile": [("explosion", 1.0, 0.85), ("cannon", 0.6, 0.8)],
+        "bolt_hit": [("piece_pick", 0.7, 1.35)],
+        "riptide_wall": [("clash", 0.6, 0.8)],
+    }
+
+    def _impact_sound(self, p, kind: str) -> None:
+        for name, vol, pitch in self.IMPACT_SOUNDS.get(kind, ()):
+            self.sfx_at(name, p, vol, pitch)
+
     def on_clash(self, p) -> None:
         self.vfx.clash(p)
         self.shake.kick(SHAKE_A)
-        if self.sound:
+        if self.sound and hasattr(self.sound, "play"):
+            self.sound.play("clash")                       # (33) metal on metal...
+            self.sound.play("clang", 0.35)                 # ...with a short ring
+        elif self.sound:
             self.sound.clang()
         self.clash_count += 1
         self.log.append("WEAPON CLASH")
@@ -356,6 +373,15 @@ class CombatEngine:
             self._sfx("swing", tgt, 0.6 if heavy else 0.45, pitch=1.45 if not heavy else 1.25)   # (32) blade bite
 
     # -- sounds (30) ----------------------------------------------------------------------------------
+    def sfx_at(self, name: str, p, volume: float = 1.0, pitch: float | None = None) -> None:
+        """(33) A sound at a world point, quieter the farther it is from the local fighter."""
+        if not self.sound or not hasattr(self.sound, "play"):
+            return
+        lis = self.listener
+        if lis is not None:
+            volume *= 1.0 / (1.0 + math.dist(p, lis.position) / 9.0)
+        self.sound.play(name, volume, pitch=pitch)
+
     def _sfx(self, name: str, f: Fighter, volume: float = 1.0, pitch: float | None = None) -> None:
         if not self.sound or not hasattr(self.sound, "play"):
             return
@@ -388,7 +414,14 @@ class CombatEngine:
         act = f.active_window() and f.kit.kit not in ("cannon", "crossbow")
         if act and not self._swinging.get(k, False):
             heavy = f.is_finisher() or f.state == State.SPECIAL
-            self._sfx("swing", f, 0.9 if heavy else 0.65, pitch=random.uniform(0.82, 0.9) if heavy else None)
+            kit = f.kit.kit
+            if kit in ("pawn", "queen"):
+                # (33) swords: a sharp katana cut, lower for finishers / specials
+                self._sfx("swing_sword", f, 1.0 if heavy else 0.8, pitch=random.uniform(0.85, 0.92) if heavy else None)
+            else:
+                # polearms: the heavier swish, deepest for the Chariot's Guan Dao
+                base = 0.78 if kit == "guandao" else 0.92
+                self._sfx("swing", f, 0.95 if heavy else 0.75, pitch=base * (0.9 if heavy else 1.0) * random.uniform(0.96, 1.04))
         self._swinging[k] = act
         speed = math.hypot(f.velocity[0], f.velocity[2])
         walking = (not air and speed > 0.6 and f.state not in (State.DASH, State.CLIMB, State.DEATH, State.STUN))
@@ -649,6 +682,8 @@ class CombatEngine:
         owner = int(self.side_of[id(f)])
         opp = self.opponent(f)
         for kind, st, extra in f.events:
+            if kind == "blade":
+                self._sfx("kunai", f)                                    # (33) thrown blade
             if kind == "ult":
                 self._ult_burst(f)
             elif kind == "dash":
@@ -960,6 +995,8 @@ class CombatEngine:
             dmg *= data.BOW_ULT_MULT                              # double damage, team trail (24)
         self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
         self.vfx.muzzle(src, aim)
+        self._sfx("crossbow", f, 0.75 + 0.25 * f.shot_charge)          # (33) release thwack...
+        self._sfx("bolt_fly", f, 0.4 + 0.4 * f.shot_charge)            # ...and the bolt whistling off
 
     # -- continuous per-frame visuals (both sides) -------------------------------------------------------
     def _phantom_dash(self, f: Fighter) -> None:
@@ -1238,6 +1275,10 @@ class CombatEngine:
             r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
             d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
         self.vfx.muzzle(src, aim)
+        if f.kit.kit == "cannon":
+            self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)   # (33) mortar boom
+        else:
+            self._sfx("laser", f, 0.7, pitch=0.8)                                          # Dragon's blade shot
         self.vfx.projectile(src, aim, id(f), d_in, "shell", blast=(r_in, r_out, d_in, d_out),
                             self_hit=f.kit.kit == "cannon", big=1.6 if special else 1.0)
         self.shake.kick(0.06 if special else 0.04)
@@ -1262,6 +1303,7 @@ class CombatEngine:
     def _detonate(self, proj, owner) -> None:
         r_in, r_out, d_in, d_out = proj.blast
         self.vfx.explosion(proj.pos, size=r_out / data.SHELL_OUTER_R * 1.4)
+        self.sfx_at("explosion", proj.pos, 0.55 * proj.big, pitch=1.15 if proj.big <= 1.0 else 0.95)   # (33)
         self.shake.kick(0.06 * proj.big)
         self.water_impacts.append((proj.pos[0], proj.pos[1], proj.pos[2], r_out, 1.25 * proj.big))
         if len(self.water_impacts) > 64:

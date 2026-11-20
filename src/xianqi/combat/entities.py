@@ -155,9 +155,13 @@ class Lasers(Ent):
         super().__init__(owner, args)
         self.x, self.y, self.z = args
         self.hit = False
+        self.sounded = False
 
     def update(self, dt, eng):
         super().update(dt, eng)
+        if not self.sounded:
+            self.sounded = True
+            eng.sfx_at("laser", (self.x, self.y, self.z), 1.0)       # (33) the beams fire
         if not self.hit:
             self.hit = True
             for f in eng.enemies_of(self.owner):
@@ -519,6 +523,7 @@ class MiniMeteor(Ent):
             by = eng.terrain.floor_y(self.x, self.z) if eng.terrain is not None else 0.0
             p = (self.x, by, self.z)
             eng.vfx.explosion(p, size=0.6)
+            eng.sfx_at("explosion", p, 0.45, pitch=1.2)               # (33) mini meteor
             eng.vfx.shockwaves.append([(p[0], by + 0.02, p[2]), 0.0, 0.35, (255, 140, 40)])
             eng.shake.kick(0.03)
             eng.water_impacts.append((self.x, by, self.z, self.R, 1.1))

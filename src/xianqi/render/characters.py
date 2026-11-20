@@ -305,9 +305,11 @@ class CombatAssets:
             orig_mats = CharacterRig._parse_glb_materials(full_path)
             self._char_models[pk] = self._build_char_entry(m, orig_mats)
             return
-        with tempfile.NamedTemporaryFile(suffix=".glb") as tf:
+        # Windows can't reopen a NamedTemporaryFile that is still open: close it first and let
+        # the context manager delete it afterwards (delete_on_close=False, Python 3.12).
+        with tempfile.NamedTemporaryFile(suffix=".glb", delete_on_close=False) as tf:
             tf.write(glb_bytes)
-            tf.flush()
+            tf.close()
             m = C.LoadModel(tf.name.encode())
         offset = 1 if (orig_mats and m.materialCount == len(orig_mats) + 1) else 0
         for idx, (alb, mr, nrm) in enumerate(mat_tex_names):
