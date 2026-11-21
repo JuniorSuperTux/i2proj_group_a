@@ -97,6 +97,7 @@ class CombatEngine:
         self._snd: dict[int, list] = {}                # per fighter: [airborne, state, stride, vy]
         self.predicted_hit_at = -9.0                    # (30) guest: last locally shown melee hit
         self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
+        self._ult_prev: dict[int, tuple] = {}           # (34) (ult time left, state) last frame
         self.water_steps: list[tuple[float, float, float, float]] = []
         self.water_impacts: list[tuple[float, float, float, float, float]] = []
 
@@ -410,6 +411,14 @@ class CombatEngine:
             self._sfx("jump", f, 0.5, pitch=1.22)             # double jump: fainter and lighter (31)
         if was_air and not air and was_vy < -3.0 and f.state != State.CLIMB:
             self._sfx("land", f, min(1.0, 0.4 + (-was_vy) / 18.0))
+        # (34) danger cue: an ultimate just started (rising ult timer or an ult state), heard by
+        # both players at full volume - it is a warning
+        prev_ult, prev_st = self._ult_prev.get(k, (f.ult_left, f.state))
+        ult_states = (State.ULT_CAST, State.ULT_TARGET, State.MISSILE)
+        if f.state != State.DEATH and ((f.ult_left > prev_ult + 0.5) or (f.state in ult_states and prev_st not in ult_states)):
+            if self.sound and hasattr(self.sound, "play"):
+                self.sound.play("peril")
+        self._ult_prev[k] = (f.ult_left, f.state)
         # (32) slices: a whoosh each time a weapon swing enters a hit window (puppets too)
         act = f.active_window() and f.kit.kit not in ("cannon", "crossbow")
         if act and not self._swinging.get(k, False):

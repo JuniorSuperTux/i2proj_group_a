@@ -410,7 +410,7 @@ class RenderAssets:
         """Draw a board piece with the wood shader; the Dragon's glyph glows neon (30)."""
         neon = kind is Kind.QUEEN
         if neon:
-            self.wood.set_float("u_neon", 1.25 + 0.30 * math.sin(rl.get_time() * 2.6))   # gentle neon flicker
+            self.wood.set_float("u_neon", 0.85 + 0.12 * math.sin(rl.get_time() * 2.6))   # (34) softer glow, still neon
         self.piece_mesh.draw(self.piece_mat[(kind, side)], transform)
         if neon:
             self.wood.set_float("u_neon", 0.0)
@@ -546,20 +546,21 @@ class RenderAssets:
             m = rl.measure_text_ex(font, glyph, size, 0)
             pos = rl.Vector2(c.x - m.x / 2, c.y - m.y / 2 - size * 0.02)
             if kind is Kind.QUEEN:
-                # (30) Dragon: a neon tube glyph in the team colour - soft halo, saturated
-                # tube, hot white-ish core. The shader lights it (u_neon).
+                # (30, 34) Dragon: a neon tube glyph in the team colour. A thin, faint halo and a
+                # dark outline under the strokes keep the dense character readable; the shader
+                # lights it (u_neon).
                 neon = NEON[int(side)]
-                for rad, a in ((w * 0.030, 26), (w * 0.019, 44), (w * 0.010, 80)):
-                    for i in range(16):
-                        t = i * math.pi / 8
+                for rad, a in ((w * 0.013, 16), (w * 0.007, 28)):
+                    for i in range(12):
+                        t = i * math.pi / 6
                         rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + math.cos(t) * rad, pos.y + math.sin(t) * rad),
                                         size, 0, rl.Color(*neon, a))
+                dark = tuple(int(v * 0.12) for v in neon)
+                for i in range(8):
+                    t = i * math.pi / 4
+                    rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + math.cos(t) * w * 0.0035, pos.y + math.sin(t) * w * 0.0035),
+                                    size, 0, rl.Color(*dark, 210))
                 rl.draw_text_ex(font, glyph, pos, size, 0, rl.Color(*neon, 255))
-                core = tuple(min(255, int(v * 0.75 + 60)) for v in neon)
-                for i in range(4):
-                    t = i * math.pi / 2 + 0.4
-                    rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + math.cos(t) * w * 0.0015, pos.y + math.sin(t) * w * 0.0015),
-                                    size * 0.985, 0, rl.Color(*core, 70))
                 rl.end_blend_mode()
                 return
             rl.draw_text_ex(font, glyph, rl.Vector2(pos.x + w * 0.008, pos.y + w * 0.010), size, 0, rl.Color(*shadow, 230))

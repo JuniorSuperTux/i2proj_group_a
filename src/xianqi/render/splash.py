@@ -37,6 +37,7 @@ class Faller:
     uv: tuple
     splashed: bool = False
     under: float = 0.0          # seconds since hitting the surface
+    sounds: int = 0             # (34) water sound stages played: 1 splash, 2 plop, 3 bubbles
     heat: float = 0.0           # LAVA: emissive glow 0..1
     scale: float = 1.0
 
@@ -203,9 +204,10 @@ class SplashSystem:
                     self.impact(f.pos[0], f.pos[2], min(1.3, 0.7 + abs(f.vel[1]) * 0.08))
                     from ..combat.audio import sfx                 # (31) the battlefield answers
                     if env is Env.SEA:
-                        sfx("splash")
+                        sfx("splash", 0.8 + 0.2 * random.random())
+                        f.sounds = 1
                     elif env is Env.LAVA:
-                        sfx("splash", 0.45, pitch=0.7)
+                        sfx("splash", 0.35, pitch=0.65)
                         sfx("lava")
                     else:
                         sfx("cloud", 0.9, pitch=0.7)
@@ -216,6 +218,14 @@ class SplashSystem:
                         f.spin *= 0.2
             else:
                 f.under += dt
+                if env is Env.SEA and 0 < f.sounds < 3:
+                    from ..combat.audio import sfx
+                    if f.sounds == 1 and f.under > 0.16:
+                        sfx("plop", 0.5 + 0.4 * random.random())   # (34) droplets falling back
+                        f.sounds = 2
+                    elif f.sounds == 2 and f.under > 0.45:
+                        sfx("bubbles", 0.6 + 0.3 * random.random())   # (34) the piece sinking
+                        f.sounds = 3
                 if env is Env.SKY:
                     f.vel[1] -= GRAVITY * 0.4 * dt
                     f.scale = max(0.0, 1.0 - f.under / 1.3)

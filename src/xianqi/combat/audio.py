@@ -184,12 +184,15 @@ class DuelSound:
              "bolt_fly": ("bolt_passby_*.wav", 0.45),       # the bolt whistling away
              "kunai": ("kunai_*.ogg", 0.7),                 # thrown blades
              "laser": ("laser_*.ogg", 0.55),                # Chariot beams
+             "peril": ("peril_*.wav", 0.9),                 # (34) danger cue when an ultimate starts
              "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_click_*.ogg", 0.45),
              "piece_pick": ("impactWood_light_*.ogg", 0.45), "piece_place": ("impactWood_medium_*.ogg", 0.7),
              "piece_break": ("impactWood_heavy_*.ogg", 0.9), "piece_crack": ("impactPlank_medium_*.ogg", 0.55),
-             "splash": ("splash_*.wav", 0.7), "lava": ("lava_sizzle.wav", 0.6),
+             # (34) soft, varied water: a splash, a small plop as the droplets fall back, then bubbles
+             "splash": ("water_splash_*.wav", 0.42), "plop": ("water_plop_*.wav", 0.30),
+             "bubbles": ("water_bubbles_*.wav", 0.28), "lava": ("lava_sizzle.wav", 0.6),
              "cloud": ("impactSoft_medium_*.ogg", 0.45)}
-    PITCH = {"dash": (0.80, 0.90)}       # (31) the swishes are weapon-length: played lower they read as a body dash
+    PITCH = {"dash": (0.80, 0.90), "splash": (0.86, 1.08), "plop": (0.9, 1.3), "bubbles": (0.85, 1.15)}       # (31) the swishes are weapon-length: played lower they read as a body dash
 
     def __init__(self) -> None:
         self.ok = bool(C.IsAudioDeviceReady())

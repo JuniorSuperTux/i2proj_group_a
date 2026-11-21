@@ -96,7 +96,7 @@ class CombatPreloader:
             self.app.frame_hooks.append(self.tick)
 
     def queue_env(self, env_val: str) -> None:
-        if not self._started or self._ex is None:
+        if not self._started or self._ex is None or not config.CUSTOM_ARENAS:
             return
         from ..battle.arena_view import prepare_arena_cpu
 

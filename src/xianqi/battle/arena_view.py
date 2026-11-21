@@ -310,6 +310,8 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
 
 def preload_arena(assets, env: Env | str, arena: Arena | str) -> None:
     """Preload a single arena GLB into RenderAssets._arena_bundles."""
+    if not config.CUSTOM_ARENAS:
+        return                                    # (34) original test arena: nothing to preload
     e = Env.parse(env)
     a = Arena(arena) if isinstance(arena, str) else arena
     slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
@@ -333,7 +335,7 @@ class ArenaView:
         self.replaces_outer_water: bool = False
 
         # Check for specialized 3D arena maps across all battlefields (sea, sky, lava)
-        if e is not None and a is not None:
+        if e is not None and a is not None and config.CUSTOM_ARENAS:
             slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
             had_cache = getattr(assets, "_arena_bundles", None) is not None
             bundle = load_arena_bundle(assets, slug, e.value)

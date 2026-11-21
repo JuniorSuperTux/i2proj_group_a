@@ -458,6 +458,9 @@ class Terrain:
             (Env.SKY, Arena.RIVERSIDE): (sky_riverside_layout, riverside_sky_height, None),
             (Env.SKY, Arena.BATTLE_SCARRED_LAND): (sky_battle_scarred_land_layout, scarred_land_sky_height, None),
         }
+        from .. import config
+        if not config.CUSTOM_ARENAS:
+            return cls(boxes=default_layout())      # (34) original test arena: flat floor
         entry = table.get((e, a))
         if entry is not None:
             layout_fn, hfn, wfn = entry

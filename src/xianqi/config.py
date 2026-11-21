@@ -45,6 +45,10 @@ RIVER_GAP = 2.0          # world distance between rows 4 and 5 ("2-row gap")
 PLATEAU_MARGIN = 0.75    # wood beyond the outer grid lines
 PLATEAU_THICKNESS = 0.55
 PLATEAU_BEVEL = 0.06
+# (34) False = every duel uses the original floating wooden test arena (CLAUDE.md 13.5) with its
+# flat floor and square walls / pillars; True = the per-battlefield 3D arena models
+# (assets/models/arena_<area>_<env>.glb) and their sculpted terrain.
+CUSTOM_ARENAS = True
 WATER_LEVEL = -0.20
 
 PIECE_RADIUS = 0.42
