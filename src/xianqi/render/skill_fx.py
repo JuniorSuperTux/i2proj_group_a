@@ -40,6 +40,7 @@ class SkillRenderer:
             self._owns_shaders = True
         self.time = 0.0
         self._terrain = None
+        self._quad_terrain = None
         self._quad_cache: dict = {}
         spear = combat_assets.manifest["weapons"].get("horse/spear")
         self.spear_model = combat_assets.weapon_model(spear["file"]) if spear else None
@@ -80,6 +81,9 @@ class SkillRenderer:
     # -- helpers ------------------------------------------------------------------------
     def _build_floor_grid(self, terrain, x: float, z: float, r: float, lift: float):
         """Subdivide a floor decal over [x-r, x+r] x [z-r, z+r] so it conforms to slopes & low platforms."""
+        if getattr(self, "_quad_terrain", None) is not terrain:
+            self._quad_cache.clear()
+            self._quad_terrain = terrain
         n = 4 if r <= 1.2 else (8 if r <= 2.8 else (12 if r <= 5.0 else 16))
         key = (id(terrain), getattr(terrain, "version", 0), round(x, 2), round(z, 2), round(r, 2), round(lift, 3))
         cached = self._quad_cache.get(key)
@@ -95,13 +99,7 @@ class SkillRenderer:
         x1, z1 = x + r + hstep, z + r + hstep
         pad = 0.45
         boxes = [
-            (
-                b.x0 - pad,
-                b.x1 + pad,
-                b.z0 - pad,
-                b.z1 + pad,
-                terrain._effective_box_top(b),
-            )
+            b
             for b in terrain.boxes
             if b.x1 + pad >= x0 and b.x0 - pad <= x1 and b.z1 + pad >= z0 and b.z0 - pad <= z1
         ]
@@ -110,7 +108,7 @@ class SkillRenderer:
         raw = []
         for i in range(m):
             px = x0 + i * hstep
-            p_boxes = [b for b in boxes if b[0] <= px <= b[1]]
+            p_boxes = [b for b in boxes if b.x0 - pad <= px <= b.x1 + pad]
             row = []
             for j in range(m):
                 pz = z0 + j * hstep
@@ -119,9 +117,11 @@ class SkillRenderer:
                     wy = wfn(px, pz)
                     if wy is not None and wy > g:
                         g = wy
-                for _bx0, _bx1, bz0, bz1, btop in p_boxes:
-                    if bz0 <= pz <= bz1 and btop <= g + 0.95 and btop > g:
-                        g = btop
+                for b in p_boxes:
+                    if b.z0 - pad <= pz <= b.z1 + pad and b.contains_xz(px, pz, pad):
+                        btop = terrain._effective_box_top(b, px, pz)
+                        if btop <= g + 0.95 and b.base <= g + 0.95 and btop > g:
+                            g = btop
                 row.append(g)
             raw.append(row)
 

@@ -754,5 +754,256 @@ class TestSoldierUltForceField(unittest.TestCase):
         self.assertTrue(knocked_on_hit3)
 
 
+class TestArenaColliderShapesAndAccuracy(unittest.TestCase):
+    def test_shape_primitives_and_overhead_lintel(self):
+        from xianqi.battle.terrain import Box, FIGHTER_RADIUS, Terrain, _cyl, _poly, _ramp_z, _reg_poly
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        # Cylinder: corners of bounding AABB are outside the circle
+        cyl = _cyl(0.0, 0.0, 1.0, 4.0, "pillar")
+        self.assertTrue(cyl.contains_xz(0.7, 0.7))
+        self.assertFalse(cyl.contains_xz(0.9, 0.9))
+        self.assertEqual(cyl.segment_hit((0.5, 1.0, 1.1), (1.1, 1.0, 0.5)), 1.0)
+        self.assertLess(cyl.segment_hit((-2.0, 1.0, 0.0), (2.0, 1.0, 0.0)), 0.5)
+        rx, rz, _ = Terrain(boxes=[cyl]).resolve(1.1, 0.5, 0.0)
+        self.assertAlmostEqual(rx, 1.0 + FIGHTER_RADIUS, places=3)
+        self.assertAlmostEqual(rz, 0.0, places=3)
+
+        # Octagon: corner outside circumscribed circle chamfer is clear
+        oct_box = _reg_poly(0.0, 0.0, 4.6, 8, 2.0, "wall")
+        self.assertTrue(oct_box.contains_xz(3.2, 0.0))
+        self.assertFalse(oct_box.contains_xz(4.2, 4.2))
+        self.assertEqual(oct_box.segment_hit((3.0, 0.5, 4.5), (4.5, 0.5, 3.0)), 1.0)
+
+        # Rotated polygon: edge outside diagonal AABB corner is clear
+        diamond = _poly(((0.0, -2.0), (2.0, 0.0), (0.0, 2.0), (-2.0, 0.0)), 2.5, "wall")
+        self.assertTrue(diamond.contains_xz(0.5, 0.5))
+        self.assertFalse(diamond.contains_xz(1.6, 1.6))
+        cx, cz, nx, nz, sd = diamond.closest_xz(1.5, 1.5)
+        self.assertGreater(sd, 0.0)
+        self.assertGreater(nx, 0.5)
+        self.assertGreater(nz, 0.5)
+
+        # Ramp_z: linear elevation interpolation and ray clearance above ramp slope
+        ramp = _ramp_z(-1.0, 1.0, 0.0, 4.0, 0.2, 1.0, "wall", base=-0.2)
+        self.assertAlmostEqual(ramp.top_at(0.0, 0.0), 0.2, places=3)
+        self.assertAlmostEqual(ramp.top_at(0.0, 2.0), 0.6, places=3)
+        self.assertAlmostEqual(ramp.top_at(0.0, 4.0), 1.0, places=3)
+        self.assertEqual(ramp.segment_hit((0.0, 0.85, -1.0), (0.0, 0.85, 1.0)), 1.0)
+        self.assertLess(ramp.segment_hit((0.0, 0.50, -1.0), (0.0, 0.50, 5.0)), 1.0)
+
+        # Overhead lintel (South_Gate_Lintel in Sea Imperial Palace) does not pull grounded/jumping feet up onto roof
+        t_sea_pal = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.SEA)
+        self.assertAlmostEqual(t_sea_pal.ground_y(0.0, 12.6, 0.0), 0.0, places=3)
+        self.assertAlmostEqual(t_sea_pal.ground_y(0.0, 12.6, 1.5), 0.0, places=3)
+        self.assertAlmostEqual(t_sea_pal.ground_y(0.0, 12.6, 5.2), 5.65, places=3)
+
+    def test_sea_riverside_bridges_walkable_without_midair_climb(self):
+        from xianqi.combat.fighter import Fighter, Intent, State
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        t = Terrain.for_arena(Arena.RIVERSIDE, Env.SEA)
+
+        # Pier 0: walk north-to-south up ramp (Z=-6.8 -> -2.4) smoothly onto 0.67m deck
+        f0 = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.80, t.surface_y(1.80, -6.8), -6.8), terrain=t)
+        for _ in range(90):
+            f0.update(1 / 60, Intent(move=(0.0, 1.0)), None)
+            self.assertNotEqual(f0.state, State.CLIMB)
+            if f0.position[2] >= -2.5:
+                break
+        self.assertEqual(f0.state, State.RUN)
+        self.assertGreaterEqual(f0.position[2], -2.6)
+        self.assertAlmostEqual(f0.position[1], 0.67, places=2)
+
+        # Pier 1: walk from ramp and from water onto 0.42m deck without climbing
+        f1 = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(-4.60, t.surface_y(-4.60, 1.2), 1.2), terrain=t)
+        f1.ground = f1.position[1]
+        for _ in range(90):
+            f1.update(1 / 60, Intent(move=(0.0, 1.0)), None)
+            self.assertNotEqual(f1.state, State.CLIMB)
+            if f1.position[2] >= 5.5:
+                break
+        self.assertEqual(f1.state, State.RUN)
+        self.assertGreaterEqual(f1.position[2], 5.4)
+        self.assertAlmostEqual(f1.position[1], 0.42, places=2)
+
+        f1_water = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(-4.60, t.surface_y(-4.60, 6.8), 6.8), terrain=t)
+        f1_water.ground = f1_water.position[1]
+        for _ in range(90):
+            f1_water.update(1 / 60, Intent(move=(0.0, -1.0)), None)
+            self.assertNotEqual(f1_water.state, State.CLIMB)
+            if f1_water.position[2] <= 2.2:
+                break
+        self.assertAlmostEqual(f1_water.position[1], 0.42, places=2)
+
+        # Beyond broken pier ends over open water/bare pilings: no floating deck
+        self.assertAlmostEqual(t.ground_y(1.80, -1.50, 0.0), t.surface_y(1.80, -1.50), places=3)
+        self.assertAlmostEqual(t.ground_y(-4.60, 6.60, 0.0), t.surface_y(-4.60, 6.60), places=3)
+
+    def test_cylinder_overhanging_cap_and_multitier_climb_and_throne_steps(self):
+        from xianqi.combat.fighter import Fighter, Intent, State
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        # Cylindrical pillar shaft + overhanging cap (Lava Imperial Palace Pillar_SW)
+        t_lp = Terrain.for_arena(Arena.IMPERIAL_PALACE, Env.LAVA)
+        f_pil = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(-9.5, 0.0, 8.0), terrain=t_lp)
+        climbed = False
+        for _ in range(360):
+            f_pil.update(1 / 60, Intent(move=(1.0, 0.0)), None)
+            if f_pil.state == State.CLIMB:
+                climbed = True
+            elif climbed and f_pil.state != State.CLIMB and f_pil.position[1] >= 5.5:
+                break
+        self.assertTrue(climbed)
+        self.assertAlmostEqual(f_pil.position[1], 5.65, places=2)
+
+        # Throne dais steps (0.35m -> 0.70m) are directly walkable without climbing
+        f_throne = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(0.0, 0.0, -10.3), terrain=t_lp)
+        for _ in range(30):
+            f_throne.update(1 / 60, Intent(move=(0.0, -1.0)), None)
+            self.assertNotEqual(f_throne.state, State.CLIMB)
+        self.assertAlmostEqual(f_throne.position[1], 0.70, places=2)
+
+        # Multi-tier tapered rock transfers climb across tiers and reaches top (Sky Scarred Land Mesa_Rock_0)
+        t_ss = Terrain.for_arena(Arena.BATTLE_SCARRED_LAND, Env.SKY)
+        f_rock = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(9.8, t_ss.surface_y(9.8, -7.8), -7.8), terrain=t_ss)
+        f_rock.ground = f_rock.position[1]
+        climbed_rock = False
+        for _ in range(360):
+            f_rock.update(1 / 60, Intent(move=(0.0, -1.0)), None)
+            if f_rock.state == State.CLIMB:
+                climbed_rock = True
+            elif climbed_rock and f_rock.state != State.CLIMB and f_rock.position[1] >= 2.7:
+                break
+        self.assertTrue(climbed_rock)
+        self.assertAlmostEqual(f_rock.position[1], 2.80, places=2)
+
+    def test_no_phantom_boxes_for_buried_lava_props(self):
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        t_lr = Terrain.for_arena(Arena.RIVERSIDE, Env.LAVA)
+        for px, pz in ((-13.0, 11.5), (13.0, -11.5), (2.5, 10.5)):
+            self.assertAlmostEqual(t_lr.ground_y(px, pz, t_lr.surface_y(px, pz)), t_lr.surface_y(px, pz), places=3)
+            self.assertFalse(any(b.contains_xz(px, pz) for b in t_lr.boxes))
+
+        t_ls = Terrain.for_arena(Arena.BATTLE_SCARRED_LAND, Env.LAVA)
+        for px, pz in ((10.5, -7.5), (-10.5, 7.5), (-13.0, 0.0), (13.0, 0.0), (6.8, 5.8)):
+            self.assertAlmostEqual(t_ls.ground_y(px, pz, t_ls.surface_y(px, pz)), t_ls.surface_y(px, pz), places=3)
+            self.assertFalse(any(b.contains_xz(px, pz) for b in t_ls.boxes))
+
+    def test_all_nine_arena_boxes_match_visible_glb_meshes(self):
+        import json
+        import math
+        import os
+        import struct
+        from xianqi import config
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        skip_exact = {
+            "Palace_Floor", "Sea_Palace_Terrain", "Sky_Palace_Observatory",
+            "Mountain_Canyon_Terrain", "Scarred_Mountain_Terrain",
+            "Sea_Riverside_Sandbar", "Sea_Scarred_Reef_Floor",
+            "Sky_Glacial_Fjord", "Sky_Scarred_Mesa",
+            "Duel_Circle_Gold", "Lava_River_Surface", "Tidal_Delta_Water_Plane",
+            "Abyss_Water_Sheet", "Glacial_Ice_River_Sheet", "Spectral_Wave_Crest",
+            "Trans_North_WaterGate", "Trans_North_Orrery_Sun", "Orrery_Gimbal_A", "Orrery_Gimbal_B",
+        }
+        skip_prefix = (
+            "Encasement", "Combat_Encasement", "Outer_", "Horizon_", "Volcanic_Planet",
+            "Scarred_Planet", "Molten_Moonlet", "Aurora_", "Crater_Lava_Pool", "Crater_Gravity",
+            "Crater_Orbit", "Time_Fracture", "Delta_Hydro_Wisp", "Colonnade_Jelly", "Trans_Obelisk_Beam",
+            "Diagonal_Trench_Veil", "Maelstrom_", "West_Pool_Water", "East_Pool_Water",
+            "West_Coral", "East_Coral", "Sky_Island",
+        )
+
+        def xform_pts(pts, nd):
+            sx, sy, sz = nd.get("scale", (1.0, 1.0, 1.0))
+            tx, ty, tz = nd.get("translation", (0.0, 0.0, 0.0))
+            r = nd.get("rotation")
+            if r is not None:
+                qx, qy, qz, qw = r
+                r00, r01, r02 = 1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)
+                r10, r11, r12 = 2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)
+                r20, r21, r22 = 2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)
+                return [
+                    (
+                        r00 * (px * sx) + r01 * (py * sy) + r02 * (pz * sz) + tx,
+                        r10 * (px * sx) + r11 * (py * sy) + r12 * (pz * sz) + ty,
+                        r20 * (px * sx) + r21 * (py * sy) + r22 * (pz * sz) + tz,
+                    )
+                    for px, py, pz in pts
+                ]
+            return [(px * sx + tx, py * sy + ty, pz * sz + tz) for px, py, pz in pts]
+
+        for env in (Env.LAVA, Env.SEA, Env.SKY):
+            for arena in (Arena.IMPERIAL_PALACE, Arena.RIVERSIDE, Arena.BATTLE_SCARRED_LAND):
+                slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
+                glb = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{env.value}.glb")
+                with open(glb, "rb") as fh:
+                    hdr = fh.read(20)
+                    jlen = struct.unpack_from("<I", hdr, 12)[0]
+                    j = json.loads(fh.read(jlen).decode("utf-8"))
+                    blen, _ = struct.unpack("<I4s", fh.read(8))
+                    bin_data = fh.read(blen)
+                bviews, accs, meshes = j["bufferViews"], j["accessors"], j["meshes"]
+                objs = []
+                for nd in j["nodes"]:
+                    if "mesh" not in nd:
+                        continue
+                    nm = nd.get("name", "")
+                    if nm in skip_exact or nm.startswith(skip_prefix) or nm.endswith("_LeavesB"):
+                        continue
+                    raw = []
+                    for prim in meshes[nd["mesh"]]["primitives"]:
+                        pi = prim["attributes"].get("POSITION")
+                        if pi is None:
+                            continue
+                        acc = accs[pi]
+                        bv = bviews[acc["bufferView"]]
+                        off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+                        stride = bv.get("byteStride", 12)
+                        raw.extend(struct.unpack_from("<3f", bin_data, off + k * stride) for k in range(acc["count"]))
+                    if not raw:
+                        continue
+                    wpts = xform_pts(raw, nd)
+                    xs = [p[0] for p in wpts]
+                    ys = [p[1] for p in wpts]
+                    zs = [p[2] for p in wpts]
+                    mnx, mxx, mny, mxy, mnz, mxz = min(xs), max(xs), min(ys), max(ys), min(zs), max(zs)
+                    if mxx < -15.8 or mnx > 15.8 or mxz < -15.8 or mnz > 15.8:
+                        continue
+                    objs.append((nm, wpts, (mnx, mxx, mny, mxy, mnz, mxz)))
+
+                t = Terrain.for_arena(arena, env)
+                for bi, b in enumerate(t.boxes):
+                    max_y = None
+                    for _nm, wpts, (mnx, mxx, mny, mxy, mnz, mxz) in objs:
+                        if mxx < b.x0 - 0.08 or mnx > b.x1 + 0.08 or mxz < b.z0 - 0.08 or mnz > b.z1 + 0.08:
+                            continue
+                        if mxy < b.base - 0.08 or mny > b.top + 0.08:
+                            continue
+                        for px, py, pz in wpts:
+                            if b.contains_xz(px, pz, 0.08):
+                                if max_y is None or py > max_y:
+                                    max_y = py
+                    self.assertIsNotNone(max_y, f"{env.value}/{arena.value} Box[{bi}] has no GLB mesh")
+                    self.assertLessEqual(
+                        b.top,
+                        max_y + 0.12,
+                        f"{env.value}/{arena.value} Box[{bi}] top {b.top:.2f} > mesh {max_y:.2f}",
+                    )
+                    cx, cz = b.center
+                    self.assertGreater(
+                        b.top,
+                        t.surface_y(cx, cz) + 0.02,
+                        f"{env.value}/{arena.value} Box[{bi}] buried under terrain",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

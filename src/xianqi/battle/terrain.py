@@ -217,28 +217,268 @@ class Box:
     top: float
     kind: str = "wall"      # wall | pillar | tower | cliff
     base: float = 0.0
+    shape: str = "box"      # box | cylinder | polygon
+    verts: tuple[tuple[float, float], ...] = ()
+    ramp_z: tuple[float, float] | None = None
+    decal_top: float | None = None
+    _cx: float = field(init=False, repr=False, default=0.0)
+    _cz: float = field(init=False, repr=False, default=0.0)
+    _r: float = field(init=False, repr=False, default=0.0)
+    _edges: tuple[tuple[float, float, float, float, float, float, float, float, float], ...] = field(
+        init=False, repr=False, default=()
+    )
+    _min_half: float = field(init=False, repr=False, default=0.0)
+
+    def __post_init__(self) -> None:
+        if self.ramp_z is not None:
+            self.top = max(self.ramp_z[0], self.ramp_z[1])
+        if self.shape == "polygon":
+            raw = [(float(vx), float(vz)) for vx, vz in self.verts]
+            pts: list[tuple[float, float]] = []
+            for p in raw:
+                if not pts or math.hypot(p[0] - pts[-1][0], p[1] - pts[-1][1]) > 1e-6:
+                    pts.append(p)
+            if len(pts) > 1 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-6:
+                pts.pop()
+            if len(pts) < 3:
+                raise ValueError("polygon Box requires at least 3 distinct vertices")
+            xs = [p[0] for p in pts]
+            zs = [p[1] for p in pts]
+            self.x0, self.x1 = min(xs), max(xs)
+            self.z0, self.z1 = min(zs), max(zs)
+            area2 = sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                        for i in range(len(pts)))
+            if area2 < 0.0:
+                pts.reverse()
+            self.verts = tuple(pts)
+            cx = sum(p[0] for p in pts) / len(pts)
+            cz = sum(p[1] for p in pts) / len(pts)
+            self._cx, self._cz = cx, cz
+            edges = []
+            min_h = float("inf")
+            for i in range(len(pts)):
+                ax, az = pts[i]
+                bx, bz = pts[(i + 1) % len(pts)]
+                ex, ez = bx - ax, bz - az
+                len2 = ex * ex + ez * ez
+                L = math.sqrt(len2)
+                nx, nz = ez / L, -ex / L
+                mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
+                if (mx - cx) * nx + (mz - cz) * nz < 0.0:
+                    nx, nz = -nx, -nz
+                edges.append((ax, az, bx, bz, ex, ez, len2, nx, nz))
+                min_h = min(min_h, (ax - cx) * nx + (az - cz) * nz)
+            self._edges = tuple(edges)
+            self._min_half = max(0.0, min_h)
+        elif self.shape == "cylinder":
+            self._cx = 0.5 * (self.x0 + self.x1)
+            self._cz = 0.5 * (self.z0 + self.z1)
+            self._r = max(0.0, 0.5 * min(self.x1 - self.x0, self.z1 - self.z0))
+            self._min_half = self._r
+        else:
+            self._cx = 0.5 * (self.x0 + self.x1)
+            self._cz = 0.5 * (self.z0 + self.z1)
+            self._min_half = max(0.0, 0.5 * min(self.x1 - self.x0, self.z1 - self.z0))
 
     @property
     def center(self):
         return ((self.x0 + self.x1) * 0.5, (self.z0 + self.z1) * 0.5)
 
+    def top_at(self, x: float, z: float) -> float:
+        if self.ramp_z is None:
+            return self.top
+        dz = self.z1 - self.z0
+        if dz <= 1e-9:
+            return self.top
+        t = max(0.0, min(1.0, (z - self.z0) / dz))
+        return self.ramp_z[0] + (self.ramp_z[1] - self.ramp_z[0]) * t
+
+    def min_half_extent(self) -> float:
+        return self._min_half
+
+    def closest_xz(self, x: float, z: float) -> tuple[float, float, float, float, float]:
+        """Return (cx, cz, nx, nz, sd): closest boundary point, outward normal, signed dist (>0 outside)."""
+        if self.shape == "cylinder":
+            dx, dz = x - self._cx, z - self._cz
+            d = math.hypot(dx, dz)
+            if d > 1e-6:
+                nx, nz = dx / d, dz / d
+            else:
+                nx, nz = 1.0, 0.0
+            return (self._cx + nx * self._r, self._cz + nz * self._r, nx, nz, d - self._r)
+
+        if self.shape == "polygon":
+            max_di = -float("inf")
+            best_in = None
+            inside = True
+            for ax, az, _bx, _bz, _ex, _ez, _len2, nx, nz in self._edges:
+                di = (x - ax) * nx + (z - az) * nz
+                if di > 0.0:
+                    inside = False
+                if di > max_di:
+                    max_di = di
+                    best_in = (nx, nz, di)
+            if inside and best_in is not None:
+                nx, nz, di = best_in
+                return (x - di * nx, z - di * nz, nx, nz, di)
+            best_d2 = float("inf")
+            best_out = (x, z, 1.0, 0.0)
+            for ax, az, _bx, _bz, ex, ez, len2, enx, enz in self._edges:
+                t = max(0.0, min(1.0, ((x - ax) * ex + (z - az) * ez) / len2))
+                px, pz = ax + t * ex, az + t * ez
+                dx, dz = x - px, z - pz
+                d2 = dx * dx + dz * dz
+                if d2 < best_d2:
+                    best_d2 = d2
+                    best_out = (px, pz, dx, dz, enx, enz)
+            px, pz, dx, dz, enx, enz = best_out
+            d = math.sqrt(best_d2)
+            if d > 1e-9:
+                return (px, pz, dx / d, dz / d, d)
+            return (px, pz, enx, enz, 0.0)
+
+        cx = min(max(x, self.x0), self.x1)
+        cz = min(max(z, self.z0), self.z1)
+        dx, dz = x - cx, z - cz
+        d2 = dx * dx + dz * dz
+        if d2 > 1e-9:
+            d = math.sqrt(d2)
+            return (cx, cz, dx / d, dz / d, d)
+        pens = (
+            (x - self.x0, (-1.0, 0.0), self.x0, z),
+            (self.x1 - x, (1.0, 0.0), self.x1, z),
+            (z - self.z0, (0.0, -1.0), x, self.z0),
+            (self.z1 - z, (0.0, 1.0), x, self.z1),
+        )
+        pen, (nx, nz), bx, bz = min(pens, key=lambda item: item[0])
+        return (bx, bz, nx, nz, -pen)
+
     def contains_xz(self, x: float, z: float, pad: float = 0.0) -> bool:
-        return self.x0 - pad <= x <= self.x1 + pad and self.z0 - pad <= z <= self.z1 + pad
+        if not (self.x0 - pad <= x <= self.x1 + pad and self.z0 - pad <= z <= self.z1 + pad):
+            return False
+        if self.shape == "cylinder":
+            dx, dz = x - self._cx, z - self._cz
+            rp = self._r + pad
+            return dx * dx + dz * dz <= rp * rp
+        if self.shape == "polygon":
+            return self.closest_xz(x, z)[4] <= pad
+        return True
 
     def contains(self, p, pad: float = 0.0) -> bool:
-        return self.contains_xz(p[0], p[2], pad) and self.base - 0.01 <= p[1] <= self.top + pad
+        return self.contains_xz(p[0], p[2], pad) and self.base - 0.01 <= p[1] <= self.top_at(p[0], p[2]) + pad
+
+    def segment_hit(self, a, b, best: float = 1.0, pad: float = 0.0) -> float:
+        d = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        t0, t1 = 0.0, best
+        # Y-slab clip first
+        y_lo, y_hi = self.base - 0.01, self.top + pad
+        if abs(d[1]) < 1e-9:
+            if not (y_lo <= a[1] <= y_hi):
+                return best
+        else:
+            u0, u1 = (y_lo - a[1]) / d[1], (y_hi - a[1]) / d[1]
+            if u0 > u1:
+                u0, u1 = u1, u0
+            t0, t1 = max(t0, u0), min(t1, u1)
+            if t0 > t1:
+                return best
+
+        if self.ramp_z is not None and (self.z1 - self.z0) > 1e-6:
+            y_z0, y_z1 = self.ramp_z
+            slope = (y_z1 - y_z0) / (self.z1 - self.z0)
+            val0 = a[1] - (y_z0 + slope * (a[2] - self.z0)) - pad
+            dv = d[1] - slope * d[2]
+            if abs(dv) < 1e-12:
+                if val0 > 0.0:
+                    return best
+            elif dv > 0.0:
+                t1 = min(t1, -val0 / dv)
+            else:
+                t0 = max(t0, -val0 / dv)
+            if t0 > t1:
+                return best
+
+        if self.shape == "cylinder":
+            rx = self._r + pad
+            ox, oz = a[0] - self._cx, a[2] - self._cz
+            qa = d[0] * d[0] + d[2] * d[2]
+            qb = 2.0 * (ox * d[0] + oz * d[2])
+            qc = ox * ox + oz * oz - rx * rx
+            if qa < 1e-12:
+                return min(best, t0) if qc <= 0.0 else best
+            disc = qb * qb - 4.0 * qa * qc
+            if disc < 0.0:
+                return best
+            sq = math.sqrt(disc)
+            t0 = max(t0, (-qb - sq) / (2.0 * qa))
+            t1 = min(t1, (-qb + sq) / (2.0 * qa))
+            return min(best, t0) if t0 <= t1 else best
+
+        if self.shape == "polygon":
+            for ax, az, _bx, _bz, _ex, _ez, _len2, nx, nz in self._edges:
+                num = (a[0] - ax) * nx + (a[2] - az) * nz - pad
+                den = d[0] * nx + d[2] * nz
+                if abs(den) < 1e-12:
+                    if num > 0.0:
+                        return best
+                elif den > 0.0:
+                    t1 = min(t1, -num / den)
+                else:
+                    t0 = max(t0, -num / den)
+                if t0 > t1:
+                    return best
+            return min(best, t0)
+
+        for idx, lo, hi in ((0, self.x0 - pad, self.x1 + pad), (2, self.z0 - pad, self.z1 + pad)):
+            if abs(d[idx]) < 1e-9:
+                if not (lo <= a[idx] <= hi):
+                    return best
+            else:
+                u0, u1 = (lo - a[idx]) / d[idx], (hi - a[idx]) / d[idx]
+                if u0 > u1:
+                    u0, u1 = u1, u0
+                t0, t1 = max(t0, u0), min(t1, u1)
+                if t0 > t1:
+                    return best
+        return min(best, t0)
 
 
-def _on_slope(x0: float, x1: float, z0: float, z1: float, height: float, kind: str,
-              hfn: Callable[[float, float], float], pad: float = 0.0) -> Box:
-    cx, cz = (x0 + x1) * 0.5, (z0 + z1) * 0.5
-    if pad > 0.0:
-        b = max(hfn(cx + dx, cz + dz) for dx in (-pad, 0.0, pad) for dz in (-pad, 0.0, pad))
-    else:
-        b = hfn(cx, cz)
-    # Base extends slightly below the peak footprint so sloped ground never leaves an under-gap
-    b_low = min(hfn(cx + dx, cz + dz) for dx in (-0.35, 0.35) for dz in (-0.35, 0.35))
-    return Box(x0, x1, z0, z1, top=b + height, kind=kind, base=min(b, b_low) - 0.1)
+def _cyl(cx: float, cz: float, r: float, top: float, kind: str = "pillar", base: float = 0.0) -> Box:
+    return Box(cx - r, cx + r, cz - r, cz + r, top, kind=kind, base=base, shape="cylinder")
+
+
+def _reg_poly(
+    cx: float,
+    cz: float,
+    r: float,
+    sides: int,
+    top: float,
+    kind: str = "wall",
+    base: float = 0.0,
+    rot_deg: float = 0.0,
+    decal_top: float | None = None,
+) -> Box:
+    a0 = math.radians(rot_deg)
+    step = 2.0 * math.pi / sides
+    verts = tuple((cx + r * math.cos(a0 + i * step), cz + r * math.sin(a0 + i * step)) for i in range(sides))
+    return Box(0.0, 0.0, 0.0, 0.0, top, kind=kind, base=base, shape="polygon", verts=verts, decal_top=decal_top)
+
+
+def _poly(verts: tuple[tuple[float, float], ...], top: float, kind: str = "wall", base: float = 0.0) -> Box:
+    return Box(0.0, 0.0, 0.0, 0.0, top, kind=kind, base=base, shape="polygon", verts=verts)
+
+
+def _ramp_z(
+    x0: float,
+    x1: float,
+    z0: float,
+    z1: float,
+    y_z0: float,
+    y_z1: float,
+    kind: str = "wall",
+    base: float = 0.0,
+) -> Box:
+    return Box(x0, x1, z0, z1, max(y_z0, y_z1), kind=kind, base=base, ramp_z=(y_z0, y_z1))
 
 
 def default_layout() -> list[Box]:
@@ -257,180 +497,290 @@ def default_layout() -> list[Box]:
 
 def lava_riverside_layout() -> list[Box]:
     """Tactical obstacles matching the sculpted 3D Riverside Lava Arena."""
-    h = riverside_lava_height
-    return [
-        _on_slope(-9.20, -7.80, 11.30, 12.70, 2.25, "pillar", h, 0.5),    # Brazier_SW
-        _on_slope(7.80, 9.20, 11.30, 12.70, 2.25, "pillar", h, 0.5),      # Brazier_SE
-        _on_slope(-9.20, -7.80, -12.70, -11.30, 2.25, "pillar", h, 0.5),  # Brazier_NW
-        _on_slope(7.80, 9.20, -12.70, -11.30, 2.25, "pillar", h, 0.5),    # Brazier_NE
-        _on_slope(-6.35, -5.25, 3.45, 4.55, 2.30, "pillar", h, 0.5),      # Monolith_SW
-        _on_slope(5.25, 6.35, -4.55, -3.45, 2.30, "pillar", h, 0.5),      # Monolith_NE
-        _on_slope(-7.73, -5.27, 5.71, 8.69, 1.40, "wall", h),             # Boulder_SW_Cover
-        _on_slope(4.94, 8.06, -8.62, -5.78, 1.40, "wall", h),             # Boulder_NE_Cover
-        _on_slope(-14.54, -11.06, -10.24, -6.76, 1.32, "wall", h),        # Boulder_NW_Flank
-        _on_slope(11.07, 14.53, 6.76, 10.24, 1.32, "wall", h),            # Boulder_SE_Flank
-        _on_slope(-14.06, -11.94, 10.12, 12.88, 0.95, "wall", h),         # Boulder_SW_Crag
-        _on_slope(11.90, 14.10, -12.89, -10.11, 0.95, "wall", h),         # Boulder_NE_Crag
-        _on_slope(1.26, 3.74, 9.46, 11.54, 0.84, "wall", h),              # Boulder_S_Mid
-        _on_slope(-3.74, -1.26, -11.50, -9.50, 0.84, "wall", h),          # Boulder_N_Mid
-    ]
+    braziers = (
+        (-8.5, 12.0, 1.92),
+        (8.5, 12.0, 2.44),
+        (-8.5, -12.0, 2.41),
+        (8.5, -12.0, 2.01),
+    )
+    boxes: list[Box] = []
+    for cx, cz, y0 in braziers:
+        boxes.append(Box(cx - 0.65, cx + 0.65, cz - 0.65, cz + 0.65, y0 + 0.45, "pillar", base=y0 - 0.80))
+        boxes.append(Box(cx - 0.40, cx + 0.40, cz - 0.40, cz + 0.40, y0 + 1.45, "pillar", base=y0 + 0.45))
+        boxes.append(Box(cx - 0.70, cx + 0.70, cz - 0.70, cz + 0.70, y0 + 2.05, "pillar", base=y0 + 1.45))
+    for cx, cz in ((-5.80, 4.00), (5.80, -4.00)):
+        boxes.append(Box(cx - 0.55, cx + 0.55, cz - 0.55, cz + 0.55, 0.29, "pillar", base=-0.35))
+        boxes.append(Box(cx - 0.38, cx + 0.38, cz - 0.38, cz + 0.38, 2.29, "pillar", base=0.29))
+    boxes.extend([
+        # Boulder_SW_Cover (2 tiers)
+        _poly(((-7.38, 7.39), (-7.00, 6.01), (-5.97, 6.18), (-5.49, 7.45), (-5.46, 8.09), (-6.55, 8.28)),
+              0.83, "wall", base=-0.10),
+        _poly(((-6.78, 6.39), (-6.31, 6.31), (-5.97, 6.86), (-5.69, 8.27), (-6.27, 8.30), (-7.29, 7.56)),
+              1.40, "wall", base=0.83),
+        # Boulder_NE_Cover (2 tiers)
+        _poly(((5.54, -7.35), (6.51, -8.24), (7.13, -8.41), (7.56, -7.40), (6.48, -6.33), (5.52, -6.60)),
+              0.99, "wall", base=0.20),
+        _poly(((6.05, -7.64), (7.11, -8.22), (7.52, -7.67), (7.04, -6.63), (6.60, -6.51), (5.79, -6.99)),
+              1.40, "wall", base=0.99),
+        # Steppable exposed boulder tops (buried crags omitted)
+        _poly(((-13.88, -9.35), (-12.46, -9.43), (-12.00, -8.88), (-12.06, -8.12), (-12.35, -7.60), (-13.48, -7.78)),
+              1.32, "wall", base=0.70),   # Boulder_NW_Flank
+        _poly(((11.95, 8.08), (12.34, 7.55), (13.44, 7.64), (13.84, 9.31), (13.18, 9.53), (12.15, 9.35)),
+              1.32, "wall", base=0.60),   # Boulder_SE_Flank
+        _poly(((-3.54, -10.78), (-2.77, -11.15), (-1.77, -10.81), (-1.43, -10.24), (-1.95, -9.85), (-2.98, -10.08)),
+              0.84, "wall", base=0.10),   # Boulder_N_Mid
+    ])
+    return boxes
 
 
 def lava_imperial_palace_layout() -> list[Box]:
     """Tactical obstacles matching the 3D Imperial Palace Lava Arena model."""
-    return [
-        Box(-8.95, -7.05, 7.05, 8.95, 5.65, "pillar"),    # Pillar_SW
-        Box(7.05, 8.95, 7.05, 8.95, 5.65, "pillar"),      # Pillar_SE
-        Box(-8.95, -7.05, -8.95, -7.05, 5.65, "pillar"),  # Pillar_NW
-        Box(7.05, 8.95, -8.95, -7.05, 5.65, "pillar"),    # Pillar_NE
-        Box(-15.40, -14.40, -12.00, 12.00, 3.20, "wall"),  # Wall_West
-        Box(14.40, 15.40, -12.00, 12.00, 3.20, "wall"),   # Wall_East
-        Box(-12.00, 12.00, -15.60, -14.60, 3.60, "wall"),  # Wall_North
-        Box(-12.00, -3.50, 14.60, 15.60, 3.20, "wall"),   # Wall_South_W
-        Box(3.50, 12.00, 14.60, 15.60, 3.20, "wall"),     # Wall_South_E
-        Box(-14.35, -13.65, -10.50, 10.50, 0.08, "wall"),  # Lava_Channel_W
-        Box(13.65, 14.35, -10.50, 10.50, 0.08, "wall"),   # Lava_Channel_E
-        Box(-3.20, 3.20, -14.00, -11.00, 3.15, "wall"),   # Throne_Dais
-        Box(-4.65, -3.75, -12.25, -11.35, 2.05, "pillar"),  # Lantern_NW
-        Box(3.75, 4.65, -12.25, -11.35, 2.05, "pillar"),  # Lantern_NE
-        Box(-12.85, -11.55, 11.55, 12.85, 1.75, "pillar"),  # Brazier_SW
-        Box(11.55, 12.85, 11.55, 12.85, 1.75, "pillar"),  # Brazier_SE
-        Box(-12.85, -11.55, -12.85, -11.55, 1.75, "pillar"),  # Brazier_NW
-        Box(11.55, 12.85, -12.85, -11.55, 1.75, "pillar"),  # Brazier_NE
-    ]
+    boxes: list[Box] = []
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            cx, cz = sx * 8.0, sz * 8.0
+            boxes.append(Box(cx - 0.90, cx + 0.90, cz - 0.90, cz + 0.90, 0.45, "pillar", base=0.0))
+            boxes.append(_cyl(cx, cz, 0.62, 5.20, "pillar", base=0.45))
+            boxes.append(Box(cx - 0.95, cx + 0.95, cz - 0.95, cz + 0.95, 5.65, "pillar", base=5.20))
+    boxes.extend([
+        Box(-15.40, -14.40, -12.00, 12.00, 3.20, "wall"),   # Wall_West
+        Box(14.40, 15.40, -12.00, 12.00, 3.20, "wall"),     # Wall_East
+        Box(-12.00, 12.00, -15.60, -14.60, 3.60, "wall"),   # Wall_North
+        Box(-12.00, -3.50, 14.60, 15.60, 3.20, "wall"),     # Wall_South_W
+        Box(3.50, 12.00, 14.60, 15.60, 3.20, "wall"),       # Wall_South_E
+        Box(-14.35, -13.65, -10.50, 10.50, 0.08, "wall"),   # Lava_Channel_W
+        Box(13.65, 14.35, -10.50, 10.50, 0.08, "wall"),     # Lava_Channel_E
+        # Throne (4 stepped tiers)
+        Box(-3.20, 3.20, -14.00, -11.00, 0.35, "wall", base=0.0),    # Throne_Dais_1
+        Box(-2.40, 2.40, -13.90, -11.60, 0.70, "wall", base=0.35),   # Throne_Dais_2
+        Box(-0.90, 0.90, -13.50, -12.20, 1.35, "wall", base=0.70),   # Throne_Seat
+        Box(-1.05, 1.05, -13.75, -13.15, 3.15, "wall", base=1.35),   # Throne_Back+Crown
+    ])
+    for cx in (-4.20, 4.20):
+        boxes.append(Box(cx - 0.45, cx + 0.45, -12.25, -11.35, 0.90, "pillar", base=0.0))
+        boxes.append(_cyl(cx, -11.80, 0.18, 1.47, "pillar", base=0.90))
+    for cx in (-12.20, 12.20):
+        for cz in (-12.20, 12.20):
+            boxes.append(Box(cx - 0.65, cx + 0.65, cz - 0.65, cz + 0.65, 0.20, "pillar", base=0.0))
+            boxes.append(_cyl(cx, cz, 0.50, 1.65, "pillar", base=0.20))
+    return boxes
 
 
 def lava_battle_scarred_land_layout() -> list[Box]:
     """Tactical obstacles matching the sculpted 3D Scarred Land Lava Arena."""
-    h = scarred_land_lava_height
-    return [
-        _on_slope(-11.76, -9.24, 6.09, 8.91, 0.85, "wall", h),            # Siege_Cannon_SW
-        _on_slope(9.24, 11.76, -8.91, -6.09, 0.85, "wall", h),            # Siege_Cannon_NE
-        _on_slope(-10.75, -8.25, -5.97, -5.03, 1.35, "wall", h, 0.4),     # Barricade_NW
-        _on_slope(8.25, 10.75, 5.03, 5.97, 1.35, "wall", h, 0.4),         # Barricade_SE
-        _on_slope(-6.16, -2.84, 11.03, 11.97, 1.45, "wall", h, 0.4),      # Barricade_S
-        _on_slope(2.84, 6.16, -11.97, -11.03, 1.45, "wall", h, 0.4),      # Barricade_N
-        _on_slope(-7.55, -6.05, -6.37, -5.23, 0.57, "wall", h),           # Supply_Crate_NW (small, steppable!)
-        _on_slope(6.05, 7.55, 5.18, 6.42, 0.57, "wall", h),               # Supply_Crate_SE (small, steppable!)
-        _on_slope(-3.58, -2.42, 8.91, 10.09, 1.15, "pillar", h),          # Supply_Barrel_S
-        _on_slope(2.33, 3.67, -10.16, -8.84, 1.15, "pillar", h),          # Supply_Barrel_N
-        _on_slope(-13.35, -12.25, 12.25, 13.35, 4.80, "pillar", h, 0.4),  # Banner_SW
-        _on_slope(12.25, 13.35, 12.25, 13.35, 4.80, "pillar", h, 0.4),    # Banner_SE
-        _on_slope(-13.35, -12.25, -13.35, -12.25, 4.80, "pillar", h, 0.4),  # Banner_NW
-        _on_slope(12.25, 13.35, -13.35, -12.25, 4.80, "pillar", h, 0.4),  # Banner_NE
-        _on_slope(-14.54, -11.86, -1.63, 1.63, 1.53, "wall", h),          # Boulder_W
-        _on_slope(11.49, 14.91, -1.61, 1.61, 1.53, "wall", h),            # Boulder_E
-        _on_slope(-1.69, 1.69, 11.70, 14.70, 1.53, "wall", h),            # Boulder_S
-        _on_slope(-1.70, 1.70, -14.85, -11.55, 1.53, "wall", h),          # Boulder_N
+    boxes: list[Box] = [
+        Box(-10.75, -8.25, -5.97, -5.03, 2.22, "wall", base=0.25),   # Barricade_NW
+        Box(8.25, 10.75, 5.03, 5.97, 2.97, "wall", base=1.00),       # Barricade_SE
+        Box(-6.16, -2.84, 11.03, 11.97, 2.55, "wall", base=0.55),    # Barricade_S
+        Box(2.84, 6.16, -11.97, -11.03, 3.25, "wall", base=1.10),    # Barricade_N
+        _poly(((-7.48, -5.67), (-7.46, -5.88), (-6.40, -6.33), (-6.24, -6.19), (-6.16, -5.74), (-7.20, -5.30)),
+              0.57, "wall", base=0.10),                              # Supply_Crate_NW (steppable)
+        _cyl(-3.00, 9.50, 0.48, 1.15, "pillar", base=-0.15),         # Supply_Barrel_S
+        _cyl(2.99, -9.50, 0.48, 1.15, "pillar", base=0.15),          # Supply_Barrel_N
     ]
+    for cx, cz, y0 in ((-12.8, 12.8, 3.14), (12.8, 12.8, 3.45), (-12.8, -12.8, 3.29), (12.8, -12.8, 3.10)):
+        boxes.append(Box(cx - 0.55, cx + 0.55, cz - 0.55, cz + 0.55, y0 + 0.40, "pillar", base=y0 - 0.60))
+        boxes.append(_cyl(cx, cz, 0.12, y0 + 4.80, "pillar", base=y0 + 0.40))
+    return boxes
 
 
 def sea_imperial_palace_layout() -> list[Box]:
     """Tactical obstacles matching the Sunken Nautilus Colonnade Imperial Palace Sea Arena."""
-    return [
-        Box(-4.20, 4.20, -4.20, 4.20, 0.22, "wall"),         # Central Sanctuary Dais (steppable)
+    boxes: list[Box] = [
+        _reg_poly(0.0, 0.0, 4.60, 8, 0.22, "wall", base=0.0, rot_deg=0.0),  # Sanctuary_Dais_Lower
         Box(-11.20, -6.40, -1.25, 1.25, 0.36, "wall"),       # West Hydro-Pool Footbridge (steppable)
         Box(-11.00, -6.60, -5.20, -1.60, 0.28, "wall"),      # West Hydro-Pool Curb N (steppable)
         Box(-11.00, -6.60, 1.60, 5.20, 0.28, "wall"),        # West Hydro-Pool Curb S (steppable)
         Box(6.40, 11.20, -1.25, 1.25, 0.36, "wall"),         # East Hydro-Pool Footbridge (steppable)
         Box(6.60, 11.00, -5.20, -1.60, 0.28, "wall"),        # East Hydro-Pool Curb N (steppable)
         Box(6.60, 11.00, 1.60, 5.20, 0.28, "wall"),          # East Hydro-Pool Curb S (steppable)
-        Box(9.68, 11.38, -5.21, -3.51, 5.80, "pillar"),      # Nautilus Colonnade 0
-        Box(3.51, 5.21, -11.38, -9.68, 5.80, "pillar"),      # Nautilus Colonnade 1
-        Box(-5.21, -3.51, -11.38, -9.68, 5.80, "pillar"),    # Nautilus Colonnade 2
-        Box(-11.38, -9.68, -5.21, -3.51, 5.80, "pillar"),    # Nautilus Colonnade 3
-        Box(-11.38, -9.68, 3.51, 5.21, 5.80, "pillar"),      # Nautilus Colonnade 4
-        Box(-5.21, -3.51, 9.68, 11.38, 5.80, "pillar"),      # Nautilus Colonnade 5
-        Box(3.51, 5.21, 9.68, 11.38, 5.80, "pillar"),        # Nautilus Colonnade 6
-        Box(9.68, 11.38, 3.51, 5.21, 5.80, "pillar"),        # Nautilus Colonnade 7
-        Box(-3.40, 3.40, -14.40, -11.20, 0.85, "wall"),      # North Leviathan Altar
-        Box(-3.80, 3.80, -11.20, -10.20, 0.42, "wall"),      # North Altar Step (steppable)
-        Box(-4.65, -2.95, 11.80, 13.40, 4.80, "pillar"),     # South Gate Pier W
-        Box(2.95, 4.65, 11.80, 13.40, 4.80, "pillar"),       # South Gate Pier E
     ]
+    nautilus = (
+        (10.53, -4.36), (4.36, -10.53), (-4.36, -10.53), (-10.53, -4.36),
+        (-10.53, 4.36), (-4.36, 10.53), (4.36, 10.53), (10.53, 4.36),
+    )
+    for cx, cz in nautilus:
+        boxes.append(_reg_poly(cx, cz, 1.05, 8, 0.55, "pillar", base=0.0))
+        boxes.append(_cyl(cx, cz, 0.58, 5.75, "pillar", base=0.55))
+        boxes.append(_reg_poly(cx, cz, 0.95, 8, 6.20, "pillar", base=5.75))
+    boxes.extend([
+        Box(-3.80, 3.80, -11.20, -10.20, 0.42, "wall"),              # North Altar Step (steppable)
+        Box(-3.40, 3.40, -14.40, -11.20, 0.85, "wall"),              # North Leviathan Altar
+        Box(-0.55, 0.45, -13.90, -12.50, 2.50, "pillar", base=0.85),  # Leviathan_Whale_Center stem
+        Box(-1.35, 1.35, -14.80, -10.80, 3.94, "pillar", base=2.50),  # Leviathan_Whale_Center body
+        Box(-3.20, -1.65, -13.05, -12.00, 2.15, "pillar", base=0.85),  # Leviathan_Ray_L
+        Box(1.80, 3.05, -13.25, -12.10, 2.15, "pillar", base=0.85),    # Leviathan_Ray_R
+        Box(-4.65, -2.95, 11.80, 13.40, 4.80, "pillar"),             # South Gate Pier W
+        Box(2.95, 4.65, 11.80, 13.40, 4.80, "pillar"),               # South Gate Pier E
+        Box(-4.80, 4.80, 11.80, 13.40, 5.65, "wall", base=4.80),     # South Gate Lintel
+    ])
+    for cx in (-4.00, 4.00):
+        for cz in (10.80, -10.60):
+            boxes.append(Box(cx - 0.23, cx + 0.23, cz - 0.23, cz + 0.23, 0.80, "pillar", base=0.0))
+    return boxes
 
 
 def sea_riverside_layout() -> list[Box]:
     """Tactical obstacles matching the Smuggler's Sandbar Archipelago Riverside Sea Arena."""
-    h = riverside_sea_height
     return [
-        _on_slope(1.36, 2.24, -6.50, -1.10, 2.13, "wall", h),      # Smuggler Pier N
-        _on_slope(-5.04, -4.16, 1.70, 7.10, 2.13, "wall", h),      # Smuggler Pier S
-        _on_slope(-12.35, -9.25, -11.24, -9.96, 0.51, "wall", h),  # Headland Rock NW
-        _on_slope(9.95, 12.85, 9.40, 10.60, 0.48, "wall", h),      # Headland Rock SE
-        _on_slope(-7.40, -5.00, -10.29, -9.31, 0.39, "wall", h),   # Headland Rock N
-        _on_slope(-12.55, -11.45, -12.75, -11.65, 4.75, "pillar", h),  # Coastal Tree NW
-        _on_slope(11.65, 12.75, 10.95, 12.05, 4.40, "pillar", h),      # Coastal Tree SE
-        _on_slope(-8.51, -7.89, 7.12, 8.47, 0.54, "wall", h),      # Smuggler Crate SW (steppable)
-        _on_slope(7.83, 9.38, -7.78, -6.62, 0.33, "pillar", h),    # Smuggler Barrels NE (steppable)
-        _on_slope(-10.07, -8.93, 8.49, 9.11, 0.74, "wall", h),     # Smuggler Treasure Chest SW
+        # Smuggler_Pier_0 (North bridge: gently sloped ramp + flat plank deck)
+        _ramp_z(1.44, 2.14, -6.50, -5.70, 0.28, 0.67, "wall", base=-0.36),
+        Box(1.44, 2.15, -5.70, -2.10, 0.67, "wall", base=-0.36),
+        # Smuggler_Pier_1 (South bridge: gently sloped ramp + flat plank deck)
+        _ramp_z(-4.96, -4.25, 1.70, 2.50, 0.22, 0.42, "wall", base=-0.61),
+        Box(-4.96, -4.24, 2.50, 6.10, 0.42, "wall", base=-0.61),
+        # Headland_Rock_0/1/2 (steppable coastal rock outcrops)
+        _poly(((-12.01, -11.15), (-11.48, -11.24), (-9.83, -11.14), (-9.25, -10.24), (-9.92, -9.96), (-12.27, -10.04)),
+              2.50, "wall", base=2.00),
+        _poly(((10.27, 9.49), (10.77, 9.40), (12.31, 9.50), (12.85, 10.33), (12.22, 10.60), (10.03, 10.52)),
+              2.38, "wall", base=1.90),
+        _poly(((-7.14, -10.22), (-6.72, -10.29), (-5.45, -10.22), (-5.00, -9.52), (-5.52, -9.31), (-7.34, -9.37)),
+              1.18, "wall", base=0.78),
+        # Coastal_Tree_0/1 (woody trunk cores only)
+        _cyl(-12.30, -11.95, 0.45, 4.20, "pillar", base=1.90),
+        _cyl(11.95, 11.70, 0.45, 3.95, "pillar", base=1.80),
+        # Smuggler props
+        Box(-8.48, -7.92, 7.17, 8.43, 0.10, "wall", base=-0.43),      # Smuggler_Crate_A (steppable)
+        _cyl(9.15, -7.65, 0.14, 0.27, "pillar", base=-0.10),          # Smuggler_Barrels_A 1 (steppable)
+        _cyl(8.31, -7.65, 0.14, 0.27, "pillar", base=-0.10),          # Smuggler_Barrels_A 2 (steppable)
+        Box(-10.05, -8.95, 8.49, 9.11, 0.50, "wall", base=-0.24),     # Smuggler_Treasure_Chest (steppable)
+        Box(6.22, 9.38, 4.22, 4.86, 1.12, "wall", base=0.34),         # Lagoon_Driftwood_E
+        Box(3.98, 4.42, -4.63, -4.19, 0.80, "pillar", base=-0.05),    # Pier_Lantern_A
+        Box(-6.72, -6.28, 4.77, 5.21, 0.26, "pillar", base=-0.57),    # Pier_Lantern_B (steppable)
     ]
 
 
 def sea_battle_scarred_land_layout() -> list[Box]:
     """Tactical obstacles matching the Abyssal Reef Ruin Scarred Land Sea Arena."""
-    h = scarred_land_sea_height
     return [
-        _on_slope(-11.06, -9.34, -11.40, -8.20, 1.08, "wall", h),   # NW Bastion Cannon
-        _on_slope(9.67, 10.33, 8.48, 9.93, 0.58, "wall", h),        # SE Bastion Crate (steppable)
-        _on_slope(10.82, 11.97, 10.09, 10.71, 0.74, "wall", h),     # SE Bastion Chest
-        _on_slope(8.76, 10.84, -10.70, -7.70, 1.65, "wall", h),     # Reef Boulder NE
-        _on_slope(-6.67, -4.93, -12.75, -10.25, 1.37, "wall", h),   # Reef Boulder N
-        _on_slope(4.60, 6.40, 10.50, 13.10, 1.43, "wall", h),       # Reef Boulder S
-        _on_slope(-6.15, -4.25, 9.73, 11.47, 0.65, "pillar", h),    # Sunken Reef Stump
+        # NW_Bastion_Cannon (carriage + barrel)
+        Box(-11.06, -9.34, -11.40, -9.48, 2.18, "wall", base=1.55),
+        Box(-10.44, -9.54, -11.35, -8.20, 2.71, "wall", base=2.08),
+        Box(9.67, 10.33, 8.48, 9.93, 2.00, "wall", base=1.35),        # SE_Bastion_Crate (steppable)
+        Box(10.82, 11.97, 10.09, 10.71, 2.21, "wall", base=1.40),     # SE_Bastion_Chest
+        # Reef_Boulder_0 (2 tiers)
+        _poly(((8.78, -9.33), (9.67, -10.63), (10.75, -10.18), (10.84, -8.59), (10.65, -7.86), (9.42, -7.99)),
+              0.81, "wall", base=-0.24),
+        _poly(((8.79, -9.06), (9.76, -10.15), (10.34, -10.09), (10.52, -9.29), (10.36, -7.73), (9.76, -7.85)),
+              1.41, "wall", base=0.81),
+        # Reef_Boulder_1 (2 tiers)
+        _poly(((-6.67, -11.46), (-5.91, -12.68), (-5.01, -12.27), (-4.93, -10.99), (-5.09, -10.38), (-6.12, -10.50)),
+              2.95, "wall", base=2.00),
+        _poly(((-6.64, -11.38), (-5.89, -12.24), (-5.37, -12.28), (-5.20, -11.57), (-5.33, -10.27), (-5.84, -10.38)),
+              3.44, "wall", base=2.95),
+        # Reef_Boulder_2 (2 tiers)
+        _poly(((4.61, 11.68), (5.41, 10.55), (6.24, 10.89), (6.40, 12.33), (6.24, 12.96), (5.17, 12.84)),
+              2.51, "wall", base=1.55),
+        _poly(((4.62, 11.92), (5.47, 10.98), (5.95, 10.99), (6.12, 11.72), (5.99, 13.08), (5.46, 12.97)),
+              3.02, "wall", base=2.51),
+        # Sunken_Reef_Stump (2 steppable concentric tiers)
+        _cyl(-5.20, 10.60, 0.78, 0.25, "pillar", base=-0.20),
+        _cyl(-5.28, 10.60, 0.35, 0.49, "pillar", base=0.25),
     ]
 
 
 def sky_imperial_palace_layout() -> list[Box]:
     """Tactical obstacles matching the Astral Bagua Observatory Imperial Palace Sky Arena."""
-    return [
-        Box(-4.30, 4.30, -4.30, 4.30, 0.24, "wall"),         # Bagua Octagon Dais (steppable)
-        Box(10.35, 12.05, -0.85, 0.85, 5.60, "pillar"),      # Celestial Obelisk E
-        Box(4.75, 6.45, -10.55, -8.85, 5.60, "pillar"),      # Celestial Obelisk NE
-        Box(-6.45, -4.75, -10.55, -8.85, 5.60, "pillar"),    # Celestial Obelisk NW
-        Box(-12.05, -10.35, -0.85, 0.85, 5.60, "pillar"),    # Celestial Obelisk W
-        Box(-6.45, -4.75, 8.85, 10.55, 5.60, "pillar"),      # Celestial Obelisk SW
-        Box(4.75, 6.45, 8.85, 10.55, 5.60, "pillar"),        # Celestial Obelisk SE
+    boxes: list[Box] = [
+        _reg_poly(0.0, 0.0, 4.70, 8, 0.24, "wall", base=0.0, rot_deg=0.0, decal_top=0.33),  # Bagua_Octagon_Dais
+    ]
+    obelisks = (
+        (11.20, 0.0), (5.60, -9.70), (-5.60, -9.70),
+        (-11.20, 0.0), (-5.60, 9.70), (5.60, 9.70),
+    )
+    for cx, cz in obelisks:
+        boxes.append(_reg_poly(cx, cz, 0.95, 6, 0.48, "pillar", base=0.0, rot_deg=30.0))
+        boxes.append(_cyl(cx, cz, 0.30, 1.05, "pillar", base=0.44))
+        boxes.append(_reg_poly(cx, cz, 0.50, 6, 3.35, "pillar", base=1.05, rot_deg=30.0))
+        boxes.append(_reg_poly(cx, cz, 0.32, 6, 5.65, "pillar", base=3.35, rot_deg=30.0))
+    boxes.extend([
         Box(-11.10, -6.50, -4.30, -0.10, 0.42, "wall"),      # West Conservatory Terrace (steppable)
         Box(6.50, 11.10, 0.10, 4.30, 0.42, "wall"),          # East Conservatory Terrace (steppable)
         Box(-3.80, 3.80, -11.60, -10.60, 0.36, "wall"),      # North Orrery Step (steppable)
         Box(-3.20, 3.20, -14.30, -11.60, 0.72, "wall"),      # North Orrery Plinth
-    ]
+        _cyl(-2.30, -12.60, 0.42, 2.35, "pillar", base=0.70),  # Observatory_Bust_L
+        _cyl(2.30, -12.60, 0.42, 2.35, "pillar", base=0.70),   # Observatory_Bust_R
+    ])
+    return boxes
 
 
 def sky_riverside_layout() -> list[Box]:
     """Tactical obstacles matching the Glacial Sky-Fjord Riverside Sky Arena."""
-    h = riverside_sky_height
     return [
-        _on_slope(-11.42, -9.58, -9.12, -7.28, 4.25, "pillar", h),  # Prismatic Ice Spire NW
-        _on_slope(10.15, 11.85, -9.85, -8.15, 3.95, "pillar", h),   # Prismatic Ice Spire NE
-        _on_slope(-12.08, -10.32, 6.92, 8.68, 3.65, "pillar", h),   # Prismatic Ice Spire SW
-        _on_slope(9.65, 11.55, 7.55, 9.45, 4.15, "pillar", h),      # Prismatic Ice Spire SE
-        Box(-10.10, -6.30, -0.70, 3.10, 0.30, "wall", base=-0.15),  # Fjord Ice Islet W (steppable)
-        Box(6.50, 10.30, -3.40, 0.40, 0.30, "wall", base=-0.15),    # Fjord Ice Islet E (steppable)
-        _on_slope(-1.53, 1.53, -13.82, -10.58, 3.60, "pillar", h),  # North Alpine Guardian
-        _on_slope(-7.67, -5.93, -11.45, -8.95, 1.37, "wall", h),    # Alpine Boulder NW
-        _on_slope(5.97, 7.63, 9.30, 11.70, 1.32, "wall", h),        # Alpine Boulder SE
-        _on_slope(-13.75, -12.65, -12.35, -11.25, 5.20, "pillar", h),  # Alpine Tree NW
-        _on_slope(12.45, 13.55, -11.75, -10.65, 4.90, "pillar", h),    # Alpine Tree NE
-        _on_slope(-14.05, -12.95, 11.45, 12.55, 4.80, "pillar", h),    # Alpine Tree SW
-        _on_slope(12.85, 13.95, 11.65, 12.75, 5.00, "pillar", h),      # Alpine Tree SE
+        # Prismatic_Ice_Spire_0..3 (3 tapered/leaning tiers each)
+        _cyl(-10.56, -8.07, 0.82, 2.80, "pillar", base=0.95),
+        _cyl(-10.68, -7.80, 0.65, 4.44, "pillar", base=2.80),
+        _cyl(-10.76, -7.60, 0.30, 4.95, "pillar", base=4.44),
+        _cyl(11.15, -9.05, 0.76, 2.85, "pillar", base=1.10),
+        _cyl(11.44, -9.16, 0.60, 4.38, "pillar", base=2.85),
+        _cyl(11.67, -9.25, 0.28, 4.85, "pillar", base=4.38),
+        _cyl(-11.08, 7.82, 0.78, 1.60, "pillar", base=0.00),
+        _cyl(-10.83, 7.85, 0.62, 3.01, "pillar", base=1.60),
+        _cyl(-10.64, 7.87, 0.28, 3.45, "pillar", base=3.01),
+        _cyl(10.48, 8.38, 0.84, 1.90, "pillar", base=0.00),
+        _cyl(10.28, 8.16, 0.66, 3.45, "pillar", base=1.90),
+        _cyl(10.10, 7.98, 0.30, 3.95, "pillar", base=3.45),
+        # Fjord_Ice_Islet_0/1 (exact octagons)
+        _reg_poly(-8.20, 1.20, 2.05, 8, 0.30, "wall", base=-0.15),
+        _reg_poly(8.40, -1.50, 2.05, 8, 0.30, "wall", base=-0.15),
+        # North_Alpine_Guardian (base mound + torso + head)
+        Box(-1.50, 1.50, -13.75, -10.90, 3.05, "wall", base=2.35),
+        Box(-0.85, 0.78, -12.20, -10.70, 4.90, "pillar", base=3.05),
+        Box(-0.35, 0.65, -11.85, -11.00, 5.95, "pillar", base=4.90),
+        # Alpine_Boulder_0 (2 tiers)
+        _poly(((-7.67, -10.16), (-6.91, -11.38), (-6.01, -10.97), (-5.93, -9.69), (-6.09, -9.08), (-7.12, -9.20)),
+              2.67, "wall", base=1.75),
+        _poly(((-7.64, -10.08), (-6.89, -10.94), (-6.37, -10.98), (-6.20, -10.27), (-6.33, -8.97), (-6.84, -9.08)),
+              3.15, "wall", base=2.67),
+        # Alpine_Boulder_1 (2 tiers)
+        _poly(((5.98, 10.39), (6.72, 9.35), (7.56, 9.77), (7.63, 10.99), (7.48, 11.57), (6.50, 11.46)),
+              1.69, "wall", base=0.80),
+        _poly(((5.99, 10.61), (6.71, 9.79), (7.24, 9.79), (7.37, 10.43), (7.25, 11.68), (6.76, 11.58)),
+              2.16, "wall", base=1.69),
+        # Alpine_Fir_0..3 (thin trunk cylinders)
+        _cyl(-13.19, -11.89, 0.22, 6.20, "pillar", base=2.30),
+        _cyl(13.01, -11.28, 0.22, 5.75, "pillar", base=2.05),
+        _cyl(-13.49, 11.92, 0.21, 4.65, "pillar", base=1.00),
+        _cyl(13.41, 12.12, 0.22, 4.25, "pillar", base=0.45),
+        # Bridge_Lantern_W/E
+        Box(-3.03, -2.57, -3.44, -2.96, 0.72, "pillar", base=-0.15),
+        Box(2.57, 3.03, 2.96, 3.44, 0.70, "pillar", base=-0.15),
     ]
 
 
 def sky_battle_scarred_land_layout() -> list[Box]:
     """Tactical obstacles matching the Shattered Mesa Citadel Scarred Land Sky Arena."""
-    h = scarred_land_sky_height
     return [
-        _on_slope(-10.46, -8.74, -10.40, -7.20, 1.08, "wall", h),   # NW Mesa Cannon
-        _on_slope(-11.72, -11.08, -7.90, -6.50, 0.56, "wall", h),   # NW Ammo Crate (steppable)
-        _on_slope(8.20, 11.40, -10.85, -8.35, 2.92, "wall", h),     # Mesa Rock NE
-        _on_slope(-11.30, -8.30, 8.42, 10.78, 2.74, "wall", h),     # Mesa Rock SW
-        _on_slope(-3.85, -1.15, -12.86, -10.74, 2.47, "wall", h),   # Mesa Rock N
-        _on_slope(-13.55, -12.45, -12.75, -11.65, 4.80, "pillar", h),  # Mesa Quiver Tree NW
-        _on_slope(11.65, 12.75, -11.95, -10.85, 4.50, "pillar", h),    # Mesa Quiver Tree NE
-        _on_slope(-13.15, -12.05, 11.05, 12.15, 4.60, "pillar", h),    # Mesa Quiver Tree SW
-        _on_slope(0.90, 3.90, 10.41, 11.19, 0.78, "wall", h),       # Crater Bleached Trunk
+        # NW_Mesa_Cannon (carriage + barrel)
+        Box(-10.46, -8.74, -10.40, -8.48, 2.84, "wall", base=2.20),
+        Box(-9.84, -8.94, -10.35, -7.20, 3.37, "wall", base=2.74),
+        Box(-11.72, -11.08, -7.90, -6.50, 2.95, "wall", base=2.30),    # NW_Mesa_Ammo_Crate (steppable)
+        # Mesa_Rock_0 (3 slanted tiers)
+        _poly(((8.24, -10.21), (11.30, -9.84), (11.40, -8.44), (10.75, -8.42), (9.15, -8.54), (8.98, -8.65)),
+              1.00, "wall", base=-0.12),
+        _poly(((8.20, -10.69), (11.34, -9.99), (10.97, -9.15), (10.65, -9.16), (9.42, -9.54), (8.21, -10.22)),
+              1.90, "wall", base=1.00),
+        _poly(((8.42, -10.84), (10.95, -10.44), (11.32, -10.10), (11.22, -9.69), (10.66, -9.52), (8.20, -10.65)),
+              2.80, "wall", base=1.90),
+        # Mesa_Rock_1 (3 slanted tiers)
+        _poly(((-11.28, 9.02), (-8.40, 9.36), (-8.30, 10.69), (-8.91, 10.71), (-10.41, 10.59), (-10.57, 10.49)),
+              1.83, "wall", base=0.77),
+        _poly(((-11.30, 8.58), (-8.35, 9.21), (-8.33, 9.43), (-8.70, 10.03), (-10.16, 9.66), (-11.29, 9.02)),
+              2.67, "wall", base=1.83),
+        _poly(((-11.10, 8.44), (-8.72, 8.82), (-8.37, 9.13), (-8.47, 9.52), (-9.00, 9.68), (-11.30, 8.61)),
+              3.51, "wall", base=2.67),
+        # Mesa_Rock_2 (3 slanted tiers)
+        _poly(((-3.83, -12.32), (-1.24, -12.01), (-1.15, -10.84), (-1.68, -10.82), (-2.84, -10.88), (-3.20, -11.05)),
+              1.06, "wall", base=0.05),
+        _poly(((-3.85, -12.74), (-1.19, -12.18), (-1.17, -11.95), (-1.51, -11.42), (-2.85, -11.78), (-3.84, -12.32)),
+              1.81, "wall", base=1.06),
+        _poly(((-3.67, -12.85), (-1.53, -12.50), (-1.21, -12.23), (-1.27, -11.90), (-1.78, -11.73), (-3.85, -12.69)),
+              2.56, "wall", base=1.81),
+        # Mesa_QuiverTree_0..2 (thin trunk cylinders)
+        _cyl(-12.99, -12.28, 0.21, 6.00, "pillar", base=2.40),
+        _cyl(12.21, -11.48, 0.19, 3.30, "pillar", base=-0.10),
+        _cyl(-12.59, 11.53, 0.20, 4.55, "pillar", base=1.05),
+        Box(0.92, 3.88, 10.44, 11.16, 0.49, "wall", base=-0.25),      # Crater_Bleached_Trunk (steppable)
     ]
 
 
@@ -498,14 +848,19 @@ class Terrain:
         if wy is None or y > wy + depth_pad:
             return None
         for b in self.boxes:
-            if b.contains_xz(x, z, FIGHTER_RADIUS * 0.5) and b.top > wy + 0.05 and y >= b.top - 0.15:
-                return None
+            if b.contains_xz(x, z, FIGHTER_RADIUS * 0.5):
+                top = b.top_at(x, z)
+                if top > wy + 0.05 and y >= top - 0.15:
+                    return None
         return wy
 
     @staticmethod
-    def _effective_box_top(b: Box) -> float:
-        # Sky Imperial Palace Bagua Octagon Dais carries a 0.33 m astrolabe ring on top.
-        return 0.33 if (b.top == 0.24 and b.x0 == -4.30) else b.top
+    def _effective_box_top(b: Box, x: float | None = None, z: float | None = None) -> float:
+        if b.decal_top is not None:
+            return b.decal_top
+        if x is not None and z is not None:
+            return b.top_at(x, z)
+        return b.top
 
     def floor_y(
         self,
@@ -523,9 +878,9 @@ class Terrain:
             if wy is not None and wy > g:
                 g = wy
         for b in self.boxes:
-            if b.top <= g + max_step and b.contains_xz(x, z, pad):
-                top = self._effective_box_top(b)
-                if top > g:
+            if b.contains_xz(x, z, pad):
+                top = self._effective_box_top(b, x, z)
+                if top <= g + max_step and b.base <= g + max_step and top > g:
                     g = top
         return g
 
@@ -562,8 +917,10 @@ class Terrain:
         for b in self.boxes:
             # Small objects or tops within STEP_UP of feet can be directly walked onto;
             # higher tops are stood on once you climb or jump onto them.
-            if b.contains_xz(x, z, FIGHTER_RADIUS) and b.top <= feet_y + STEP_UP:
-                g = max(g, b.top)
+            if b.contains_xz(x, z, FIGHTER_RADIUS):
+                top = b.top_at(x, z)
+                if top <= feet_y + STEP_UP and (b.base <= feet_y + 0.25 or b.base <= g + 0.25):
+                    g = max(g, top)
         return g
 
     def resolve(self, x: float, y: float, z: float, r: float = FIGHTER_RADIUS, step_up: float = STEP_UP):
@@ -573,24 +930,15 @@ class Terrain:
         Returns (x, z, normal) where normal is the wall/cliff face normal touched or None."""
         normal = None
         for b in self.boxes:
-            if b.top <= y + step_up:
+            top = b.top_at(x, z)
+            if top <= y + step_up:
                 continue                                    # small / stepped-onto obstacle: walk right over
-            if y >= b.top - 0.3 or y + 1.7 <= b.base:       # above top or below base: no horizontal block
+            if y >= top - 0.3 or y + 1.7 <= b.base:         # above top or below base: no horizontal block
                 continue
-            cx = min(max(x, b.x0), b.x1)
-            cz = min(max(z, b.z0), b.z1)
-            dx, dz = x - cx, z - cz
-            d2 = dx * dx + dz * dz
-            if d2 >= r * r:
+            _cx, _cz, nx, nz, sd = b.closest_xz(x, z)
+            if sd >= r:
                 continue
-            if d2 > 1e-9:
-                d = math.sqrt(d2)
-                nx, nz = dx / d, dz / d
-                push = r - d
-            else:                                            # centre inside: leave by the nearest face
-                pens = [(x - b.x0, (-1, 0)), (b.x1 - x, (1, 0)), (z - b.z0, (0, -1)), (b.z1 - z, (0, 1))]
-                pen, (nx, nz) = min(pens)
-                push = pen + r
+            push = r - sd
             x += nx * push
             z += nz * push
             normal = (nx, 0.0, nz)
@@ -617,27 +965,32 @@ class Terrain:
         """A climbable vertical box face or steep terrain cliff within `reach` along (dx, dz).
         Returns (box_or_cliff, normal) or None. Small steppable objects (<= STEP_UP) return None."""
         best = None
-        px, pz = x + dx * reach, z + dz * reach
+        probes = (FIGHTER_RADIUS + 0.08, reach) if reach > FIGHTER_RADIUS + 0.08 else (reach,)
         for b in self.boxes:
-            if b.top <= y + STEP_UP:
+            hit_pt = None
+            for dist in probes:
+                px, pz = x + dx * dist, z + dz * dist
+                if b.contains_xz(px, pz):
+                    hit_pt = (px, pz)
+                    break
+            if hit_pt is None:
+                continue
+            top = b.top_at(hit_pt[0], hit_pt[1])
+            if top <= y + STEP_UP:
                 continue                                    # small object: walk onto it, don't climb
-            if y >= b.top - 0.3 or y + 1.7 <= b.base:
+            if y >= top - 0.3 or y + 1.7 <= b.base:
                 continue
-            if not b.contains_xz(px, pz):
+            _cx, _cz, nx, nz, sd = b.closest_xz(x, z)
+            if sd < -0.15:
                 continue
-            cx = min(max(x, b.x0), b.x1)
-            cz = min(max(z, b.z0), b.z1)
-            nx, nz = x - cx, z - cz
-            L = math.hypot(nx, nz)
-            if L < 1e-6:
-                continue
-            n = (nx / L, 0.0, nz / L)
-            if best is None or L < best[2]:
-                best = (b, n, L)
+            n = (nx, 0.0, nz)
+            if best is None or sd < best[2]:
+                best = (b, n, sd)
         if best is not None:
             return best[:2]
 
         # Check for steep/vertical terrain cliff ahead
+        px, pz = x + dx * reach, z + dz * reach
         if self.height_fn is not None:
             sy_ahead = self.height_fn(px, pz)
             nx, ny, nz = self.surface_normal(px, pz)
@@ -653,26 +1006,11 @@ class Terrain:
     def segment_hit(self, a, b, pad: float = 0.0) -> float:
         """Fraction 0..1 along a->b where the segment first enters a box or terrain (1.0 = clear)."""
         best = 1.0
-        d = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
         for bx in self.boxes:
-            lo = (bx.x0 - pad, bx.base - 0.01, bx.z0 - pad)
-            hi = (bx.x1 + pad, bx.top + pad, bx.z1 + pad)
-            t0, t1 = 0.0, best
-            for i in range(3):
-                if abs(d[i]) < 1e-9:
-                    if not lo[i] <= a[i] <= hi[i]:
-                        break
-                    continue
-                u0, u1 = (lo[i] - a[i]) / d[i], (hi[i] - a[i]) / d[i]
-                if u0 > u1:
-                    u0, u1 = u1, u0
-                t0, t1 = max(t0, u0), min(t1, u1)
-                if t0 > t1:
-                    break
-            else:
-                best = min(best, t0)
+            best = bx.segment_hit(a, b, best, pad)
 
         # Ray-march continuous terrain heightfield so camera & projectiles never clip into hills
+        d = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
         if self.height_fn is not None and best > 1e-4:
             dist = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
             steps = max(4, min(28, int(math.ceil(dist * best / 0.35))))

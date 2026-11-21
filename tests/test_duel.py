@@ -206,11 +206,11 @@ class LavaRiversideArenaTests(unittest.TestCase):
         from xianqi.game.arena import Arena
         from xianqi.render.environment import Env
         t = Terrain.for_arena(Arena.RIVERSIDE, Env.LAVA)
-        # Should have custom obstacles (4 braziers + monoliths + boulders) and sculpted heightfield
-        self.assertEqual(len(t.boxes), 14)
+        # Should have custom obstacles (4 tiered braziers + monoliths + exposed boulders) and sculpted heightfield
+        self.assertEqual(len(t.boxes), 23)
         self.assertIsNotNone(t.height_fn)
-        braziers = [b for b in t.boxes if b.kind == "pillar" and abs(b.center[0]) == 8.5]
-        self.assertEqual(len(braziers), 4)
+        brazier_centers = {b.center for b in t.boxes if b.kind == "pillar" and abs(b.center[0]) == 8.5}
+        self.assertEqual(len(brazier_centers), 4)
 
     def test_default_terrain_for_other_arenas(self):
         from xianqi import config
@@ -225,15 +225,15 @@ class LavaRiversideArenaTests(unittest.TestCase):
 
         # All 9 (env, arena) combinations have dedicated 3D GLB maps and layouts
         expected = {
-            (Env.LAVA, Arena.IMPERIAL_PALACE): (18, False),
-            (Env.LAVA, Arena.RIVERSIDE): (14, True),
-            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (18, True),
-            (Env.SEA, Arena.IMPERIAL_PALACE): (19, False),
-            (Env.SEA, Arena.RIVERSIDE): (10, True),
-            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (7, True),
-            (Env.SKY, Arena.IMPERIAL_PALACE): (11, False),
-            (Env.SKY, Arena.RIVERSIDE): (13, True),
-            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (9, True),
+            (Env.LAVA, Arena.IMPERIAL_PALACE): (35, False),
+            (Env.LAVA, Arena.RIVERSIDE): (23, True),
+            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (15, True),
+            (Env.SEA, Arena.IMPERIAL_PALACE): (44, False),
+            (Env.SEA, Arena.RIVERSIDE): (16, True),
+            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (12, True),
+            (Env.SKY, Arena.IMPERIAL_PALACE): (31, False),
+            (Env.SKY, Arena.RIVERSIDE): (27, True),
+            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (16, True),
         }
         for (env, arena), (box_count, has_hfn) in expected.items():
             t = Terrain.for_arena(arena, env)

@@ -1047,20 +1047,35 @@ class Fighter:
             self.position = (x, max(sy_here, y), z)
             self.velocity = (0.0, 0.0, 0.0)
         else:
-            cx, cz = min(max(x, b.x0), b.x1), min(max(z, b.z0), b.z1)
-            nx, nz = x - cx, z - cz
-            L = math.hypot(nx, nz)
-            if L < 1e-5:
-                nx, nz, L = n[0], n[2], 1.0
-            n = (nx / L, 0.0, nz / L)
+            cx, cz, nx, nz, _sd = b.closest_xz(x, z)
+            if math.hypot(nx, nz) < 1e-5:
+                nx, nz = n[0], n[2]
+            n = (nx, 0.0, nz)
             x, z = cx + n[0] * FIGHTER_RADIUS, cz + n[2] * FIGHTER_RADIUS
-            if y >= b.top - 0.45 and into > 0.0:                  # over the edge: step onto the top
-                inset = min(0.45, 0.5 * min(b.x1 - b.x0, b.z1 - b.z0) - 0.05)
+            b_top = b.top_at(cx, cz)
+            if y >= b_top - 0.45 and into > 0.0:                  # over the edge: step onto the top
+                inset = min(0.45, max(0.05, b.min_half_extent() - 0.05))
+                vx, vz = cx - n[0] * inset, cz - n[2] * inset
+                if self.terrain is not None:
+                    upper = self.terrain.wall_ahead(
+                        x, b_top, z, -n[0], -n[2], reach=FIGHTER_RADIUS + inset + 0.15
+                    )
+                    if upper is not None and upper[0] is not b and upper[0].kind != "cliff":
+                        ux, uz, unx, unz, usd = upper[0].closest_xz(cx, cz)
+                        if usd < FIGHTER_RADIUS + 0.15:
+                            new_pos = (ux + unx * FIGHTER_RADIUS, max(b_top, upper[0].base), uz + unz * FIGHTER_RADIUS)
+                            self._set_vault_visual(self.position, new_pos)
+                            self.climb_box = upper[0]
+                            self.climb_n = (unx, 0.0, unz)
+                            self.position = new_pos
+                            self.velocity = (0.0, 0.0, 0.0)
+                            return
+                vy = max(b_top, self.terrain.ground_y(vx, vz, b_top)) if self.terrain is not None else b_top
                 old_pos = self.position
-                new_pos = (cx - n[0] * inset, b.top, cz - n[2] * inset)
+                new_pos = (vx, vy, vz)
                 self._set_vault_visual(old_pos, new_pos)
                 self.position = new_pos
-                self.ground = b.top
+                self.ground = vy
                 self.velocity = (0.0, 0.0, 0.0)
                 self._leave_climb(State.IDLE)
                 return
@@ -1071,11 +1086,12 @@ class Fighter:
                 new_pos = (x, min_y, z)
                 self._set_vault_visual(old_pos, new_pos)
                 self.position = new_pos
-                self.ground = min_y
-                self._leave_climb(State.IDLE)
+                g_down = self.terrain.ground_y(x, z, min_y) if self.terrain is not None else min_y
+                self.ground = g_down
+                self._leave_climb(State.IDLE if min_y <= g_down + 0.05 else State.AIRBORNE)
                 return
             self.climb_n = n
-            self.position = (x, max(min_y, min(y, b.top - 0.45)), z)
+            self.position = (x, max(min_y, min(y, b_top - 0.45)), z)
             self.velocity = (0.0, 0.0, 0.0)
 
         if self.rig.clip == "Anim_Climb_Enter" and not self.rig.clip_done():
@@ -1442,12 +1458,12 @@ class Fighter:
 
     def _climb_top(self):
         """Top of the wall being climbed (also works for a remote puppet: nearest box)."""
+        x, z = self.position[0], self.position[2]
         if self.climb_box is not None:
-            return self.climb_box.top
+            return self.climb_box.top_at(x, z)
         if self.terrain is None:
             return None
-        x, z = self.position[0], self.position[2]
-        tops = [b.top for b in self.terrain.boxes if b.contains_xz(x, z, 0.6)]
+        tops = [b.top_at(x, z) for b in self.terrain.boxes if b.contains_xz(x, z, 0.6)]
         return max(tops) if tops else None
 
     def _locomotion_clip(self) -> None:
