@@ -25,6 +25,7 @@ class Row:
     value: Callable[[], tuple[str, tuple]]   # -> (display text, colour)
     hover: float = 0.0
     rect: rl.Rectangle = None
+    enabled: Callable[[], bool] | None = None   # None = always enabled
 
 
 class SettingsScene(BackdropScene):
@@ -45,6 +46,12 @@ class SettingsScene(BackdropScene):
                           self._rt_value,
                           "Screen-space ray-marched global illumination: reflections, contact shadows and ambient "
                           "occlusion on the board and pieces (F4)."),
+                self._row("RAY TRACING QUALITY", ["HALF", "FULL"], lambda d: self._toggle_rt_quality(),
+                          self._rt_quality_value,
+                          "HALF traces reflections, occlusion and contact shadows at half resolution (faster, slightly "
+                          "softer reflections). FULL traces at native resolution (sharpest, heavier on the GPU). "
+                          "Requires Global Illumination to be ON.",
+                          enabled=lambda: self.app.ray_tracing),
                 self._row("ANTI-ALIASING (FXAA)", ["ON", "OFF"], lambda d: self._toggle_fxaa(),
                           self._fxaa_value, "Fast approximate anti-aliasing smooths jagged edges (F2)."),
                 self._row("FPS COUNTER", ["ON", "OFF"], lambda d: self._toggle_fps(),
@@ -65,13 +72,19 @@ class SettingsScene(BackdropScene):
             ],
         ]
 
-    def _row(self, label, options, step, value, hint) -> Row:
-        return Row(label, hint, Selector(step, options), value)
+    def _row(self, label, options, step, value, hint, enabled=None) -> Row:
+        return Row(label, hint, Selector(step, options), value, enabled=enabled)
 
     # -- value getters ------------------------------------------------------
     def _rt_value(self):
         on = self.app.ray_tracing
         return ("ON" if on else "OFF"), (config.RED_ACCENT if on else config.TEXT_DIM)
+
+    def _rt_quality_value(self):
+        half = self.app.rt_half_res
+        if not self.app.ray_tracing:     # greyed out; still shows the stored choice
+            return ("HALF" if half else "FULL"), config.TEXT_DIM
+        return ("HALF" if half else "FULL"), (config.RED_ACCENT if not half else config.CYAN_ACCENT)
 
     def _fxaa_value(self):
         on = self.app.fxaa
@@ -105,6 +118,10 @@ class SettingsScene(BackdropScene):
     # -- actions ------------------------------------------------------------
     def _toggle_rt(self) -> None:
         self.app.set_ray_tracing(not self.app.ray_tracing)
+
+    def _toggle_rt_quality(self) -> None:
+        if self.app.ray_tracing:         # disabled while global illumination is off
+            self.app.set_rt_half_res(not self.app.rt_half_res)
 
     def _toggle_fxaa(self) -> None:
         self.app.set_fxaa(not self.app.fxaa)
@@ -153,6 +170,7 @@ class SettingsScene(BackdropScene):
             text_val, col = row.value()
             row.selector.value = text_val
             row.selector.color = col
+            row.selector.disabled = row.enabled is not None and not row.enabled()
             row.selector.layout(f, ox, y + 26 * sc, ow, 22 * sc, "left")
             row.rect = rl.Rectangle(ox - 10, y - 8, ow + 20, 78 * sc)
         self.back_btn.layout(w / 2, h * 0.88)
@@ -221,7 +239,7 @@ class SettingsScene(BackdropScene):
         if self.hint_alpha > 0.02 and self.hint_text:
             hs = 13 * sc
             lines = wrap_text(f, self.hint_text, hs, ow)
-            hy = top + 4 * 96 * sc + 8 * sc
+            hy = top + len(self.rows[self.tab]) * 96 * sc + 8 * sc
             for j, ln in enumerate(lines):
                 text(f, ln, ox, hy + j * hs * 1.6, hs, C(config.TEXT_DIM, self.hint_alpha), spacing=1)
 

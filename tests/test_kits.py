@@ -215,6 +215,17 @@ class TestFighterFacingAndRayTracing(unittest.TestCase):
         from xianqi.core.profile import Profile
         p = Profile()
         self.assertTrue(p.ray_tracing)
+        self.assertTrue(p.rt_half_res)
+
+    def test_profile_rt_half_res_roundtrip(self):
+        import json, os, tempfile
+        from xianqi.core.profile import Profile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "p.json")
+            p = Profile(name="x", rt_half_res=False)
+            p.save(path)
+            self.assertFalse(json.load(open(path))["rt_half_res"])
+            self.assertFalse(Profile.load(path).rt_half_res)
 
 
 class TestTerrainLocomotionAndTransitions(unittest.TestCase):

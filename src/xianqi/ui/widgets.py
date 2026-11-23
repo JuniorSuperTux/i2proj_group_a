@@ -690,6 +690,7 @@ class Selector:
         self.rects = [rl.Rectangle(0, 0, 0, 0) for _ in range(3)]
         self.box = (0.0, 0.0, 0.0, 0.0)
         self.hovered = False
+        self.disabled = False               # greyed out: no hover glow, clicks ignored
         self._geom = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
     def layout(self, font, x: float, y: float, width: float, size: float, align: str = "left") -> None:
@@ -718,6 +719,9 @@ class Selector:
         for i in range(3):
             hot = rl.check_collision_point_rec(mouse, self.rects[i])
             self.hovered = self.hovered or hot
+            if self.disabled:
+                self.hover[i] = damp(self.hover[i], 0.0, 14.0, dt)
+                continue
             self.hover[i] = damp(self.hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
                 _ui_sfx("ui_hover", 1.2)
@@ -727,6 +731,12 @@ class Selector:
         bx, y, arrow, gap, val_w, total = self._geom
         s = self.size
         any_hot = max(self.hover)
+        if self.disabled:
+            dim = C(config.TEXT_DIM, 0.35)
+            for ch, ax in (("<", bx), (">", bx + total - arrow)):
+                text(font, ch, ax, y, s, dim, spacing=1)
+            text(font, self.value, bx + arrow + gap + val_w / 2, y, s, dim, spacing=1, align="center")
+            return
         for i, (ch, ax) in enumerate((("<", bx), (">", bx + total - arrow))):
             g = self.hover[0 if i == 0 else 2]
             col = C(config.TEXT_DIM) if g < 0.02 else C(config.GOLD, 0.55 + 0.45 * g)

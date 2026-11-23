@@ -410,6 +410,7 @@ class App:
         self.time = 0.0
         self.fxaa = self.profile.fxaa
         self.ray_tracing = self.profile.ray_tracing
+        self.rt_half_res = self.profile.rt_half_res
         self.show_fps = False
         self.quit_requested = False
         self._post_rt = None
@@ -494,6 +495,16 @@ class App:
         self.ray_tracing = bool(enabled)
         self.profile.ray_tracing = self.ray_tracing
         self.assets.set_ray_tracing(self.ray_tracing)
+        self.profile.save()
+
+    def set_rt_half_res(self, enabled: bool) -> None:
+        """Half-res (True) or full-res (False) RT; only takes effect while global illumination is on."""
+        self.rt_half_res = bool(enabled)
+        self.profile.rt_half_res = self.rt_half_res
+        if not self.rt_half_res and self._rt_half is not None:
+            rl.unload_render_texture(self._rt_half)    # free the half-res buffer when it is no longer used
+            self._rt_half = None
+            self._rt_half_size = (0, 0)
         self.profile.save()
 
     @property
@@ -647,7 +658,9 @@ class App:
                 sh.set_vec("u_lightPos", self.assets.light.pos)
                 sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
                 sh.set_int("u_fxaa", 1 if self.fxaa else 0)
-                if self.ray_tracing:
+                half_rt = self.ray_tracing and self.rt_half_res
+                sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
+                if half_rt:
                     rt_half = self._rt_half_target(w, h)
                     hw, hh = rt_half.texture.width, rt_half.texture.height
                     sh.set_vec("u_halfRes", (float(hw), float(hh)))
@@ -673,7 +686,8 @@ class App:
                     rl.end_texture_mode()
                     rl.rl_active_texture_slot(RT_HALF_SLOT)
                     rl.rl_enable_texture(rt_half.texture.id)
-                sh.set_int("u_pass", 2)
+                # u_pass 2 = composite half-res RT over the full-res scene; 0 = single-pass full-res RT
+                sh.set_int("u_pass", 2 if half_rt else 0)
                 rl.rl_active_texture_slot(DEPTH_SLOT)
                 rl.rl_enable_texture(rt.depth.id)
                 rl.rl_active_texture_slot(0)
@@ -699,7 +713,7 @@ class App:
         if self.preloader is not None:
             self.preloader.draw_ui(self, dt)
         if self.show_fps:
-            tags = f"{'  RT' if self.ray_tracing else ''}{'  FXAA' if self.fxaa else ''}"
+            tags = f"{('  RT' + ('/2' if self.rt_half_res else '')) if self.ray_tracing else ''}{'  FXAA' if self.fxaa else ''}"
             rl.draw_text_ex(self.font, f"{rl.get_fps()} FPS{tags}",
                             rl.Vector2(10, rl.get_screen_height() - 26), 18, 1, rl.Color(120, 200, 220, 200))
         if self.screenshot_request:

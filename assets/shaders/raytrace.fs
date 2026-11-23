@@ -17,6 +17,7 @@ uniform vec3 u_viewPos;
 uniform vec3 u_lightPos;
 uniform int u_rayTracing;
 uniform int u_fxaa;
+uniform int u_rtFull;           // 1 = full-quality RT (single pass, u_pass 0): longer SSR march, no distance fades, micro-gloss
 uniform int u_pass;             // 0 = single-pass legacy, 1 = half-res RT, 2 = full-res FXAA + composite
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -52,13 +53,18 @@ vec3 worldFromDepth(vec2 uv, float d) {
     return w.xyz / max(w.w, 1e-6);
 }
 
-const vec3 HEMI_DIRS[6] = vec3[6](
+const vec3 HEMI_DIRS[10] = vec3[10](
     vec3( 0.52,  0.38,  0.76),
     vec3(-0.61,  0.42,  0.67),
     vec3( 0.18, -0.68,  0.71),
     vec3(-0.34, -0.55,  0.76),
     vec3( 0.78, -0.15,  0.61),
-    vec3(-0.22,  0.75,  0.62)
+    vec3(-0.22,  0.75,  0.62),
+    // extra samples, full RT only (golden-angle spiral over the upper hemisphere)
+    vec3( 0.05, -0.12,  0.99),
+    vec3( 0.88,  0.40,  0.25),
+    vec3(-0.84, -0.30,  0.45),
+    vec3( 0.30, -0.90,  0.32)
 );
 
 void main() {
@@ -106,6 +112,7 @@ void main() {
     }
 
     bool halfPass = (u_pass == 1);
+    bool fullRT = (u_rtFull != 0);
     vec3 baseCol = (!halfPass && u_fxaa != 0) ? sampleFXAA(fragTexCoord, px) : texture(texture0, fragTexCoord).rgb;
     if (u_rayTracing == 0) {
         finalColor = halfPass ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(baseCol, 1.0);
@@ -172,9 +179,10 @@ void main() {
     float occ = 0.0;
     vec3 giBounce = vec3(0.0);
     float radScale = clamp(viewDist * 0.14, 0.6, 1.8);
-    for (int i = 0; i < 6; ++i) {
+    int aoN = fullRT ? 10 : 6;
+    for (int i = 0; i < aoN; ++i) {
         vec3 h = HEMI_DIRS[i];
-        float rad = (0.10 + 0.055 * float(i)) * radScale;
+        float rad = (0.10 + 0.055 * float(i < 6 ? i : i - 5) + (i < 6 ? 0.0 : 0.027)) * radScale;
 
         vec4 clip = clipOrigin + (cT * h.x + cB * h.y + cN * h.z) * rad;
         if (clip.w <= 0.05) continue;
@@ -201,7 +209,8 @@ void main() {
             }
         }
     }
-    float aoFactor = 1.0 - clamp((occ / 6.0) * 0.42, 0.0, 0.28);
+    float invAO = 1.0 / float(aoN);
+    float aoFactor = 1.0 - clamp((occ * invAO) * 0.42, 0.0, 0.28);
 
     // -----------------------------------------------------------------------
     // 2. 3D Screen-Space Ray-Marched Contact Shadows toward Spotlight
@@ -209,12 +218,15 @@ void main() {
     // -----------------------------------------------------------------------
     vec3 L = normalize(u_lightPos - P);
     float contactShadow = 0.0;
-    if (viewDist < 26.0 && dot(N, L) > 0.08) {
-        float cShadowFade = 1.0 - smoothstep(20.0, 26.0, viewDist);
+    if ((fullRT || viewDist < 26.0) && dot(N, L) > 0.08) {
+        float cShadowFade = fullRT ? 1.0 : 1.0 - smoothstep(20.0, 26.0, viewDist);
         vec4 cS0 = clipOrigin;
         vec4 cSd = u_vp * vec4(L, 0.0);
-        for (int i = 1; i <= 5; ++i) {
-            float tS = (float(i) + jitter * 0.5 - 0.25) * 0.11;
+        int csN = fullRT ? 8 : 5;
+        float csStep = fullRT ? 0.0688 : 0.11;   // same ~0.55 reach, finer spacing in full RT
+        for (int i = 1; i <= 8; ++i) {
+            if (i > csN) break;
+            float tS = (float(i) + jitter * 0.5 - 0.25) * csStep;
             vec4 clip = cS0 + cSd * tS;
             if (clip.w <= 0.05) break;
             vec3 ndc = clip.xyz / clip.w;
@@ -227,7 +239,7 @@ void main() {
                 vec3 rayP = P + N * 0.02 + L * tS;
                 float thick = length(rayP - occP);
                 if (dot(occP - P, N) > 0.04 && thick < 0.14) {
-                    contactShadow = max(contactShadow, (1.0 - float(i - 1) / 5.0) * 0.24 * cShadowFade);
+                    contactShadow = max(contactShadow, (1.0 - float(i - 1) / float(csN)) * 0.24 * cShadowFade);
                 }
             }
         }
@@ -248,21 +260,22 @@ void main() {
     float reflStrength = isHorizontal
                        ? clamp(0.20 + 0.42 * fresnel, 0.0, 0.58)
                        : clamp(0.06 + 0.44 * fresnel, 0.0, 0.48);
-    reflStrength *= 1.0 - smoothstep(20.0, 28.0, viewDist);
+    if (!fullRT) reflStrength *= 1.0 - smoothstep(20.0, 28.0, viewDist);
 
     vec3 ssrCol = vec3(0.0);
     float ssrWeight = 0.0;
     float ssrEmissive = 0.0;
 
-    if (viewDist < 28.0 && reflStrength > 0.01 && dot(R, Nrefl) > 0.04 && R.y > -0.35) {
+    if ((fullRT || (viewDist < 28.0 && reflStrength > 0.01)) && dot(R, Nrefl) > 0.04 && R.y > -0.35) {
         vec3 startP = P + N * 0.025;
         vec4 cR0 = u_vp * vec4(startP, 1.0);
         vec4 cRd = u_vp * vec4(R, 0.0);
-        float stepSize = 0.065;
+        float stepSize = fullRT ? 0.040 : 0.065;
         float t = 0.04 + jitter * stepSize;
         float tPrev = 0.02;
 
-        for (int i = 0; i < 20; ++i) {
+        for (int i = 0; i < 48; ++i) {
+            if (!fullRT && i >= 20) break;
             vec4 clip = cR0 + cRd * t;
             if (clip.w <= 0.05) break;
             vec3 ndc = clip.xyz / clip.w;
@@ -280,7 +293,8 @@ void main() {
                 if (abovePlane > 0.04 && distToHit < maxThick) {
                     float tA = tPrev, tB = t;
                     vec2 bestUV = uv;
-                    for (int b = 0; b < 4; ++b) {
+                    for (int b = 0; b < 8; ++b) {
+                        if (!fullRT && b >= 4) break;
                         float tMid = 0.5 * (tA + tB);
                         vec4 cMid = cR0 + cRd * tMid;
                         vec3 nMid = cMid.xyz / max(cMid.w, 1e-5);
@@ -300,7 +314,18 @@ void main() {
                     float edgeFade = edge.x * edge.y;
                     float distFade = exp(-tHit * 0.11);
 
-                    ssrCol = texture(texture0, bestUV).rgb;
+                    if (fullRT) {
+                        // 2D micro-gloss filter eliminates thin-limb stepping & scanline striping
+                        vec2 blur = px * clamp(0.65 + tHit * 0.35, 0.7, 2.1);
+                        vec3 c0 = texture(texture0, bestUV).rgb;
+                        vec3 c1 = texture(texture0, bestUV + vec2( blur.x,  blur.y)).rgb;
+                        vec3 c2 = texture(texture0, bestUV + vec2(-blur.x,  blur.y)).rgb;
+                        vec3 c3 = texture(texture0, bestUV + vec2( blur.x, -blur.y)).rgb;
+                        vec3 c4 = texture(texture0, bestUV + vec2(-blur.x, -blur.y)).rgb;
+                        ssrCol = 0.36 * c0 + 0.16 * (c1 + c2 + c3 + c4);
+                    } else {
+                        ssrCol = texture(texture0, bestUV).rgb;
+                    }
                     float cPeak = max(ssrCol.r, max(ssrCol.g, ssrCol.b));
                     float cSat = cPeak - min(ssrCol.r, min(ssrCol.g, ssrCol.b));
                     ssrEmissive = smoothstep(0.42, 0.90, cPeak) * smoothstep(0.18, 0.62, cSat);
@@ -310,12 +335,12 @@ void main() {
             }
             tPrev = t;
             t += stepSize;
-            stepSize *= 1.105;
+            stepSize *= fullRT ? 1.062 : 1.105;
             if (t > 16.5) break;
         }
     }
 
-    vec3 giAdd = (giBounce / 6.0) * 0.12 * (0.40 + 0.60 * baseCol);
+    vec3 giAdd = (giBounce * invAO) * 0.12 * (0.40 + 0.60 * baseCol);
     if (halfPass) {
         float ssrW72 = ssrWeight * 0.72;
         float M = aoFactor * (1.0 - contactShadow) * (1.0 - ssrW72);
