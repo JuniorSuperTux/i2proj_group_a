@@ -21,6 +21,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src
 # the OpenGL context. Harmless on desktops / single-GPU machines.
 if sys.platform == "win32":
     os.environ.setdefault("SHIM_MCCOMPAT", "0x800000001")
+elif sys.platform.startswith("linux") and not os.environ.get("XQ_NO_PRIME") and not os.environ.get("DRI_PRIME"):
+    _nv_egl = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+    if os.path.exists(_nv_egl) and os.path.exists("/dev/nvidia0"):
+        # Override power-saving desktop defaults (e.g. __NV_PRIME_RENDER_OFFLOAD=0 / mesa)
+        # all together so EGL and GLX never disagree. Set XQ_NO_PRIME=1 to stay on the iGPU.
+        os.environ["__NV_PRIME_RENDER_OFFLOAD"] = "1"
+        os.environ["__GLX_VENDOR_LIBRARY_NAME"] = "nvidia"
+        os.environ["__EGL_VENDOR_LIBRARY_FILENAMES"] = _nv_egl
 
 
 def main(argv: list[str] | None = None) -> int:

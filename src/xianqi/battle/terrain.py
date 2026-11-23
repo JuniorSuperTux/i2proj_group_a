@@ -16,6 +16,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None
+
 FIGHTER_RADIUS = 0.32
 STEP_UP = 0.60            # small objects & ledges up to this height are directly walked onto
 TOWER_HALF = 1.2          # watchtower footprint 2.4 m x 2.4 m
@@ -29,10 +34,17 @@ _DECAL_GRID_MAX = 20.0
 _DECAL_GRID_STEP = 0.25
 _DECAL_GRID_INV = 4.0
 _DECAL_GRID_N = 161
+_DECAL_CELL_N = _DECAL_GRID_N - 1
+_DECAL_CELL_HI = _DECAL_CELL_N - 1
 
 
 def _smoothstep(e0: float, e1: float, x: float) -> float:
     t = max(0.0, min(1.0, (x - e0) / (e1 - e0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _np_smoothstep(e0: float, e1: float, x):
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
 
 
@@ -212,6 +224,160 @@ def _scarred_sky_raw_height(rx: float, rz: float) -> float:
 def scarred_land_sky_height(rx: float, rz: float) -> float:
     """Walkable floor height for Scarred Land Sky (clamped at crater lens base -0.35 m)."""
     return max(_scarred_sky_raw_height(rx, rz), -0.35)
+
+
+# ---------------------------------------------------------------------------
+# Vectorized NumPy decal heightfield lattice builders (cached once per arena)
+# ---------------------------------------------------------------------------
+_BASE_HEIGHT_LATTICES: dict[object, list[float]] = {}
+
+
+def _np_lattice_coords():
+    xs = (_DECAL_GRID_MIN + np.arange(_DECAL_GRID_N, dtype=np.float64) * _DECAL_GRID_STEP)[:, None]
+    zs = (_DECAL_GRID_MIN + np.arange(_DECAL_GRID_N, dtype=np.float64) * _DECAL_GRID_STEP)[None, :]
+    return xs, zs
+
+
+def _np_riverside_lava_lattice():
+    rx, rz = _np_lattice_coords()
+    x, y = rx, -rz
+    ry = 1.35 * np.sin(x * 0.22)
+    dist_river = np.abs(y - ry)
+    n = (
+        0.55 * np.sin(x * 0.28 + np.cos(y * 0.24))
+        + 0.35 * np.cos(y * 0.35 - np.sin(x * 0.31))
+        + 0.20 * np.sin((x + y) * 0.55)
+        + 0.12 * np.cos((x - y) * 0.85)
+    )
+    edge_y = _np_smoothstep(8.5, 15.8, np.abs(y))
+    edge_x = _np_smoothstep(11.0, 15.8, np.abs(x))
+    mountain = (edge_y * 2.8 + edge_x * 1.4) * (0.65 + 0.55 * (n * 0.5 + 0.5))
+    mid_hills = _np_smoothstep(3.2, 9.0, dist_river) * (0.45 + 0.55 * n)
+    h = mountain + mid_hills
+    river_carve = 1.0 - _np_smoothstep(1.4, 3.4, dist_river)
+    h = h * (1.0 - river_carve) + (-0.65) * river_carve
+    for bx, bw in ((0.0, 4.0), (-10.0, 1.6), (10.0, 1.6)):
+        bx_mask = 1.0 - _np_smoothstep(bw - 0.8, bw + 0.8, np.abs(x - bx))
+        by_mask = 1.0 - _np_smoothstep(2.2, 4.2, dist_river)
+        bridge_mask = bx_mask * by_mask
+        h = h * (1.0 - bridge_mask) + 0.05 * bridge_mask
+    for sx in (-2.2, 2.2):
+        d_spawn = np.hypot(x - sx, y)
+        sp_mask = 1.0 - _np_smoothstep(1.2, 2.8, d_spawn)
+        h = h * (1.0 - sp_mask)
+    return np.maximum(h, -0.22)
+
+
+def _np_scarred_lava_lattice():
+    rx, rz = _np_lattice_coords()
+    x, y = rx, -rz
+    n = (
+        0.65 * np.sin(x * 0.25 + np.cos(y * 0.28))
+        + 0.45 * np.cos(y * 0.32 - np.sin(x * 0.22))
+        + 0.25 * np.sin((x - y) * 0.50)
+        + 0.15 * np.cos((x + y) * 0.75)
+    )
+    r_edge = np.maximum(np.abs(x), np.abs(y))
+    mountain = _np_smoothstep(9.0, 15.8, r_edge) * (2.6 + 1.4 * (n * 0.5 + 0.5))
+    r_center = np.hypot(x, y)
+    hills = _np_smoothstep(3.2, 10.5, r_center) * (0.55 + 0.55 * n)
+    h = mountain + hills
+    for cx, cy, cr in ((-9.5, 9.0, 3.0), (9.5, -9.0, 3.0)):
+        d = np.hypot(x - cx, y - cy)
+        rim = np.exp(-((d - cr) ** 2) / 1.1) * 0.85
+        bowl = 1.0 - _np_smoothstep(cr * 0.45, cr * 0.95, d)
+        h = (h + rim) * (1.0 - bowl) + (-0.45) * bowl
+    sp_mask = 1.0 - _np_smoothstep(2.6, 4.8, r_center)
+    h = h * (1.0 - sp_mask)
+    return np.maximum(h, -0.15)
+
+
+def _np_riverside_sea_lattice():
+    rx, rz = _np_lattice_coords()
+    c_main = -2.2 + 2.6 * np.sin(rx * 0.14)
+    d_main = np.abs(rz - c_main)
+    trench_main = -0.78 * np.exp(-((d_main / 2.2) ** 2))
+    c_fork = 3.2 - 0.38 * rx + 0.9 * np.cos(rx * 0.18)
+    fork_mask = _np_smoothstep(2.0, -5.0, rx)
+    d_fork = np.abs(rz - c_fork)
+    trench_fork = -0.68 * fork_mask * np.exp(-((d_fork / 1.85) ** 2))
+    r_isle = np.hypot(rx * 0.82, (rz - 0.1) * 1.15)
+    crescent = 0.62 * np.exp(-((r_isle / 4.2) ** 2))
+    nw_dune = 2.35 * np.exp(-(((rx + 11.2) ** 2 + (rz + 10.5) ** 2) / 30.0))
+    se_dune = 2.15 * np.exp(-(((rx - 11.5) ** 2 + (rz - 10.2) ** 2) / 28.0))
+    ripples = 0.06 * np.sin(rx * 0.7) * np.cos(rz * 0.65)
+    h = trench_main + trench_fork + crescent + nw_dune + se_dune + ripples
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _np_smoothstep(1.1, 2.4, np.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return np.maximum(h, -0.10)
+
+
+def _np_scarred_sea_lattice():
+    rx, rz = _np_lattice_coords()
+    d_trench = (rx - rz) * 0.7071
+    trench = -0.78 * np.exp(-((d_trench / 2.6) ** 2))
+    bridge_head = 0.92 * np.exp(-(rx * rx + rz * rz) / 14.0)
+    nw_plat = 2.45 * _np_smoothstep(9.5, 4.5, np.hypot(rx + 10.5, rz + 9.5))
+    se_plat = 2.25 * _np_smoothstep(9.0, 4.2, np.hypot(rx - 10.5, rz - 9.5))
+    r_m = np.hypot(rx + 9.5, rz - 6.2)
+    maelstrom = -1.25 * np.exp(-((r_m / 2.8) ** 2)) + 0.58 * np.exp(-(((r_m - 3.9) / 1.15) ** 2))
+    cobble_undul = 0.08 * np.sin(rx * 0.55) * np.cos(rz * 0.55)
+    h = trench + bridge_head + nw_plat + se_plat + maelstrom + cobble_undul
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _np_smoothstep(1.1, 2.4, np.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return np.maximum(h, -0.42)
+
+
+def _np_riverside_sky_lattice():
+    rx, rz = _np_lattice_coords()
+    c_fj = 1.8 * np.cos(rx * 0.18) - 0.15 * rx
+    d_fj = np.abs(rz - c_fj)
+    fjord_carve = -0.85 * np.exp(-((d_fj / 2.35) ** 2))
+    north_ridge = 2.85 * _np_smoothstep(-3.0, -14.5, rz)
+    south_hills = 1.65 * _np_smoothstep(4.5, 14.8, rz) * (0.65 + 0.35 * np.sin(rx * 0.28))
+    snow_drift = 0.09 * np.sin(rx * 0.45 + np.cos(rz * 0.40))
+    bridge_mask = (1.0 - _np_smoothstep(2.0, 3.4, np.abs(rx))) * (1.0 - _np_smoothstep(2.0, 3.6, d_fj))
+    h = fjord_carve + north_ridge + south_hills + snow_drift
+    h = h * (1.0 - bridge_mask) + 0.22 * bridge_mask
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _np_smoothstep(1.1, 2.3, np.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return np.maximum(h, -0.14)
+
+
+def _np_scarred_sky_lattice():
+    rx, rz = _np_lattice_coords()
+    nw_bluff = 2.75 * _np_smoothstep(9.2, 4.2, np.hypot(rx + 9.5, rz + 9.0))
+    sw_spur = 1.35 * _np_smoothstep(7.5, 3.2, np.hypot(rx + 10.0, rz - 9.5))
+    r_cr = np.hypot(rx - 7.2, rz - 5.8)
+    crater_bowl = -1.25 * np.exp(-((r_cr / 2.7) ** 2))
+    crater_rim = 0.85 * np.exp(-(((r_cr - 4.1) / 1.15) ** 2))
+    mesa_wave = 0.28 * np.sin(rx * 0.22 + np.cos(rz * 0.18)) + 0.16 * np.cos(rz * 0.30)
+    h = nw_bluff + sw_spur + crater_bowl + crater_rim + mesa_wave
+    for sx in (-2.2, 2.2):
+        sp = 1.0 - _np_smoothstep(1.1, 2.5, np.hypot(rx - sx, rz))
+        h = h * (1.0 - sp) + 0.10 * sp
+    return np.maximum(h, -0.35)
+
+
+_NP_HEIGHT_BUILDERS = {
+    riverside_lava_height: _np_riverside_lava_lattice,
+    scarred_land_lava_height: _np_scarred_lava_lattice,
+    riverside_sea_height: _np_riverside_sea_lattice,
+    scarred_land_sea_height: _np_scarred_sea_lattice,
+    riverside_sky_height: _np_riverside_sky_lattice,
+    scarred_land_sky_height: _np_scarred_sky_lattice,
+}
+
+
+def _get_base_height_lattice(height_fn) -> list[float]:
+    cached = _BASE_HEIGHT_LATTICES.get(height_fn)
+    if cached is None:
+        cached = _NP_HEIGHT_BUILDERS[height_fn]().ravel().tolist()
+        _BASE_HEIGHT_LATTICES[height_fn] = cached
+    return cached
 
 
 @dataclass
@@ -798,6 +964,7 @@ class Terrain:
     water_fn: Callable[[float, float], float | None] | None = None
     water_above_height: bool = True
     _decal_grid: list[float | None] | None = field(default=None, init=False, repr=False)
+    _decal_cell_max: list[float] | None = field(default=None, init=False, repr=False)
     _decal_cache_key: tuple[int, int] | None = field(default=None, init=False, repr=False)
     _decal_boxes: tuple | None = field(default=None, init=False, repr=False)
 
@@ -825,8 +992,11 @@ class Terrain:
                 (Env.SEA, Arena.RIVERSIDE),
                 (Env.SEA, Arena.BATTLE_SCARRED_LAND),
             )
-            return cls(boxes=layout_fn(), height_fn=hfn, water_fn=wfn, water_above_height=water_above)
-        return cls(boxes=default_layout())
+            t = cls(boxes=layout_fn(), height_fn=hfn, water_fn=wfn, water_above_height=water_above)
+        else:
+            t = cls(boxes=default_layout())
+        t._ensure_decal_cache()
+        return t
 
     def towers(self) -> list[Box]:
         return [b for b in self.boxes if b.kind == "tower"]
@@ -913,7 +1083,6 @@ class Terrain:
         if self._decal_cache_key == key and self._decal_grid is not None:
             return
         self._decal_cache_key = key
-        self._decal_grid = [None] * (_DECAL_GRID_N * _DECAL_GRID_N)
         pad = 0.45
         entries = []
         for b in self.boxes:
@@ -924,6 +1093,96 @@ class Terrain:
             )
             entries.append((b, b.x0 - pad, b.x1 + pad, b.z0 - pad, b.z1 + pad, b.base, static_top))
         self._decal_boxes = tuple(entries)
+
+        can_prebake = (self.height_fn is None) or (np is not None and self.height_fn in _NP_HEIGHT_BUILDERS)
+        if not can_prebake:
+            self._decal_grid = [None] * (_DECAL_GRID_N * _DECAL_GRID_N)
+            self._decal_cell_max = None
+            return
+
+        if self.height_fn is None:
+            grid = [0.0] * (_DECAL_GRID_N * _DECAL_GRID_N)
+        else:
+            grid = _get_base_height_lattice(self.height_fn).copy()
+
+        if self.water_above_height and self.water_fn is not None:
+            wfn = self.water_fn
+            if wfn is imperial_palace_sea_water:
+                for ix in range(_DECAL_GRID_N):
+                    px = _DECAL_GRID_MIN + ix * _DECAL_GRID_STEP
+                    if 6.9 <= abs(px) <= 10.7:
+                        row_off = ix * _DECAL_GRID_N
+                        for iz in range(_DECAL_GRID_N):
+                            pz = _DECAL_GRID_MIN + iz * _DECAL_GRID_STEP
+                            if 1.85 <= abs(pz) <= 4.95 and 0.31 > grid[row_off + iz]:
+                                grid[row_off + iz] = 0.31
+            else:
+                for ix in range(_DECAL_GRID_N):
+                    px = _DECAL_GRID_MIN + ix * _DECAL_GRID_STEP
+                    row_off = ix * _DECAL_GRID_N
+                    for iz in range(_DECAL_GRID_N):
+                        pz = _DECAL_GRID_MIN + iz * _DECAL_GRID_STEP
+                        wy = wfn(px, pz)
+                        if wy is not None and wy > grid[row_off + iz]:
+                            grid[row_off + iz] = wy
+
+        max_step = 0.95
+        for b, x0p, x1p, z0p, z1p, base, static_top in self._decal_boxes:
+            ix0 = max(0, math.floor((x0p - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            ix1 = min(_DECAL_GRID_N - 1, math.ceil((x1p - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            iz0 = max(0, math.floor((z0p - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            iz1 = min(_DECAL_GRID_N - 1, math.ceil((z1p - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            if ix0 > ix1 or iz0 > iz1:
+                continue
+            for ix in range(ix0, ix1 + 1):
+                px = _DECAL_GRID_MIN + ix * _DECAL_GRID_STEP
+                if not (x0p <= px <= x1p):
+                    continue
+                row_off = ix * _DECAL_GRID_N
+                for iz in range(iz0, iz1 + 1):
+                    pz = _DECAL_GRID_MIN + iz * _DECAL_GRID_STEP
+                    if not (z0p <= pz <= z1p):
+                        continue
+                    idx = row_off + iz
+                    g = grid[idx]
+                    if base > g + max_step:
+                        continue
+                    if static_top is not None:
+                        if static_top <= g or static_top > g + max_step:
+                            continue
+                        if b.contains_xz(px, pz, pad):
+                            grid[idx] = static_top
+                    elif b.contains_xz(px, pz, pad):
+                        top = b.top_at(px, pz)
+                        if g < top <= g + max_step:
+                            grid[idx] = top
+
+        self._decal_grid = grid
+        if np is not None:
+            arr = np.asarray(grid, dtype=np.float64).reshape((_DECAL_GRID_N, _DECAL_GRID_N))
+            cmax = np.maximum(
+                np.maximum(arr[:-1, :-1], arr[1:, :-1]),
+                np.maximum(arr[:-1, 1:], arr[1:, 1:]),
+            )
+            self._decal_cell_max = cmax.ravel().tolist()
+        else:
+            cmax = [0.0] * (_DECAL_CELL_N * _DECAL_CELL_N)
+            for ix in range(_DECAL_CELL_N):
+                r0 = ix * _DECAL_GRID_N
+                r1 = r0 + _DECAL_GRID_N
+                co = ix * _DECAL_CELL_N
+                for iz in range(_DECAL_CELL_N):
+                    a0 = grid[r0 + iz]
+                    a1 = grid[r1 + iz]
+                    a2 = grid[r0 + iz + 1]
+                    a3 = grid[r1 + iz + 1]
+                    m = a0 if a0 > a1 else a1
+                    if a2 > m:
+                        m = a2
+                    if a3 > m:
+                        m = a3
+                    cmax[co + iz] = m
+            self._decal_cell_max = cmax
 
     def _decal_cell(self, ix: int, iz: int) -> float:
         grid = self._decal_grid
@@ -960,6 +1219,11 @@ class Terrain:
         """Conservative cached floor_y over the 0.25 m lattice cell enclosing (x, z)."""
         if _DECAL_GRID_MIN <= x < _DECAL_GRID_MAX and _DECAL_GRID_MIN <= z < _DECAL_GRID_MAX:
             self._ensure_decal_cache()
+            cmax = self._decal_cell_max
+            if cmax is not None:
+                ix = min(_DECAL_CELL_HI, max(0, int((x - _DECAL_GRID_MIN) * _DECAL_GRID_INV)))
+                iz = min(_DECAL_CELL_HI, max(0, int((z - _DECAL_GRID_MIN) * _DECAL_GRID_INV)))
+                return cmax[ix * _DECAL_CELL_N + iz]
             ix = min(_DECAL_GRID_N - 2, max(0, int((x - _DECAL_GRID_MIN) * _DECAL_GRID_INV)))
             iz = min(_DECAL_GRID_N - 2, max(0, int((z - _DECAL_GRID_MIN) * _DECAL_GRID_INV)))
             cell = self._decal_cell
@@ -988,6 +1252,16 @@ class Terrain:
             ix1 = min(_DECAL_GRID_N - 1, math.ceil((x + sample_r - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
             iz0 = max(0, math.floor((z - sample_r - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
             iz1 = min(_DECAL_GRID_N - 1, math.ceil((z + sample_r - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            if self._decal_cell_max is not None:
+                grid = self._decal_grid
+                best = grid[ix0 * _DECAL_GRID_N + iz0]
+                for ix in range(ix0, ix1 + 1):
+                    row_off = ix * _DECAL_GRID_N
+                    for iz in range(iz0, iz1 + 1):
+                        v = grid[row_off + iz]
+                        if v > best:
+                            best = v
+                return best + lift
             cell = self._decal_cell
             best = cell(ix0, iz0)
             for ix in range(ix0, ix1 + 1):

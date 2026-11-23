@@ -15,9 +15,10 @@ import pyray as rl
 from raylib import rl as C
 
 from .. import config
-from ..render.assets import DEPTH_SLOT, RenderAssets
+from ..render.assets import DEPTH_SLOT, GL_FUNC_ADD, GL_ONE, RT_HALF_SLOT, RenderAssets
 from ..render.gl import draw_fullscreen_quad, load_post_target, unload_post_target
 from ..render.menu_world import MenuWorld
+from ..render.world import update_void_cache
 from ..ui.fonts import load_fonts
 from .profile import Profile
 from .scene import Scene, SceneManager
@@ -413,6 +414,8 @@ class App:
         self.quit_requested = False
         self._post_rt = None
         self._post_size = (0, 0)
+        self._rt_half = None
+        self._rt_half_size = (0, 0)
         self._ui_rt = None
         self._ui_size = (0, 0)
         self.frame_hooks: list[Callable[["App", float], None]] = []
@@ -581,6 +584,18 @@ class App:
             self._post_size = (w, h)
         return self._post_rt
 
+    def _rt_half_target(self, w: int, h: int):
+        hw, hh = max(1, w // 2), max(1, h // 2)
+        if self._rt_half is None or self._rt_half_size != (hw, hh):
+            if self._rt_half is not None:
+                rl.unload_render_texture(self._rt_half)
+            rt = rl.load_render_texture(hw, hh)
+            rl.set_texture_filter(rt.texture, rl.TEXTURE_FILTER_POINT)
+            rl.set_texture_wrap(rt.texture, rl.TEXTURE_WRAP_CLAMP)
+            self._rt_half = rt
+            self._rt_half_size = (hw, hh)
+        return self._rt_half
+
     def check_escape(self) -> bool:
         """Rising-edge ESC detection combining pressed, queued, and key-down edge."""
         esc_down = rl.is_key_down(rl.KEY_ESCAPE)
@@ -614,6 +629,7 @@ class App:
 
         rl.begin_drawing()
         rl.clear_background(rl.Color(*config.VOID_BG))
+        update_void_cache(self.assets, self.time)
         if scene is not None:
             scene.prepare_world()
             if (self.fxaa or self.ray_tracing) and self.assets.ready:
@@ -631,6 +647,33 @@ class App:
                 sh.set_vec("u_lightPos", self.assets.light.pos)
                 sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
                 sh.set_int("u_fxaa", 1 if self.fxaa else 0)
+                if self.ray_tracing:
+                    rt_half = self._rt_half_target(w, h)
+                    hw, hh = rt_half.texture.width, rt_half.texture.height
+                    sh.set_vec("u_halfRes", (float(hw), float(hh)))
+                    sh.set_int("u_pass", 1)
+                    rl.begin_texture_mode(rt_half)
+                    rl.clear_background(rl.Color(0, 0, 0, 255))
+                    rl.rl_active_texture_slot(DEPTH_SLOT)
+                    rl.rl_enable_texture(rt.depth.id)
+                    rl.rl_active_texture_slot(0)
+                    C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+                    rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+                    rl.begin_shader_mode(sh.shader)
+                    rl.draw_texture_pro(
+                        rt.texture,
+                        rl.Rectangle(0, 0, float(w), -float(h)),
+                        rl.Rectangle(0, 0, float(hw), float(hh)),
+                        rl.Vector2(0, 0),
+                        0.0,
+                        rl.WHITE,
+                    )
+                    rl.end_shader_mode()
+                    rl.end_blend_mode()
+                    rl.end_texture_mode()
+                    rl.rl_active_texture_slot(RT_HALF_SLOT)
+                    rl.rl_enable_texture(rt_half.texture.id)
+                sh.set_int("u_pass", 2)
                 rl.rl_active_texture_slot(DEPTH_SLOT)
                 rl.rl_enable_texture(rt.depth.id)
                 rl.rl_active_texture_slot(0)
@@ -695,6 +738,9 @@ class App:
         if self._post_rt is not None:
             unload_post_target(self._post_rt)
             self._post_rt = None
+        if self._rt_half is not None:
+            rl.unload_render_texture(self._rt_half)
+            self._rt_half = None
         if self._ui_rt is not None:
             rl.unload_render_texture(self._ui_rt)
             self._ui_rt = None

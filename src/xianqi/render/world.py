@@ -8,11 +8,12 @@ import math
 from typing import Callable, Iterable, Protocol
 
 import pyray as rl
+from raylib import rl as C
 
 from .. import config
 from ..core.tween import damp
 from . import layout
-from .assets import RenderAssets
+from .assets import GL_FUNC_ADD, GL_ONE, RenderAssets
 from .environment import spec as env_spec
 from .gl import draw_fullscreen_quad
 
@@ -91,16 +92,78 @@ class Layer(Protocol):
     def draw_transparent(self, assets: RenderAssets) -> None: ...
 
 
+def update_void_cache(assets: RenderAssets, t: float) -> None:
+    """Render the slowly drifting nebula at 1/3 resolution at 24 Hz (must run on FBO 0)."""
+    if env_spec(assets.env).sky_backdrop:
+        return
+    neb_prog = getattr(assets, "void_nebula", None)
+    if neb_prog is None or not neb_prog.valid:
+        return
+    rw = max(320, rl.get_screen_width() // 3)
+    rh = max(180, rl.get_screen_height() // 3)
+    rt = getattr(assets, "_void_rt", None)
+    if rt is None or getattr(assets, "_void_rt_size", (0, 0)) != (rw, rh):
+        if rt is not None:
+            rl.unload_render_texture(rt)
+        rt = rl.load_render_texture(rw, rh)
+        rl.set_texture_filter(rt.texture, rl.TEXTURE_FILTER_BILINEAR)
+        rl.set_texture_wrap(rt.texture, rl.TEXTURE_WRAP_CLAMP)
+        assets._void_rt = rt
+        assets._void_rt_size = (rw, rh)
+        assets._void_cache_env = None
+    if getattr(assets, "_void_cache_env", None) == assets.env and abs(t - getattr(assets, "_void_cache_t", -1e9)) < (1.0 / 24.0):
+        return
+    assets._void_cache_env = assets.env
+    assets._void_cache_t = t
+    neb_prog.set_float("u_time", t)
+    neb_prog.set_vec("u_resolution", (float(rw), float(rh)))
+    rl.begin_texture_mode(rt)
+    rl.clear_background(rl.Color(0, 0, 0, 0))
+    C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+    rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+    rl.begin_shader_mode(neb_prog.shader)
+    draw_fullscreen_quad(rw, rh)
+    rl.end_shader_mode()
+    rl.end_blend_mode()
+    rl.end_texture_mode()
+
+
 def draw_void(assets: RenderAssets, t: float) -> None:
     """Backdrop: dark void tinted per battlefield, or the bright sky for SKY."""
     w, h = rl.get_screen_width(), rl.get_screen_height()
-    prog = assets.sky_bg if env_spec(assets.env).sky_backdrop else assets.void
+    if env_spec(assets.env).sky_backdrop:
+        prog = assets.sky_bg
+        prog.set_float("u_time", t)
+        prog.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
+        rl.rl_disable_depth_mask()
+        rl.begin_shader_mode(prog.shader)
+        draw_fullscreen_quad(w, h)
+        rl.end_shader_mode()
+        rl.rl_enable_depth_mask()
+        return
+
+    prog = assets.void
     prog.set_float("u_time", t)
     prog.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
+    rt = getattr(assets, "_void_rt", None)
     rl.rl_disable_depth_mask()
-    rl.begin_shader_mode(prog.shader)
-    draw_fullscreen_quad(w, h)
-    rl.end_shader_mode()
+    if rt is not None:
+        prog.set_int("u_useNebulaTex", 1)
+        rl.begin_shader_mode(prog.shader)
+        rl.draw_texture_pro(
+            rt.texture,
+            rl.Rectangle(0, 0, float(rt.texture.width), -float(rt.texture.height)),
+            rl.Rectangle(0, 0, float(w), float(h)),
+            rl.Vector2(0, 0),
+            0.0,
+            rl.WHITE,
+        )
+        rl.end_shader_mode()
+    else:
+        prog.set_int("u_useNebulaTex", 0)
+        rl.begin_shader_mode(prog.shader)
+        draw_fullscreen_quad(w, h)
+        rl.end_shader_mode()
     rl.rl_enable_depth_mask()
 
 

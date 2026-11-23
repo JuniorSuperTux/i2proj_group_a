@@ -671,6 +671,68 @@ class TestTerrainConformingEffects(unittest.TestCase):
         t_mut.version += 1
         self.assertAlmostEqual(t_mut.decal_y_fast(0.0, 0.0, 0.035), 0.435, places=4)
 
+    def test_vectorized_height_lattices_match_scalar_and_prebake(self):
+        from xianqi.battle import terrain as T
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        for fn, builder in T._NP_HEIGHT_BUILDERS.items():
+            lat = T._get_base_height_lattice(fn)
+            self.assertEqual(len(lat), T._DECAL_GRID_N * T._DECAL_GRID_N)
+            for ix in range(0, T._DECAL_GRID_N, 8):
+                px = T._DECAL_GRID_MIN + ix * T._DECAL_GRID_STEP
+                for iz in range(0, T._DECAL_GRID_N, 8):
+                    pz = T._DECAL_GRID_MIN + iz * T._DECAL_GRID_STEP
+                    self.assertAlmostEqual(
+                        lat[ix * T._DECAL_GRID_N + iz],
+                        fn(px, pz),
+                        places=10,
+                        msg=f"mismatch for {fn.__name__} at ({px}, {pz})",
+                    )
+
+        for env in (Env.LAVA, Env.SEA, Env.SKY):
+            for arena in (Arena.IMPERIAL_PALACE, Arena.RIVERSIDE, Arena.BATTLE_SCARRED_LAND):
+                t = Terrain.for_arena(arena, env)
+                self.assertIsNotNone(t._decal_cell_max, f"{env.value}/{arena.value} not prebaked")
+                self.assertEqual(len(t._decal_cell_max), T._DECAL_CELL_N * T._DECAL_CELL_N)
+
+    def test_lane_quad_caches_vertices_and_invalidates_on_version_bump(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+        from xianqi.render.skill_fx import SkillRenderer
+
+        t = Terrain.for_arena(Arena.RIVERSIDE, Env.LAVA)
+        sr = SkillRenderer.__new__(SkillRenderer)
+        sr._terrain = t
+        sr.time = 0.0
+        sr.ground = SimpleNamespace(
+            shader=0,
+            set_float=lambda *a: None,
+            set_int=lambda *a: None,
+            set_vec=lambda *a: None,
+        )
+        fake_c = SimpleNamespace(
+            BeginShaderMode=lambda *a: None,
+            rlBegin=lambda *a: None,
+            rlColor4ub=lambda *a: None,
+            rlTexCoord2f=lambda *a: None,
+            rlVertex3f=lambda *a: None,
+            rlEnd=lambda *a: None,
+            EndShaderMode=lambda *a: None,
+        )
+        with patch("xianqi.render.skill_fx.C", fake_c):
+            with patch.object(t, "decal_y", wraps=t.decal_y) as spy:
+                sr._lane_quad((-10.0, 0.0, -5.0), (1.0, 0.0, 0.0), 12.0, 1.2, (1.0, 0.25, 0.15), terrain=t)
+                first_calls = spy.call_count
+                self.assertGreater(first_calls, 0)
+                sr._lane_quad((-10.0, 0.0, -5.0), (1.0, 0.0, 0.0), 12.0, 1.2, (1.0, 0.25, 0.15), terrain=t)
+                self.assertEqual(spy.call_count, first_calls)
+                t.version += 1
+                sr._lane_quad((-10.0, 0.0, -5.0), (1.0, 0.0, 0.0), 12.0, 1.2, (1.0, 0.25, 0.15), terrain=t)
+                self.assertGreater(spy.call_count, first_calls)
+
     def test_mark_cap_and_overlap_dedup_on_host_and_guest(self):
         from types import SimpleNamespace
         from xianqi.combat.engine import CameraShake, CombatEngine

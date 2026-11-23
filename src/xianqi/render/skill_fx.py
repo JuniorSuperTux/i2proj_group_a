@@ -89,7 +89,7 @@ class SkillRenderer:
             self._quad_cache.clear()
             flat_cache.clear()
             self._quad_terrain = terrain
-        n = 4 if r <= 1.2 else (8 if r <= 2.8 else (12 if r <= 5.0 else 16))
+        n = 4 if r <= 1.2 else (8 if r <= 2.8 else (10 if r <= 5.0 else 12))
         key = (id(terrain), getattr(terrain, "version", 0), round(x, 2), round(z, 2), round(r, 2), round(lift, 3))
         cached = self._quad_cache.pop(key, None)
         if cached is not None:
@@ -104,8 +104,17 @@ class SkillRenderer:
         hstep = 0.5 * step
         m = 2 * n + 3
         x0, z0 = x - r - hstep, z - r - hstep
+        ensure_cache = getattr(terrain, "_ensure_decal_cache", None)
+        if ensure_cache is not None:
+            ensure_cache()
+        cmax = getattr(terrain, "_decal_cell_max", None)
         cell_max = getattr(terrain, "decal_floor_cell_max", None)
-        if cell_max is not None:
+        max_p = (m - 1) * hstep
+        if cmax is not None and -20.0 <= x0 and x0 + max_p < 20.0 and -20.0 <= z0 and z0 + max_p < 20.0:
+            ix_list = [min(159, max(0, int((x0 + i * hstep + 20.0) * 4.0))) for i in range(m)]
+            iz_list = [min(159, max(0, int((z0 + j * hstep + 20.0) * 4.0))) for j in range(m)]
+            raw = [[cmax[ix * 160 + iz] for iz in iz_list] for ix in ix_list]
+        elif cell_max is not None:
             raw = [
                 [cell_max(x0 + i * hstep, z0 + j * hstep) for j in range(m)]
                 for i in range(m)
@@ -290,25 +299,48 @@ class SkillRenderer:
             n_len = max(4, min(32, int(math.ceil(length / 0.9))))
             n_w = 4
             u_max = length / 6.0
-            verts = []
-            for i in range(n_len + 1):
-                frac_l = i / n_len
-                along = frac_l * length
-                u = frac_l * u_max
-                cx, cz = start[0] + d[0] * along, start[2] + d[2] * along
-                row = []
-                for j in range(n_w + 1):
-                    v = j / n_w
-                    lat = -half_w + 2.0 * half_w * v
-                    px, pz = cx + side[0] * lat, cz + side[2] * lat
-                    py = ter.decal_y(px, pz, sample_r=0.35, lift=0.045)
-                    row.append((px, py, pz, u, v))
-                verts.append(row)
-            for i in range(n_len):
-                for j in range(n_w):
-                    for px, py, pz, u, v in (verts[i][j], verts[i][j + 1], verts[i + 1][j + 1], verts[i + 1][j]):
-                        C.rlTexCoord2f(u, v)
-                        C.rlVertex3f(px, py, pz)
+            lane_cache = getattr(self, "_lane_cache", None)
+            if lane_cache is None:
+                lane_cache = self._lane_cache = {}
+            if getattr(self, "_lane_terrain", None) is not ter:
+                lane_cache.clear()
+                self._lane_terrain = ter
+            lkey = (
+                id(ter), getattr(ter, "version", 0),
+                round(start[0], 2), round(start[2], 2),
+                round(d[0], 3), round(d[2], 3),
+                round(length, 2), round(half_w, 2),
+            )
+            quad_verts = lane_cache.pop(lkey, None)
+            if quad_verts is None:
+                verts = []
+                for i in range(n_len + 1):
+                    frac_l = i / n_len
+                    along = frac_l * length
+                    u = frac_l * u_max
+                    cx, cz = start[0] + d[0] * along, start[2] + d[2] * along
+                    row = []
+                    for j in range(n_w + 1):
+                        v = j / n_w
+                        lat = -half_w + 2.0 * half_w * v
+                        px, pz = cx + side[0] * lat, cz + side[2] * lat
+                        py = ter.decal_y(px, pz, sample_r=0.35, lift=0.045)
+                        row.append((px, py, pz, u, v))
+                    verts.append(row)
+                quad_verts = tuple(
+                    pt
+                    for i in range(n_len)
+                    for j in range(n_w)
+                    for pt in (verts[i][j], verts[i][j + 1], verts[i + 1][j + 1], verts[i + 1][j])
+                )
+                while len(lane_cache) >= 64:
+                    del lane_cache[next(iter(lane_cache))]
+            lane_cache[lkey] = quad_verts
+            rlTexCoord2f = C.rlTexCoord2f
+            rlVertex3f = C.rlVertex3f
+            for px, py, pz, u, v in quad_verts:
+                rlTexCoord2f(u, v)
+                rlVertex3f(px, py, pz)
         C.rlEnd()
         C.EndShaderMode()
 

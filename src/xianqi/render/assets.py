@@ -24,6 +24,7 @@ from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad
 
 log = logging.getLogger("xianqi.render")
 
+RT_HALF_SLOT = 12  # texture unit reserved for the half-res ray-tracing buffer
 DEPTH_SLOT = 13    # texture unit reserved for the post-process scene depth texture
 SHADOW_SLOT = 14   # texture unit reserved for the spotlight depth map
 
@@ -262,9 +263,15 @@ class RenderAssets:
         self.cam_view_pos = (0.0, 5.0, 5.0)
         self.gradient = self._prog(None, "ui_gradient.fs")
         self.void = self._prog(None, "dark_void.fs")
+        self.void_nebula = self._prog(None, "dark_void_nebula.fs")
         sp = env_spec(self.env)
-        self.void.set_vec("u_glow", sp.void_glow)
-        self.void.set_vec("u_base", sp.void_base)
+        for prog in (self.void, self.void_nebula):
+            prog.set_vec("u_glow", sp.void_glow)
+            prog.set_vec("u_base", sp.void_base)
+        self._void_rt = None
+        self._void_rt_size = (0, 0)
+        self._void_cache_t = -1e9
+        self._void_cache_env = None
         if not deferred:
             for _label, fn in self.steps():
                 fn()
@@ -312,10 +319,13 @@ class RenderAssets:
             self.decal = self._prog(None, "decal.fs")
             if not hasattr(self, "void") or self.void is None:
                 self.void = self._prog(None, "dark_void.fs")
+            if not hasattr(self, "void_nebula") or self.void_nebula is None:
+                self.void_nebula = self._prog(None, "dark_void_nebula.fs")
             if not hasattr(self, "gradient") or self.gradient is None:
                 self.gradient = self._prog(None, "ui_gradient.fs")
             self.fxaa = self._prog(None, "fxaa.fs")
             self.raytrace = self._prog(None, "raytrace.fs")
+            self.raytrace.set_int("u_rtHalfTex", RT_HALF_SLOT)
             self.raytrace.set_int("u_depthTex", DEPTH_SLOT)
 
         out += [("Compiling wood PBR + shadow shaders", shaders_wood),
@@ -428,6 +438,10 @@ class RenderAssets:
             prog.set_float("u_waveSpeed", s2.wave_speed)
         self.void.set_vec("u_glow", sp.void_glow)
         self.void.set_vec("u_base", sp.void_base)
+        if getattr(self, "void_nebula", None) is not None:
+            self.void_nebula.set_vec("u_glow", sp.void_glow)
+            self.void_nebula.set_vec("u_base", sp.void_base)
+        self._void_cache_env = None
 
     def set_calm_rects(self, rects, margin: float = 1.4) -> None:
         """World rects (x0, x1, z0, z1) where the battlefield surface stays flat so
@@ -656,6 +670,9 @@ class RenderAssets:
         for tex in self._arena_textures.values():
             C.UnloadTexture(tex)
         self._arena_textures.clear()
+        if getattr(self, "_void_rt", None) is not None:
+            rl.unload_render_texture(self._void_rt)
+            self._void_rt = None
         for m in self._meshes:
             m.unload()
         for t in self._textures:

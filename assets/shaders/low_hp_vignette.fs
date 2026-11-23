@@ -29,7 +29,7 @@ float noise(vec2 p) {
 float fbm(vec2 p) {
     float v = 0.0;
     float a = 0.5;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         v += a * noise(p);
         p *= 2.03;
         a *= 0.5;
@@ -37,12 +37,16 @@ float fbm(vec2 p) {
     return v;
 }
 
+float fbm2(vec2 p) {
+    return 0.5 * noise(p) + 0.25 * noise(p * 2.03);
+}
+
 // One blood splatter: a noisy blob, satellite droplets and a drip running down.
 // Returns coverage 0..1; `wet` receives a highlight term for the glossy rim.
 float splatter(vec2 p, vec2 centre, float radius, float seed, float grow, out float wet) {
     vec2 q = p - centre;
     float ang = atan(q.y, q.x);
-    float edge = radius * grow * (0.75 + 0.45 * fbm(vec2(ang * 1.7 + seed * 13.0, seed * 7.0)));
+    float edge = radius * grow * (0.75 + 0.45 * fbm2(vec2(ang * 1.7 + seed * 13.0, seed * 7.0)));
     float r = length(q);
     float blob = 1.0 - smoothstep(edge * 0.85, edge, r);
     // satellite droplets flung outward
@@ -73,13 +77,18 @@ void main() {
     // Elliptical distance: 0 at centre, ~0.71 at edge midpoints, 1.0 at corners.
     vec2 c = uv - 0.5;
     float d = length(c) * 1.41421;
+    float reach = mix(1.15, 0.74, u_intensity);
+    if (d < min(reach - 0.46, 0.45)) discard;
+
     float aspect = u_resolution.x / u_resolution.y;
     vec2 nc = c * vec2(aspect, 1.0);
 
     // Dark corner vision: organic stain edge creeping inward as HP drops.
-    float stain = fbm(nc * 3.5 + vec2(u_time * 0.05, -u_time * 0.03));
-    float reach = mix(1.15, 0.74, u_intensity);
-    float dark = smoothstep(reach - 0.30, reach + 0.18, d + (stain - 0.5) * 0.30);
+    float dark = 0.0;
+    if (d >= reach - 0.46) {
+        float stain = fbm(nc * 3.5 + vec2(u_time * 0.05, -u_time * 0.03));
+        dark = smoothstep(reach - 0.30, reach + 0.18, d + (stain - 0.5) * 0.30);
+    }
 
     // Heartbeat pulse: faster and stronger near death.
     float rate = mix(3.0, 7.5, u_intensity);
@@ -90,25 +99,33 @@ void main() {
     // grows in over ~0.3 intensity and never covers the centre of the view.
     float blood = 0.0;
     float gloss = 0.0;
-    for (int i = 0; i < 8; ++i) {
-        float fi = float(i);
-        float side = mod(fi, 4.0);
-        float t = 0.15 + 0.85 * hash(vec2(fi, 4.2));
-        vec2 centre;
-        if (side < 1.0)      centre = vec2(-0.5 * aspect - 0.02, -0.45 + 0.9 * t);   // just past the left edge
-        else if (side < 2.0) centre = vec2( 0.5 * aspect + 0.02, -0.45 + 0.9 * t);   // right edge
-        else if (side < 3.0) centre = vec2((-0.45 + 0.9 * t) * aspect, 0.52);        // top edge
-        else                 centre = vec2((-0.45 + 0.9 * t) * aspect, -0.52);       // bottom edge
-        float threshold = 0.10 + 0.10 * fi;                 // splatters build up gradually as HP drains
-        float grow = clamp((u_intensity - threshold) / 0.35, 0.0, 1.0);
-        if (grow <= 0.0) continue;
-        float radius = 0.05 + 0.05 * hash(vec2(fi, 1.3));
-        float wet;
-        float cov = splatter(nc, centre, radius, fi + 1.0, grow, wet);
-        blood = max(blood, cov * (0.55 + 0.45 * grow));
-        gloss = max(gloss, wet * grow);
+    if (d > 0.45 && u_intensity > 0.10) {
+        for (int i = 0; i < 8; ++i) {
+            float fi = float(i);
+            float side = mod(fi, 4.0);
+            float t = 0.15 + 0.85 * hash(vec2(fi, 4.2));
+            vec2 centre;
+            if (side < 1.0)      centre = vec2(-0.5 * aspect - 0.02, -0.45 + 0.9 * t);   // just past the left edge
+            else if (side < 2.0) centre = vec2( 0.5 * aspect + 0.02, -0.45 + 0.9 * t);   // right edge
+            else if (side < 3.0) centre = vec2((-0.45 + 0.9 * t) * aspect, 0.52);        // top edge
+            else                 centre = vec2((-0.45 + 0.9 * t) * aspect, -0.52);       // bottom edge
+            float threshold = 0.10 + 0.10 * fi;                 // splatters build up gradually as HP drains
+            float grow = clamp((u_intensity - threshold) / 0.35, 0.0, 1.0);
+            if (grow <= 0.0) continue;
+            float radius = 0.05 + 0.05 * hash(vec2(fi, 1.3));
+            vec2 q = nc - centre;
+            float rg = radius * grow;
+            float maxX = rg * 2.20 + radius * 0.25;
+            float maxUp = rg * 2.20 + radius * 0.25;
+            float maxDown = rg * 3.45 + radius * 0.12;
+            if (abs(q.x) > maxX || q.y > maxUp || -q.y > maxDown) continue;
+            float wet;
+            float cov = splatter(nc, centre, radius, fi + 1.0, grow, wet);
+            blood = max(blood, cov * (0.55 + 0.45 * grow));
+            gloss = max(gloss, wet * grow);
+        }
+        blood *= smoothstep(0.45, 0.75, d);                 // stays at the borders, centre stays clear
     }
-    blood *= smoothstep(0.45, 0.75, d);                     // stays at the borders, centre stays clear
 
     vec3 stainColor = vec3(0.02, 0.0, 0.005);
     vec3 pulseColor = vec3(0.85, 0.03, 0.08);
@@ -120,7 +137,7 @@ void main() {
     vec3 color = mix(stainColor, pulseColor, clamp(redA / (darkA + redA + 1e-4), 0.0, 1.0));
 
     // Thin film: translucent dark red with a glossy rim and a little density noise.
-    float film = 0.55 + 0.45 * fbm(nc * 22.0);
+    float film = (blood > 0.001) ? (0.55 + 0.45 * fbm2(nc * 22.0)) : 0.55;
     float bloodA = clamp(blood * 0.42 * film, 0.0, 0.42);
     color = mix(color, bloodColor + vec3(0.30, 0.10, 0.10) * gloss, bloodA / max(alpha + bloodA, 1e-4));
     alpha = clamp(alpha + bloodA * (1.0 - alpha) + gloss * 0.12, 0.0, 0.9);
