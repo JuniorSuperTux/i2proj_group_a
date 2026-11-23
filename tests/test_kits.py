@@ -643,6 +643,83 @@ class TestTerrainConformingEffects(unittest.TestCase):
         self.assertAlmostEqual(cam.cam.target.y, 3.2, places=3)
         self.assertGreaterEqual(cam.cam.position.y, 11.19)
 
+    def test_decal_y_fast_clears_terrain_and_invalidates_on_version_bump(self):
+        from xianqi.battle.terrain import Box
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        coords = (-12.37, -7.13, -2.61, 0.13, 3.71, 8.89, 12.14)
+        for env in (Env.LAVA, Env.SEA, Env.SKY):
+            for arena in (Arena.IMPERIAL_PALACE, Arena.RIVERSIDE, Arena.BATTLE_SCARRED_LAND):
+                t = Terrain.for_arena(arena, env)
+                for px in coords:
+                    for pz in coords:
+                        self.assertGreaterEqual(
+                            t.decal_y_fast(px, pz, 0.035),
+                            t.floor_y(px, pz, include_water=True, pad=0.45, max_step=0.95) + 0.015,
+                            f"{env.value}/{arena.value} at ({px},{pz})",
+                        )
+
+        t_mut = Terrain(boxes=[])
+        self.assertAlmostEqual(t_mut.decal_y_fast(0.0, 0.0, 0.035), 0.035, places=4)
+        prev_key = t_mut._decal_cache_key
+        t_mut.add_tower(5.0, 5.0)
+        t_mut.decal_y_fast(0.0, 0.0, 0.035)
+        self.assertNotEqual(t_mut._decal_cache_key, prev_key)
+        self.assertEqual(t_mut._decal_cache_key, (t_mut.version, len(t_mut.boxes)))
+        t_mut.boxes.append(Box(-1.0, 1.0, -1.0, 1.0, 0.4, "wall"))
+        t_mut.version += 1
+        self.assertAlmostEqual(t_mut.decal_y_fast(0.0, 0.0, 0.035), 0.435, places=4)
+
+    def test_mark_cap_and_overlap_dedup_on_host_and_guest(self):
+        from types import SimpleNamespace
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import Fighter
+        from xianqi.game.pieces import Side
+
+        def _make_eng(authoritative: bool):
+            vfx = SimpleNamespace(particles=[], projectiles=[], trails={}, nukes=[], burns=[],
+                                  shockwaves=[], flashes=[], sparks=[], arcs=[], slashes=[],
+                                  stabs=[], cones=[], ghosts=[], gales=[])
+            state = BattleState.create(Kind.GENERAL, Kind.GENERAL, seed=9)
+            red = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(-2.0, 0.0, 0.0))
+            blk = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(2.0, 0.0, 0.0))
+            return CombatEngine(state, {Side.RED: red, Side.BLACK: blk}, vfx, CameraShake(),
+                                authoritative=authoritative)
+
+        host = _make_eng(True)
+        guest = _make_eng(False)
+
+        host.add_mark(1.0, 2.0, 0.91, "scorch", 0)
+        host.add_mark(1.15, 2.10, 0.91, "scorch", 0)     # overlaps within 0.45 * r
+        self.assertEqual(len(host.marks), 1)
+        self.assertEqual(sum(1 for ev in host.net_events if ev.get("e") == "mark"), 1)
+
+        # Different owner or kind at the same spot is kept
+        host.add_mark(1.0, 2.0, 0.91, "scorch", 1)
+        host.add_mark(1.0, 2.0, 0.91, "stain", 0)
+        self.assertEqual(len(host.marks), 3)
+        for ev in host.net_events:
+            guest.on_net_event(ev)
+        self.assertEqual(len(guest.marks), 3)
+
+        host.net_events.clear()
+        for i in range(75):
+            x = (i % 10) * 2.5 - 11.0
+            z = (i // 10) * 2.5 - 10.0
+            host.add_mark(x, z, 0.91, "scorch", 0)
+        self.assertEqual(len(host.marks), 60)
+        for ev in host.net_events:
+            guest.on_net_event(ev)
+        self.assertEqual(len(guest.marks), 60)
+
+        # Guest receiving > 60 direct mark events stays capped at 60 too
+        for i in range(80):
+            x = (i % 10) * 2.5 - 11.0
+            z = (i // 10) * 2.5 - 10.0
+            guest.on_net_event({"e": "mark", "a": [x, z, 0.91, "scorch", 1]})
+        self.assertEqual(len(guest.marks), 60)
+
 
 class TestSoldierUltForceField(unittest.TestCase):
     @staticmethod

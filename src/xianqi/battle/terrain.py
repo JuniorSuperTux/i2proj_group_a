@@ -24,6 +24,12 @@ MAX_TOWERS = 4
 WALK_SLOPE_DEG = 42.0     # slopes <= 42 deg are walkable; steeper slopes require climbing
 WALK_SLOPE_COS = math.cos(math.radians(WALK_SLOPE_DEG))
 
+_DECAL_GRID_MIN = -20.0
+_DECAL_GRID_MAX = 20.0
+_DECAL_GRID_STEP = 0.25
+_DECAL_GRID_INV = 4.0
+_DECAL_GRID_N = 161
+
 
 def _smoothstep(e0: float, e1: float, x: float) -> float:
     t = max(0.0, min(1.0, (x - e0) / (e1 - e0)))
@@ -790,6 +796,10 @@ class Terrain:
     version: int = 0                         # bumps when a structure is added (render rebuild)
     height_fn: Callable[[float, float], float] | None = None
     water_fn: Callable[[float, float], float | None] | None = None
+    water_above_height: bool = True
+    _decal_grid: list[float | None] | None = field(default=None, init=False, repr=False)
+    _decal_cache_key: tuple[int, int] | None = field(default=None, init=False, repr=False)
+    _decal_boxes: tuple | None = field(default=None, init=False, repr=False)
 
     @classmethod
     def for_arena(cls, arena, env=None) -> "Terrain":
@@ -811,7 +821,11 @@ class Terrain:
         entry = table.get((e, a))
         if entry is not None:
             layout_fn, hfn, wfn = entry
-            return cls(boxes=layout_fn(), height_fn=hfn, water_fn=wfn)
+            water_above = (e, a) not in (
+                (Env.SEA, Arena.RIVERSIDE),
+                (Env.SEA, Arena.BATTLE_SCARRED_LAND),
+            )
+            return cls(boxes=layout_fn(), height_fn=hfn, water_fn=wfn, water_above_height=water_above)
         return cls(boxes=default_layout())
 
     def towers(self) -> list[Box]:
@@ -873,28 +887,121 @@ class Terrain:
     ) -> float:
         """Walkable surface or low platform/water elevation at (x, z) for ground VFX, targeting & pickups."""
         g = self.surface_y(x, z)
-        if include_water:
-            wy = self.water_level(x, z)
+        if include_water and self.water_above_height and self.water_fn is not None:
+            wy = self.water_fn(x, z)
             if wy is not None and wy > g:
                 g = wy
         for b in self.boxes:
-            if b.contains_xz(x, z, pad):
-                top = self._effective_box_top(b, x, z)
-                if top <= g + max_step and b.base <= g + max_step and top > g:
+            if not (b.x0 - pad <= x <= b.x1 + pad and b.z0 - pad <= z <= b.z1 + pad):
+                continue
+            if b.base > g + max_step:
+                continue
+            if b.decal_top is not None or b.ramp_z is None:
+                top = b.decal_top if b.decal_top is not None else b.top
+                if top <= g or top > g + max_step:
+                    continue
+                if b.contains_xz(x, z, pad):
+                    g = top
+            elif b.contains_xz(x, z, pad):
+                top = b.top_at(x, z)
+                if g < top <= g + max_step:
                     g = top
         return g
 
+    def _ensure_decal_cache(self) -> None:
+        key = (self.version, len(self.boxes))
+        if self._decal_cache_key == key and self._decal_grid is not None:
+            return
+        self._decal_cache_key = key
+        self._decal_grid = [None] * (_DECAL_GRID_N * _DECAL_GRID_N)
+        pad = 0.45
+        entries = []
+        for b in self.boxes:
+            static_top = (
+                b.decal_top
+                if b.decal_top is not None
+                else (b.top if b.ramp_z is None else None)
+            )
+            entries.append((b, b.x0 - pad, b.x1 + pad, b.z0 - pad, b.z1 + pad, b.base, static_top))
+        self._decal_boxes = tuple(entries)
+
+    def _decal_cell(self, ix: int, iz: int) -> float:
+        grid = self._decal_grid
+        idx = ix * _DECAL_GRID_N + iz
+        val = grid[idx]
+        if val is not None:
+            return val
+        px = _DECAL_GRID_MIN + ix * _DECAL_GRID_STEP
+        pz = _DECAL_GRID_MIN + iz * _DECAL_GRID_STEP
+        g = self.height_fn(px, pz) if self.height_fn is not None else 0.0
+        if self.water_above_height and self.water_fn is not None:
+            wy = self.water_fn(px, pz)
+            if wy is not None and wy > g:
+                g = wy
+        max_step = 0.95
+        for b, x0p, x1p, z0p, z1p, base, static_top in self._decal_boxes:
+            if not (x0p <= px <= x1p and z0p <= pz <= z1p):
+                continue
+            if base > g + max_step:
+                continue
+            if static_top is not None:
+                if static_top <= g or static_top > g + max_step:
+                    continue
+                if b.contains_xz(px, pz, 0.45):
+                    g = static_top
+            elif b.contains_xz(px, pz, 0.45):
+                top = b.top_at(px, pz)
+                if g < top <= g + max_step:
+                    g = top
+        grid[idx] = g
+        return g
+
+    def decal_floor_cell_max(self, x: float, z: float) -> float:
+        """Conservative cached floor_y over the 0.25 m lattice cell enclosing (x, z)."""
+        if _DECAL_GRID_MIN <= x < _DECAL_GRID_MAX and _DECAL_GRID_MIN <= z < _DECAL_GRID_MAX:
+            self._ensure_decal_cache()
+            ix = min(_DECAL_GRID_N - 2, max(0, int((x - _DECAL_GRID_MIN) * _DECAL_GRID_INV)))
+            iz = min(_DECAL_GRID_N - 2, max(0, int((z - _DECAL_GRID_MIN) * _DECAL_GRID_INV)))
+            cell = self._decal_cell
+            return max(
+                cell(ix, iz),
+                cell(ix + 1, iz),
+                cell(ix, iz + 1),
+                cell(ix + 1, iz + 1),
+            )
+        return self.floor_y(x, z, include_water=True, pad=0.45, max_step=0.95)
+
+    def decal_y_fast(self, x: float, z: float, lift: float = 0.035) -> float:
+        """Fast conservative decal elevation from the lazy 0.25 m terrain lattice."""
+        return self.decal_floor_cell_max(x, z) + lift
+
     def decal_y(self, x: float, z: float, sample_r: float = 0.35, lift: float = 0.045) -> float:
         """Conservative elevation over a local footprint so ground decals stay above sloped meshes."""
-        if sample_r > 1e-3:
-            d = sample_r
-            pts = (
-                (x, z),
-                (x - d, z - d), (x + d, z - d), (x - d, z + d), (x + d, z + d),
-                (x - d, z), (x + d, z), (x, z - d), (x, z + d),
-            )
-        else:
-            pts = ((x, z),)
+        if sample_r <= 1e-3:
+            return self.floor_y(x, z, include_water=True, pad=0.45, max_step=0.95) + lift
+        if (
+            _DECAL_GRID_MIN + sample_r <= x <= _DECAL_GRID_MAX - sample_r
+            and _DECAL_GRID_MIN + sample_r <= z <= _DECAL_GRID_MAX - sample_r
+        ):
+            self._ensure_decal_cache()
+            ix0 = max(0, math.floor((x - sample_r - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            ix1 = min(_DECAL_GRID_N - 1, math.ceil((x + sample_r - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            iz0 = max(0, math.floor((z - sample_r - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            iz1 = min(_DECAL_GRID_N - 1, math.ceil((z + sample_r - _DECAL_GRID_MIN) * _DECAL_GRID_INV))
+            cell = self._decal_cell
+            best = cell(ix0, iz0)
+            for ix in range(ix0, ix1 + 1):
+                for iz in range(iz0, iz1 + 1):
+                    v = cell(ix, iz)
+                    if v > best:
+                        best = v
+            return best + lift
+        d = sample_r
+        pts = (
+            (x, z),
+            (x - d, z - d), (x + d, z - d), (x - d, z + d), (x + d, z + d),
+            (x - d, z), (x + d, z), (x, z - d), (x, z + d),
+        )
         return max(self.floor_y(px, pz, include_water=True, pad=0.45, max_step=0.95) for px, pz in pts) + lift
 
     def surface_normal(self, x: float, z: float) -> tuple[float, float, float]:

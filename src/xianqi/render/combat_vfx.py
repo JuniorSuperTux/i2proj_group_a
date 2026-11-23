@@ -32,6 +32,11 @@ BURN_LIFE = 3.0
 BURN_DPS = 10.0
 ARC_SPEED = 18.0
 MAX_PARTICLES = 1000
+_SHOCKWAVE_SEGS = 32
+_SHOCKWAVE_CS = tuple(
+    (math.cos(2.0 * math.pi * j / _SHOCKWAVE_SEGS), math.sin(2.0 * math.pi * j / _SHOCKWAVE_SEGS))
+    for j in range(_SHOCKWAVE_SEGS)
+)
 
 
 def _taper(u: float) -> float:
@@ -65,6 +70,8 @@ class BurnDecal:
     dps: float = BURN_DPS
     max_life: float = BURN_LIFE
     radius: float = BURN_RADIUS
+    _grid_key: tuple | None = None
+    _grid_verts: list | None = None
 
 
 @dataclass
@@ -725,10 +732,12 @@ class VFXSystem:
                     C.DrawCube(p.pos, p.size, p.size, p.size, _c(p.color))
 
     def _draw_burns(self) -> None:
+        if not self.burns:
+            return
         self.burn_sh.set_float("u_time", self.time)
-        C.rlSetTexture(self.noise_tex.id)
         ter = self._terrain
         has_terrain = ter is not None and (ter.height_fn is not None or ter.boxes or ter.water_fn is not None)
+        ter_key = (id(ter), getattr(ter, "version", 0), len(ter.boxes)) if has_terrain else None
         for b in self.burns:
             self.burn_sh.set_float("u_lifeTime", 3.0 * b.life / max(b.max_life, 1e-3))   # shader fades over 3 s
             self.burn_sh.set_float("u_seed", (math.sin(b.pos[0] * 12.9898 + b.pos[2] * 78.233) * 43758.5453) % 1.0)
@@ -741,19 +750,22 @@ class VFXSystem:
                 self._quad((x - R, y, z - R), (x - R, y, z + R), (x + R, y, z + R), (x + R, y, z - R))
             else:
                 n = 4
-                step = (2.0 * R) / n
                 inv_n = 1.0 / n
-                verts = [
-                    [
-                        (
-                            x - R + i * step,
-                            ter.decal_y(x - R + i * step, z - R + j * step, sample_r=0.25, lift=0.04),
-                            z - R + j * step,
-                        )
-                        for j in range(n + 1)
+                if b._grid_key != ter_key or b._grid_verts is None:
+                    step = (2.0 * R) / n
+                    b._grid_verts = [
+                        [
+                            (
+                                x - R + i * step,
+                                ter.decal_y(x - R + i * step, z - R + j * step, sample_r=0.25, lift=0.04),
+                                z - R + j * step,
+                            )
+                            for j in range(n + 1)
+                        ]
+                        for i in range(n + 1)
                     ]
-                    for i in range(n + 1)
-                ]
+                    b._grid_key = ter_key
+                verts = b._grid_verts
                 for i in range(n):
                     u0, u1 = i * inv_n, (i + 1) * inv_n
                     for j in range(n):
@@ -793,34 +805,63 @@ class VFXSystem:
             self._crescent(center, f, r_out * 0.35, 0.35 * size, 1.0 - age / life)
 
     def _draw_shockwaves(self) -> None:
+        if not self.shockwaves:
+            return
         ter = self._terrain
         has_terrain = ter is not None and (ter.height_fn is not None or ter.boxes or ter.water_fn is not None)
+        decal_fast = getattr(ter, "decal_y_fast", None) if has_terrain else None
+        decal_slow = ter.decal_y if has_terrain else None
+        rlColor4ub = C.rlColor4ub
+        rlVertex3f = C.rlVertex3f
+        sin = math.sin
+        pi = math.pi
+        cs_list = _SHOCKWAVE_CS
+        n = _SHOCKWAVE_SEGS
+        C.rlBegin(rl.RL_QUADS)
         for pos, age, size, rgb in self.shockwaves:
             t = age / 0.6
             R = (0.4 + 4.0 * t) * size
-            w = (0.5 * (1.0 - t) + 0.1) * size
-            col = _c(rgb, 200 * (1.0 - t))
-            C.rlBegin(rl.RL_QUADS)
-            n = 40
-            lift = 0.15 * math.sin(t * math.pi)
-            base_y = pos[1]
-            for j in range(n):
-                a0, a1 = 2 * math.pi * j / n, 2 * math.pi * (j + 1) / n
-                c0, s0, c1, s1 = math.cos(a0), math.sin(a0), math.cos(a1), math.sin(a1)
-                ix0, iz0 = pos[0] + c0 * (R - w), pos[2] + s0 * (R - w)
-                ix1, iz1 = pos[0] + c1 * (R - w), pos[2] + s1 * (R - w)
-                ox1, oz1 = pos[0] + c1 * R, pos[2] + s1 * R
-                ox0, oz0 = pos[0] + c0 * R, pos[2] + s0 * R
-                if has_terrain:
-                    yi0 = max(base_y, ter.decal_y(ix0, iz0, sample_r=0.20, lift=0.035))
-                    yi1 = max(base_y, ter.decal_y(ix1, iz1, sample_r=0.20, lift=0.035))
-                    yo1 = max(base_y, ter.decal_y(ox1, oz1, sample_r=0.20, lift=0.035)) + lift
-                    yo0 = max(base_y, ter.decal_y(ox0, oz0, sample_r=0.20, lift=0.035)) + lift
+            r_in = R - (0.5 * (1.0 - t) + 0.1) * size
+            a = int(max(0.0, min(255.0, 200.0 * (1.0 - t))))
+            rlColor4ub(int(rgb[0]), int(rgb[1]), int(rgb[2]), a)
+            lift = 0.15 * sin(t * pi)
+            px, base_y, pz = pos[0], pos[1], pos[2]
+            if has_terrain:
+                ring = []
+                if decal_fast is not None:
+                    for c, s in cs_list:
+                        ix, iz = px + c * r_in, pz + s * r_in
+                        ox, oz = px + c * R, pz + s * R
+                        yi = decal_fast(ix, iz, 0.035)
+                        if base_y > yi:
+                            yi = base_y
+                        yo = decal_fast(ox, oz, 0.035)
+                        if base_y > yo:
+                            yo = base_y
+                        ring.append((ix, yi, iz, ox, yo + lift, oz))
                 else:
-                    yi0 = yi1 = max(0.03, base_y)
-                    yo0 = yo1 = max(0.03, base_y) + lift
-                self._quad((ix0, yi0, iz0), (ix1, yi1, iz1), (ox1, yo1, oz1), (ox0, yo0, oz0), color=col)
-            C.rlEnd()
+                    for c, s in cs_list:
+                        ix, iz = px + c * r_in, pz + s * r_in
+                        ox, oz = px + c * R, pz + s * R
+                        yi = decal_slow(ix, iz, sample_r=0.20, lift=0.035)
+                        if base_y > yi:
+                            yi = base_y
+                        yo = decal_slow(ox, oz, sample_r=0.20, lift=0.035)
+                        if base_y > yo:
+                            yo = base_y
+                        ring.append((ix, yi, iz, ox, yo + lift, oz))
+            else:
+                yi = 0.03 if base_y < 0.03 else base_y
+                yo = yi + lift
+                ring = [(px + c * r_in, yi, pz + s * r_in, px + c * R, yo, pz + s * R) for c, s in cs_list]
+            for j in range(n):
+                v0 = ring[j]
+                v1 = ring[(j + 1) % n]
+                rlVertex3f(v0[0], v0[1], v0[2])
+                rlVertex3f(v1[0], v1[1], v1[2])
+                rlVertex3f(v1[3], v1[4], v1[5])
+                rlVertex3f(v0[3], v0[4], v0[5])
+        C.rlEnd()
 
     def _draw_cones(self) -> None:
         C.BeginBlendMode(C.BLEND_ADDITIVE)

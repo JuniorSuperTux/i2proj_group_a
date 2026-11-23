@@ -178,11 +178,22 @@ class CombatEngine:
         if self.authoritative:
             self.net_events.append(ent.net())
 
+    def _store_mark(self, x: float, z: float, r: float, kind: str, owner: int) -> bool:
+        for i, (mx, mz, mr, mkind, mowner) in enumerate(self.marks):
+            if mkind == kind and mowner == owner and mr >= r - 1e-3:
+                thresh = min(r, mr) * 0.45
+                if (x - mx) ** 2 + (z - mz) ** 2 <= thresh * thresh:
+                    self.marks.append(self.marks.pop(i))
+                    return False
+        self.marks.append((x, z, r, kind, owner))
+        if len(self.marks) > 60:
+            self.marks = self.marks[-60:]
+        return True
+
     def add_mark(self, x: float, z: float, r: float, kind: str, owner) -> None:
-        self.marks.append((x, z, r, kind, int(owner)))
-        self.marks = self.marks[-60:]
-        if self.authoritative:
-            self.net_events.append({"e": "mark", "a": [round(x, 2), round(z, 2), round(r, 2), kind, int(owner)]})
+        own = int(owner)
+        if self._store_mark(x, z, r, kind, own) and self.authoritative:
+            self.net_events.append({"e": "mark", "a": [round(x, 2), round(z, 2), round(r, 2), kind, own]})
 
     def on_net_event(self, ev: dict) -> None:
         """Guest: rebuild entities / marks the host spawned."""
@@ -195,7 +206,7 @@ class CombatEngine:
         elif ev.get("e") == "mark":
             a = ev.get("a")
             if isinstance(a, list) and len(a) == 5:
-                self.marks.append((float(a[0]), float(a[1]), float(a[2]), str(a[3]), int(a[4])))
+                self._store_mark(float(a[0]), float(a[1]), float(a[2]), str(a[3]), int(a[4]))
 
     def fx_impact(self, p, r: float, kind: str, owner=0) -> None:
         v = self.vfx

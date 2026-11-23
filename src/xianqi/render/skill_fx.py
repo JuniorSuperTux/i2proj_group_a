@@ -42,6 +42,7 @@ class SkillRenderer:
         self._terrain = None
         self._quad_terrain = None
         self._quad_cache: dict = {}
+        self._flat_cache: dict = {}
         spear = combat_assets.manifest["weapons"].get("horse/spear")
         self.spear_model = combat_assets.weapon_model(spear["file"]) if spear else None
         jian = combat_assets.manifest["weapons"].get("advisor/sword")
@@ -81,54 +82,70 @@ class SkillRenderer:
     # -- helpers ------------------------------------------------------------------------
     def _build_floor_grid(self, terrain, x: float, z: float, r: float, lift: float):
         """Subdivide a floor decal over [x-r, x+r] x [z-r, z+r] so it conforms to slopes & low platforms."""
+        flat_cache = getattr(self, "_flat_cache", None)
+        if flat_cache is None:
+            flat_cache = self._flat_cache = {}
         if getattr(self, "_quad_terrain", None) is not terrain:
             self._quad_cache.clear()
+            flat_cache.clear()
             self._quad_terrain = terrain
         n = 4 if r <= 1.2 else (8 if r <= 2.8 else (12 if r <= 5.0 else 16))
         key = (id(terrain), getattr(terrain, "version", 0), round(x, 2), round(z, 2), round(r, 2), round(lift, 3))
-        cached = self._quad_cache.get(key)
+        cached = self._quad_cache.pop(key, None)
         if cached is not None:
+            self._quad_cache[key] = cached
             return cached
-        if len(self._quad_cache) > 256:
-            self._quad_cache.clear()
+        while len(self._quad_cache) >= 512:
+            evicted = next(iter(self._quad_cache))
+            del self._quad_cache[evicted]
+            flat_cache.pop(evicted, None)
 
         step = (2.0 * r) / n
         hstep = 0.5 * step
         m = 2 * n + 3
         x0, z0 = x - r - hstep, z - r - hstep
-        x1, z1 = x + r + hstep, z + r + hstep
-        pad = 0.45
-        boxes = [
-            b
-            for b in terrain.boxes
-            if b.x1 + pad >= x0 and b.x0 - pad <= x1 and b.z1 + pad >= z0 and b.z0 - pad <= z1
-        ]
-        hfn = terrain.height_fn
-        wfn = terrain.water_fn
-        raw = []
-        for i in range(m):
-            px = x0 + i * hstep
-            p_boxes = [b for b in boxes if b.x0 - pad <= px <= b.x1 + pad]
-            row = []
-            for j in range(m):
-                pz = z0 + j * hstep
-                g = hfn(px, pz) if hfn is not None else 0.0
-                if wfn is not None:
-                    wy = wfn(px, pz)
-                    if wy is not None and wy > g:
-                        g = wy
-                for b in p_boxes:
-                    if b.z0 - pad <= pz <= b.z1 + pad and b.contains_xz(px, pz, pad):
-                        btop = terrain._effective_box_top(b, px, pz)
-                        if btop <= g + 0.95 and b.base <= g + 0.95 and btop > g:
-                            g = btop
-                row.append(g)
-            raw.append(row)
+        cell_max = getattr(terrain, "decal_floor_cell_max", None)
+        if cell_max is not None:
+            raw = [
+                [cell_max(x0 + i * hstep, z0 + j * hstep) for j in range(m)]
+                for i in range(m)
+            ]
+        else:
+            x1, z1 = x + r + hstep, z + r + hstep
+            pad = 0.45
+            boxes = [
+                b
+                for b in terrain.boxes
+                if b.x1 + pad >= x0 and b.x0 - pad <= x1 and b.z1 + pad >= z0 and b.z0 - pad <= z1
+            ]
+            hfn = terrain.height_fn
+            wfn = terrain.water_fn
+            raw = []
+            for i in range(m):
+                px = x0 + i * hstep
+                p_boxes = [b for b in boxes if b.x0 - pad <= px <= b.x1 + pad]
+                row = []
+                for j in range(m):
+                    pz = z0 + j * hstep
+                    g = hfn(px, pz) if hfn is not None else 0.0
+                    if wfn is not None:
+                        wy = wfn(px, pz)
+                        if wy is not None and wy > g:
+                            g = wy
+                    for b in p_boxes:
+                        if b.z0 - pad <= pz <= b.z1 + pad and b.contains_xz(px, pz, pad):
+                            btop = terrain._effective_box_top(b, px, pz)
+                            if btop <= g + 0.95 and b.base <= g + 0.95 and btop > g:
+                                g = btop
+                    row.append(g)
+                raw.append(row)
 
         inv_n = 1.0 / n
         bx = x - r
         bz = z - r
         verts = []
+        min_py = float("inf")
+        max_py = -float("inf")
         for i in range(n + 1):
             px = bx + i * step
             u = i * inv_n
@@ -142,6 +159,10 @@ class SkillRenderer:
                     r0[vj + 1], r1[vj + 1], r2[vj + 1],
                     r0[vj + 2], r1[vj + 2], r2[vj + 2],
                 ) + lift
+                if py < min_py:
+                    min_py = py
+                if py > max_py:
+                    max_py = py
                 vrow.append(((px, py, bz + j * step), u, j * inv_n))
             verts.append(vrow)
 
@@ -156,7 +177,35 @@ class SkillRenderer:
             for j in range(n)
         )
         self._quad_cache[key] = quads
+        flat_cache[key] = max_py if (max_py - min_py) < 1e-4 else None
         return quads
+
+    def _emit_floor_quad_verts(self, ter, x: float, z: float, r: float, lift: float, rlTexCoord2f, rlVertex3f) -> None:
+        if ter is None or (ter.height_fn is None and not ter.boxes and ter.water_fn is None):
+            y = lift
+        else:
+            quads = self._build_floor_grid(ter, x, z, r, lift)
+            key = (id(ter), getattr(ter, "version", 0), round(x, 2), round(z, 2), round(r, 2), round(lift, 3))
+            y = self._flat_cache.get(key)
+            if y is None:
+                for p00, u0, v0, p01, u1, v1, p11, u2, v2, p10, u3, v3 in quads:
+                    rlTexCoord2f(u0, v0)
+                    rlVertex3f(p00[0], p00[1], p00[2])
+                    rlTexCoord2f(u1, v1)
+                    rlVertex3f(p01[0], p01[1], p01[2])
+                    rlTexCoord2f(u2, v2)
+                    rlVertex3f(p11[0], p11[1], p11[2])
+                    rlTexCoord2f(u3, v3)
+                    rlVertex3f(p10[0], p10[1], p10[2])
+                return
+        rlTexCoord2f(0.0, 0.0)
+        rlVertex3f(x - r, y, z - r)
+        rlTexCoord2f(0.0, 1.0)
+        rlVertex3f(x - r, y, z + r)
+        rlTexCoord2f(1.0, 1.0)
+        rlVertex3f(x + r, y, z + r)
+        rlTexCoord2f(1.0, 0.0)
+        rlVertex3f(x + r, y, z - r)
 
     def _floor_quad(self, x, z, r, mode, color, life=1.0, fill=0.0, seed=0.0, y=None, terrain=None) -> None:
         lift = y if y is not None else (0.035 if mode in (1, 2) else (0.05 if mode == 0 else 0.045))
@@ -168,26 +217,55 @@ class SkillRenderer:
         g.set_float("u_life", life)
         g.set_float("u_fill", fill)
         g.set_float("u_seed", seed)
+        g.set_int("u_batchMarks", 0)
         C.BeginShaderMode(g.shader)
         C.rlBegin(rl.RL_QUADS)
         C.rlColor4ub(255, 255, 255, 255)
-        if ter is None or (ter.height_fn is None and not ter.boxes and ter.water_fn is None):
-            for (px, pz), (u, v) in (((x - r, z - r), (0, 0)), ((x - r, z + r), (0, 1)), ((x + r, z + r), (1, 1)),
-                                     ((x + r, z - r), (1, 0))):
-                C.rlTexCoord2f(u, v)
-                C.rlVertex3f(px, lift, pz)
-        else:
-            for p00, u0, v0, p01, u1, v1, p11, u2, v2, p10, u3, v3 in self._build_floor_grid(ter, x, z, r, lift):
-                C.rlTexCoord2f(u0, v0)
-                C.rlVertex3f(*p00)
-                C.rlTexCoord2f(u1, v1)
-                C.rlVertex3f(*p01)
-                C.rlTexCoord2f(u2, v2)
-                C.rlVertex3f(*p11)
-                C.rlTexCoord2f(u3, v3)
-                C.rlVertex3f(*p10)
+        self._emit_floor_quad_verts(ter, x, z, r, lift, C.rlTexCoord2f, C.rlVertex3f)
         C.rlEnd()
         C.EndShaderMode()
+
+    def _draw_marks(self, marks, ter) -> None:
+        if not marks:
+            return
+        scorch = []
+        stain = []
+        for m in marks:
+            if m[3] == "scorch":
+                scorch.append(m)
+            else:
+                stain.append(m)
+        g = self.ground
+        g.set_float("u_time", self.time)
+        g.set_float("u_life", 1.0)
+        g.set_float("u_fill", 0.0)
+        g.set_int("u_batchMarks", 1)
+        rlColor4ub = C.rlColor4ub
+        rlTexCoord2f = C.rlTexCoord2f
+        rlVertex3f = C.rlVertex3f
+        for mode, bucket, default_col in ((1, scorch, (1.0, 0.5, 0.2)), (2, stain, (1.0, 1.0, 1.0))):
+            if not bucket:
+                continue
+            g.set_int("u_mode", mode)
+            C.BeginShaderMode(g.shader)
+            C.rlBegin(rl.RL_QUADS)
+            for idx, (x, z, r, _kind, owner) in enumerate(bucket):
+                if idx > 0 and idx % 20 == 0:
+                    C.rlEnd()
+                    C.rlBegin(rl.RL_QUADS)
+                col = TEAM.get(owner, default_col)
+                seed = (x * 0.37 + z) if mode == 1 else (x * 0.11 + z * 0.7)
+                sb = max(0, min(255, int(((seed % 64.0) / 64.0) * 255.0)))
+                rlColor4ub(
+                    max(0, min(255, int(col[0] * 255.0 + 0.5))),
+                    max(0, min(255, int(col[1] * 255.0 + 0.5))),
+                    max(0, min(255, int(col[2] * 255.0 + 0.5))),
+                    sb,
+                )
+                self._emit_floor_quad_verts(ter, x, z, r, 0.035, rlTexCoord2f, rlVertex3f)
+            C.rlEnd()
+            C.EndShaderMode()
+        g.set_int("u_batchMarks", 0)
 
     def _lane_quad(self, start, d, length, half_w, color, life=1.0, terrain=None) -> None:
         ter = terrain if terrain is not None else self._terrain
@@ -512,11 +590,7 @@ class SkillRenderer:
     def draw_transparent(self, engine, state, fighters, t: float) -> None:
         self._terrain = getattr(engine, "terrain", None) or getattr(state, "terrain", None)
         C.rlDisableDepthMask()
-        for (x, z, r, kind, owner) in engine.marks:
-            if kind == "scorch":
-                self._floor_quad(x, z, r, 1, TEAM.get(owner, (1, 0.5, 0.2)), seed=x * 0.37 + z)
-            else:
-                self._floor_quad(x, z, r, 2, TEAM.get(owner, (1, 1, 1)), seed=x * 0.11 + z * 0.7)
+        self._draw_marks(engine.marks, self._terrain)
         for pk in state.pickups:                                  # glowing ground indicators
             col = tuple(c / 255 for c in PICKUP_COL[pk.kind])
             self._floor_quad(pk.x, pk.z, 1.0, 3, col, fill=0.6 + 0.2 * math.sin(t * 3.0))

@@ -109,6 +109,7 @@ class ArenaWater:
             engine.water_steps.clear()
 
         # 2. Explicit combat impact events (shell blasts, meteors, slams, chain tips).
+        impact_pts: list[tuple[float, float]] = []
         if engine is not None and getattr(engine, "water_impacts", None):
             for ix, iy, iz, radius, strength in engine.water_impacts:
                 wy = terrain.water_level(ix, iz)
@@ -124,6 +125,7 @@ class ArenaWater:
                     wake_width=0.48 + 0.14 * min(s, 2.0),
                     droplets=True,
                 )
+                impact_pts.append((ix, iz))
             engine.water_impacts.clear()
 
         # 3. Fighter water interactions (standing still produces zero new waves).
@@ -132,7 +134,7 @@ class ArenaWater:
         # 4. Projectile, entity & skill arc trajectories hitting or skimming water.
         live_ids: set[int] = set()
         if vfx is not None:
-            self._update_vfx_trajectories(terrain, vfx, live_ids)
+            self._update_vfx_trajectories(terrain, vfx, live_ids, impact_pts)
         if engine is not None:
             self._update_entity_trajectories(terrain, engine, live_ids)
         if live_ids or self._tracers:
@@ -273,7 +275,8 @@ class ArenaWater:
                         )
         self._tracers[obj_id] = (x, y, z, wake)
 
-    def _update_vfx_trajectories(self, terrain, vfx, live_ids: set[int]) -> None:
+    def _update_vfx_trajectories(self, terrain, vfx, live_ids: set[int],
+                                 impact_pts: list[tuple[float, float]] | None = None) -> None:
         for pr in vfx.projectiles:
             if pr.done:
                 continue
@@ -295,6 +298,8 @@ class ArenaWater:
             self._track_tracer(terrain, aid, cx, cy, cz, hit_strength=0.7 * size,
                                skim_height=0.95, skim_strength=0.65 * size)
 
+        if impact_pts is None:
+            impact_pts = []
         for sw in vfx.shockwaves:
             sid = id(sw)
             if sid in self._seen_impacts:
@@ -303,6 +308,9 @@ class ArenaWater:
             pos, _age, size, _rgb = sw
             wy = terrain.water_level(pos[0], pos[2])
             if wy is not None and pos[1] <= wy + 0.65:
+                if any((pos[0] - ix) ** 2 + (pos[2] - iz) ** 2 < 1.44 for ix, iz in impact_pts):
+                    continue
+                impact_pts.append((pos[0], pos[2]))
                 s = max(0.6, min(1.8, size))
                 self._splash(
                     pos[0], wy, pos[2], s,

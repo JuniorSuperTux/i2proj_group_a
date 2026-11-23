@@ -149,3 +149,24 @@ class ArenaWaterTests(unittest.TestCase):
         for i in range(MAX_WAVES + 10):
             water.spawn(float(i) * 0.2, 0.0)
         self.assertEqual(len(water.waves), MAX_WAVES)
+
+    def test_same_frame_water_impact_deduplicates_colocated_shockwaves(self):
+        terrain = Terrain.for_arena(Arena.RIVERSIDE, Env.SEA)
+        water = ArenaWater()
+        eng, vfx = _dummy_engine(), _dummy_vfx()
+
+        # MiniMeteor-style impact: explicit water_impact + 2 shockwaves at the same spot
+        eng.water_impacts.append((0.0, -0.10, -2.2, 1.3, 1.1))
+        vfx.shockwaves.append([(0.0, -0.08, -2.2), 0.0, 0.6, (255, 150, 60)])
+        vfx.shockwaves.append([(0.0, -0.08, -2.2), 0.0, 0.35, (255, 140, 40)])
+        water.update(1.0 / 60.0, terrain, [], eng, vfx)
+        self.assertEqual(len(water.waves), 1)
+        self.assertEqual(len(water.pending_splashes), 1)
+
+        # Standalone shockwave (without explicit water_impact) still splashes normally
+        water.waves.clear()
+        water.pending_splashes.clear()
+        vfx.shockwaves.append([(0.5, -0.08, -2.2), 0.0, 0.6, (255, 150, 60)])
+        water.update(1.0 / 60.0, terrain, [], eng, vfx)
+        self.assertEqual(len(water.waves), 1)
+        self.assertEqual(len(water.pending_splashes), 1)
