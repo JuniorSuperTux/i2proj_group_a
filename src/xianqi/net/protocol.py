@@ -55,8 +55,8 @@ class T:
     DUEL_START = "d_start"       # h->c {id, mv, ply, seed, env}            reliable
     DUEL_READY = "d_ready"       # c->h {id}                                reliable (assets loaded)
     DUEL_GO = "d_go"             # h->c {id}                                reliable (countdown starts)
-    DUEL_IN = "d_in"             # c->h {id, q, m, y, c, b}                 unreliable, 60 Hz
-    DUEL_SNAP = "d_snap"         # h->c {id, k, tr, f, u, o, a}             unreliable, 30 Hz
+    DUEL_IN = "d_in"             # c->h {id, q, m, y, c, b, h, a, p, v, e}  unreliable, 60 Hz
+    DUEL_SNAP = "d_snap"         # h->c {id, k, tr, f, u, o, a, ep, own}    unreliable, 60 Hz
     DUEL_EV = "d_ev"             # h->c {id, e, ...}                        reliable (clash / hit)
     DUEL_END = "d_end"           # h->c {id, winner, reason}                reliable
 

@@ -137,6 +137,8 @@ def install(app, role: str, out_dir: str, port: int) -> None:
             it = Intent(face_yaw=yaw)
             if dist > 1.3:
                 it.move = (dx / dist, dz / dist)
+            if role == "client" and int(st["phase_t"] * 60) % 70 == 0:
+                it.jump = True                       # guest hops: jumps were where its prediction stuttered
             elif n != 2 and int(st["phase_t"] * 10) % 7 == 0:
                 it.light = True                      # duel 2 stays passive: it tests the reconnect
             scene.scripted_intent = it
@@ -172,6 +174,8 @@ def install(app, role: str, out_dir: str, port: int) -> None:
             note("guest: vanishing for good")
             st["link"].session.close()
             finish()
+        if d.phase == "result" and once(f"stats{n}") and hasattr(d, "stats"):
+            note(f"guest prediction duel {n}: {d.stats}")
         if d.phase == "result" and 0.6 < st["phase_t"] and once(f"result{n}"):
             shot(f"duel{n}_result")
 

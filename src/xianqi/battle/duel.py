@@ -10,6 +10,14 @@
                    input and reconciles toward the host (delta > 0.05 -> lerp,
                    alpha = 1 - exp(-14 dt), history-shifted); the host's fighter is a smoothed puppet
 
+Guest-owned movement: every DUEL_IN also carries the guest's predicted position and
+velocity. While nothing host-side has pushed the guest's fighter (knockbacks, pulls,
+forced states), the host adopts that position, so both machines agree by construction
+and the guest never gets corrected mid-run or mid-jump. Any host-side shove bumps an
+authority epoch; the guest snaps to the host and the host goes back to simulating the
+guest from inputs until the guest's packets carry the new epoch and AUTH_HOLD of calm
+has passed.
+
 Disconnects (15.4): when the peer goes silent the duel freezes; the guest
 re-dials with its resume token; after 10 s the silent side loses the duel if
 the board channel is still open, otherwise it loses the game.
@@ -50,6 +58,8 @@ ORB_PICKUP_RADIUS = 0.9
 PRESS_HOLD = 0.35             # s a guest attack press is retried on the host before it lapses (22)
 INPUT_SEND_DT = 1.0 / 60.0    # guest input packets: 60 /s whatever the frame rate (20.12)
 FORCED_STATES = {State.RECOIL, State.DEATH, State.STUN}
+TRUST_MAX_ERR = 2.0           # m: a guest-reported position further than this from the host sim is refused
+AUTH_HOLD = 0.3               # s of no host-side shoves before the guest's movement is trusted again
 PICKUP_RADIUS = 1.0
 PICKUP_KINDS = ("heal", "boost")
 PICKUP_RGB = {"heal": (60, 255, 120), "boost": (60, 150, 255)}
@@ -107,11 +117,18 @@ class DuelSim:
         for f in self.fighters.values():
             f.rig.unload()
 
-    def step(self, dt: float, intents: dict[Side, Intent]) -> list[Pickup]:
-        """Authoritative step: both fighters, engine, round timer, pickups."""
+    def step(self, dt: float, intents: dict[Side, Intent], watch: Optional[Side] = None) -> list[Pickup]:
+        """Authoritative step: both fighters, engine, round timer, pickups.
+
+        With `watch`, `self.shoved` tells whether the engine (hits, knockbacks, pulls,
+        pins, forced states) moved that fighter this step, i.e. anything its own
+        input-driven update did not do."""
         for side, f in self.fighters.items():
             f.update(dt, intents.get(side, Intent()), self.fighters[side.opponent])
+        w = self.fighters[watch] if watch is not None else None
+        before = (w.position, w.velocity, w.state, w.knock_t) if w is not None else None
         self.engine.update(dt)
+        self.shoved = w is not None and (w.position, w.velocity, w.state, w.knock_t) != before
         spawned = self.state.update(dt)
         self._collect_pickups()
         return spawned
@@ -200,6 +217,10 @@ class RemoteInput:
     held: bool = False
     counters: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
     consumed: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
+    pos: Optional[tuple] = None          # guest-predicted position / velocity for seq
+    vel: Optional[tuple] = None
+    epoch: int = -1                      # authority epoch the guest had applied when it sent seq
+    fresh_pos: bool = False              # a new position arrived since the host last used one
 
     def feed(self, msg: dict) -> bool:
         q = msg.get("q")
@@ -220,6 +241,15 @@ class RemoteInput:
         c = msg.get("c")
         if isinstance(c, list) and len(c) == 5 and all(isinstance(v, int) for v in c):
             self.counters = [max(a, b) for a, b in zip(self.counters, c)]
+        p, v, e = msg.get("p"), msg.get("v"), msg.get("e")
+        if (isinstance(p, list) and len(p) == 3 and isinstance(v, list) and len(v) == 3
+                and isinstance(e, int) and all(isinstance(n, (int, float)) for n in p + v)):
+            self.pos = (P.finite(p[0], 0, -40, 40), P.finite(p[1], 0, -5, 60), P.finite(p[2], 0, -40, 40))
+            self.vel = tuple(P.finite(n, 0, -60, 60) for n in v)
+            self.epoch = e
+            self.fresh_pos = True
+        else:
+            self.pos = self.vel = None
         return True
 
     def take_intent(self) -> Intent:
@@ -395,6 +425,9 @@ class HostDriver(DuelDriver):
         self._silent_since: Optional[float] = None
         self.phase = "connecting"
         self._last_ready_kick = time.monotonic()
+        self.epoch = 0                    # bumped whenever the host shoves the guest's fighter
+        self._calm = AUTH_HOLD            # s since the last shove
+        self.trusting = False             # the guest's own movement is being adopted
 
     def _send(self, msg: dict, reliable: bool) -> None:
         msg["id"] = self.duel_id
@@ -471,7 +504,8 @@ class HostDriver(DuelDriver):
         self._hold_light = max(0.0, self._hold_light - dt)
         self._hold_special = max(0.0, self._hold_special - dt)
         sim.engine.lag_comp[id(sim.remote)] = max(0.0, self.link.ping_ms) / 1000.0
-        sim.step(dt, {ls: local, rs: remote})
+        sim.step(dt, {ls: local, rs: remote}, watch=rs)
+        self._adopt_guest_movement(dt)
         self._drain_feedback()
         for ev in sim.engine.net_events:
             self._send({"t": P.T.DUEL_EV, **ev}, True)
@@ -483,12 +517,36 @@ class HostDriver(DuelDriver):
             self._set_phase("result")
         self.link.flush()                                # snapshot + events leave this frame (21.2)
 
+    def _adopt_guest_movement(self, dt: float) -> None:
+        """Guest-owned movement (see the module doc)."""
+        sim, ri = self.sim, self.remote_in
+        f = sim.remote
+        if sim.shoved or f.state in FORCED_STATES or f.knock_t > 0.0:
+            if self._calm >= AUTH_HOLD:
+                self.epoch += 1               # the guest must re-sync before it is trusted again
+            self._calm = 0.0
+            self.trusting = False
+            return
+        self._calm += dt
+        if self._calm < AUTH_HOLD or ri.pos is None or ri.epoch != self.epoch:
+            self.trusting = False
+            return
+        if ri.fresh_pos:
+            ri.fresh_pos = False
+            if length(sub(ri.pos, f.position)) > TRUST_MAX_ERR:
+                self.trusting = False         # too far off: let the guest reconcile to us first
+                return
+            f.position, f.velocity = ri.pos, ri.vel
+        self.trusting = True
+
     def _maybe_snapshot(self, dt: float, force: bool = False) -> None:
         self._snap_acc += dt
         if self._snap_acc >= 1.0 / SNAP_HZ or force:
             self._snap_acc = 0.0
             self.tick += 1
-            self._send(self.sim.snapshot(self.tick, self.remote_in.seq), False)
+            snap = self.sim.snapshot(self.tick, self.remote_in.seq)
+            snap["ep"], snap["own"] = self.epoch, int(self.trusting)
+            self._send(snap, False)
 
     def _disconnect_verdict(self) -> None:
         """The guest stayed silent for 10 s: it loses (15.4)."""
@@ -526,6 +584,8 @@ class ClientDriver(DuelDriver):
         self._ready_sent_at = 0.0
         self._in_acc = INPUT_SEND_DT                      # send on the first frame
         self._hb_at = 0.0
+        self.epoch = 0                                   # last host authority epoch applied
+        self.stats = {"snaps": 0, "trusted": 0, "syncs": 0, "corrected": 0, "corr_m": 0.0}
         self._send_ready()
 
     def _send(self, msg: dict, reliable: bool) -> None:
@@ -638,10 +698,13 @@ class ClientDriver(DuelDriver):
             self.seq += 1
             self._hist.append((self.seq, sim.local.position))
             mx, mz = local.move
+            me = sim.local
             self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [round(mx, 3), round(mz, 3)],
                         "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
                         "c": self.counters.as_list(), "b": bool(local.block), "h": bool(local.light_held),
-                        "a": [round(v, 2) for v in local.aim] if local.aim is not None else None}, False)
+                        "a": [round(v, 2) for v in local.aim] if local.aim is not None else None,
+                        "p": [round(v, 4) for v in me.position], "v": [round(v, 3) for v in me.velocity],
+                        "e": self.epoch}, False)
         self.link.flush()                                # the input leaves now, not next frame (21.2)
         self._puppets(dt)
         for side in sim.state.side_abilities:
@@ -688,19 +751,41 @@ class ClientDriver(DuelDriver):
         if mine is None:
             return
         me = sim.local
+        ep = snap.get("ep")
+        trusted = bool(snap.get("own"))
+        self.stats["snaps"] += 1
+        self.stats["trusted"] += trusted
+        if isinstance(ep, int) and ep > self.epoch:
+            # The host shoved us (knockback, pull, pin...): take its position and velocity
+            # and tell it so; it keeps simulating us until our packets carry this epoch.
+            self.epoch = ep
+            trusted = False
+            self.stats["syncs"] += 1
+            if mine["state"] != me.state:
+                apply_state(me, mine)
+            shift = sub(mine["pos"], me.position)
+            me.position, me.velocity = mine["pos"], mine["vel"]
+            self._shift_history(shift)
+            self._correction = (0.0, 0.0, 0.0)
         # Authoritative interrupts (hit recoil, launches, death) always win; any other
         # disagreement that outlives the round trip is a misprediction.
         launched = mine["vel"][1] > 8.0 and not me.airborne
         if mine["state"] != me.state and (mine["state"] in FORCED_STATES or launched or me.state_time > 0.3):
             apply_state(me, mine)
-            shift = sub(mine["pos"], me.position)
-            me.position, me.velocity = mine["pos"], mine["vel"]
-            self._shift_history(shift)
-            self._correction = (0.0, 0.0, 0.0)
+            if not trusted:
+                shift = sub(mine["pos"], me.position)
+                me.position, me.velocity = mine["pos"], mine["vel"]
+                self._shift_history(shift)
+                self._correction = (0.0, 0.0, 0.0)
         me.hitstop = max(me.hitstop, mine["hitstop"])
         me.ult_left = mine.get("ult", me.ult_left)
         me.stun_t, me.burn_t, me.buff_t = mine.get("stun_t", 0.0), mine.get("burn_t", 0.0), mine.get("buff_t", 0.0)
         me.hit_flash = max(me.hit_flash, mine["flash"])
+        if trusted:
+            # The host is following our own movement: nothing to correct (the snapshot
+            # may still be a frame of host extrapolation ahead or behind our history).
+            self._correction = (0.0, 0.0, 0.0)
+            return
         # Positional reconciliation against the prediction made for the acked input.
         ack = snap.get("a")
         predicted = next((p for q, p in self._hist if q == ack), None) if isinstance(ack, int) else None
@@ -732,6 +817,8 @@ class ClientDriver(DuelDriver):
             return
         k = 1.0 - math.exp(-RECONCILE_RATE * dt)
         step = tuple(v * k for v in c)
+        self.stats["corrected"] += 1
+        self.stats["corr_m"] += length(step)
         self._apply_step(step)
         self._correction = tuple(c[i] - step[i] for i in range(3))
 
