@@ -331,5 +331,507 @@ class BackEmblemTests(unittest.TestCase):
         self.assertLess(p1[0], -0.25)
 
 
+class _NetRigStub:
+    """Minimal headless CharacterRig stub for end-to-end HostDriver/ClientDriver netcode tests."""
+
+    class _Assets:
+        manifest = {"fps": 30.0}
+        clips = {
+            "sword": {
+                "Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
+                "Anim_Combo_1": None, "Anim_Combo_2": None, "Anim_Combo_3": None,
+                "Anim_Air_Swing": None, "Anim_Air_Idle": None, "Anim_Jump": None,
+                "Anim_Fall": None, "Anim_Dash": None, "Anim_Special_Spiral": None,
+                "Anim_Ult_Cast": None, "Anim_HitStop_Recoil": None, "Anim_Shatter_Death": None,
+            },
+            "cannon": {
+                "Anim_Idle": None, "Anim_Walk": None, "Anim_Run": None,
+                "Anim_Cannon_Fire": None, "Anim_Air_Idle": None, "Anim_Jump": None,
+                "Anim_Fall": None, "Anim_Dash": None, "Anim_Ult_Cast": None,
+                "Anim_HitStop_Recoil": None, "Anim_Shatter_Death": None,
+            },
+        }
+
+    def __init__(self, family: str, side: Side) -> None:
+        import math
+        self.family = family
+        self.side = side
+        self.assets = self._Assets()
+        self.scale = 1.0
+        self.yaw = 0.0
+        self.position = (0.0, 0.0, 0.0)
+        self.clip = "Anim_Idle"
+        self.clip_time = 0.0
+        self.speed = 1.0
+        self.frozen = False
+        self.hit_flash = 0.0
+        self.hp_ratio = 1.0
+        self.shatter = 0.0
+        self.weapon_alpha = 1.0
+        self.weapon_target = 1.0
+        self.visible = True
+        self.special_pose = False
+        self.bow_drawn = False
+        self.leg_clip = "Anim_Walk"
+        self.leg_time = 0.0
+        self.leg_speed = 1.0
+        self.leg_w = 0.0
+        self.aim_pitch = 0.0
+        self.pitch_w = 0.0
+        self.roll = 0.0
+        self.spin_axis = (0.0, 1.0, 0.0)
+        self.extend = 0.0
+        self.ext_droop = 0.0
+        self.ext_tip = None
+        self.chain_mode = "idle"
+        self.war_chains = []
+        self.weapons = []
+        self._math = math
+
+    def bone_world(self, name: str):
+        return (self.position[0], self.position[1] + 1.0, self.position[2])
+
+    def hurt_spheres(self):
+        return [((self.position[0], self.position[1] + 0.9, self.position[2]), 0.55)]
+
+    def weapon_obbs(self, scale: float = 1.0):
+        return []
+
+    def flinch(self, strength: float = 1.0) -> None:
+        pass
+
+    def drop_weapons(self) -> None:
+        pass
+
+    def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
+        if clip == self.clip and not restart:
+            return
+        self.clip = clip
+        if restart:
+            self.clip_time = 0.0
+        self.speed = speed
+
+    def blend_loop(self, clip: str) -> None:
+        self.play(clip)
+
+    def clip_frame(self) -> float:
+        return self.clip_time * 30.0
+
+    def clip_length(self, clip=None) -> float:
+        return 1.0
+
+    def clip_done(self) -> bool:
+        return self.clip_time >= 1.0
+
+    def set_transform(self, pos, yaw: float) -> None:
+        self.position = pos
+        self.yaw = yaw
+
+    def forward(self):
+        return (self._math.sin(self.yaw), 0.0, self._math.cos(self.yaw))
+
+    def update_pose(self, dt: float) -> None:
+        if not self.frozen:
+            self.clip_time += dt * self.speed
+
+    def update_attachments(self, dt: float) -> None:
+        pass
+
+    def unload(self) -> None:
+        pass
+
+
+class _NetVfxStub:
+    def __init__(self) -> None:
+        self.particles = []
+        self.shockwaves = []
+        self.projectiles = []
+        self.burns = []
+        self.ghosts = []
+        self.slashes = []
+        self.stabs = []
+        self.arcs = []
+        self.trails = {}
+        self.muzzles = []
+
+    def pickup(self, pos, rgb) -> None:
+        pass
+
+    def clash(self, pos) -> None:
+        pass
+
+    def flash(self, pos, col, intensity, life) -> None:
+        pass
+
+    def explosion(self, pos, size=1.0) -> None:
+        pass
+
+    def nuke(self, pos, r) -> None:
+        pass
+
+    def dragon_arc(self, *args, **kwargs) -> None:
+        pass
+
+    def slash_residue(self, *args, **kwargs) -> None:
+        pass
+
+    def stab_residue(self, *args, **kwargs) -> None:
+        pass
+
+    def trail(self, *args, **kwargs) -> None:
+        pass
+
+    def muzzle(self, src, aim) -> None:
+        self.muzzles.append((src, aim))
+
+    def ghost(self, *args, **kwargs) -> None:
+        pass
+
+    def projectile(self, pos, direction, owner, damage, kind, **kw) -> None:
+        self.projectiles.append(dict(pos=pos, direction=direction, owner=owner, damage=damage, kind=kind,
+                                     done=False, radius=0.25, **kw))
+
+
+class _FakeDuelLink:
+    """In-memory bidirectional duel transport with configurable latency, jitter, and packet loss."""
+
+    def __init__(self, duel_id: int = 1, one_way: float = 0.0, jitter: float = 0.0, loss: float = 0.0,
+                 seed: int = 7) -> None:
+        import random
+        self.duel = type("D", (), {"duel_id": duel_id})()
+        self.peer: "_FakeDuelLink | None" = None
+        self.inbox: list[dict] = []
+        self._flight: list[tuple[float, dict]] = []
+        self.clock = 0.0
+        self.one_way = one_way
+        self.jitter = jitter
+        self.loss = loss
+        self._rng = random.Random(seed)
+        self.ping_ms = int(one_way * 2000)
+        self.duel_peer_lost_at = None
+        self.duel_reconnected = False
+        self.board_channel_open = True
+        self.blocked = False
+
+    def pair(self, other: "_FakeDuelLink") -> None:
+        self.peer = other
+        other.peer = self
+
+    def advance(self, dt: float) -> None:
+        self.clock += dt
+        ready = [item for item in self._flight if item[0] <= self.clock]
+        self._flight = [item for item in self._flight if item[0] > self.clock]
+        for _, msg in ready:
+            if not self.blocked:
+                self.inbox.append(msg)
+
+    def duel_send(self, msg: dict, reliable: bool = True) -> None:
+        if self.peer is None or self.blocked or self.peer.blocked:
+            return
+        if not reliable and self.loss > 0.0 and self._rng.random() < self.loss:
+            return
+        delay = self.one_way
+        if self.jitter > 0.0:
+            delay = max(0.0, delay + self._rng.uniform(-self.jitter, self.jitter))
+        # Round-trip through JSON codec to verify wire serialization fidelity.
+        wire = P.decode(P.encode(msg))
+        self.peer._flight.append((self.peer.clock + delay, wire))
+
+    def pump(self) -> None:
+        pass
+
+    def flush(self) -> None:
+        pass
+
+    def take_duel_messages(self) -> list[dict]:
+        msgs, self.inbox = self.inbox, []
+        return msgs
+
+    def finish_duel(self, attacker_won: bool, reason: str) -> None:
+        pass
+
+    def forfeit_disconnected(self, side: Side, reason: str) -> None:
+        pass
+
+
+def _make_headless_sim(local_side: Side, authoritative: bool, red_kind=None, black_kind=None, env: str = "sea"):
+    from xianqi.battle.duel import SPAWN, DuelSetup, DuelSim
+    from xianqi.battle.state import BattleState
+    from xianqi.battle.terrain import Terrain
+    from xianqi.combat.engine import CameraShake, CombatEngine
+    from xianqi.combat.fighter import Fighter, State
+    from xianqi.game.pieces import Kind
+
+    rk = red_kind or Kind.SOLDIER
+    bk = black_kind or Kind.SOLDIER
+    setup = DuelSetup(rk, bk, Side.RED, local_side, (4, 4), seed=1, env=env)
+    sim = DuelSim.__new__(DuelSim)
+    sim.setup = setup
+    sim.state = BattleState.create(rk, bk, attacker_side=Side.RED, local_side=local_side, board_xy=(4, 4), seed=1)
+    sim.shake = CameraShake()
+    sim.terrain = Terrain.for_arena(sim.state.arena, env)
+    sim.state.terrain = sim.terrain
+    sim.fighters = {}
+    for side, kind in ((Side.RED, rk), (Side.BLACK, bk)):
+        fam = "cannon" if kind is Kind.CANNON else "sword"
+        rig = _NetRigStub(fam, side)
+        pos, yaw = SPAWN[side]
+        f = Fighter(rig, kind, position=pos, yaw=yaw)
+        f.terrain = sim.terrain
+        f.enter(State.IDLE)
+        f._sync_rig(0.0)
+        sim.fighters[side] = f
+    sim.vfx = _NetVfxStub()
+    sim.engine = CombatEngine(sim.state, sim.fighters, sim.vfx, sim.shake, None, authoritative=authoritative,
+                              terrain=sim.terrain)
+    sim.engine.listener = sim.fighters[local_side]
+    sim.shoved = False
+    sim.shove_impulse = False
+    return sim
+
+
+class DuelNetcodeTests(unittest.TestCase):
+    def test_snapshot_buffer_hermite_and_gravity_extrapolation(self):
+        import math
+        from xianqi.battle.duel import (INTERP_MAX_SEC, INTERP_MIN_SEC, MAX_EXTRAP_SEC, SnapshotBuffer)
+        from xianqi.combat.fighter import ARENA_HALF, State
+
+        buf = SnapshotBuffer()
+        # Push 10 snapshots of a fighter running in +X with yaw wrapping across +/- pi.
+        t_recv = 1.0
+        for i in range(10):
+            ts = i * (1.0 / 60.0)
+            sample = dict(
+                pos=(i * 0.1, 0.0, 0.0), vel=(6.0, 0.0, 0.0),
+                yaw=math.pi - 0.05 if i < 5 else -math.pi + 0.05,
+                state=State.RUN, state_time=ts, clip_time=ts,
+                hover=0.0, hitstop=0.0, stun=0.0, flash=0.0, aim=None,
+                suspend_t=0.0,
+            )
+            # Inject alternating +/- 6 ms jitter to verify adaptive delay widens cleanly.
+            t_recv += (1.0 / 60.0) + (0.006 if i % 2 == 0 else -0.006)
+            buf.push(ts, sample, t_recv)
+
+        self.assertGreater(buf.jitter, 0.0)
+        self.assertGreaterEqual(buf.delay, INTERP_MIN_SEC)
+        self.assertLessEqual(buf.delay, INTERP_MAX_SEC)
+
+        mid = buf.sample(1.0 / 120.0)
+        self.assertIsNotNone(mid)
+        # Shortest-angle interpolation across +/-pi must stay near +/-pi, never flip to 0.
+        self.assertGreater(abs(mid["yaw"]), 2.8)
+
+        # Now test bounded, gravity-aware extrapolation on a jumping fighter.
+        buf2 = SnapshotBuffer()
+        buf2.push(0.0, dict(pos=(ARENA_HALF - 0.1, 2.0, 0.0), vel=(10.0, 4.0, 0.0), yaw=0.0,
+                            state=State.AIRBORNE, state_time=0.1, clip_time=0.1,
+                            hover=0.0, hitstop=0.0, stun=0.0, flash=0.0, aim=None, suspend_t=0.0), 0.0)
+        # Advance far past latest_ts -> capped at MAX_EXTRAP_SEC, clamped inside ARENA_HALF, pulled by gravity.
+        out = buf2.sample(0.5)
+        self.assertLessEqual(out["pos"][0], ARENA_HALF)
+        self.assertLess(out["vel"][1], 4.0)                          # gravity reduced upward velocity
+        self.assertLessEqual(out["state_time"], 0.1 + MAX_EXTRAP_SEC + 1e-6)
+
+    def test_guest_owned_movement_under_latency_jitter_and_fps_mismatch(self):
+        from xianqi.battle.duel import ClientDriver, HostDriver
+        from xianqi.combat.fighter import ARENA_HALF, Intent
+
+        hsim = _make_headless_sim(Side.RED, authoritative=True)
+        csim = _make_headless_sim(Side.BLACK, authoritative=False)
+        hlink = _FakeDuelLink(one_way=0.040, jitter=0.008, loss=0.05, seed=11)  # 80 ms RTT, jitter, 5% loss
+        clink = _FakeDuelLink(one_way=0.040, jitter=0.008, loss=0.05, seed=17)
+        hlink.pair(clink)
+
+        host = HostDriver(hsim, hlink)
+        client = ClientDriver(csim, clink)
+        host.phase = client.phase = "fight"
+
+        # Step Host at 120 Hz and Client at 60 Hz for 2.0 simulated seconds while guest runs & jumps!
+        for step in range(120):
+            dt_c = 1.0 / 60.0
+            it_c = Intent(move=(-1.0, 0.4), jump=(step in (20, 30, 75)), dash=(step == 50), face_yaw=-1.2)
+            # Two 120 Hz host frames per 60 Hz client frame.
+            for _ in range(2):
+                hlink.advance(dt_c * 0.5)
+                host.update(dt_c * 0.5, Intent(move=(0.0, 0.0)))
+            clink.advance(dt_c)
+            client.update(dt_c, it_c)
+
+        # Guest must experience ZERO stutter corrections during free runs, jumps, double-jumps, and dashes!
+        self.assertGreater(client.stats["trusted"], 30)
+        self.assertEqual(client.stats["corrected"], 0)
+        # Host adopted position stays bounded inside arena and matches guest within 1-way travel.
+        self.assertLessEqual(abs(hsim.remote.position[0]), ARENA_HALF)
+        self.assertLessEqual(abs(hsim.remote.position[2]), ARENA_HALF)
+        # Host lag compensation reflects measured RTT + guest interpolation delay.
+        self.assertGreater(hsim.engine.lag_comp.get(id(hsim.remote), 0.0), 0.0)
+
+    def test_chained_shoves_always_bump_epoch_and_sync_all_statuses(self):
+        from xianqi.battle.duel import ClientDriver, HostDriver
+        from xianqi.combat.fighter import Intent, State
+
+        hsim = _make_headless_sim(Side.RED, authoritative=True)
+        csim = _make_headless_sim(Side.BLACK, authoritative=False)
+        hlink = _FakeDuelLink(one_way=0.0, jitter=0.0, loss=0.0)
+        clink = _FakeDuelLink(one_way=0.0, jitter=0.0, loss=0.0)
+        hlink.pair(clink)
+
+        host = HostDriver(hsim, hlink)
+        client = ClientDriver(csim, clink)
+        host.phase = client.phase = "fight"
+
+        # Establish trusted guest movement first.
+        for _ in range(10):
+            client.update(1 / 60, Intent(move=(-1.0, 0.0)))
+            hlink.advance(1 / 60)
+            host.update(1 / 60, Intent())
+            clink.advance(1 / 60)
+        self.assertTrue(host.trusting)
+        self.assertEqual(host.epoch, 0)
+
+        # Shove #1: host engine knocks back the guest and applies slow + air suspend.
+        def shove_1(_dt):
+            hsim.remote.knock((8.0, 10.0, 0.0))
+            hsim.remote.slow_t = 2.5
+            hsim.remote.suspend_t = 1.5
+
+        orig_update = hsim.engine.update
+        hsim.engine.update = shove_1
+        host.update(1 / 60, Intent())
+        hsim.engine.update = orig_update
+        self.assertEqual(host.epoch, 1)
+        self.assertFalse(host.trusting)
+
+        # Deliver immediate forced snapshot to client -> client snaps, clears stale _hist, syncs statuses.
+        clink.advance(1 / 60)
+        client.update(1 / 60, Intent())
+        self.assertEqual(client.epoch, 1)
+        self.assertEqual(client.stats["syncs"], 1)
+        self.assertGreater(csim.local.knock_t, 0.0)
+        self.assertAlmostEqual(csim.local.slow_t, 2.5, delta=0.1)
+        self.assertAlmostEqual(csim.local.suspend_t, 1.5, delta=0.1)
+        self.assertLessEqual(len(client._hist), 1)       # pre-shove history was cleared
+
+        # Shove #2 arrives 1 frame later (well inside AUTH_HOLD = 0.3 s): MUST bump epoch again!
+        def shove_2(_dt):
+            hsim.remote.knock((-12.0, 6.0, 0.0))
+
+        hsim.engine.update = shove_2
+        host.update(1 / 60, Intent())
+        hsim.engine.update = orig_update
+        self.assertEqual(host.epoch, 2)
+
+        clink.advance(1 / 60)
+        client.update(1 / 60, Intent())
+        self.assertEqual(client.epoch, 2)
+        self.assertEqual(client.stats["syncs"], 2)
+        self.assertLess(csim.local.velocity[0], -5.0)    # snapped to shove #2 velocity
+
+    def test_invalid_teleport_rejected_and_bumps_epoch(self):
+        from xianqi.battle.duel import ClientDriver, HostDriver
+        from xianqi.combat.fighter import Intent
+
+        hsim = _make_headless_sim(Side.RED, authoritative=True)
+        csim = _make_headless_sim(Side.BLACK, authoritative=False)
+        hlink = _FakeDuelLink()
+        clink = _FakeDuelLink()
+        hlink.pair(clink)
+
+        host = HostDriver(hsim, hlink)
+        client = ClientDriver(csim, clink)
+        host.phase = client.phase = "fight"
+
+        # Send a rogue 14 m teleport claim from the guest.
+        host.remote_in.feed({
+            "q": 10, "m": [0.0, 0.0], "y": 0.0, "c": [0, 0, 0, 0, 0], "b": False,
+            "p": [-12.0, 0.0, 12.0], "v": [0.0, 0.0, 0.0], "e": 0,
+        })
+        before_pos = hsim.remote.position
+        host.update(1 / 60, Intent())
+        self.assertEqual(host.epoch, 1)                  # forced clean epoch resync
+        self.assertFalse(host.trusting)
+        self.assertLess(abs(hsim.remote.position[0] - before_pos[0]), 0.5)
+
+    def test_reconnect_after_stale_sec_does_not_deadlock_and_resyncs_entities(self):
+        from xianqi.battle.duel import STALE_SEC, ClientDriver, HostDriver
+        from xianqi.combat import entities as E
+        from xianqi.combat.fighter import Intent
+
+        hsim = _make_headless_sim(Side.RED, authoritative=True)
+        csim = _make_headless_sim(Side.BLACK, authoritative=False)
+        hlink = _FakeDuelLink()
+        clink = _FakeDuelLink()
+        hlink.pair(clink)
+
+        host = HostDriver(hsim, hlink)
+        client = ClientDriver(csim, clink)
+        host.phase = client.phase = "fight"
+
+        # Spawn an active entity and a floor mark on host while disconnected.
+        hsim.engine.spawn(E.Zone(0, [2.0, -1.0, 1.5, 12.0, 4.0]))
+        hsim.engine.add_mark(2.0, -1.0, 1.2, "scorch", 0)
+        hsim.engine.net_events.clear()                   # pretend guest missed them while offline
+
+        # Simulate > STALE_SEC (1.2 s) silence on BOTH sides so both enter _peer_silent()!
+        stale_t = time.monotonic() - (STALE_SEC + 0.5)
+        host._last_rx = stale_t
+        client._last_rx = stale_t
+        hlink.blocked = clink.blocked = True
+        host.update(1 / 60, Intent())
+        client.update(1 / 60, Intent())
+        self.assertIsNotNone(host.waiting)
+        self.assertIsNotNone(client.waiting)
+
+        # Link restores (as happens after ENet reconnect): neither side should deadlock!
+        hlink.blocked = clink.blocked = False
+        hlink.duel_reconnected = True
+        for _ in range(10):
+            host.update(1 / 60, Intent())
+            clink.advance(1 / 60)
+            client.update(1 / 60, Intent())
+            hlink.advance(1 / 60)
+        self.assertIsNone(host.waiting)
+        self.assertIsNone(client.waiting)
+        self.assertEqual(host.epoch, 1)
+        self.assertEqual(client.epoch, 1)
+        # Reconnected guest recovered the live Zone entity and scorch mark!
+        self.assertEqual(len(csim.engine.entities), 1)
+        self.assertEqual(csim.engine.entities[0].kind, "zone")
+        self.assertEqual(len(csim.engine.marks), 1)
+
+    def test_authoritative_shell_event_and_host_input_holds(self):
+        from xianqi.battle.duel import ClientDriver, HostDriver
+        from xianqi.combat.fighter import Intent, State
+        from xianqi.game.pieces import Kind
+
+        hsim = _make_headless_sim(Side.RED, authoritative=True, red_kind=Kind.CANNON, black_kind=Kind.CANNON)
+        csim = _make_headless_sim(Side.BLACK, authoritative=False, red_kind=Kind.CANNON, black_kind=Kind.CANNON)
+        hlink = _FakeDuelLink()
+        clink = _FakeDuelLink()
+        hlink.pair(clink)
+
+        host = HostDriver(hsim, hlink)
+        client = ClientDriver(csim, clink)
+        host.phase = client.phase = "fight"
+
+        # Authoritative shell event from host spawns remote shell on guest cleanly.
+        csim.engine.on_net_event({"e": "shell", "o": 0, "p": [-2.0, 1.2, 0.0], "d": [1.0, 0.0, 0.0],
+                                  "sp": False, "c": True})
+        self.assertEqual(len(csim.vfx.projectiles), 1)
+        # Local predicted shell is NOT duplicated when host's matching shell event arrives.
+        csim.engine._predicted_shell_at = csim.engine._clock
+        csim.engine.on_net_event({"e": "shell", "o": 1, "p": [2.0, 1.2, 0.0], "d": [-1.0, 0.0, 0.0],
+                                  "sp": False, "c": True})
+        self.assertEqual(len(csim.vfx.projectiles), 1)
+
+        # Stale held light press must be cleared in ULT_TARGET so Cannon nuke never insta-drops.
+        host._hold_light = 0.3
+        hsim.remote.enter(State.ULT_TARGET)
+        hsim.remote.timer = 4.0
+        host.update(1 / 60, Intent())
+        self.assertEqual(host._hold_light, 0.0)
+        self.assertEqual(hsim.remote.state, State.ULT_TARGET)
+
+
 if __name__ == "__main__":
     unittest.main()

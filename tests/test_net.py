@@ -192,6 +192,54 @@ class SessionTests(unittest.TestCase):
         finally:
             other.close()
 
+    def test_resume_replaces_stale_live_peer_while_rejecting_strangers(self):
+        self.handshake()
+        names = {Side.RED: "Hosty", Side.BLACK: "Clienty"}
+        hlink = HostLink(self.host, None, names, "sea")
+        start = []
+
+        def got_start():
+            for ev in self.client.poll():
+                if ev.kind == "message" and ev.msg["t"] == P.T.START:
+                    start.append(ev.msg)
+            return bool(start)
+
+        self.assertTrue(pump(self.host, until=got_start))
+        token = start[0]["token"]
+        self.assertTrue(token)
+        self.assertEqual(self.host.resume_token, token)
+
+        # Start a duel so HostLink accepts mid-duel resume even while old socket hasn't timed out.
+        hlink.submit_move(Move(1, 2, 1, 9))
+        self.assertIsNotNone(hlink.duel)
+
+        # Stranger with wrong token is rejected with "lobby full" while original peer is still connected.
+        stranger = ClientSession("Stranger", "127.0.0.1", self.host.port, resume="wrong-token")
+        try:
+            self.assertTrue(pump(hlink, self.client, stranger, until=lambda: stranger.state == "failed", timeout=3.0))
+            self.assertIn("full", stranger.error)
+            self.assertTrue(self.host.connected)
+        finally:
+            stranger.close()
+
+        # Legitimate guest re-dials with the resume token BEFORE ENet times out the old peer.
+        resumed = ClientSession("Clienty", "127.0.0.1", self.host.port, resume=token)
+        try:
+            got = []
+
+            def both_ready():
+                evs = resumed.poll()
+                got.extend(evs)
+                hlink.poll()
+                return resumed.state == "joined" and hlink.duel_reconnected
+
+            self.assertTrue(pump(until=both_ready, timeout=3.0))
+            self.assertTrue(any(e.kind == "connect" and e.msg.get("resumed") for e in got))
+            self.assertTrue(any(e.kind == "message" and e.msg.get("t") == P.T.DUEL_START for e in got))
+        finally:
+            resumed.close()
+            hlink.close()
+
 
 class DiscoveryTests(unittest.TestCase):
     def test_beacon_seen_on_loopback(self):

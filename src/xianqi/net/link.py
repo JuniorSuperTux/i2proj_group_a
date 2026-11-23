@@ -40,7 +40,7 @@ log = logging.getLogger("xianqi.link")
 
 # Mid-duel disconnects (CLAUDE.md 15.4)
 DUEL_GRACE_SEC = 10.0          # after this the side that dropped loses
-RECONNECT_INTERVAL_SEC = 1.5   # client re-dial period while reconnecting
+RECONNECT_INTERVAL_SEC = 1.0   # client re-dial period while reconnecting
 
 
 class _PendingDuel:
@@ -230,6 +230,7 @@ class _NetLink(MatchLink):
         self._next_hover = 0.0
         self.token = ""
         self.duel_peer_lost_at: Optional[float] = None   # monotonic time the peer dropped mid-duel
+        self.duel_reconnected = False                     # set when the guest resumes mid-duel (consumed by driver)
 
     @property
     def ping_ms(self) -> int:
@@ -317,6 +318,8 @@ class HostLink(_NetLink):
         self.env = Env.parse(env)
         self.beacon = beacon
         self.token = secrets.token_hex(8)
+        if hasattr(session, "resume_token"):
+            session.resume_token = self.token
         self._duel_counter = 0
         if beacon is not None:
             beacon.players = 2
@@ -324,6 +327,7 @@ class HostLink(_NetLink):
         guest_side = host_side.opponent
         session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
                              unrestricted=self.unrestricted, guest_side=guest_side.value))
+        session.flush()
 
     @property
     def is_authority(self) -> bool:
@@ -337,6 +341,7 @@ class HostLink(_NetLink):
         rec = self._apply_local(code, drop)
         if rec is not None:
             self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+            self.session.flush()
         return rec
 
     # -- duels --------------------------------------------------------------------
@@ -348,6 +353,7 @@ class HostLink(_NetLink):
                              attacker.side, mv)
         self.duel_inbox.clear()
         self.session.send(P.duel_start(self.duel.duel_id, code, self.duel.ply, self.duel.seed, self.duel.env))
+        self.session.flush()
         self._emit("duel_start", duel=self.duel)
         return PENDING_DUEL
 
@@ -366,6 +372,7 @@ class HostLink(_NetLink):
             return None
         self.session.send(P.duel_end(d.duel_id, "attacker" if attacker_won else "defender", reason))
         self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+        self.session.flush()
         self._emit("move", rec)
         return rec
 
@@ -407,12 +414,15 @@ class HostLink(_NetLink):
 
     def _on_reconnect(self, msg: dict) -> None:
         resume = msg.get("resume", "")
-        if self.duel_peer_lost_at is not None and resume and secrets.compare_digest(str(resume), self.token):
+        valid_token = bool(resume) and secrets.compare_digest(str(resume), self.token)
+        if valid_token and (self.duel_peer_lost_at is not None or self.duel is not None):
             self.duel_peer_lost_at = None
+            self.duel_reconnected = True
             self.session.send(P.sync(*self._sync_payload()))
             if self.duel is not None:
                 d = self.duel
                 self.session.send(P.duel_start(d.duel_id, d.code, d.ply, d.seed, d.env))
+            self.session.flush()
             self._emit("notice", text="Opponent reconnected")
         elif self.peer_left_reason or self.duel_peer_lost_at is not None or not resume:
             # Not our guest (or no resume token): this match is not open to newcomers.
@@ -447,6 +457,7 @@ class HostLink(_NetLink):
                 return
             self._emit("move", rec)
             self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+            self.session.flush()
         elif t == P.T.SYNC_REQ:
             self.session.send(P.sync(*self._sync_payload()))
         elif t == P.T.REMATCH_REQ:
@@ -459,6 +470,8 @@ class HostLink(_NetLink):
             self._start_new_game()
 
     def close(self) -> None:
+        if hasattr(self.session, "resume_token"):
+            self.session.resume_token = ""
         if self.beacon is not None:
             self.beacon.close()
             self.beacon = None
@@ -490,11 +503,13 @@ class ClientLink(_NetLink):
             # Captures are never predicted: the host answers with DUEL_START.
             self.awaiting_duel = True
             self.session.send(P.move_req(code, ply))
+            self.session.flush()
             return PENDING_DUEL
         rec = self._apply_local(code, drop)
         if rec is not None:
             self._pending[ply] = rec.code
             self.session.send(P.move_req(rec.code, ply))
+            self.session.flush()
         return rec
 
     def request_rematch(self) -> None:

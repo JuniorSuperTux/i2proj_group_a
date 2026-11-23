@@ -32,7 +32,7 @@ HEAVY_HIT = 30.0              # (30) damage from which a hit plays the heavy thu
 STEP_PHASES = {"Anim_Run": (0.04, 0.55), "Anim_Walk": (0.28, 0.75)}
 SHAKE_A, SHAKE_K = 0.12, 25.0
 ULT_GAIN_DEAL, ULT_GAIN_TAKE = 12.0, 6.0
-LAG_COMP_MAX = 0.200
+LAG_COMP_MAX = 0.250
 GHOST_TINTS = ((0.1, 1.0, 1.0), (1.0, 0.15, 0.85), (1.0, 0.9, 0.15))   # Sandevistan cyan / magenta / yellow
 PLUNGE_TICK, PLUNGE_HITS, PLUNGE_DMG = 0.15, 3, 16.0
 HELI_TICK, HELI_DMG, HELI_R = 0.15, 6.0, 2.6
@@ -96,6 +96,7 @@ class CombatEngine:
         self.listener: Fighter | None = None           # (30) the local fighter: sounds are heard from here
         self._snd: dict[int, list] = {}                # per fighter: [airborne, state, stride, vy]
         self.predicted_hit_at = -9.0                    # (30) guest: last locally shown melee hit
+        self._predicted_shell_at = -9.0                 # guest: last locally fired predicted shell
         self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
         self._ult_prev: dict[int, tuple] = {}           # (34) (ult time left, state) last frame
         self.water_steps: list[tuple[float, float, float, float]] = []
@@ -195,18 +196,84 @@ class CombatEngine:
         if self._store_mark(x, z, r, kind, own) and self.authoritative:
             self.net_events.append({"e": "mark", "a": [round(x, 2), round(z, 2), round(r, 2), kind, own]})
 
+    def export_net_state(self) -> dict:
+        """Host: snapshot all live skill entities and floor marks for a reconnecting guest."""
+        ents = []
+        for ent in self.entities:
+            if ent.alive:
+                d = ent.net()
+                d["age"] = round(ent.age, 3)
+                ents.append(d)
+        marks = [[round(x, 2), round(z, 2), round(r, 2), kind, own] for x, z, r, kind, own in self.marks]
+        return {"e": "ent_sync", "ents": ents, "marks": marks}
+
     def on_net_event(self, ev: dict) -> None:
-        """Guest: rebuild entities / marks the host spawned."""
-        if ev.get("e") == "ent":
+        """Guest: rebuild entities / marks / shells the host spawned."""
+        from ..net import protocol as P
+        kind = ev.get("e")
+        if kind == "ent":
             a = ev.get("a")
             if isinstance(a, list):
                 ent = E.make(str(ev.get("k")), int(ev.get("o", 0)), a)
                 if ent is not None:
+                    ent.age = P.finite(ev.get("age"), 0.0, 0.0, 60.0)
                     self.entities.append(ent)
-        elif ev.get("e") == "mark":
+        elif kind == "mark":
             a = ev.get("a")
             if isinstance(a, list) and len(a) == 5:
-                self._store_mark(float(a[0]), float(a[1]), float(a[2]), str(a[3]), int(a[4]))
+                self._store_mark(P.finite(a[0], 0, -40, 40), P.finite(a[1], 0, -40, 40),
+                                 P.finite(a[2], 0.5, 0.05, 15), str(a[3]), int(P.finite(a[4], 0, 0, 1)))
+        elif kind == "ent_sync":
+            self.entities.clear()
+            ents = ev.get("ents")
+            if isinstance(ents, list):
+                for item in ents[:64]:
+                    if isinstance(item, dict) and isinstance(item.get("a"), list):
+                        ent = E.make(str(item.get("k")), int(item.get("o", 0)), item["a"])
+                        if ent is not None:
+                            ent.age = P.finite(item.get("age"), 0.0, 0.0, 60.0)
+                            self.entities.append(ent)
+            marks = ev.get("marks")
+            if isinstance(marks, list):
+                self.marks.clear()
+                for a in marks[:60]:
+                    if isinstance(a, list) and len(a) == 5:
+                        self._store_mark(P.finite(a[0], 0, -40, 40), P.finite(a[1], 0, -40, 40),
+                                         P.finite(a[2], 0.5, 0.05, 15), str(a[3]), int(P.finite(a[4], 0, 0, 1)))
+        elif kind == "shell":
+            self._on_net_shell(ev)
+
+    def _on_net_shell(self, ev: dict) -> None:
+        from ..net import protocol as P
+        o = ev.get("o")
+        p = ev.get("p")
+        d = ev.get("d")
+        if o not in (0, 1) or not (isinstance(p, list) and len(p) == 3 and isinstance(d, list) and len(d) == 3):
+            return
+        f = self.fighter_of(o)
+        if f is None:
+            return
+        # If this is our own local fighter and we already spawned the predicted shell, skip duplicate.
+        if f is self.listener and self._clock - self._predicted_shell_at < 0.45:
+            self._predicted_shell_at = -9.0
+            return
+        src = (P.finite(p[0], 0, -40, 40), P.finite(p[1], 1, -5, 60), P.finite(p[2], 0, -40, 40))
+        aim = norm((P.finite(d[0], 0, -1, 1), P.finite(d[1], 0, -1, 1), P.finite(d[2], 1, -1, 1)))
+        special = bool(ev.get("sp"))
+        is_cannon = bool(ev.get("c"))
+        r_in, r_out = data.SHELL_INNER_R, data.SHELL_OUTER_R
+        d_in, d_out = data.SHELL_INNER_DMG, data.SHELL_OUTER_DMG
+        if special:
+            r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
+            d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
+        self.vfx.muzzle(src, aim)
+        if is_cannon:
+            self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)
+        else:
+            self._sfx("laser", f, 0.7, pitch=0.8)
+        self.vfx.projectile(src, aim, id(f), d_in, "shell", blast=(r_in, r_out, d_in, d_out),
+                            self_hit=is_cannon, big=1.6 if special else 1.0)
+        self.shake.kick(0.06 if special else 0.04)
 
     def fx_impact(self, p, r: float, kind: str, owner=0) -> None:
         v = self.vfx
@@ -1278,6 +1345,10 @@ class CombatEngine:
 
     # -- shells (cannon basic / special, queen special) ------------------------------------------------------
     def _fire(self, f: Fighter, special: bool) -> None:
+        if not self.authoritative and f is not self.listener:
+            # Remote puppet shells arrive reliably via the host's authoritative "shell" event so
+            # narrow animation windows or packet loss never make shells vanish or misfire.
+            return
         if f.kit.kit == "cannon":
             part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
             if part is None:
@@ -1302,6 +1373,17 @@ class CombatEngine:
         self.vfx.projectile(src, aim, id(f), d_in, "shell", blast=(r_in, r_out, d_in, d_out),
                             self_hit=f.kit.kit == "cannon", big=1.6 if special else 1.0)
         self.shake.kick(0.06 if special else 0.04)
+        if self.authoritative:
+            self.net_events.append({
+                "e": "shell",
+                "o": int(self.side_of[id(f)]),
+                "p": [round(v, 3) for v in src],
+                "d": [round(v, 4) for v in aim],
+                "sp": bool(special),
+                "c": f.kit.kit == "cannon",
+            })
+        else:
+            self._predicted_shell_at = self._clock
 
     def _projectiles(self) -> None:
         for proj in list(self.vfx.projectiles):

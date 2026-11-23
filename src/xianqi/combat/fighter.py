@@ -698,7 +698,7 @@ class Fighter:
     def _event_windows(self) -> None:
         f = self.frame
         for i, (a, b) in enumerate(self.windows()):
-            if a <= f <= b and i not in self.windows_seen:
+            if a <= f <= b + 6.0 and i not in self.windows_seen:
                 self.windows_seen.add(i)
                 self.hit_targets.clear()
                 self.events.append(("active", self.state, i))
@@ -1535,7 +1535,8 @@ def pack_fighter(f: Fighter) -> list:
             r(f.rig.clip_time), r(f.hover_left), r(f.hitstop), r(f.stun), r(f.hit_flash),
             r(aim[0]), r(aim[1]), r(aim[2]), r(f.ult_left),
             r(f.stun_t), r(f.burn_t), r(f.buff_t), r(f.charge), f.combo_step, r(f.timer), f.blades_left,
-            r(f.slow_t), r(f.missile_dir[0]), r(f.missile_dir[1]), r(f.missile_dir[2])]
+            r(f.slow_t), r(f.missile_dir[0]), r(f.missile_dir[1]), r(f.missile_dir[2]),
+            r(f.knock_t), r(f.suspend_t), int(f.air_jumps), int(bool(f.air_dash))]
 
 
 def unpack_fighter(v) -> dict | None:
@@ -1552,7 +1553,9 @@ def unpack_fighter(v) -> dict | None:
                 aim=unpack_aim(v[14:17]) if len(v) >= 17 else None, ult=g(17),
                 stun_t=g(18), burn_t=g(19), buff_t=g(20), charge=g(21, 0.0, 0.0, 5.0),
                 combo=int(g(22, -1.0, -1.0, 8.0)), timer=g(23), blades=int(g(24, 0.0, 0.0, 6.0)),
-                slow=g(25), mdir=(g(26, 0.0, -1.0, 1.0), g(27, 0.0, -1.0, 1.0), g(28, 1.0, -1.0, 1.0)))
+                slow=g(25), mdir=(g(26, 0.0, -1.0, 1.0), g(27, 0.0, -1.0, 1.0), g(28, 1.0, -1.0, 1.0)),
+                knock_t=g(29, 0.0, 0.0, 5.0), suspend_t=g(30, 0.0, 0.0, 10.0),
+                air_jumps=int(g(31, 0.0, 0.0, 4.0)), air_dash=bool(int(g(32, 1.0, 0.0, 1.0))))
 
 
 def unpack_aim(v) -> tuple | None:
@@ -1587,6 +1590,8 @@ def _statuses(f: Fighter, s: dict) -> None:
     f.timer = s.get("timer", f.timer)
     f.blades_left = s.get("blades", f.blades_left)
     f.slow_t = s.get("slow", f.slow_t)
+    f.knock_t = s.get("knock_t", f.knock_t)
+    f.suspend_t = s.get("suspend_t", f.suspend_t)
     if "mdir" in s and length(s["mdir"]) > 0.5:
         f.missile_dir = norm(s["mdir"])
 
@@ -1620,8 +1625,14 @@ def puppet_step(f: Fighter, dt: float, target: dict | None, opponent: "Fighter |
         f.state_time += dt
         if target is None:
             f.position = add(f.position, mul(f.velocity, dt))
-        if f.position[1] < 0.0:
-            f.position = (f.position[0], 0.0, f.position[2])
+        if f.terrain is not None:
+            f.ground = f.terrain.ground_y(f.position[0], f.position[2], f.position[1])
+        else:
+            f.ground = 0.0
+        if f.position[1] < f.ground:
+            f.position = (f.position[0], f.ground, f.position[2])
+    elif f.terrain is not None:
+        f.ground = f.terrain.ground_y(f.position[0], f.position[2], f.position[1])
     f.hit_flash = max(0.0, f.hit_flash - dt * 5.0)
     if f.state in ATTACK_STATES:
         f._event_windows()

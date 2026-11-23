@@ -12,6 +12,7 @@ Both expose `poll() -> list[NetEvent]` and `send(msg, reliable=True)`.
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -22,6 +23,10 @@ from .. import config
 from . import protocol as P
 
 log = logging.getLogger("xianqi.net")
+
+PENDING_HANDSHAKE_TIMEOUT = 3.0   # s a secondary peer has to present a valid resume token
+FAST_PING_INTERVAL = 0.20         # s between pings while converging off ENet's 500 ms default
+STEADY_PING_INTERVAL = 0.50       # s between keepalive pings once RTT has converged
 
 
 @dataclass
@@ -43,6 +48,8 @@ class _Endpoint:
         self.host: Optional[enet.Host] = None
         self.peer: Optional[enet.Peer] = None
         self.closed = False
+        self._connect_at = 0.0
+        self._ping_at = 0.0
 
     @property
     def connected(self) -> bool:
@@ -56,6 +63,30 @@ class _Endpoint:
             return int(self.peer.roundTripTime)
         except Exception:
             return -1
+
+    @property
+    def rtt_variance_ms(self) -> int:
+        if not self.connected:
+            return 0
+        try:
+            return int(self.peer.roundTripTimeVariance)
+        except Exception:
+            return 0
+
+    def _maybe_ping(self) -> None:
+        if not self.connected:
+            return
+        now = time.monotonic()
+        rtt = self.ping_ms
+        # ENet initializes roundTripTime to 500 ms until the first pong arrives: ping faster
+        # during the first 2 seconds so HUD ping and lag compensation converge immediately.
+        interval = FAST_PING_INTERVAL if (rtt == 500 or now - self._connect_at < 2.0) else STEADY_PING_INTERVAL
+        if now - self._ping_at >= interval:
+            self._ping_at = now
+            try:
+                self.peer.ping()
+            except Exception:
+                pass
 
     def send(self, msg: dict, reliable: bool = True) -> bool:
         if not self.connected:
@@ -72,6 +103,7 @@ class _Endpoint:
     def _service(self) -> list:
         if self.host is None:
             return []
+        self._maybe_ping()
         events = []
         # Drain every pending event without blocking the render loop.
         for _ in range(256):
@@ -112,7 +144,9 @@ class HostSession(_Endpoint):
         self.port = 0
         self.guest_name = ""
         self.host_side = 0  # 0 = Red, 1 = Black
+        self.resume_token = ""  # set by HostLink once a match starts: allows token-authenticated reconnect
         self._peer_index = -1
+        self._pending: dict[int, tuple[enet.Peer, float]] = {}  # incomingPeerID -> (peer, connected_at)
         last_err: Optional[Exception] = None
         for p in range(port, port + port_tries):
             try:
@@ -129,25 +163,83 @@ class HostSession(_Endpoint):
     def has_guest(self) -> bool:
         return self.connected and bool(self.guest_name)
 
+    def _reject_peer(self, peer: enet.Peer, reason: str) -> None:
+        try:
+            peer.send(P.CH_RELIABLE, enet.Packet(P.encode(P.reject(reason)), enet.PACKET_FLAG_RELIABLE))
+            self.flush()
+            peer.disconnect_later()
+        except Exception:
+            pass
+
+    def _expire_pending(self, now: float) -> None:
+        for pid, (peer, t0) in list(self._pending.items()):
+            if now - t0 > PENDING_HANDSHAKE_TIMEOUT:
+                self._pending.pop(pid, None)
+                self._reject_peer(peer, "lobby full")
+
     def poll(self) -> list[NetEvent]:
         out: list[NetEvent] = []
+        now = time.monotonic()
+        self._expire_pending(now)
         for ev in self._service():
+            pid = ev.peer.incomingPeerID
             if ev.type == enet.EVENT_TYPE_CONNECT:
                 if self.peer is not None and self.peer.state == enet.PEER_STATE_CONNECTED:
+                    if self.resume_token:
+                        # A match is live: let the incoming peer present HELLO{resume} in case the
+                        # guest re-dialed before ENet timed out its stale dead socket.
+                        self._pending[pid] = (ev.peer, now)
+                        continue
                     # Lobby is full: tell them and drop.
-                    ev.peer.send(P.CH_RELIABLE, enet.Packet(P.encode(P.reject("lobby full")), enet.PACKET_FLAG_RELIABLE))
-                    ev.peer.disconnect_later()
+                    self._reject_peer(ev.peer, "lobby full")
                     continue
                 self.peer = ev.peer
-                self._peer_index = ev.peer.incomingPeerID
+                self._peer_index = pid
+                self._connect_at = now
                 self.guest_name = ""
             elif ev.type == enet.EVENT_TYPE_DISCONNECT:
-                if self.peer is not None and ev.peer.incomingPeerID == self._peer_index:
+                if pid in self._pending:
+                    self._pending.pop(pid, None)
+                    continue
+                if self.peer is not None and pid == self._peer_index:
                     self.peer = None
                     name, self.guest_name = self.guest_name, ""
                     out.append(NetEvent("disconnect", {"name": name}, _peer_addr(ev.peer)))
             elif ev.type == enet.EVENT_TYPE_RECEIVE:
-                if self.peer is None or ev.peer.incomingPeerID != self._peer_index:
+                if pid in self._pending:
+                    try:
+                        msg = P.decode(ev.packet.data)
+                    except P.ProtocolError as exc:
+                        log.warning("dropping bad packet from pending peer: %s", exc)
+                        continue
+                    if msg["t"] != P.T.HELLO:
+                        continue
+                    self._pending.pop(pid, None)
+                    if msg.get("ver") != P.PROTOCOL_VERSION:
+                        self._reject_peer(ev.peer, f"version mismatch (host v{P.PROTOCOL_VERSION})")
+                        continue
+                    resume = msg.get("resume") if isinstance(msg.get("resume"), str) else ""
+                    if self.resume_token and resume and secrets.compare_digest(resume, self.resume_token):
+                        # Valid resume token: replace the stale peer seamlessly.
+                        old = self.peer
+                        if old is not None and old.incomingPeerID != pid:
+                            try:
+                                old.reset()
+                            except Exception:
+                                pass
+                        self.peer = ev.peer
+                        self._peer_index = pid
+                        self._connect_at = now
+                        self.guest_name = P.clean_name(msg.get("name"))
+                        guest_side = 1 - int(self.host_side)
+                        self.send(P.welcome(guest_side, self.name, resumed=True))
+                        self.flush()
+                        out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume,
+                                                        "side": guest_side, "replaced": True}, _peer_addr(ev.peer)))
+                    else:
+                        self._reject_peer(ev.peer, "lobby full")
+                    continue
+                if self.peer is None or pid != self._peer_index:
                     continue
                 try:
                     msg = P.decode(ev.packet.data)
@@ -157,6 +249,7 @@ class HostSession(_Endpoint):
                 if msg["t"] == P.T.HELLO:
                     if msg.get("ver") != P.PROTOCOL_VERSION:
                         self.send(P.reject(f"version mismatch (host v{P.PROTOCOL_VERSION})"))
+                        self.flush()
                         self.peer.disconnect_later()
                         self.peer = None
                         continue
@@ -164,6 +257,7 @@ class HostSession(_Endpoint):
                     resume = msg.get("resume") if isinstance(msg.get("resume"), str) else ""
                     guest_side = 1 - int(self.host_side)
                     self.send(P.welcome(guest_side, self.name, resumed=bool(resume)))
+                    self.flush()
                     out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume, "side": guest_side}, _peer_addr(ev.peer)))
                     continue
                 if msg["t"] == P.T.BYE:
@@ -225,7 +319,9 @@ class ClientSession(_Endpoint):
         for ev in self._service():
             if ev.type == enet.EVENT_TYPE_CONNECT:
                 self.state = "handshaking"
+                self._connect_at = time.monotonic()
                 self.send(P.hello(self.name, self.resume))
+                self.flush()
             elif ev.type == enet.EVENT_TYPE_DISCONNECT:
                 reason = self.error or ("connection refused" if self.state == "connecting" else "host left")
                 self.state = "failed"
