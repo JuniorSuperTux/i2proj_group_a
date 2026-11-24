@@ -576,7 +576,7 @@ class DuelScene(Scene):
         me = self.sim.local
         self.camera.update(dt, me.visual_position, me.rig.scale, self.sim.shake.update(dt))
         self._apply_intro_camera()
-        self.hud.update(self.sim.state, dt)
+        self.hud.update(self.sim.state, dt, phase=d.phase, phase_t=d.phase_t, intro_skip=self._intro_skip)
 
         if d.phase == "result":
             if self.mode == "sandbox":
@@ -1091,7 +1091,8 @@ class DuelScene(Scene):
         overlay = {"phase": d.phase, "countdown": d.countdown, "phase_t": d.phase_t,
                    "waiting": d.waiting, "waiting_text": d.waiting_text,
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
-                   "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems()}
+                   "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems(),
+                   "intro_skip": self._intro_skip}
         me = self.sim.local
         from ..combat.fighter import CHARGE_MAX
         overlay.update(charge=(me.charge / CHARGE_MAX) if me.state == State.AIM else 0.0,
@@ -1105,13 +1106,15 @@ class DuelScene(Scene):
                  ("   ·   ESC FOR MENU" if self.mode == "sandbox" else ""),
                  w / 2, h * 0.58, 16 * sc, UIC(config.CYAN_ACCENT), spacing=3, align="center")
         if self.show_help and d.phase not in ("result", "done") and self.overlay is None:
-            lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  ESC menu"]
-            if self.mode == "sandbox":
-                lines.append("1/2 dmg  ·  3/4 heal  ·  U ult  ·  O orb  ·  T -30s")
-                lines.append("B sparring  ·  C clash  ·  G hitboxes  ·  F1 hide")
-            for i, line in enumerate(lines):
-                text(self.app.font, line, w / 2, h - (38 - i * 12) * sc, 8 * sc, UIC(config.TEXT_FAINT), spacing=1,
-                     align="center")
+            help_a, _, _, _, _ = self.hud.intro_timings(d.phase, d.phase_t, self._intro_skip, 0)
+            if help_a > 0.01:
+                lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  ESC menu"]
+                if self.mode == "sandbox":
+                    lines.append("1/2 dmg  ·  3/4 heal  ·  U ult  ·  O orb  ·  T -30s")
+                    lines.append("B sparring  ·  C clash  ·  G hitboxes  ·  F1 hide")
+                for i, line in enumerate(lines):
+                    text(self.app.font, line, w / 2, h - (38 - i * 12) * sc, 8 * sc,
+                         UIC(config.TEXT_FAINT, help_a), spacing=1, align="center")
 
         if self.overlay is not None:
             self._draw_overlay(self.app.font, w, h, sc)

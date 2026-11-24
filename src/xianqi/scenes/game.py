@@ -574,13 +574,17 @@ class GameScene(Scene):
         render_world(self.app.assets, self.camera, self.app.time, [self.view], water_fade=water_fade)
 
     def draw_ui(self) -> None:
+        ui_a = 1.0
         if self._duel_intro is not None:
-            return
+            u = min(1.0, self._duel_intro["t"] / 0.42)
+            ui_a = 1.0 - u * u * (3.0 - 2.0 * u)
+            if ui_a <= 0.005:
+                return
         f = self.app.font
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
         m = self.match
-        rl.draw_rectangle_gradient_v(0, 0, w, int(150 * sc), rl.Color(3, 3, 5, 150), rl.Color(3, 3, 5, 0))
+        rl.draw_rectangle_gradient_v(0, 0, w, int(150 * sc), rl.Color(3, 3, 5, int(150 * ui_a)), rl.Color(3, 3, 5, 0))
 
         # Players (top-left)
         y = 20 * sc
@@ -589,12 +593,14 @@ class GameScene(Scene):
             col = side_color(side)
             glyph = "帥" if side is Side.RED else "將"
             if active:
-                glow_text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col), C(col), align="center", strength=0.8)
+                glow_text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, ui_a), C(col, ui_a), align="center",
+                          strength=0.8 * ui_a)
             else:
-                text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, 0.45), align="center")
+                text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, 0.45 * ui_a), align="center")
             name = self.link.names.get(side, side.label)
             tag = f" ({self._local_label(side).lower()})" if self.link.online else ""
-            text(f, f"{name.upper()}{tag}", 76 * sc, y, 13 * sc, C(config.TEXT) if active else C(config.TEXT_DIM), spacing=1)
+            text(f, f"{name.upper()}{tag}", 76 * sc, y, 13 * sc,
+                 C(config.TEXT, ui_a) if active else C(config.TEXT_DIM, ui_a), spacing=1)
             y += 36 * sc
 
         # Turn banner (top-centre)
@@ -604,21 +610,23 @@ class GameScene(Scene):
                 banner = "YOUR MOVE" if mine else "OPPONENT'S MOVE"
             else:
                 banner = f"{m.turn.label} TO MOVE"
-            glow_text(f, banner, w / 2, 16 * sc, 22 * sc, C(config.TEXT), C(side_color(m.turn)), spacing=3, strength=0.7)
+            glow_text(f, banner, w / 2, 16 * sc, 22 * sc, C(config.TEXT, ui_a), C(side_color(m.turn), ui_a),
+                      spacing=3, strength=0.7 * ui_a)
             sub = f"MOVE {m.ply // 2 + 1}"
             if m.in_check(m.turn):
                 sub += "  ·  CHECK"
             mode_tag = "CHAOS" if getattr(m, "unrestricted", True) else "STANDARD"
             sub += f"  ·  {mode_tag}"
-            text(f, sub, w / 2, 46 * sc, 11 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+            text(f, sub, w / 2, 46 * sc, 11 * sc, C(config.TEXT_DIM, ui_a), spacing=2, align="center")
 
         # Connection (top-right)
         status = self.link.status_text
         text(f, status, w - 24 * sc, 20 * sc, 12 * sc,
-             C(config.CYAN_ACCENT) if self.link.peer_connected else C(config.RED_ACCENT), spacing=2, align="right")
+             C(config.CYAN_ACCENT, ui_a) if self.link.peer_connected else C(config.RED_ACCENT, ui_a),
+             spacing=2, align="right")
 
         # Move log (right)
-        text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 12 * sc, C(config.TEXT_FAINT), spacing=2, align="right")
+        text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 12 * sc, C(config.TEXT_FAINT, ui_a), spacing=2, align="right")
         # Fixed columns (21.3): move number | piece glyph (centred on the row) | notation,
         # so CJK glyphs and Latin text line up row to row.
         hist = m.history[-16:]
@@ -632,7 +640,7 @@ class GameScene(Scene):
         ly = 80 * sc
         for i, rec in enumerate(hist):
             n = base + i
-            fade = 0.5 + 0.5 * (i + 1) / len(hist)
+            fade = (0.5 + 0.5 * (i + 1) / len(hist)) * ui_a
             col = C(side_color(rec.piece.side), fade)
             cy = ly + row_h / 2
             if n % 2 == 0:
@@ -651,24 +659,25 @@ class GameScene(Scene):
         by = h - 68 * sc
         for side in (Side.RED, Side.BLACK):
             taken = [r.captured for r in m.history if r.captured is not None and r.piece.side is side]
-            lw, _ = text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT), spacing=1)
+            lw, _ = text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT, ui_a), spacing=1)
             gx = 24 * sc + lw + 14 * sc
             for p in taken[-10:]:
-                text(f, p.glyph, gx, by - 4 * sc, 18 * sc, C(side_color(p.side), 0.9))
+                text(f, p.glyph, gx, by - 4 * sc, 18 * sc, C(side_color(p.side), 0.9 * ui_a))
                 gx += 22 * sc
             by += 28 * sc
 
         # Controls hint + notice (bottom-centre)
         if self.notice_t > 0:
-            text(f, self.notice, w / 2, h - 70 * sc, 14 * sc, C(config.GOLD, min(1.0, self.notice_t)), align="center")
+            text(f, self.notice, w / 2, h - 70 * sc, 14 * sc, C(config.GOLD, min(1.0, self.notice_t) * ui_a),
+                 align="center")
         text(f, f"LMB move  ·  drop off = void  ·  RMB orbit  ·  WHEEL zoom  ·  V flip  ·  ESC menu",
-             w / 2, h - 22 * sc, 10 * sc, C(config.TEXT_FAINT), spacing=1, align="center")
+             w / 2, h - 22 * sc, 10 * sc, C(config.TEXT_FAINT, ui_a), spacing=1, align="center")
 
         if self.overlay is None:
-            self.resign_btn.draw(f)
-            self.menu_btn.draw(f)
+            self.resign_btn.draw(f, alpha=ui_a)
+            self.menu_btn.draw(f, alpha=ui_a)
 
-        self.toasts.draw(f, w / 2, h * 0.36)
+        self.toasts.draw(f, w / 2, h * 0.36, alpha=ui_a)
 
         # Out-of-bounds feedback next to the cursor (CLAUDE.md 11.3).
         if self.overlay is None and self.oob and (self.dragging or self.selected) and not m.over:

@@ -22,7 +22,7 @@ import math
 from raylib import rl as _C
 
 from .. import config
-from ..core.tween import damp
+from ..core.tween import damp, ease_out_cubic
 from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD
 from ..render.gl import ShaderProgram, draw_fullscreen_quad
@@ -82,10 +82,44 @@ class BattleHUD:
 
     def reset(self, state: BattleState) -> None:
         self._bars = {"player": _BarAnim(state.player.hp_ratio), "enemy": _BarAnim(state.enemy.hp_ratio)}
+        self._intro_hp_full = False
         self._press: dict[str, float] = {}
         self._deny: dict[str, float] = {}
         self._vig = 0.0
         self.toasts.items.clear()
+
+    # Intro choreography during countdown (COUNTDOWN_SEC = 2.80 s: "2" at 0.65 s, "1" at 1.65 s, "START!" at 2.60 s).
+    TOP_FADE_START = 0.15
+    TOP_FADE_DUR = 0.50
+    HP_FILL_START = 0.65
+    HP_FILL_DUR = 1.00
+    ULT_REVEAL_START = 1.35
+    ULT_REVEAL_DUR = 0.55
+    SKILL_REVEAL_START = 1.55
+    SKILL_REVEAL_STEP = 0.10
+    SKILL_REVEAL_DUR = 0.45
+
+    @classmethod
+    def intro_timings(
+        cls, phase: str | None, phase_t: float, intro_skip: bool, slot_count: int
+    ) -> tuple[float, float, float, float, list[float]]:
+        """Return (top_alpha, hp_fill_frac, hp_surge, ult_reveal, slot_reveals)."""
+        if intro_skip or phase in (None, "fight", "result", "done"):
+            return 1.0, 1.0, 0.0, 1.0, [1.0] * slot_count
+        if phase == "connecting":
+            return 0.0, 0.0, 0.0, 0.0, [0.0] * slot_count
+        top_alpha = ease_out_cubic((phase_t - cls.TOP_FADE_START) / cls.TOP_FADE_DUR)
+        raw_hp = max(0.0, min(1.0, (phase_t - cls.HP_FILL_START) / cls.HP_FILL_DUR))
+        if raw_hp >= 0.9999:
+            raw_hp = 1.0
+        hp_u = ease_out_cubic(raw_hp)
+        hp_surge = math.sin(raw_hp * math.pi) if 0.0 < raw_hp < 1.0 else 0.0
+        ult_u = max(0.0, min(1.0, (phase_t - cls.ULT_REVEAL_START) / cls.ULT_REVEAL_DUR))
+        slot_us = [
+            max(0.0, min(1.0, (phase_t - (cls.SKILL_REVEAL_START + i * cls.SKILL_REVEAL_STEP)) / cls.SKILL_REVEAL_DUR))
+            for i in range(slot_count)
+        ]
+        return top_alpha, hp_u, hp_surge, ult_u, slot_us
 
     def unload(self) -> None:
         if self._owns_shader:
@@ -105,9 +139,36 @@ class BattleHUD:
         self.toasts.push(title, sub, color, life)
 
     # -- update --------------------------------------------------------------------
-    def update(self, state: BattleState, dt: float) -> None:
-        self._bars["player"].update(state.player.hp_ratio, dt)
-        self._bars["enemy"].update(state.enemy.hp_ratio, dt)
+    def update(self, state: BattleState, dt: float, phase: str | None = None,
+               phase_t: float = 0.0, intro_skip: bool = False) -> None:
+        _, hp_u, _, _, _ = self.intro_timings(phase, phase_t, intro_skip, 0)
+        if phase == "connecting" and not intro_skip:
+            for k in ("player", "enemy"):
+                self._bars[k].fill = self._bars[k].ghost = 0.0
+                self._bars[k].flash = 0.0
+        elif phase == "countdown" and not intro_skip:
+            if hp_u < 1.0:
+                self._bars["player"].fill = self._bars["player"].ghost = state.player.hp_ratio * hp_u
+                self._bars["enemy"].fill = self._bars["enemy"].ghost = state.enemy.hp_ratio * hp_u
+                for k in ("player", "enemy"):
+                    self._bars[k].flash = max(0.0, self._bars[k].flash - dt * 3.0)
+            else:
+                if not self._intro_hp_full:
+                    self._intro_hp_full = True
+                    self._bars["player"].fill = self._bars["player"].ghost = state.player.hp_ratio
+                    self._bars["enemy"].fill = self._bars["enemy"].ghost = state.enemy.hp_ratio
+                    self._bars["player"].flash = 0.9
+                    self._bars["enemy"].flash = 0.9
+                else:
+                    self._bars["player"].update(state.player.hp_ratio, dt)
+                    self._bars["enemy"].update(state.enemy.hp_ratio, dt)
+        else:
+            if not self._intro_hp_full:
+                self._intro_hp_full = True
+                self._bars["player"].fill = self._bars["player"].ghost = state.player.hp_ratio
+                self._bars["enemy"].fill = self._bars["enemy"].ghost = state.enemy.hp_ratio
+            self._bars["player"].update(state.player.hp_ratio, dt)
+            self._bars["enemy"].update(state.enemy.hp_ratio, dt)
         for d in (self._press, self._deny):
             for k in list(d):
                 d[k] -= dt * 4.0
@@ -125,10 +186,15 @@ class BattleHUD:
         sc = ui_scale()
         ov = overlay or {}
         phase = ov.get("phase")
+        phase_t = ov.get("phase_t", 0.0)
+        intro_skip = bool(ov.get("intro_skip", False))
+        top_alpha, hp_u, hp_surge, ult_u, slot_us = self.intro_timings(
+            phase, phase_t, intro_skip, len(state.abilities)
+        )
         self._draw_vignette(w, h, t)
         self._draw_overhead_emblems(sc, t, ov.get("emblems"))
-        self._draw_top(state, w, sc, t)
-        self._draw_bottom(state, w, h, sc, t)
+        self._draw_top(state, w, sc, t, alpha=top_alpha, hp_u=hp_u, hp_surge=hp_surge)
+        self._draw_bottom(state, w, h, sc, t, ult_u=ult_u, slot_us=slot_us)
         if phase == "fight" and ov.get("waiting") is None:
             self._reticle(w, h, sc)
             self._kit_overlay(w, h, sc, t, ov)
@@ -316,38 +382,48 @@ class BattleHUD:
         _C.EndShaderMode()
 
     # top row ------------------------------------------------------------------------
-    def _draw_top(self, state: BattleState, w: int, sc: float, t: float) -> None:
+    def _draw_top(self, state: BattleState, w: int, sc: float, t: float,
+                  alpha: float = 1.0, hp_u: float = 1.0, hp_surge: float = 0.0) -> None:
+        if alpha <= 0.005:
+            return
         margin = 32 * sc
         bar_w = min(480 * sc, w * 0.32)
         bar_h = 22 * sc
         y = 24 * sc
-        self._fighter_header(state.player, margin, y, bar_w, sc, mirrored=False)
-        self._gel_bar((margin, y + 46 * sc, bar_w, bar_h), state.player, self._bars["player"], t, False, sc)
+        self._fighter_header(state.player, margin, y, bar_w, sc, mirrored=False, alpha=alpha)
+        self._gel_bar((margin, y + 46 * sc, bar_w, bar_h), state.player, self._bars["player"], t, False, sc,
+                      alpha=alpha, hp_u=hp_u, hp_surge=hp_surge)
         ex = w - margin - bar_w
-        self._fighter_header(state.enemy, ex, y, bar_w, sc, mirrored=True)
-        self._gel_bar((ex, y + 46 * sc, bar_w, bar_h), state.enemy, self._bars["enemy"], t, True, sc)
-        self._timer(state, w / 2, 14 * sc, sc, t)
+        self._fighter_header(state.enemy, ex, y, bar_w, sc, mirrored=True, alpha=alpha)
+        self._gel_bar((ex, y + 46 * sc, bar_w, bar_h), state.enemy, self._bars["enemy"], t, True, sc,
+                      alpha=alpha, hp_u=hp_u, hp_surge=hp_surge)
+        self._timer(state, w / 2, 14 * sc, sc, t, alpha=alpha)
 
-    def _fighter_header(self, f: FighterStatus, x: float, y: float, bw: float, sc: float, mirrored: bool) -> None:
+    def _fighter_header(self, f: FighterStatus, x: float, y: float, bw: float, sc: float, mirrored: bool,
+                        alpha: float = 1.0) -> None:
         font = self.fonts.ui
         col = side_color(f.side)
         glyph = f.stats.glyph(f.side)
         name = f.stats.name
         gx = x + 16 * sc if not mirrored else x + bw - 16 * sc
-        glow_text(font, glyph, gx, y - 6 * sc, 28 * sc, C(col), C(col), align="center", strength=0.8)
+        glow_text(font, glyph, gx, y - 6 * sc, 28 * sc, C(col, alpha), C(col, alpha), align="center",
+                  strength=0.8 * alpha)
         if not mirrored:
-            nw, _ = text(font, name, x + 38 * sc, y, 14 * sc, C(config.TEXT), spacing=1)
-            text(font, f.role.value, x + 46 * sc + nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1)
+            nw, _ = text(font, name, x + 38 * sc, y, 14 * sc, C(config.TEXT, alpha), spacing=1)
+            text(font, f.role.value, x + 46 * sc + nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1)
         else:
-            nw, _ = text(font, name, x + bw - 38 * sc, y, 14 * sc, C(config.TEXT), spacing=1, align="right")
-            text(font, f.role.value, x + bw - 46 * sc - nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM), spacing=1,
+            nw, _ = text(font, name, x + bw - 38 * sc, y, 14 * sc, C(config.TEXT, alpha), spacing=1, align="right")
+            text(font, f.role.value, x + bw - 46 * sc - nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1,
                  align="right")
 
-    def _gel_bar(self, r, f: FighterStatus, anim: _BarAnim, t: float, mirrored: bool, sc: float) -> None:
+    def _gel_bar(self, r, f: FighterStatus, anim: _BarAnim, t: float, mirrored: bool, sc: float,
+                 alpha: float = 1.0, hp_u: float = 1.0, hp_surge: float = 0.0) -> None:
         deep, base, hi, rim = GEL[f.side]
         pulse = 0.5 + 0.5 * math.sin(t * 8.0) if f.is_low_hp else 0.0
         rnd, seg = 1.0, 8
         rx, ry, rw, rh = r
+        fill = anim.fill if hp_u >= 1.0 else min(anim.fill, f.hp_ratio * hp_u)
+        ghost = anim.ghost if hp_u >= 1.0 else fill
 
         def span(frac):
             ww = rw * frac
@@ -355,34 +431,34 @@ class BattleHUD:
 
         _C.BeginBlendMode(_C.BLEND_ADDITIVE)
         _C.DrawRectangleRounded((rx - 5 * sc, ry - 5 * sc, rw + 10 * sc, rh + 10 * sc),
-                                rnd, seg, _rgba(rim, 18 + 40 * pulse + 70 * anim.flash))
+                                rnd, seg, _rgba(rim, (18 + 40 * pulse + 70 * anim.flash + 55 * hp_surge) * alpha))
         _C.EndBlendMode()
-        _C.DrawRectangleRounded(r, rnd, seg, (6, 5, 6, 200))
-        if anim.ghost > anim.fill + 0.002:
-            _C.DrawRectangleRounded(span(anim.ghost), rnd, seg, (255, 240, 225, 105))
-        if anim.fill > 0.002:
-            fr = span(anim.fill)
+        _C.DrawRectangleRounded(r, rnd, seg, (6, 5, 6, int(200 * alpha)))
+        if ghost > fill + 0.002:
+            _C.DrawRectangleRounded(span(ghost), rnd, seg, (255, 240, 225, int(105 * alpha)))
+        if fill > 0.002:
+            fr = span(fill)
             fx, fy, fw, fh = fr
-            _C.DrawRectangleRounded(fr, rnd, seg, _rgba(deep, 255))
+            _C.DrawRectangleRounded(fr, rnd, seg, _rgba(deep, 255 * alpha))
             ins = 2 * sc
             core_x = fx + ins
             core_y = fy + ins
             core_w = max(0.0, fw - 2 * ins)
             core_h = max(0.0, fh - 2 * ins)
-            mix = 0.25 * pulse
+            mix = 0.25 * pulse + 0.20 * hp_surge
             mix_col = (
                 int(base[0] + (hi[0] - base[0]) * mix),
                 int(base[1] + (hi[1] - base[1]) * mix),
                 int(base[2] + (hi[2] - base[2]) * mix),
-                255,
+                int(255 * alpha),
             )
             _C.DrawRectangleRounded((core_x, core_y, core_w, core_h), rnd, seg, mix_col)
             _C.DrawRectangleRounded(
                 (core_x + 3 * sc, core_y + 1 * sc, max(0.0, core_w - 6 * sc), core_h * 0.38),
-                rnd, seg, _rgba(hi, 95),
+                rnd, seg, _rgba(hi, 95 * alpha),
             )
             if core_w > 0.0 and core_h > 0.0:
-                bubble_col = _rgba(hi, 70)
+                bubble_col = _rgba(hi, 70 * alpha)
                 c_hi_x = core_x + core_w
                 c_hi_y = core_y + core_h
                 for i in range(7):
@@ -401,17 +477,24 @@ class BattleHUD:
                             by = c_hi_y - rad
                         _C.DrawCircleV((bx, by), rad, bubble_col)
             mx = fx + 3 * sc if mirrored else fx + fw - 3 * sc
-            _C.DrawRectangleRec((mx - sc, fy + 3 * sc, 2 * sc, max(0.0, fh - 6 * sc)), _rgba(hi, 200))
+            _C.DrawRectangleRec((mx - sc, fy + 3 * sc, 2 * sc, max(0.0, fh - 6 * sc)),
+                                _rgba(hi, min(255, (200 + 55 * hp_surge) * alpha)))
+            if hp_surge > 0.02:
+                _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+                _C.DrawCircleV((mx, ry + rh * 0.5), rh * (0.65 + 0.35 * hp_surge),
+                               _rgba(hi, 145 * hp_surge * alpha))
+                _C.EndBlendMode()
         if anim.flash > 0.0:
-            _C.DrawRectangleRounded(r, rnd, seg, (255, 255, 255, int(70 * anim.flash)))
+            _C.DrawRectangleRounded(r, rnd, seg, (255, 255, 255, int(70 * anim.flash * alpha)))
         # Gold inlay rim, as on the board and the pieces.
-        _C.DrawRectangleRoundedLinesEx(r, rnd, seg, max(1.0, 1.4 * sc), _rgba(INLAY_GOLD, 200 + 55 * pulse))
-        label = f"{int(math.ceil(f.hp))} / {f.max_hp}"
+        _C.DrawRectangleRoundedLinesEx(r, rnd, seg, max(1.0, 1.4 * sc), _rgba(INLAY_GOLD, (200 + 55 * pulse) * alpha))
+        shown_hp = int(round(f.hp * hp_u)) if hp_u < 0.999 else int(math.ceil(f.hp))
+        label = f"{shown_hp} / {f.max_hp}"
         m = measure(self.fonts.ui, label, rh * 0.65, 1)
-        text(self.fonts.ui, label, rx + rw / 2, ry + (rh - m.y) / 2, rh * 0.65, C(config.TEXT),
+        text(self.fonts.ui, label, rx + rw / 2, ry + (rh - m.y) / 2, rh * 0.65, C(config.TEXT, alpha),
              spacing=1, align="center")
 
-    def _timer(self, state: BattleState, cx: float, y: float, sc: float, t: float) -> None:
+    def _timer(self, state: BattleState, cx: float, y: float, sc: float, t: float, alpha: float = 1.0) -> None:
         secs = int(math.ceil(state.time_remaining))
         label = f"{secs // 60:02d}:{secs % 60:02d}"
         glow = config.GOLD
@@ -422,29 +505,39 @@ class BattleHUD:
             size *= 1.0 + 0.05 * p
         elif state.time_remaining > 30.0:
             glow = config.CYAN_ACCENT
-        _, th = glow_text(self.fonts.ui, label, cx, y, size, C(config.TEXT), C(glow), spacing=2, strength=0.7)
+        _, th = glow_text(self.fonts.ui, label, cx, y, size, C(config.TEXT, alpha), C(glow, alpha),
+                          spacing=2, strength=0.7 * alpha)
         ly = y + th + 4 * sc
-        glow_line(cx, ly, 180 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)
-        text(self.fonts.ui, state.arena.title, cx, ly + 6 * sc, 10 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+        glow_line(cx, ly, 180 * sc * (0.3 + 0.7 * alpha), config.RED_ACCENT, config.CYAN_ACCENT, 0.6 * alpha)
+        text(self.fonts.ui, state.arena.title, cx, ly + 6 * sc, 10 * sc, C(config.TEXT_DIM, alpha),
+             spacing=2, align="center")
 
     # bottom row ---------------------------------------------------------------------
-    def _draw_bottom(self, state: BattleState, w: int, h: int, sc: float, t: float) -> None:
+    def _draw_bottom(self, state: BattleState, w: int, h: int, sc: float, t: float,
+                     ult_u: float = 1.0, slot_us: list[float] | None = None) -> None:
         margin = 36 * sc
         accent = side_color(state.player.side)
-        ur = 48 * sc
-        ucx, ucy = margin + ur, h - margin - ur - 8 * sc
-        self._ult(state.ult, ucx, ucy, ur, sc, t, accent)
-        tx = ucx + ur + 18 * sc
-        text(self.fonts.ui, "ULTIMATE", tx, ucy - 20 * sc, 10 * sc, C(config.TEXT_FAINT), spacing=2)
-        pts = f"{int(state.ult.points)} / {state.ult.cost}"
-        if state.ult.active > 0.0:                           # buff running (17.4)
-            glow_text(self.fonts.ui, f"ACTIVE {state.ult.active:0.1f}", tx, ucy - 4 * sc, 18 * sc, C(config.TEXT),
-                      C(config.GOLD), align="left", spacing=1, strength=0.8)
-        elif state.ult.full:
-            glow_text(self.fonts.ui, pts, tx, ucy - 4 * sc, 18 * sc, C(config.TEXT), C(config.GOLD), align="left",
-                      spacing=1, strength=0.6)
-        else:
-            text(self.fonts.ui, pts, tx, ucy - 4 * sc, 18 * sc, C(config.TEXT_DIM), spacing=1)
+        if ult_u > 0.01:
+            ur = 48 * sc
+            ucx, ucy = margin + ur, h - margin - ur - 8 * sc
+            ue = ease_out_cubic(ult_u)
+            self._ult(state.ult, ucx, ucy, ur, sc, t, accent, reveal=ult_u)
+            tx = ucx + ur + 18 * sc - (1.0 - ue) * 20.0 * sc
+            ty_off = (1.0 - ue) * 32.0 * sc
+            text(self.fonts.ui, "ULTIMATE", tx, ucy + ty_off - 20 * sc, 10 * sc,
+                 C(config.TEXT_FAINT, ue), spacing=2)
+            pts = f"{int(state.ult.points)} / {state.ult.cost}"
+            if state.ult.active > 0.0:                           # buff running (17.4)
+                glow_text(self.fonts.ui, f"ACTIVE {state.ult.active:0.1f}", tx, ucy + ty_off - 4 * sc, 18 * sc,
+                          C(config.TEXT, ue), C(config.GOLD, ue), align="left", spacing=1, strength=0.8 * ue)
+            elif state.ult.full:
+                glow_text(self.fonts.ui, pts, tx, ucy + ty_off - 4 * sc, 18 * sc, C(config.TEXT, ue),
+                          C(config.GOLD, ue), align="left", spacing=1, strength=0.6 * ue)
+            else:
+                text(self.fonts.ui, pts, tx, ucy + ty_off - 4 * sc, 18 * sc, C(config.TEXT_DIM, ue), spacing=1)
+            if ult_u < 0.999:
+                streak_a = math.sin(ult_u * math.pi)
+                glow_line(tx + 54 * sc, ucy + ty_off + 20 * sc, 128 * sc * ue, accent, config.GOLD, 0.85 * streak_a)
 
         r = 34 * sc
         gap = 26 * sc
@@ -452,7 +545,9 @@ class BattleHUD:
         cx0 = w - margin - r - (n - 1) * (2 * r + gap)
         cy = h - margin - r - 8 * sc
         for i, slot in enumerate(state.abilities):
-            self._ability(slot, i, cx0 + i * (2 * r + gap), cy, r, sc, t, accent)
+            su = slot_us[i] if slot_us is not None else 1.0
+            if su > 0.01:
+                self._ability(slot, i, cx0 + i * (2 * r + gap), cy, r, sc, t, accent, reveal=su)
 
     def _rings(self, cx: float, cy: float, r: float, sc: float, alpha: float) -> None:
         c = (cx, cy)
@@ -460,69 +555,130 @@ class BattleHUD:
         _C.DrawRing(c, r - 2.2 * sc, r, 0, 360, 72, _rgba(INLAY_GOLD, 235 * alpha))
         _C.DrawRing(c, r - 6.0 * sc, r - 5.0 * sc, 0, 360, 72, _rgba(INLAY_GOLD, 170 * alpha))
 
-    def _ult(self, ult: UltGauge, cx: float, cy: float, r: float, sc: float, t: float, accent) -> None:
+    def _rings_reveal(self, cx: float, cy: float, r: float, sc: float, alpha: float,
+                      reveal: float, accent) -> None:
+        if reveal >= 0.999:
+            self._rings(cx, cy, r, sc, alpha)
+            return
         c = (cx, cy)
+        e = ease_out_cubic(reveal)
+        _C.DrawCircleV(c, r, _rgba(MEDALLION, MEDALLION[3] * e))
+        sweep = 360.0 * e
+        _C.DrawRing(c, r - 2.2 * sc, r, -90.0, -90.0 + sweep, 72, _rgba(INLAY_GOLD, 235 * alpha * e))
+        _C.DrawRing(c, r - 6.0 * sc, r - 5.0 * sc, -90.0, -90.0 - sweep, 72, _rgba(INLAY_GOLD, 170 * alpha * e))
+        if reveal < 0.95:
+            ang = math.radians(-90.0 + sweep)
+            sx = cx + math.cos(ang) * (r - 1.5 * sc)
+            sy = cy + math.sin(ang) * (r - 1.5 * sc)
+            spark = math.sin(min(1.0, reveal / 0.95) * math.pi)
+            _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+            _C.DrawCircleV((sx, sy), 6.5 * sc * spark, _rgba(accent, 190 * spark))
+            _C.DrawCircleV((sx, sy), 2.8 * sc * spark, _rgba((255, 250, 220), 230 * spark))
+            _C.EndBlendMode()
+        ring_u = max(0.0, min(1.0, (reveal - 0.45) / 0.55))
+        if ring_u > 0.0:
+            wave_a = (1.0 - ring_u) * (1.0 - ring_u)
+            wave_r = r * (0.90 + 0.78 * ease_out_cubic(ring_u))
+            _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+            _C.DrawRing(c, wave_r - 2.5 * sc, wave_r + 1.0 * sc, 0, 360, 64, _rgba(accent, 210 * wave_a))
+            _C.DrawCircleV(c, r * (1.12 - 0.20 * ring_u), _rgba(INLAY_GOLD, 95 * wave_a))
+            _C.EndBlendMode()
+
+    def _ult(self, ult: UltGauge, cx: float, cy: float, r: float, sc: float, t: float, accent,
+             reveal: float = 1.0) -> None:
+        e = ease_out_cubic(reveal)
+        dy = (1.0 - e) * 32.0 * sc
+        scale_k = 1.0 if reveal >= 0.999 else (0.50 + 0.50 * e + math.sin(reveal * math.pi) * 0.10)
+        r_eff = r * scale_k
+        cy_eff = cy + dy
+        c = (cx, cy_eff)
         pulse = 0.5 + 0.5 * math.sin(t * 4.0)
         if ult.full:
             _C.BeginBlendMode(_C.BLEND_ADDITIVE)
             for k, a in ((14, 0.10), (8, 0.18)):
-                _C.DrawCircleV(c, r + k * sc * (0.7 + 0.3 * pulse), _rgba(config.GOLD, 255 * a))
+                _C.DrawCircleV(c, r_eff + k * sc * (0.7 + 0.3 * pulse), _rgba(config.GOLD, 255 * a * e))
             _C.EndBlendMode()
-        self._rings(cx, cy, r, sc, 1.0 if ult.full else 0.7)
+        self._rings_reveal(cx, cy_eff, r_eff, sc, 1.0 if ult.full else 0.7, reveal, config.GOLD)
         if ult.fraction > 0.0:
             col = config.GOLD if ult.full else accent
-            _C.DrawRing(c, r + 3 * sc, r + 7 * sc, -90, -90 + 360 * ult.fraction, 96, _rgba(col, 255))
+            _C.DrawRing(c, r_eff + 3 * sc, r_eff + 7 * sc, -90, -90 + 360 * ult.fraction * e, 96,
+                        _rgba(col, 255 * e))
         # Sun-burst glyph (Blazing / ultimate).
-        gcol = _rgba(config.GOLD if ult.full else config.TEXT_FAINT, 255 if ult.full else 160)
-        rot = t * (0.8 if ult.full else 0.15)
-        r0, r1 = r * 0.36, r * 0.66
+        flare = 0.0 if reveal >= 0.999 else math.sin(reveal * math.pi)
+        base_col = config.GOLD if (ult.full or flare > 0.35) else config.TEXT_FAINT
+        base_a = (255 if ult.full else (160 + 95 * flare)) * e
+        gcol = _rgba(base_col, base_a)
+        spin_burst = 0.0 if reveal >= 0.999 else ((1.0 - e) ** 2) * math.pi * 2.2
+        rot = t * (0.8 if ult.full else 0.15) + spin_burst
+        r0, r1 = r_eff * 0.36 * e, r_eff * 0.66 * e
         th = 3 * sc
         for k in range(8):
             a = rot + k * math.pi / 4
             ca, sa = math.cos(a), math.sin(a)
-            _C.DrawLineEx((cx + ca * r0, cy + sa * r0), (cx + ca * r1, cy + sa * r1), th, gcol)
+            _C.DrawLineEx((cx + ca * r0, cy_eff + sa * r0), (cx + ca * r1, cy_eff + sa * r1), th, gcol)
         if self._press.get("ULT"):
-            _C.DrawCircleV(c, r, (255, 255, 255, int(120 * self._press["ULT"])))
+            _C.DrawCircleV(c, r_eff, (255, 255, 255, int(120 * self._press["ULT"])))
         if self._deny.get("ULT"):
-            _C.DrawRing(c, r, r + 3 * sc, 0, 360, 64, _rgba(config.RED_ACCENT, 255 * self._deny["ULT"]))
-        self._keybind(ult.keybind, cx, cy, sc, dim=not ult.full)
+            _C.DrawRing(c, r_eff, r_eff + 3 * sc, 0, 360, 64, _rgba(config.RED_ACCENT, 255 * self._deny["ULT"]))
+        kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
+        self._keybind(ult.keybind, cx, cy_eff, sc, dim=not ult.full, alpha=kb_a)
 
-    def _ability(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float, t: float, accent) -> None:
+    def _ability(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float, t: float, accent,
+                 reveal: float = 1.0) -> None:
         if slot.reserved:
-            self._reserved(slot, idx, cx, cy, r, sc)
+            self._reserved(slot, idx, cx, cy, r, sc, reveal=reveal)
             return
+        e = ease_out_cubic(reveal)
+        dy = (1.0 - e) * 26.0 * sc
+        scale_k = 1.0 if reveal >= 0.999 else (0.50 + 0.50 * e + math.sin(reveal * math.pi) * 0.10)
+        r_eff = r * scale_k
+        cy_eff = cy + dy
         ready = slot.ready
-        text(self.fonts.ui, slot.label, cx, cy - r - 22 * sc, 10 * sc, C(config.TEXT_DIM if ready else config.TEXT_FAINT),
-             spacing=1, align="center")
-        self._rings(cx, cy, r, sc, 1.0 if ready else 0.55)
-        self._icon(idx, cx, cy, r, sc, _rgba(accent, 150 if ready else 60))
-        c = (cx, cy)
+        lbl_y = cy_eff - r_eff - 22 * sc - (1.0 - e) * 6.0 * sc
+        text(self.fonts.ui, slot.label, cx, lbl_y, 10 * sc,
+             C(config.TEXT_DIM if ready else config.TEXT_FAINT, e), spacing=1, align="center")
+        self._rings_reveal(cx, cy_eff, r_eff, sc, 1.0 if ready else 0.55, reveal, accent)
+        flare = 0.0 if reveal >= 0.999 else math.sin(reveal * math.pi)
+        icon_a = (150 if ready else 60) + 105 * flare
+        self._icon(idx, cx, cy_eff, r_eff, sc, _rgba(accent, icon_a * e))
+        c = (cx, cy_eff)
+        kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
         if not ready:
             # Radial cooldown sweep, clockwise from 12 o'clock.
             frac = slot.cooldown_fraction
-            _C.DrawCircleSector(c, r - 2.5 * sc, -90.0, -90.0 + 360.0 * frac, 64, (0, 0, 0, 165))
-            _C.DrawRing(c, r + 3 * sc, r + 5 * sc, -90.0 + 360.0 * frac, 270.0, 64, _rgba(accent, 200))
+            _C.DrawCircleSector(c, r_eff - 2.5 * sc, -90.0, -90.0 + 360.0 * frac, 64, (0, 0, 0, int(165 * e)))
+            _C.DrawRing(c, r_eff + 3 * sc, r_eff + 5 * sc, -90.0 + 360.0 * frac, 270.0, 64, _rgba(accent, 200 * e))
             label = f"{max(0.1, slot.remaining):.1f}"
             m = measure(self.fonts.ui, label, 18 * sc, 1)
-            text(self.fonts.ui, label, cx, cy - m.y / 2, 18 * sc, C(config.TEXT), spacing=1, align="center")
+            text(self.fonts.ui, label, cx, cy_eff - m.y / 2, 18 * sc, C(config.TEXT, e), spacing=1, align="center")
         else:
-            glow_line(cx, cy + r + 14 * sc, r * 1.6, accent, config.CYAN_ACCENT if accent != config.CYAN_ACCENT
-                      else config.RED_ACCENT, 0.8)
-            self._keybind(slot.keybind, cx, cy, sc)
+            glow_line(cx, cy_eff + r_eff + 14 * sc, r_eff * 1.6 * e, accent,
+                      config.CYAN_ACCENT if accent != config.CYAN_ACCENT else config.RED_ACCENT,
+                      min(1.0, (0.8 + 0.5 * flare)) * e)
+            self._keybind(slot.keybind, cx, cy_eff, sc, alpha=kb_a)
         if self._press.get(slot.label):
-            _C.DrawCircleV(c, r, (255, 255, 255, int(110 * self._press[slot.label])))
+            _C.DrawCircleV(c, r_eff, (255, 255, 255, int(110 * self._press[slot.label])))
         if self._deny.get(slot.label):
-            _C.DrawRing(c, r, r + 3 * sc, 0, 360, 64, _rgba(config.RED_ACCENT, 255 * self._deny[slot.label]))
+            _C.DrawRing(c, r_eff, r_eff + 3 * sc, 0, 360, 64, _rgba(config.RED_ACCENT, 255 * self._deny[slot.label]))
 
-    def _reserved(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float) -> None:
+    def _reserved(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float,
+                  reveal: float = 1.0) -> None:
         """Bound but not implemented yet (CLAUDE.md 15.5): dim medallion + keybind."""
-        text(self.fonts.ui, slot.label, cx, cy - r - 26 * sc, 13 * sc, C(config.TEXT_FAINT), spacing=3, align="center")
-        self._rings(cx, cy, r, sc, 0.35)
-        self._icon(idx, cx, cy, r, sc, _rgba(config.TEXT_FAINT, 70))
-        self._keybind(slot.keybind, cx, cy, sc, dim=True)
-        text(self.fonts.ui, "SOON", cx, cy + r + 8 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=3, align="center")
+        e = ease_out_cubic(reveal)
+        dy = (1.0 - e) * 26.0 * sc
+        scale_k = 1.0 if reveal >= 0.999 else (0.50 + 0.50 * e + math.sin(reveal * math.pi) * 0.10)
+        r_eff = r * scale_k
+        cy_eff = cy + dy
+        text(self.fonts.ui, slot.label, cx, cy_eff - r_eff - 26 * sc, 13 * sc,
+             C(config.TEXT_FAINT, e), spacing=3, align="center")
+        self._rings_reveal(cx, cy_eff, r_eff, sc, 0.35, reveal, config.TEXT_DIM)
+        self._icon(idx, cx, cy_eff, r_eff, sc, _rgba(config.TEXT_FAINT, 70 * e))
+        kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
+        self._keybind(slot.keybind, cx, cy_eff, sc, dim=True, alpha=kb_a)
+        text(self.fonts.ui, "SOON", cx, cy_eff + r_eff + 8 * sc, 11 * sc,
+             C(config.TEXT_FAINT, e), spacing=3, align="center")
         if self._deny.get(slot.label):
-            _C.DrawRing((cx, cy), r, r + 3 * sc, 0, 360, 64,
+            _C.DrawRing((cx, cy_eff), r_eff, r_eff + 3 * sc, 0, 360, 64,
                         _rgba(config.TEXT_DIM, 200 * self._deny[slot.label]))
 
     def _reticle(self, w: int, h: int, sc: float) -> None:
@@ -566,13 +722,15 @@ class BattleHUD:
                          ((-0.8, 0), (0, 1)), ((0.8, 0), (0, 1))):
                 _C.DrawLineEx((cx + a[0] * k, cy + a[1] * k), (cx + b[0] * k, cy + b[1] * k), th, col)
 
-    def _keybind(self, label: str, cx: float, cy: float, sc: float, dim: bool = False) -> None:
+    def _keybind(self, label: str, cx: float, cy: float, sc: float, dim: bool = False, alpha: float = 1.0) -> None:
+        if alpha <= 0.01:
+            return
         size = (20 if len(label) <= 3 else 15) * sc
         m = measure(self.fonts.ui, label, size, 2)
         pad_x, pad_y = 8 * sc, 3 * sc
         cap = (cx - m.x / 2 - pad_x, cy - m.y / 2 - pad_y, m.x + 2 * pad_x, m.y + 2 * pad_y)
-        _C.DrawRectangleRounded(cap, 0.35, 8, (0, 0, 0, 120 if dim else 160))
-        text(self.fonts.ui, label, cx, cy - m.y / 2, size, C(config.TEXT_DIM if dim else config.TEXT), spacing=2,
+        _C.DrawRectangleRounded(cap, 0.35, 8, (0, 0, 0, int((120 if dim else 160) * alpha)))
+        text(self.fonts.ui, label, cx, cy - m.y / 2, size, C(config.TEXT_DIM if dim else config.TEXT, alpha), spacing=2,
              align="center", shadow=False)
 
     # result -------------------------------------------------------------------------

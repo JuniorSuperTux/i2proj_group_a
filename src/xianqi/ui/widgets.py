@@ -296,11 +296,13 @@ def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacin
                 draw_fn(f, b, (gx + rx, gy + ry), sz, spacing, gcol)
     _C.EndBlendMode()
     sx, sy = x + 2, y + 3
+    col_a = max(0.0, min(1.0, col[3] / 255.0))
+    scol = (0, 0, 0, int(170 * col_a))
     for f, runs in groups:
         for b, rx, ry, sz in runs:
-            draw_fn(f, b, (sx + rx, sy + ry), sz, spacing, (0, 0, 0, 170))
+            draw_fn(f, b, (sx + rx, sy + ry), sz, spacing, scol)
     o = max(1, round(px_size / 12.0))
-    o_col = (*OUTLINE_RGB, int(235 * max(0.0, min(1.0, col[3] / 255.0))))
+    o_col = (*OUTLINE_RGB, int(235 * col_a))
     for f, runs in groups:
         for dx, dy in _OUTLINE_DIRS:
             ox, oy = x + dx * o, y + dy * o
@@ -576,16 +578,18 @@ class Toasts:
             it[3] += dt
         self.items = [it for it in self.items if it[3] < it[4]]
 
-    def draw(self, font, cx: float, cy: float) -> None:
+    def draw(self, font, cx: float, cy: float, alpha: float = 1.0) -> None:
+        if alpha <= 0.001:
+            return
         sc = ui_scale()
         for i, (title, sub, color, age, life) in enumerate(reversed(self.items)):
             fade_in = min(1.0, age / 0.18)
             fade_out = min(1.0, (life - age) / 0.5)
-            a = max(0.0, min(fade_in, fade_out))
+            a = max(0.0, min(fade_in, fade_out)) * alpha
             rise = (1.0 - fade_in) * 20 * sc
             y = cy - i * 90 * sc + rise
             size = 52 * sc * (1.0 + 0.15 * (1.0 - fade_in))
-            glow_text(font, title, cx, y, size, C(color, a), C(color), spacing=4, strength=a)
+            glow_text(font, title, cx, y, size, C(color, a), C(color, a), spacing=4, strength=a)
             if sub:
                 text(font, sub, cx, y + size + 4 * sc, 20 * sc, C(config.TEXT, a), spacing=3, align="center")
 

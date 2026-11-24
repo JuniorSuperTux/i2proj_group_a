@@ -833,5 +833,58 @@ class DuelNetcodeTests(unittest.TestCase):
         self.assertEqual(hsim.remote.state, State.ULT_TARGET)
 
 
+class BattleHUDIntroTests(unittest.TestCase):
+    def test_intro_timings_sequence(self):
+        from xianqi.battle.hud import BattleHUD
+
+        # Connecting: everything hidden, HP empty.
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("connecting", 0.5, False, 4)
+        self.assertEqual((top, hp, surge, ult), (0.0, 0.0, 0.0, 0.0))
+        self.assertEqual(slots, [0.0, 0.0, 0.0, 0.0])
+
+        # Early countdown (0.40s): top HUD fading in while health bar is still empty.
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("countdown", 0.40, False, 4)
+        self.assertGreater(top, 0.0)
+        self.assertLess(top, 1.0)
+        self.assertEqual(hp, 0.0)
+        self.assertEqual(ult, 0.0)
+        self.assertEqual(slots, [0.0, 0.0, 0.0, 0.0])
+
+        # Countdown "2" start (0.65s): top HUD fully faded in, HP bar still empty.
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("countdown", 0.65, False, 4)
+        self.assertAlmostEqual(top, 1.0)
+        self.assertEqual(hp, 0.0)
+
+        # Midpoint between 2 -> 1 (1.15s): HP bar animating from 0 -> full with surge glow.
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("countdown", 1.15, False, 4)
+        self.assertAlmostEqual(top, 1.0)
+        self.assertGreater(hp, 0.0)
+        self.assertLess(hp, 1.0)
+        self.assertGreater(surge, 0.5)
+
+        # Countdown hits "1" (1.65s): HP reaches full, Ultimate & first skill slot are revealing.
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("countdown", 1.65, False, 4)
+        self.assertAlmostEqual(hp, 1.0)
+        self.assertEqual(surge, 0.0)
+        self.assertGreater(ult, 0.0)
+        self.assertLess(ult, 1.0)
+        self.assertGreater(slots[0], 0.0)
+        self.assertGreater(slots[0], slots[1])
+        self.assertEqual(slots[2], 0.0)
+
+        # Before START! (2.35s): all bottom panels have finished revealing.
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("countdown", 2.35, False, 4)
+        self.assertEqual((top, hp, surge, ult), (1.0, 1.0, 0.0, 1.0))
+        self.assertEqual(slots, [1.0, 1.0, 1.0, 1.0])
+
+        # Fight or intro_skip: immediately full & settled.
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("countdown", 0.10, True, 4)
+        self.assertEqual((top, hp, surge, ult), (1.0, 1.0, 0.0, 1.0))
+        self.assertEqual(slots, [1.0, 1.0, 1.0, 1.0])
+        top, hp, surge, ult, slots = BattleHUD.intro_timings("fight", 0.0, False, 4)
+        self.assertEqual((top, hp, surge, ult), (1.0, 1.0, 0.0, 1.0))
+        self.assertEqual(slots, [1.0, 1.0, 1.0, 1.0])
+
+
 if __name__ == "__main__":
     unittest.main()
