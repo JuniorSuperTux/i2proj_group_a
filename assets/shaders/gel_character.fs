@@ -42,6 +42,16 @@ uniform vec3 u_oppGelBase;
 uniform vec3 u_oppGelTop;
 uniform vec3 u_oppGelColor;
 
+uniform vec4 u_arenaLightPos[14];
+uniform vec4 u_arenaLightCol[14];
+uniform int u_arenaLightCount;
+uniform sampler2D u_ptShadow0;
+uniform sampler2D u_ptShadow1;
+uniform sampler2D u_ptShadow2;
+uniform sampler2D u_ptShadow3;
+uniform mat4 u_ptShadowVP[4];
+uniform int u_ptShadowCount;
+
 const vec2 POISSON[12] = vec2[12](
     vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
     vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
@@ -88,6 +98,20 @@ float shadowAt(vec4 ls, vec3 N, vec3 L) {
     for (int i = 0; i < 12; ++i)
         s += p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r ? 1.0 : 0.0;
     return s / 12.0;
+}
+
+float ptShadowGel(int idx, vec3 worldPos, vec3 N, vec3 L) {
+    if (idx >= u_ptShadowCount) return 0.0;
+    vec4 ls = u_ptShadowVP[idx] * vec4(worldPos + N * 0.05, 1.0);
+    if (ls.w <= 0.05) return 0.0;
+    vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
+    if (p.z > 0.999 || p.z < 0.001 || p.x < 0.01 || p.x > 0.99 || p.y < 0.01 || p.y > 0.99) return 0.0;
+    float bias = max(0.0032 * (1.0 - max(dot(N, L), 0.0)), 0.0012);
+    float d = (idx == 0) ? texture(u_ptShadow0, p.xy).r
+            : (idx == 1) ? texture(u_ptShadow1, p.xy).r
+            : (idx == 2) ? texture(u_ptShadow2, p.xy).r
+            : texture(u_ptShadow3, p.xy).r;
+    return (p.z - bias > d) ? 0.78 : 0.0;
 }
 
 vec3 hash3(vec3 p) {
@@ -215,6 +239,24 @@ void main() {
         color = mix(color, magma * 3.0 * pulseMagma, fissure * stage);
     }
 
+    if (u_arenaLightCount > 0) {
+        for (int i = 0; i < 14; ++i) {
+            if (i >= u_arenaLightCount) break;
+            vec3 lp = u_arenaLightPos[i].xyz;
+            float rad = max(u_arenaLightPos[i].w, 1.0);
+            vec3 toL = lp - fragPosition;
+            float d2 = dot(toL, toL);
+            if (d2 > rad * rad) continue;
+            float dist = sqrt(d2);
+            vec3 Lpt = toL / max(dist, 1e-4);
+            float u = clamp(1.0 - dist / rad, 0.0, 1.0);
+            float att = u * u / (1.0 + 0.038 * d2);
+            float ptVis = 1.0 - ((i < 4) ? ptShadowGel(i, fragPosition, N, Lpt) : 0.0);
+            vec3 lcol = u_arenaLightCol[i].rgb * u_arenaLightCol[i].a;
+            float sp = pow(max(dot(N, normalize(Lpt + V)), 0.0), 32.0);
+            color += lcol * att * ptVis * (sp * 0.35 + fresnel * 0.22);
+        }
+    }
     if (u_flashIntensity > 0.0) {
         vec3 d = u_flashPos - fragPosition;
         float att = clamp(1.0 - length(d) / 4.0, 0.0, 1.0);

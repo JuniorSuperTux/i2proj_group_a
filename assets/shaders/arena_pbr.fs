@@ -59,6 +59,22 @@ uniform vec4 u_emitPos[16];
 uniform vec4 u_emitCol[16];
 uniform int u_emitCount;
 
+// Themed arena light fixtures (streetlamps, hanging lanterns, fire braziers)
+uniform vec4 u_arenaLightPos[14];   // (x, y, z, radius)
+uniform vec4 u_arenaLightCol[14];   // (r, g, b, intensity)
+uniform int u_arenaLightCount;
+
+// 4 hardware depth shadow maps for the 4 primary hero arena lights + fighter shadow casters
+uniform sampler2D u_ptShadow0;
+uniform sampler2D u_ptShadow1;
+uniform sampler2D u_ptShadow2;
+uniform sampler2D u_ptShadow3;
+uniform mat4 u_ptShadowVP[4];
+uniform int u_ptShadowCount;
+uniform vec3 u_casterBase[2];
+uniform vec3 u_casterTop[2];
+uniform int u_casterCount;
+
 const vec2 POISSON[12] = vec2[12](
     vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
     vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
@@ -126,6 +142,62 @@ float shadowAt(vec4 ls, vec3 N, vec3 L) {
     for (int i = 0; i < 12; ++i)
         s += (p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r) ? 1.0 : 0.0;
     return (s / 12.0) * borderFade;
+}
+
+float samplePtDepth(int idx, vec2 uv) {
+    if (idx == 0) return texture(u_ptShadow0, uv).r;
+    if (idx == 1) return texture(u_ptShadow1, uv).r;
+    if (idx == 2) return texture(u_ptShadow2, uv).r;
+    return texture(u_ptShadow3, uv).r;
+}
+
+float ptHardwareShadow(int idx, vec3 worldPos, vec3 N, vec3 L) {
+    if (idx >= u_ptShadowCount) return 0.0;
+    vec4 ls = u_ptShadowVP[idx] * vec4(worldPos + N * 0.045, 1.0);
+    if (ls.w <= 0.05) return 0.0;
+    vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
+    if (p.z > 0.999 || p.z < 0.001 || p.x < 0.005 || p.x > 0.995 || p.y < 0.005 || p.y > 0.995) return 0.0;
+    vec2 edge = smoothstep(vec2(0.005), vec2(0.08), p.xy) * (1.0 - smoothstep(vec2(0.92), vec2(0.995), p.xy));
+    float borderFade = edge.x * edge.y;
+    float bias = max(0.0028 * (1.0 - max(dot(N, L), 0.0)), 0.0009);
+    float ang = ign(gl_FragCoord.xy + vec2(float(idx) * 19.3)) * 6.2831853;
+    float ca = cos(ang), sa = sin(ang);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+    vec2 texel = vec2(1.0 / 512.0);
+    float s = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        vec2 off = rot * POISSON[k] * texel * 1.85;
+        float d = samplePtDepth(idx, p.xy + off);
+        s += (p.z - bias > d) ? 1.0 : 0.0;
+    }
+    return (s / 8.0) * borderFade;
+}
+
+float ptAnalyticCapsuleShadow(vec3 P, vec3 Ldir, float maxDist) {
+    float occ = 0.0;
+    vec3 orig = P + Ldir * 0.06;
+    for (int c = 0; c < 2; ++c) {
+        if (c >= u_casterCount) break;
+        vec3 a = u_casterBase[c];
+        vec3 b = u_casterTop[c];
+        vec3 ba = b - a;
+        float baba = max(dot(ba, ba), 1e-4);
+        vec3 oa = orig - a;
+        float bard = dot(ba, Ldir);
+        float denom = baba - bard * bard;
+        float s = (denom > 1e-5) ? clamp((dot(ba, oa) - bard * dot(Ldir, oa)) / denom, 0.0, 1.0) : 0.5;
+        vec3 cSeg = a + ba * s;
+        float t = dot(cSeg - orig, Ldir);
+        if (t <= 0.08 || t >= maxDist - 0.25) continue;
+        vec3 pRay = orig + Ldir * t;
+        float s2 = clamp(dot(pRay - a, ba) / baba, 0.0, 1.0);
+        float d = length(pRay - (a + ba * s2));
+        float capR = 0.34;
+        float penumbra = 0.14 + 0.065 * t;
+        float sh = 1.0 - smoothstep(capR - 0.08, capR + penumbra, d);
+        occ = max(occ, sh * 0.82);
+    }
+    return occ;
 }
 
 void main() {
@@ -246,6 +318,32 @@ void main() {
             float diffE = max(dot(N, Le), 0.0);
             float specE = pow(max(dot(N, normalize(Le + V)), 0.0), mix(16.0, 56.0, 1.0 - rough));
             color += ec * att * (albedoLin * diffE * 0.42 + vec3(0.38) * specE * (1.0 - rough * 0.5));
+        }
+    }
+
+    // Physical arena light sources (palace streetlamps, sconces, braziers, war-pyres) with real shadows!
+    if (u_arenaLightCount > 0) {
+        for (int i = 0; i < 14; ++i) {
+            if (i >= u_arenaLightCount) break;
+            vec3 lp = u_arenaLightPos[i].xyz;
+            float rad = max(u_arenaLightPos[i].w, 1.0);
+            vec3 toL = lp - fragPosition;
+            float d2 = dot(toL, toL);
+            if (d2 > rad * rad) continue;
+            float dist = sqrt(d2);
+            vec3 Lpt = toL / max(dist, 1e-4);
+            float u = clamp(1.0 - dist / rad, 0.0, 1.0);
+            float att = u * u * (3.0 - 2.0 * u) / (1.0 + 0.024 * d2);
+            float shHW = (i < 4) ? ptHardwareShadow(i, fragPosition, Ng, Lpt) : 0.0;
+            float shCap = ptAnalyticCapsuleShadow(fragPosition, Lpt, dist);
+            float ptVis = 1.0 - clamp(max(shHW * 0.88, shCap), 0.0, 0.90);
+            vec3 lcol = u_arenaLightCol[i].rgb * u_arenaLightCol[i].a;
+            float ndl = max(dot(N, Lpt), 0.0);
+            float wrapDiff = clamp((dot(N, Lpt) + 0.36) / 1.36, 0.0, 1.0);
+            vec3 Hpt = normalize(Lpt + V);
+            float sp = pow(max(dot(N, Hpt), 0.0), mix(14.0, 64.0, 1.0 - rough));
+            vec3 specPt = mix(vec3(0.06), albedoLin, metal) * sp * (0.45 + 0.75 * (1.0 - rough)) * ndl;
+            color += lcol * att * ptVis * (albedoLin * wrapDiff * 1.55 + specPt);
         }
     }
 

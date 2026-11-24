@@ -32,6 +32,7 @@ def _parse_glb_materials(path: str) -> list[dict]:
             em = mat.get("emissiveFactor", [0.0, 0.0, 0.0])
             em_str = float(mat.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0))
             out.append({
+                "name": mat.get("name", ""),
                 "has_albedo": 1 if "baseColorTexture" in pbr else 0,
                 "metallic": float(pbr.get("metallicFactor", 0.25)),
                 "roughness": float(pbr.get("roughnessFactor", 0.60)),
@@ -84,6 +85,85 @@ def load_backdrop_bundle(assets, arena: Arena) -> dict | None:
     bundle = {"static": static_m, "rot": rot_m}
     cache[slug] = bundle
     return bundle
+
+
+def load_arena_lights_model(assets, env, arena: Arena) -> dict | None:
+    """Load & cache themed 3D arena light fixtures (`assets/models/lights/lights_{slug}_{env}.glb`)."""
+    slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
+    env_val = env.value if hasattr(env, "value") else str(env).lower()
+    key = (slug, env_val)
+    cache = getattr(assets, "_arena_light_models", None)
+    if cache is None:
+        cache = {}
+        assets._arena_light_models = cache
+    if key in cache:
+        return cache[key]
+    path = os.path.join(config.ASSET_DIR, "models", "lights", f"lights_{slug}_{env_val}.glb")
+    part = _load_single_backdrop(path, getattr(assets, "arena_pbr", None))
+    if part is not None:
+        flame_sh = getattr(assets, "flame_sh", None)
+        flame_mats: set[int] = set()
+        if flame_sh is not None and flame_sh.valid:
+            m = part["model"]
+            for m_idx, pr in part["mat_props"].items():
+                if "flame" in pr.get("name", "").lower():
+                    m.materials[m_idx].shader = flame_sh.shader
+                    flame_mats.add(m_idx)
+        part["flame_mats"] = flame_mats
+    cache[key] = part
+    return part
+
+
+def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False, t: float = 0.0) -> None:
+    """Draw themed 3D light fixtures using arena_pbr and wavering 3D flame_sh for fire tongues."""
+    if part is None:
+        return
+    m = part["model"]
+    xform = rl.matrix_identity()
+    flame_mats = part.get("flame_mats", ())
+    if depth_only:
+        for i in range(m.meshCount):
+            if m.meshMaterial[i] in flame_mats:
+                continue  # flames don't cast opaque black shadows
+            C.DrawMesh(m.meshes[i], assets.depth_mat, xform)
+        return
+    sh = getattr(assets, "arena_pbr", None)
+    use_pbr = sh is not None and sh.valid
+    flame_sh = getattr(assets, "flame_sh", None)
+    if flame_sh is not None and flame_sh.valid and flame_mats:
+        flame_sh.set_float("u_time", t)
+        flame_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+    pmap = part["mat_props"]
+    for i in range(m.meshCount):
+        m_idx = m.meshMaterial[i]
+        if m_idx in flame_mats:
+            rl.rl_disable_backface_culling()
+            C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
+            rl.rl_enable_backface_culling()
+            continue
+        if use_pbr:
+            pr = pmap.get(m_idx)
+            if pr is not None:
+                sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
+                sh.set_int("u_hasMRMap", 0)
+                sh.set_int("u_hasNormalMap", 0)
+                sh.set_int("u_hasEmissiveMap", 0)
+                sh.set_float("u_metallic", pr["metallic"])
+                sh.set_float("u_roughness", pr["roughness"])
+                sh.set_vec("u_emissiveFactor", pr["emissive"])
+        C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
+
+
+def draw_arena_light_halos(cam, puff_tex, light_pos, light_col) -> None:
+    """Soft additive volumetric firelight halos around active lantern & brazier cores."""
+    if not light_pos:
+        return
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    for (x, y, z, _rad), (r, g, b, intensity) in zip(light_pos, light_col):
+        glow_sz = 1.45 + 0.24 * min(intensity, 4.5)
+        col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), 118)
+        rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), glow_sz, col)
+    rl.end_blend_mode()
 
 
 def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float) -> None:

@@ -32,7 +32,7 @@ from ..combat.mathx import add, mul, norm, sub
 from ..core.scene import Scene
 from ..game.pieces import Kind, Side
 from ..render import layout
-from ..render.atmosphere import get_atmosphere
+from ..render.atmosphere import get_arena_lights, get_atmosphere
 from ..render.characters import CombatAssets, FlashLight
 from ..render.combat_vfx import VFXSystem
 from ..render.skill_fx import SkillRenderer
@@ -42,7 +42,8 @@ from ..ui.widgets import C as UIC
 from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
-from .backdrop_world import (AmbientMotes, draw_cinematic_sky, draw_colossal_backdrop, load_backdrop_bundle)
+from .backdrop_world import (AmbientMotes, draw_arena_light_halos, draw_arena_lights_model, draw_cinematic_sky,
+                             draw_colossal_backdrop, load_arena_lights_model, load_backdrop_bundle)
 from .back_emblem import (
     EMBLEM_TRANSITION_END_SEC,
     BackEmblemRenderer,
@@ -310,6 +311,7 @@ class DuelScene(Scene):
         self.app.cinematic_letterbox = 0.0
         self.app.assets.light.set_directional_sun(self.mood, 0.0, 0.0, ortho_half=28.0)
         self.backdrop_bundle = load_backdrop_bundle(self.app.assets, st.arena)
+        self.lights_model = load_arena_lights_model(self.app.assets, self.env, st.arena)
         self.motes = AmbientMotes(count=90, seed=s.seed & 0xFFFF)
         self._letterbox_t = 0.0
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
@@ -851,8 +853,12 @@ class DuelScene(Scene):
 
         skill, engine, terrain = self.skill, self.sim.engine, self.sim.terrain
 
+        lights_model = getattr(self, "lights_model", None)
+
         class _Rigs:
             def draw_depth(self_, assets):
+                if lights_model is not None:
+                    draw_arena_lights_model(assets, lights_model, depth_only=True)
                 for r in rigs:
                     r.draw_depth()
                 skill.draw_depth(engine, terrain, assets.depth_mat)
@@ -860,7 +866,27 @@ class DuelScene(Scene):
         return [self.arena, _Rigs()]
 
     def prepare_world(self) -> None:
-        shadow_pass(self.app.assets, self._layers())
+        a = self.app.assets
+        layers = self._layers()
+        shadow_pass(a, layers)
+        # Local hardware depth shadow pass for up to 4 hero arena point lights (braziers/cauldrons/sconces)
+        al_pos, al_col = get_arena_lights(self.env, self.sim.state.arena, self.app.time)
+        self._frame_arena_lights = (al_pos, al_col)
+        pt_rig = getattr(a, "pt_shadows", None)
+        if pt_rig is not None:
+            pt_rig.configure(al_pos)
+            if pt_rig.count > 0:
+                rigs = [f.rig for f in self.sim.fighters.values()]
+                arena = self.arena
+                skill, engine, terrain = self.skill, self.sim.engine, self.sim.terrain
+
+                def _pt_depth():
+                    arena.draw_depth(a)
+                    for r in rigs:
+                        r.draw_depth()
+                    skill.draw_depth(engine, terrain, a.depth_mat)
+
+                pt_rig.shadow_pass(_pt_depth)
         # Gale refraction (Horse) samples the finished scene: render it offscreen first.
         self._use_rt = self.vfx.has_gale()
         if self._use_rt:
@@ -944,15 +970,43 @@ class DuelScene(Scene):
         a.set_sdf_scene(boxes=boxes, flash=self.flash, gels=gels, emitters=emitters)
         self.combat.apply_frame(view_pos, t, self.flash, gels=gels, emitters=emitters)
 
+        # Upload physical arena light fixtures (streetlamps, hanging lanterns, fire braziers) + shadows
+        al_pos, al_col = getattr(self, "_frame_arena_lights", None) or get_arena_lights(self.env, self.sim.state.arena, t)
+        pt_rig = getattr(a, "pt_shadows", None)
+        casters = []
+        for f in fighter_list:
+            if not f.rig.visible or f.rig.shatter > 0.85:
+                continue
+            px, py, pz = f.rig.position
+            casters.append(((px, py + 0.10, pz), (px, py + 1.72 * f.rig.scale, pz)))
+        light_progs = list(self.combat.lit_programs)
+        if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
+            light_progs.append(a.arena_pbr)
+            a.arena_pbr.set_int("u_casterCount", len(casters))
+            for ci, (cb, ct) in enumerate(casters[:2]):
+                a.arena_pbr.set_vec(f"u_casterBase[{ci}]", cb)
+                a.arena_pbr.set_vec(f"u_casterTop[{ci}]", ct)
+        for prog in light_progs:
+            prog.set_int("u_arenaLightCount", len(al_pos))
+            if al_pos:
+                prog.set_vec4_array("u_arenaLightPos", al_pos, 14)
+                prog.set_vec4_array("u_arenaLightCol", al_col, 14)
+            if pt_rig is not None:
+                pt_rig.apply(prog)
+
         # Pass 1: Colossal outer-world backdrop rendered with extended far clip plane (depth cleared
         # afterwards? No — keep depth test against real distance so near arena sits cleanly in front!)
         C.rlSetClipPlanes(0.20, 1600.0)
         rl.begin_mode_3d(self.camera.cam)
         a.capture_camera(view_pos)
         light.bind()
+        if pt_rig is not None and pt_rig.count > 0:
+            pt_rig.bind()
         if mood is not None and getattr(self, "backdrop_bundle", None) is not None:
             draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t)
         self.arena.draw_opaque(a)
+        if getattr(self, "lights_model", None) is not None:
+            draw_arena_lights_model(a, self.lights_model, depth_only=False, t=t)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
         self.skill.draw_pickups(self.sim.state, t, terrain=self.sim.terrain)
         for f in fighter_list:
@@ -966,6 +1020,8 @@ class DuelScene(Scene):
         rl.rl_disable_depth_mask()
         self.arena.draw_transparent(a, self.sim.state, water=self.water)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
+        if al_pos:
+            draw_arena_light_halos(self.camera.cam, a.puff_tex, al_pos, al_col)
         if getattr(self, "motes", None) is not None and mood is not None:
             self.motes.draw(self.camera.cam, a.puff_tex, mood)
         self.vfx.draw_ghosts()

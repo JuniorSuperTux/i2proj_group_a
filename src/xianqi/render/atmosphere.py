@@ -138,11 +138,11 @@ _BASE_BY_ENV: dict[Env, dict] = {
     Env.LAVA: dict(
         name="Volcanic Cinder Dusk",
         sun_dir=_norm3(0.46, 0.18, -0.87),
-        sun_color=(1.38, 0.56, 0.22),
-        sun_intensity=1.28,
-        sky_ambient=(0.14, 0.07, 0.12),
-        ground_bounce=(0.58, 0.15, 0.03),
-        rim_color=(1.48, 0.48, 0.16),
+        sun_color=(1.42, 0.60, 0.24),
+        sun_intensity=1.34,
+        sky_ambient=(0.18, 0.10, 0.15),
+        ground_bounce=(0.68, 0.24, 0.07),
+        rim_color=(1.50, 0.52, 0.18),
         rim_strength=1.24,
         sky_tex_key="lava",
         sky_zenith=(0.035, 0.015, 0.04),
@@ -154,7 +154,7 @@ _BASE_BY_ENV: dict[Env, dict] = {
         sky_star_strength=0.22,
         fog_color=(0.30, 0.10, 0.07),
         fog_sun_color=(1.32, 0.42, 0.12),
-        fog_density=0.0046,
+        fog_density=0.0044,
         fog_height_falloff=0.082,
         fog_base_y=-0.6,
         fog_max_opacity=0.80,
@@ -163,8 +163,8 @@ _BASE_BY_ENV: dict[Env, dict] = {
         anamorphic_tint=(1.28, 0.42, 0.14),
         anamorphic_strength=0.38,
         godray_strength=0.28,
-        exposure=1.02,
-        vignette_strength=0.36,
+        exposure=1.05,
+        vignette_strength=0.34,
         monument_glow=(1.65, 0.44, 0.10),
         mote_color=(255, 140, 56),
         mote_rise=0.72,
@@ -211,3 +211,68 @@ def get_atmosphere(env: Env, arena: Arena | None = None) -> AtmospherePreset:
         mt = tw["monument_tint"]
         base["monument_glow"] = (mg[0] * mt[0], mg[1] * mt[1], mg[2] * mt[2])
     return AtmospherePreset(**base)
+
+
+# ---------------------------------------------------------------------------
+# Physical Arena Light Fixtures -> Real 3D Point Lights (Lava Battlefield)
+# Each tuple: (x, y, z, radius, r, g, b, base_intensity) in Raylib world coords,
+# matching the exact lantern / flame-core positions exported from Blender MCP.
+# ---------------------------------------------------------------------------
+_LAVA_ARENA_LIGHTS: dict[Arena, list[tuple[float, float, float, float, float, float, float, float]]] = {
+    Arena.IMPERIAL_PALACE: [
+        # 4 Mounted Pillar Sconces reaching inward over the central duel circle
+        (-6.78, 3.31, -6.78, 15.0, 1.00, 0.66, 0.26, 2.2),
+        ( 6.78, 3.31, -6.78, 15.0, 1.00, 0.66, 0.26, 2.2),
+        (-6.78, 3.31,  6.78, 15.0, 1.00, 0.66, 0.26, 2.2),
+        ( 6.78, 3.31,  6.78, 15.0, 1.00, 0.66, 0.26, 2.2),
+        # 2 South Gate Imperial Streetlamps
+        (-3.30, 3.22, 11.94, 14.0, 1.00, 0.62, 0.22, 1.9),
+        ( 3.30, 3.22, 11.94, 14.0, 1.00, 0.62, 0.22, 1.9),
+        # 6 East/West Colonnade Dragon-Hook Streetlamps
+        (-11.44, 3.22,  0.00, 13.5, 1.00, 0.60, 0.20, 1.8),
+        ( 11.44, 3.22,  0.00, 13.5, 1.00, 0.60, 0.20, 1.8),
+        (-11.44, 3.22, -6.50, 13.0, 1.00, 0.58, 0.20, 1.6),
+        ( 11.44, 3.22, -6.50, 13.0, 1.00, 0.58, 0.20, 1.6),
+        (-11.44, 3.22,  6.50, 13.0, 1.00, 0.58, 0.20, 1.6),
+        ( 11.44, 3.22,  6.50, 13.0, 1.00, 0.58, 0.20, 1.6),
+        # 2 North Throne Golden Lotus Censers (bright warm firelight!)
+        (-4.20, 2.15, -11.80, 16.5, 1.00, 0.70, 0.30, 3.4),
+        ( 4.20, 2.15, -11.80, 16.5, 1.00, 0.70, 0.30, 3.4),
+    ],
+    Arena.RIVERSIDE: [
+        # 4 Sculpted Volcanic Obsidian Shrine Braziers (wide, bright pools illuminating bridge & canyon banks!)
+        (-4.40, 2.55, -3.50, 19.0, 1.00, 0.64, 0.26, 3.8),
+        ( 4.40, 2.63,  3.50, 19.0, 1.00, 0.64, 0.26, 3.8),
+        (-9.80, 2.55,  4.40, 18.0, 1.00, 0.62, 0.24, 3.4),
+        ( 9.80, 2.55, -4.40, 18.0, 1.00, 0.62, 0.24, 3.4),
+        # 4 Existing Corner Hilltop Braziers (strong firelight illuminating upper volcanic canyon slopes)
+        (-8.50, 4.45,  12.00, 18.0, 1.00, 0.58, 0.20, 3.2),
+        ( 8.50, 4.95,  12.00, 18.0, 1.00, 0.58, 0.20, 3.2),
+        (-8.50, 4.92, -12.00, 18.0, 1.00, 0.58, 0.20, 3.2),
+        ( 8.50, 4.52, -12.00, 18.0, 1.00, 0.58, 0.20, 3.2),
+    ],
+    Arena.BATTLE_SCARRED_LAND: [
+        # 4 Rugged Forged-Iron War-Pyre Tripod Cauldrons (broad warm firelight across plain & hills)
+        (-6.60, 2.50,  5.20, 17.5, 1.00, 0.60, 0.22, 2.65),
+        ( 6.60, 3.20, -5.20, 17.5, 1.00, 0.60, 0.22, 2.65),
+        (-5.00, 2.55, -6.50, 17.5, 1.00, 0.60, 0.22, 2.65),
+        ( 6.80, 2.88,  5.00, 17.5, 1.00, 0.60, 0.22, 2.65),
+        # 2 Crater Lava-Pool Up-Glows
+        (-9.50, 0.65, -9.00, 14.5, 1.00, 0.44, 0.12, 2.0),
+        ( 9.50, 0.65,  9.00, 14.5, 1.00, 0.44, 0.12, 2.0),
+    ],
+}
+
+
+def get_arena_lights(env: Env, arena: Arena | None, t: float = 0.0):
+    """Return `(pos_rad_vec4s, col_int_vec4s)` for physical light fixtures in the arena."""
+    if env is not Env.LAVA or arena not in _LAVA_ARENA_LIGHTS:
+        return [], []
+    pos_out = []
+    col_out = []
+    for idx, (x, y, z, rad, r, g, b, intensity) in enumerate(_LAVA_ARENA_LIGHTS[arena]):
+        # Gentle organic firelight flicker
+        flicker = 0.92 + 0.08 * math.sin(t * (5.2 + (idx % 4) * 1.1) + idx * 2.17) + 0.04 * math.sin(t * 11.3 + idx * 4.1)
+        pos_out.append((x, y, z, rad))
+        col_out.append((r, g, b, intensity * flicker))
+    return pos_out[:14], col_out[:14]

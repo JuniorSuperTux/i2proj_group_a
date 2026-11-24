@@ -25,8 +25,9 @@ from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad
 
 log = logging.getLogger("xianqi.render")
 
+PT_SHADOW_SLOTS = (6, 7, 8, 10)  # texture units for 4 local point-light shadow maps (3D pass only)
 SKY_SLOT = 9       # texture unit reserved for equirectangular 360 sky panorama
-BLOOM_SLOT = 10    # texture unit reserved for HDR isotropic bloom
+BLOOM_SLOT = 10    # texture unit reserved for HDR isotropic bloom (2D post pass only)
 ANAM_SLOT = 11     # texture unit reserved for HDR horizontal anamorphic flare
 RT_HALF_SLOT = 12  # texture unit reserved for the half-res ray-tracing buffer
 DEPTH_SLOT = 13    # texture unit reserved for the post-process scene depth texture
@@ -147,6 +148,68 @@ class Spotlight:
 
     def unload(self) -> None:
         unload_depth_target(self.target)
+
+
+class PointShadowRig:
+    """Up to 4 hardware 512x512 depth shadow maps for primary arena braziers, cauldrons & sconces."""
+
+    MAX_LIGHTS = 4
+    MAP_SIZE = 512
+
+    def __init__(self) -> None:
+        self.targets = [load_depth_target(self.MAP_SIZE) for _ in range(self.MAX_LIGHTS)]
+        self.views = [rl.matrix_identity() for _ in range(self.MAX_LIGHTS)]
+        self.projs = [rl.matrix_identity() for _ in range(self.MAX_LIGHTS)]
+        self.vps = [rl.matrix_identity() for _ in range(self.MAX_LIGHTS)]
+        self.count = 0
+
+    def configure(self, light_pos_list) -> None:
+        """Orient up to 4 wide-angle downward-inward shadow frustums from the primary arena lights."""
+        n = min(self.MAX_LIGHTS, len(light_pos_list))
+        self.count = n
+        fov = math.radians(130.0)
+        for i in range(n):
+            x, y, z, rad = light_pos_list[i]
+            # Aim downward and inward toward the arena floor & central combat zone
+            tx, ty, tz = x * 0.28, max(-1.2, y - 3.6), z * 0.28
+            dx, dy, dz = tx - x, ty - y, tz - z
+            d = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+            up = (0.0, 1.0, 0.0) if abs(dy / d) < 0.94 else (0.0, 0.0, -1.0)
+            v = rl.matrix_look_at(_v3(x, y, z), _v3(tx, ty, tz), _v3(*up))
+            p = rl.matrix_perspective(fov, 1.0, 0.85, max(float(rad), 12.0))
+            self.views[i] = v
+            self.projs[i] = p
+            self.vps[i] = rl.matrix_multiply(v, p)
+
+    def shadow_pass(self, draw_fn) -> None:
+        """Render scene depth into each active local light shadow map (call outside other FBOs)."""
+        for i in range(self.count):
+            rl.begin_texture_mode(self.targets[i][0])
+            rl.clear_background(rl.WHITE)
+            rl.rl_set_matrix_projection(self.projs[i])
+            rl.rl_set_matrix_modelview(self.views[i])
+            rl.rl_enable_depth_test()
+            rl.rl_set_cull_face(rl.RL_CULL_FACE_FRONT)
+            draw_fn()
+            rl.rl_draw_render_batch_active()
+            rl.rl_set_cull_face(rl.RL_CULL_FACE_BACK)
+            rl.end_texture_mode()
+
+    def bind(self) -> None:
+        for i in range(self.count):
+            rl.rl_active_texture_slot(PT_SHADOW_SLOTS[i])
+            rl.rl_enable_texture(self.targets[i].depth.id)
+        rl.rl_active_texture_slot(0)
+
+    def apply(self, prog: ShaderProgram) -> None:
+        prog.set_int("u_ptShadowCount", self.count)
+        for i in range(self.count):
+            prog.set_mat(f"u_ptShadowVP[{i}]", self.vps[i])
+
+    def unload(self) -> None:
+        for t in self.targets:
+            unload_depth_target(t)
+        self.targets.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -375,8 +438,11 @@ class RenderAssets:
             self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_NORMAL, "texture2")
             self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_EMISSION, "u_emissiveMap")
             self.arena_pbr.set_int("u_shadowMap", SHADOW_SLOT)
+            for idx, slot in enumerate(PT_SHADOW_SLOTS):
+                self.arena_pbr.set_int(f"u_ptShadow{idx}", slot)
             self.backdrop_sh = self._prog("lit.vs", "backdrop.fs")
             self.backdrop_sh.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
+            self.flame_sh = self._prog("flame.vs", "flame.fs")
             self.cinematic_sky = self._prog(None, "cinematic_sky.fs")
             self.cinematic_sky.set_int("u_skyTex", SKY_SLOT)
             self.bloom_extract = self._prog(None, "bloom_extract.fs")
@@ -469,6 +535,7 @@ class RenderAssets:
             self.droplet_mat = self._material(self.droplet)
             self.ripple_mat = self._material(self.ripple)
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
+            self.pt_shadows = PointShadowRig()
             self.ready = True
             self.set_env(self.env)
             self.set_calm_rects([])
@@ -739,6 +806,8 @@ class RenderAssets:
             self._showcase_slab = None
         if hasattr(self, "light"):
             self.light.unload()
+        if hasattr(self, "pt_shadows"):
+            self.pt_shadows.unload()
         for bundle in self._arena_bundles.values():
             m = bundle["model"]
             for idx, orig_sh in bundle.get("orig_shaders", ()):
@@ -758,6 +827,13 @@ class RenderAssets:
                     C.UnloadModel(bm["model"])
         if hasattr(self, "_backdrop_bundles"):
             self._backdrop_bundles.clear()
+        for part in getattr(self, "_arena_light_models", {}).values():
+            if part is not None:
+                for idx, orig_sh in part.get("orig_shaders", ()):
+                    part["model"].materials[idx].shader = orig_sh
+                C.UnloadModel(part["model"])
+        if hasattr(self, "_arena_light_models"):
+            self._arena_light_models.clear()
         for tex in self._arena_textures.values():
             C.UnloadTexture(tex)
         self._arena_textures.clear()
