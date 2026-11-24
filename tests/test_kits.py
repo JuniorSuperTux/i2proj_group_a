@@ -222,10 +222,38 @@ class TestFighterFacingAndRayTracing(unittest.TestCase):
         from xianqi.core.profile import Profile
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "p.json")
-            p = Profile(name="x", rt_half_res=False)
+            p = Profile(name="x", rt_half_res=False, hdr=True)
             p.save(path)
-            self.assertFalse(json.load(open(path))["rt_half_res"])
-            self.assertFalse(Profile.load(path).rt_half_res)
+            with open(path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertFalse(saved["rt_half_res"])
+            self.assertTrue(saved["hdr"])
+            loaded = Profile.load(path)
+            self.assertFalse(loaded.rt_half_res)
+            self.assertTrue(loaded.hdr)
+            self.assertFalse(Profile().hdr)
+
+    def test_hdr_edid_and_controller_safe_on_sdr(self):
+        from xianqi.core.hdr import SystemHDRController, _edid_supports_hdr
+        # Empty / SDR EDID returns False
+        self.assertFalse(_edid_supports_hdr(b"\x00" * 256))
+        # Synthetic CTA-861 EDID with HDR Static Metadata block (extended tag 0x06, PQ bit 0x04)
+        base = bytearray(128)
+        base[126] = 1
+        cta = bytearray(128)
+        cta[0] = 0x02  # CTA-861 tag
+        cta[2] = 16    # DTD offset
+        cta[4] = (7 << 5) | 3  # Extended tag, length 3
+        cta[5] = 0x06          # HDR Static Metadata Data Block
+        cta[6] = 0x05          # Traditional gamma SDR + SMPTE ST 2084 PQ
+        self.assertTrue(_edid_supports_hdr(bytes(base + cta)))
+
+        ctrl = SystemHDRController()
+        # On SDR monitors apply/restore must never crash
+        ctrl.status.supported = False
+        ctrl.status.can_toggle = False
+        self.assertFalse(ctrl.apply(True))
+        ctrl.restore()
 
 
 class TestTerrainLocomotionAndTransitions(unittest.TestCase):

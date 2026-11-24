@@ -15,6 +15,10 @@ uniform float u_time;
 uniform vec3 u_viewPos;
 uniform vec3 u_spotlightPos;
 uniform vec3 u_lightColor;
+uniform int u_isDirectional;
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
 uniform sampler2D u_shadowMap;
 uniform int u_rayTracing;
 
@@ -95,15 +99,15 @@ void main() {
 
     vec3 deepCol = u_waterColor * 0.42;
     vec3 shallowCol = u_waterColor;
-    vec3 skyLow = vec3(0.12, 0.26, 0.38);
-    vec3 skyHigh = vec3(0.42, 0.68, 0.86);
+    vec3 skyLow = (u_isDirectional != 0) ? (u_rimColor * 0.72) : vec3(0.12, 0.26, 0.38);
+    vec3 skyHigh = (u_isDirectional != 0) ? (u_skyAmbient * 1.85) : vec3(0.42, 0.68, 0.86);
 
     float crest = clamp(waveH * 4.5 + 0.5, 0.0, 1.0);
     vec3 body = mix(deepCol, shallowCol, clamp(0.45 + 0.55 * crest, 0.0, 1.0));
 
     vec3 R = reflect(-V, N);
-    vec3 sky = mix(skyLow, skyHigh, clamp(R.y, 0.0, 1.0));
-    vec3 waterCol = mix(body, sky, clamp(fresnel * 0.78, 0.0, 0.80));
+    vec3 sky = mix(skyLow, skyHigh, clamp(R.y * 1.4, 0.0, 1.0));
+    vec3 waterCol = mix(body, sky, clamp(fresnel * 0.82, 0.0, 0.85));
 
     if (u_rayTracing != 0 && u_emitCount > 0) {
         for (int i = 0; i < 32; ++i) {
@@ -124,15 +128,15 @@ void main() {
         }
     }
 
-    vec3 L = normalize(vec3(0.3, 1.0, 0.4));
+    vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(vec3(0.3, 1.0, 0.4));
     float spec = pow(max(dot(N, normalize(L + V)), 0.0), 140.0);
-    vec3 Ls = normalize(u_spotlightPos - fragPosition);
-    float glint = pow(max(dot(N, normalize(Ls + V)), 0.0), 240.0);
+    vec3 Ls = (u_isDirectional != 0) ? L : normalize(u_spotlightPos - fragPosition);
+    float glint = pow(max(dot(N, normalize(Ls + V)), 0.0), 260.0);
 
     float shadow = shadowAt(fragPosLightSpace);
     vec3 lit = waterCol * (1.0 - 0.45 * shadow)
-             + vec3(0.85, 0.96, 1.0) * spec * 0.50
-             + u_lightColor * glint * 1.15 * (1.0 - shadow);
+             + u_lightColor * spec * 0.85 * (1.0 - shadow * 0.6)
+             + u_lightColor * glint * 1.95 * (1.0 - shadow);
 
     float slope = length(grad);
     float foam = smoothstep(0.10, 0.42, crestEnergy * 3.2 + slope * 0.18) * upMask;

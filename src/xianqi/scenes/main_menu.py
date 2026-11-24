@@ -162,7 +162,8 @@ class MainMenuScene(BackdropScene):
             self.column.draw(self.app.font, alpha=menu_alpha)
             foot = 10 * sc
             rt_tag = "ON" if self.app.ray_tracing else "OFF"
-            binds = [f"F4  GLOBAL ILLUMINATION ({rt_tag})", "F2  FXAA", "F3  FPS", "F11  FULLSCREEN"]
+            hdr_tag = "ON" if getattr(self.app, "hdr", False) else "OFF"
+            binds = [f"F4  GLOBAL ILLUMINATION ({rt_tag})", f"F5  HDR ({hdr_tag})", "F2  FXAA", "F3  FPS", "F11  FULLSCREEN"]
             line_h = 16 * sc
             base_y = h - 28 * sc
             for i, ln in enumerate(reversed(binds)):

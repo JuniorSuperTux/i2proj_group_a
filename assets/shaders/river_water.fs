@@ -17,6 +17,10 @@ uniform sampler2D u_waterNormal;
 uniform sampler2D u_shadowMap;
 uniform vec3 u_spotlightPos;
 uniform vec3 u_lightColor;
+uniform int u_isDirectional;
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
 uniform vec2 u_fadeCenter;
 uniform vec2 u_fadeRange;      // (start, end) radius of the fade to void
 uniform int u_rayTracing;
@@ -167,8 +171,8 @@ void main() {
 
     vec3 deepWater = vec3(0.032, 0.16, 0.26);
     vec3 shallowWater = vec3(0.085, 0.42, 0.52);
-    vec3 skyLow = vec3(0.16, 0.30, 0.42);
-    vec3 skyHigh = vec3(0.44, 0.65, 0.82);
+    vec3 skyLow = (u_isDirectional != 0) ? (u_rimColor * 0.55) : vec3(0.16, 0.30, 0.42);
+    vec3 skyHigh = (u_isDirectional != 0) ? (u_skyAmbient * 1.65) : vec3(0.44, 0.65, 0.82);
 
     float bankDist = 1e5;
     if (u_rayTracing != 0) {
@@ -215,16 +219,16 @@ void main() {
         }
     }
 
-    vec3 L = normalize(vec3(0.3, 1.0, 0.4));
-    float spec = pow(max(dot(N, normalize(L + V)), 0.0), 160.0);
-    vec3 Ls = normalize(u_spotlightPos - fragPosition);
-    float glint = pow(max(dot(N, normalize(Ls + V)), 0.0), 320.0);
+    vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(vec3(0.3, 1.0, 0.4));
+    float spec = pow(max(dot(N, normalize(L + V)), 0.0), 140.0);
+    vec3 Ls = (u_isDirectional != 0) ? L : normalize(u_spotlightPos - fragPosition);
+    float glint = pow(max(dot(N, normalize(Ls + V)), 0.0), 280.0);
     float sparkle = step(0.985, noise(w * 9.0 + t * 1.3)) * glint * 6.0;
 
     float shadow = shadowAt(fragPosLightSpace);
     vec3 lit = waterColor * (1.0 - 0.45 * shadow)
-             + vec3(0.85, 0.95, 1.0) * spec * 0.55
-             + u_lightColor * (glint * 1.2 + sparkle) * (1.0 - shadow);
+             + u_lightColor * spec * (u_isDirectional != 0 ? 0.95 : 0.55)
+             + u_lightColor * (glint * 1.45 + sparkle) * (1.0 - shadow);
 
     float lace = noise(rot(0.7) * w * 11.0 + vec2(t * 0.35, -t * 0.2)) * noise(w * 23.0 - t * 0.5);
     float foam = smoothstep(0.80, 1.05, crest) * smoothstep(0.18, 0.45, lace) * smoothstep(0.9, 1.4, fragChop);

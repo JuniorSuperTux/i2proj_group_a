@@ -15,6 +15,10 @@ uniform vec3 u_viewPos;
 uniform sampler2D u_shadowMap;
 uniform vec3 u_spotlightPos;
 uniform vec3 u_lightColor;
+uniform int u_isDirectional;
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
 uniform vec2 u_fadeCenter;
 uniform vec2 u_fadeRange;
 uniform int u_rayTracing;
@@ -56,9 +60,9 @@ void main() {
     vec2 w0 = fragPosition.xz * 0.16;
     vec2 warp = vec2(fbm(w0 + vec2(t * 0.012, 0.0)), fbm(w0 + vec2(5.2, t * 0.009)));
 
-    vec3 L = normalize(vec3(0.35, 1.0, -0.25));
-    vec3 shadowBlue = vec3(0.42, 0.55, 0.76);
-    vec3 sunLit = vec3(1.0, 0.97, 0.91);
+    vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(vec3(0.35, 1.0, -0.25));
+    vec3 shadowBlue = (u_isDirectional != 0) ? (u_skyAmbient * 1.65 + vec3(0.14, 0.12, 0.18)) : vec3(0.42, 0.55, 0.76);
+    vec3 sunLit = (u_isDirectional != 0) ? (u_lightColor * 0.95 + vec3(0.15, 0.08, 0.04)) : vec3(1.0, 0.97, 0.91);
 
     float h = fbm(w0 * 1.3 + warp * 1.8 + vec2(t * 0.02, -t * 0.01));
     float puff = smoothstep(0.25, 0.85, h);

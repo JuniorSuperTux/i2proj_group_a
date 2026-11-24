@@ -26,6 +26,12 @@ uniform float u_cosInner;
 uniform float u_cosOuter;
 uniform vec3 u_lightColor;
 uniform vec3 u_bounceColor;
+uniform int u_isDirectional;
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
+uniform float u_rimStrength;
+uniform float u_sunIntensity;
 
 uniform float u_roughness;
 uniform float u_sheenStrength;    // 0.15 leather, 0.45 linen, 0.85 velvet/satin
@@ -136,7 +142,7 @@ void main() {
     if (u_hasNormalMap != 0) {
         N = perturbNormal(N, V, fragTexCoord);
     }
-    vec3 L = normalize(u_spotlightPos - fragPosition);
+    vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(u_spotlightPos - fragPosition);
     vec3 H = normalize(L + V);
 
     float rough = clamp(u_roughness, 0.12, 0.96);
@@ -144,9 +150,12 @@ void main() {
         rough = clamp(mix(rough, texture(u_roughnessMap, fragTexCoord).g, 0.80), 0.14, 0.96);
     }
 
-    float theta = dot(-L, normalize(u_spotlightDir));
-    float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
-    spot = spot * spot * (3.0 - 2.0 * spot);
+    float spot = 1.0;
+    if (u_isDirectional == 0) {
+        float theta = dot(-L, normalize(u_spotlightDir));
+        spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
+        spot = spot * spot * (3.0 - 2.0 * spot);
+    }
     float lit = (1.0 - shadowAt(fragPosLightSpace, N, L)) * spot;
 
     // Wrapped tactile diffuse scattering + broad specular sheen (leather / satin / velvet)
@@ -168,11 +177,15 @@ void main() {
     vec3 sss = albedo * u_lightColor * backlit * u_subsurface * spot;
 
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
-    vec3 ambient = albedo * vec3(0.08, 0.07, 0.11)
+    vec3 skyFill = (u_isDirectional != 0) ? (u_skyAmbient * 1.25) : vec3(0.08, 0.07, 0.11);
+    vec3 ambient = albedo * skyFill
                  + albedo * u_bounceColor * (0.65 + 0.90 * side);
     vec3 fill = albedo * u_lightColor * spot * 0.14 * (0.4 + 0.6 * NdotV);
+    vec3 sunRim = (u_isDirectional != 0)
+                ? (u_rimColor * pow(1.0 - NdotV, 2.6) * (0.20 + 0.95 * backlit) * u_rimStrength * 0.72)
+                : vec3(0.0);
 
-    vec3 color = ambient * 0.65 + fill + lit * (albedo * diffWrap * u_lightColor * 1.15 + specLobe) + sheen + sss;
+    vec3 color = ambient * 0.65 + fill + lit * (albedo * diffWrap * u_lightColor * 1.15 + specLobe) + sheen + sss + sunRim;
 
     // RT gel proximity tint + active arena emitters
     if (u_rayTracing != 0 && u_gelCount > 0) {

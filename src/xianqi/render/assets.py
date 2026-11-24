@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 
 import pyray as rl
 from raylib import ffi
@@ -24,6 +25,9 @@ from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad
 
 log = logging.getLogger("xianqi.render")
 
+SKY_SLOT = 9       # texture unit reserved for equirectangular 360 sky panorama
+BLOOM_SLOT = 10    # texture unit reserved for HDR isotropic bloom
+ANAM_SLOT = 11     # texture unit reserved for HDR horizontal anamorphic flare
 RT_HALF_SLOT = 12  # texture unit reserved for the half-res ray-tracing buffer
 DEPTH_SLOT = 13    # texture unit reserved for the post-process scene depth texture
 SHADOW_SLOT = 14   # texture unit reserved for the spotlight depth map
@@ -68,14 +72,45 @@ class Spotlight:
         self.cos_outer = math.cos(math.radians(config.SPOT_OUTER_DEG))
         self.color = color_f(config.SUN_LIGHT)
         self.bounce = color_f(config.AQUA_BOUNCE)
+        self.is_directional = False
+        self.sun_dir = (0.5, 0.4, -0.7)
+        self.sky_ambient = (0.12, 0.16, 0.24)
+        self.rim_color = (1.0, 0.85, 0.65)
+        self.rim_strength = 0.0
+        self.sun_intensity = 1.0
         self.set_center(cx, cz)
 
     def set_center(self, cx: float, cz: float, height: float = config.SPOT_HEIGHT) -> None:
+        self.is_directional = False
+        self.color = color_f(config.SUN_LIGHT)
+        self.sky_ambient = (0.10, 0.10, 0.14)
+        self.rim_strength = 0.0
+        self.sun_intensity = 1.0
         self.pos = (cx, height, cz)
         self.dir = (0.0, -1.0, 0.0)
+        self.sun_dir = (0.0, 1.0, 0.0)
         self.view = rl.matrix_look_at(_v3(*self.pos), _v3(cx, 0.0, cz), _v3(0.0, 0.0, -1.0))
         fov = math.radians(config.SPOT_OUTER_DEG * 2.0 + 4.0)
         self.proj = rl.matrix_perspective(fov, 1.0, 4.0, height + 16.0)
+        self.light_vp = rl.matrix_multiply(self.view, self.proj)
+
+    def set_directional_sun(self, mood, cx: float = 0.0, cz: float = 0.0, ortho_half: float = 28.0) -> None:
+        """Configure low-angle directional key sunlight + orthographic shadow frustum for cinematic combat."""
+        self.is_directional = True
+        sx, sy, sz = mood.sun_dir
+        self.sun_dir = (sx, sy, sz)
+        self.dir = (-sx, -sy, -sz)
+        dist = 52.0
+        self.pos = (cx + sx * dist, sy * dist, cz + sz * dist)
+        self.color = mood.sun_color
+        self.bounce = mood.ground_bounce
+        self.sky_ambient = mood.sky_ambient
+        self.rim_color = mood.rim_color
+        self.rim_strength = mood.rim_strength
+        self.sun_intensity = mood.sun_intensity
+        up = (0.0, 1.0, 0.0) if abs(sy) < 0.95 else (0.0, 0.0, -1.0)
+        self.view = rl.matrix_look_at(_v3(*self.pos), _v3(cx, 1.0, cz), _v3(*up))
+        self.proj = rl.matrix_ortho(-ortho_half, ortho_half, -ortho_half, ortho_half, 4.0, 115.0)
         self.light_vp = rl.matrix_multiply(self.view, self.proj)
 
     def shadow_pass(self, draw_fn) -> None:
@@ -103,6 +138,12 @@ class Spotlight:
         prog.set_vec("u_lightColor", self.color)
         prog.set_vec("u_bounceColor", self.bounce)
         prog.set_mat("u_lightVP", self.light_vp)
+        prog.set_int("u_isDirectional", 1 if self.is_directional else 0)
+        prog.set_vec("u_sunDir", self.sun_dir)
+        prog.set_vec("u_skyAmbient", self.sky_ambient)
+        prog.set_vec("u_rimColor", self.rim_color)
+        prog.set_float("u_rimStrength", self.rim_strength)
+        prog.set_float("u_sunIntensity", self.sun_intensity)
 
     def unload(self) -> None:
         unload_depth_target(self.target)
@@ -327,6 +368,36 @@ class RenderAssets:
             self.raytrace = self._prog(None, "raytrace.fs")
             self.raytrace.set_int("u_rtHalfTex", RT_HALF_SLOT)
             self.raytrace.set_int("u_depthTex", DEPTH_SLOT)
+            # Cinematic combat pipeline shaders
+            self.arena_pbr = self._prog("lit.vs", "arena_pbr.fs")
+            self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
+            self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")
+            self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_NORMAL, "texture2")
+            self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_EMISSION, "u_emissiveMap")
+            self.arena_pbr.set_int("u_shadowMap", SHADOW_SLOT)
+            self.backdrop_sh = self._prog("lit.vs", "backdrop.fs")
+            self.backdrop_sh.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
+            self.cinematic_sky = self._prog(None, "cinematic_sky.fs")
+            self.cinematic_sky.set_int("u_skyTex", SKY_SLOT)
+            self.bloom_extract = self._prog(None, "bloom_extract.fs")
+            self.bloom_extract.set_int("u_depthTex", DEPTH_SLOT)
+            self.bloom_blur = self._prog(None, "bloom_blur.fs")
+            self.cinematic_post = self._prog(None, "cinematic_post.fs")
+            self.cinematic_post.set_int("u_bloomTex", BLOOM_SLOT)
+            self.cinematic_post.set_int("u_anamorphicTex", ANAM_SLOT)
+            self.sky_panos: dict[str, object] = {}
+            self._backdrop_bundles: dict[str, dict] = {}
+            sky_dir = os.path.join(config.ASSET_DIR, "textures", "skies")
+            for k in ("sky", "sea", "lava"):
+                for ext in (".jpg", ".png"):
+                    p = os.path.join(sky_dir, f"sky_{k}{ext}")
+                    if os.path.exists(p):
+                        tex = rl.load_texture(p)
+                        if tex.id > 0:
+                            rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
+                            rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
+                            self.sky_panos[k] = self._keep(tex)
+                        break
 
         out += [("Compiling wood PBR + shadow shaders", shaders_wood),
                 ("Compiling sea, sky, lava, droplet & ripple shaders", shaders_water),
@@ -476,17 +547,25 @@ class RenderAssets:
             if emitters:
                 prog.set_vec4_array("u_emitPos", [e[0] for e in emitters], 32)
                 prog.set_vec4_array("u_emitCol", [e[1] for e in emitters], 32)
-        self.wood.set_int("u_gelCount", len(gels))
-        for i, (g_base, g_top, g_col) in enumerate(gels):
-            self.wood.set_vec(f"u_gelBase[{i}]", g_base)
-            self.wood.set_vec(f"u_gelTop[{i}]", g_top)
-            self.wood.set_vec(f"u_gelColor[{i}]", g_col)
-        if flash is not None:
-            self.wood.set_vec("u_flashPos", flash.pos)
-            self.wood.set_vec("u_flashColor", flash.color)
-            self.wood.set_float("u_flashIntensity", flash.intensity)
-        else:
-            self.wood.set_float("u_flashIntensity", 0.0)
+        arena_progs = [self.wood]
+        if getattr(self, "arena_pbr", None) is not None and self.arena_pbr.valid:
+            arena_progs.append(self.arena_pbr)
+            self.arena_pbr.set_int("u_emitCount", min(len(emitters), 16))
+            if emitters:
+                self.arena_pbr.set_vec4_array("u_emitPos", [e[0] for e in emitters[:16]], 16)
+                self.arena_pbr.set_vec4_array("u_emitCol", [e[1] for e in emitters[:16]], 16)
+        for prog in arena_progs:
+            prog.set_int("u_gelCount", len(gels))
+            for i, (g_base, g_top, g_col) in enumerate(gels):
+                prog.set_vec(f"u_gelBase[{i}]", g_base)
+                prog.set_vec(f"u_gelTop[{i}]", g_top)
+                prog.set_vec(f"u_gelColor[{i}]", g_col)
+            if flash is not None:
+                prog.set_vec("u_flashPos", flash.pos)
+                prog.set_vec("u_flashColor", flash.color)
+                prog.set_float("u_flashIntensity", flash.intensity)
+            else:
+                prog.set_float("u_flashIntensity", 0.0)
 
     def set_ray_tracing(self, enabled: bool) -> None:
         self.ray_tracing = bool(enabled)
@@ -495,6 +574,8 @@ class RenderAssets:
         flag = 1 if self.ray_tracing else 0
         for prog in (self.wood, self.water, self.arena_water, self.sky_clouds, self.lava):
             prog.set_int("u_rayTracing", flag)
+        if getattr(self, "arena_pbr", None) is not None and self.arena_pbr.valid:
+            self.arena_pbr.set_int("u_rayTracing", flag)
 
     def capture_camera(self, view_pos) -> None:
         """Capture the active 3D camera's view-projection and inverse matrices for screen-space ray tracing."""
@@ -663,10 +744,20 @@ class RenderAssets:
             for idx, orig_sh in bundle.get("orig_shaders", ()):
                 m.materials[idx].shader = orig_sh
             for i in range(m.materialCount):
-                if m.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].texture.id > 1:
-                    m.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].texture.id = 0
+                for mslot in (rl.MATERIAL_MAP_ALBEDO, rl.MATERIAL_MAP_METALNESS, rl.MATERIAL_MAP_NORMAL, rl.MATERIAL_MAP_EMISSION):
+                    if m.materials[i].maps[mslot].texture.id > 1:
+                        m.materials[i].maps[mslot].texture.id = 0
             C.UnloadModel(m)
         self._arena_bundles.clear()
+        for bdl in getattr(self, "_backdrop_bundles", {}).values():
+            for key in ("static", "rot"):
+                bm = bdl.get(key)
+                if bm is not None:
+                    for idx, orig_sh in bm.get("orig_shaders", ()):
+                        bm["model"].materials[idx].shader = orig_sh
+                    C.UnloadModel(bm["model"])
+        if hasattr(self, "_backdrop_bundles"):
+            self._backdrop_bundles.clear()
         for tex in self._arena_textures.values():
             C.UnloadTexture(tex)
         self._arena_textures.clear()

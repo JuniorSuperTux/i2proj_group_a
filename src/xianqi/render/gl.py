@@ -275,8 +275,10 @@ def unload_depth_target(target) -> None:
         C.rlUnloadTexture(target.depth.id)
 
 
-def load_post_target(w: int, h: int):
-    """Colour + sampleable depth texture framebuffer for post-processing & screen-space ray tracing."""
+def load_post_target(w: int, h: int, hdr: bool = False):
+    """Colour + sampleable depth texture framebuffer for post-processing & screen-space ray tracing.
+    When `hdr=True`, allocates a 16-bit floating-point RGBA target (with automatic 8-bit fallback)."""
+    fmt = rl.PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 if hdr else rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
     target = ffi.new("RenderTexture2D *")
     fbo = C.rlLoadFramebuffer()
     target.id = fbo
@@ -284,11 +286,11 @@ def load_post_target(w: int, h: int):
     target.texture.height = h
     if fbo > 0:
         C.rlEnableFramebuffer(fbo)
-        col_id = C.rlLoadTexture(ffi.NULL, w, h, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1)
+        col_id = C.rlLoadTexture(ffi.NULL, w, h, fmt, 1)
         target.texture.id = col_id
         target.texture.width = w
         target.texture.height = h
-        target.texture.format = rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+        target.texture.format = fmt
         target.texture.mipmaps = 1
         depth_id = C.rlLoadTextureDepth(w, h, False)
         target.depth.id = depth_id
@@ -299,10 +301,57 @@ def load_post_target(w: int, h: int):
         C.rlFramebufferAttach(fbo, col_id, rl.RL_ATTACHMENT_COLOR_CHANNEL0, rl.RL_ATTACHMENT_TEXTURE2D, 0)
         C.rlFramebufferAttach(fbo, depth_id, rl.RL_ATTACHMENT_DEPTH, rl.RL_ATTACHMENT_TEXTURE2D, 0)
         if not C.rlFramebufferComplete(fbo):
+            C.rlDisableFramebuffer()
+            if hdr:
+                log.warning("HDR post framebuffer incomplete; falling back to RGBA8")
+                unload_post_target(target)
+                return load_post_target(w, h, hdr=False)
             log.error("post framebuffer incomplete")
+        else:
+            C.rlDisableFramebuffer()
+        rl.set_texture_filter(target.texture, rl.TEXTURE_FILTER_BILINEAR)
+        rl.set_texture_wrap(target.texture, rl.TEXTURE_WRAP_CLAMP)
+    return target
+
+
+def load_hdr_color_target(w: int, h: int, hdr: bool = True):
+    """Color-only framebuffer for bloom & composite passes (16-bit float when hdr=True, else RGBA8)."""
+    w, h = max(1, int(w)), max(1, int(h))
+    target = ffi.new("RenderTexture2D *")
+    fbo = C.rlLoadFramebuffer()
+    target.id = fbo
+    target.texture.width = w
+    target.texture.height = h
+    if fbo > 0:
+        C.rlEnableFramebuffer(fbo)
+        fmt = rl.PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 if hdr else rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+        col_id = C.rlLoadTexture(ffi.NULL, w, h, fmt, 1)
+        target.texture.id = col_id
+        target.texture.width = w
+        target.texture.height = h
+        target.texture.format = fmt
+        target.texture.mipmaps = 1
+        C.rlFramebufferAttach(fbo, col_id, rl.RL_ATTACHMENT_COLOR_CHANNEL0, rl.RL_ATTACHMENT_TEXTURE2D, 0)
+        if not C.rlFramebufferComplete(fbo) and hdr:
+            C.rlUnloadTexture(col_id)
+            fmt = rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+            col_id = C.rlLoadTexture(ffi.NULL, w, h, fmt, 1)
+            target.texture.id = col_id
+            target.texture.format = fmt
+            C.rlFramebufferAttach(fbo, col_id, rl.RL_ATTACHMENT_COLOR_CHANNEL0, rl.RL_ATTACHMENT_TEXTURE2D, 0)
         C.rlDisableFramebuffer()
         rl.set_texture_filter(target.texture, rl.TEXTURE_FILTER_BILINEAR)
+        rl.set_texture_wrap(target.texture, rl.TEXTURE_WRAP_CLAMP)
     return target
+
+
+def unload_hdr_color_target(target) -> None:
+    if target is None:
+        return
+    if target.id > 0:
+        C.rlUnloadFramebuffer(target.id)
+    if target.texture.id > 0:
+        C.rlUnloadTexture(target.texture.id)
 
 
 def unload_post_target(target) -> None:

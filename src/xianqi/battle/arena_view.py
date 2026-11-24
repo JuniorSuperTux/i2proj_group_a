@@ -50,8 +50,8 @@ WATER_STYLES = {
 }
 
 
-def _partition_arena_meshes(m, gltf_mats_or_path, aw) -> dict:
-    """Separate opaque vs translucent meshes and swap custom water shader."""
+def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None) -> dict:
+    """Separate opaque vs translucent meshes, attach Arena PBR shader, and swap custom water shader."""
     blend_mats: set[int] = set()
     water_mats: dict[int, dict] = {}
     exact_map = False
@@ -75,12 +75,13 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw) -> dict:
             if m_name in WATER_STYLES:
                 water_mats[rl_idx] = WATER_STYLES[m_name]
     except Exception:
-        pass
+        mat_offset = 0
 
     water_style = None
     replaces_outer_water = False
     orig_shaders: list[tuple[int, object]] = []
     water_mat_indices: list[int] = []
+    pbr_mat_indices: list[int] = []
     if exact_map and water_mats:
         for idx, style in water_mats.items():
             water_style = style
@@ -90,6 +91,20 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw) -> dict:
             if aw is not None and aw.valid:
                 orig_shaders.append((idx, m.materials[idx].shader))
                 m.materials[idx].shader = aw.shader
+
+    if pbr_sh is not None and pbr_sh.valid:
+        for rl_idx in range(m.materialCount):
+            if rl_idx in water_mats or rl_idx in blend_mats:
+                continue
+            orig_shaders.append((rl_idx, m.materials[rl_idx].shader))
+            m.materials[rl_idx].shader = pbr_sh.shader
+            pbr_mat_indices.append(rl_idx)
+
+    # Store per-material PBR properties keyed by rl_idx so draw_opaque binds exact uniforms
+    rl_mat_props: dict[int, dict] = {}
+    if mat_props:
+        for idx, props in enumerate(mat_props):
+            rl_mat_props[idx + mat_offset] = props
 
     opaque_meshes: list[int] = []
     trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
@@ -113,6 +128,8 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw) -> dict:
         "water_style": water_style,
         "replaces_outer_water": replaces_outer_water,
         "water_mat_indices": water_mat_indices,
+        "pbr_mat_indices": pbr_mat_indices,
+        "mat_props": rl_mat_props,
         "orig_shaders": orig_shaders,
     }
 
@@ -145,26 +162,49 @@ def prepare_arena_cpu(slug: str, env_val: str, existing_tex_keys: set[str] | fro
         orig_mats = copy.deepcopy(mats)
 
         mat_albedo_keys: list[str | None] = []
+        mat_tex_slots: list[tuple[str | None, str | None, str | None, str | None]] = []
+        mat_props: list[dict] = []
         pending_raw: dict[str, tuple[bytes, bytes]] = {}
+
+        def _extract_tex(tinfo):
+            if not tinfo or "index" not in tinfo:
+                return None
+            src = texs[tinfo["index"]].get("source")
+            if src is None:
+                return None
+            im = imgs[src]
+            bvi = im.get("bufferView")
+            if bvi is None:
+                return None
+            bv = bviews[bvi]
+            f.seek(bin_start + bv["byteOffset"])
+            raw = f.read(bv["byteLength"])
+            nm = im.get("name") or f"{slug}_{env_val}_{src}"
+            tk = f"{nm}:{len(raw)}:{zlib.crc32(raw):08x}"
+            if tk not in existing_tex_keys and tk not in pending_raw:
+                ext = b".jpg" if "jpeg" in im.get("mimeType", "") else b".png"
+                pending_raw[tk] = (ext, raw)
+            return tk
+
         for mat in mats:
             pbr = mat.get("pbrMetallicRoughness", {})
-            tinfo = pbr.get("baseColorTexture")
-            tex_key = None
-            if tinfo and "index" in tinfo:
-                src = texs[tinfo["index"]].get("source")
-                if src is not None:
-                    im = imgs[src]
-                    bvi = im.get("bufferView")
-                    if bvi is not None:
-                        bv = bviews[bvi]
-                        f.seek(bin_start + bv["byteOffset"])
-                        raw = f.read(bv["byteLength"])
-                        nm = im.get("name") or f"{slug}_{env_val}_{src}"
-                        tex_key = f"{nm}:{len(raw)}:{zlib.crc32(raw):08x}"
-                        if tex_key not in existing_tex_keys and tex_key not in pending_raw:
-                            ext = b".jpg" if "jpeg" in im.get("mimeType", "") else b".png"
-                            pending_raw[tex_key] = (ext, raw)
-            mat_albedo_keys.append(tex_key)
+            alb_k = _extract_tex(pbr.get("baseColorTexture"))
+            mr_k = _extract_tex(pbr.get("metallicRoughnessTexture"))
+            nrm_k = _extract_tex(mat.get("normalTexture"))
+            em_k = _extract_tex(mat.get("emissiveTexture"))
+            mat_albedo_keys.append(alb_k)
+            mat_tex_slots.append((alb_k, mr_k, nrm_k, em_k))
+            em_fac = mat.get("emissiveFactor", [0.0, 0.0, 0.0])
+            em_str = float(mat.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0))
+            mat_props.append({
+                "has_albedo": 1 if alb_k is not None else 0,
+                "has_mr": 1 if mr_k is not None else 0,
+                "has_normal": 1 if nrm_k is not None else 0,
+                "has_emissive": 1 if em_k is not None else 0,
+                "metallic": float(pbr.get("metallicFactor", 0.15)),
+                "roughness": float(pbr.get("roughnessFactor", 0.68)),
+                "emissive": (float(em_fac[0]) * em_str, float(em_fac[1]) * em_str, float(em_fac[2]) * em_str),
+            })
             mat.pop("normalTexture", None)
             mat.pop("emissiveTexture", None)
             mat.pop("occlusionTexture", None)
@@ -220,7 +260,9 @@ def prepare_arena_cpu(slug: str, env_val: str, existing_tex_keys: set[str] | fro
         "env_val": env_val,
         "glb_bytes": glb_bytes,
         "orig_mats": orig_mats,
-        "mat_albedo_keys": mat_albedo_keys,
+        "mat_albedo_keys": [k for slots in mat_tex_slots for k in slots if k is not None],
+        "mat_tex_slots": mat_tex_slots,
+        "mat_props": mat_props,
         "decoded_images": decoded_images,
     }
 
@@ -272,11 +314,22 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
 
     orig_mats = cpu_data["orig_mats"]
     offset = (m.materialCount - len(orig_mats)) if orig_mats and m.materialCount in (len(orig_mats), len(orig_mats) + 1) else 0
-    for idx, tex_key in enumerate(cpu_data["mat_albedo_keys"]):
-        if tex_key is not None and tex_key in tex_map:
-            m.materials[idx + offset].maps[rl.MATERIAL_MAP_ALBEDO].texture = tex_map[tex_key]
+    for idx, (alb_k, mr_k, nrm_k, em_k) in enumerate(cpu_data.get("mat_tex_slots", ())):
+        mat = m.materials[idx + offset]
+        if alb_k is not None and alb_k in tex_map:
+            mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = tex_map[alb_k]
+        if mr_k is not None and mr_k in tex_map:
+            mat.maps[rl.MATERIAL_MAP_METALNESS].texture = tex_map[mr_k]
+        if nrm_k is not None and nrm_k in tex_map:
+            mat.maps[rl.MATERIAL_MAP_NORMAL].texture = tex_map[nrm_k]
+        if em_k is not None and em_k in tex_map:
+            mat.maps[rl.MATERIAL_MAP_EMISSION].texture = tex_map[em_k]
 
-    bundle = _partition_arena_meshes(m, orig_mats, getattr(assets, "arena_water", None))
+    bundle = _partition_arena_meshes(
+        m, orig_mats, getattr(assets, "arena_water", None),
+        pbr_sh=getattr(assets, "arena_pbr", None),
+        mat_props=cpu_data.get("mat_props"),
+    )
     if bundle_cache is not None:
         bundle_cache[key] = bundle
     return bundle
@@ -288,11 +341,15 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
     key = (slug, env_val)
     if cache is not None and key in cache:
         bundle = cache[key]
+        m = bundle["model"]
         aw = getattr(assets, "arena_water", None)
         if aw is not None and aw.valid:
-            m = bundle["model"]
             for idx in bundle["water_mat_indices"]:
                 m.materials[idx].shader = aw.shader
+        pbr_sh = getattr(assets, "arena_pbr", None)
+        if pbr_sh is not None and pbr_sh.valid:
+            for idx in bundle.get("pbr_mat_indices", ()):
+                m.materials[idx].shader = pbr_sh.shader
         return bundle
 
     preloader = getattr(assets, "_preloader", None)
@@ -342,6 +399,7 @@ class ArenaView:
                 self._opaque_meshes = bundle["opaque"]
                 self._trans_meshes = bundle["trans"]
                 self._water_style = bundle["water_style"]
+                self._mat_props = bundle.get("mat_props", {})
                 self.replaces_outer_water = bundle["replaces_outer_water"]
                 self._owns_custom_model = not had_cache
                 if self._owns_custom_model:
@@ -471,8 +529,29 @@ class ArenaView:
     def draw_opaque(self, assets) -> None:
         if self.custom_model is not None:
             xform = self.custom_model.transform
+            pbr_sh = getattr(assets, "arena_pbr", None)
+            use_pbr = pbr_sh is not None and pbr_sh.valid
+            props_map = getattr(self, "_mat_props", {})
             for i in self._opaque_meshes:
                 m_idx = self.custom_model.meshMaterial[i]
+                if use_pbr:
+                    pr = props_map.get(m_idx)
+                    if pr is not None:
+                        pbr_sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
+                        pbr_sh.set_int("u_hasMRMap", pr["has_mr"])
+                        pbr_sh.set_int("u_hasNormalMap", pr["has_normal"])
+                        pbr_sh.set_int("u_hasEmissiveMap", pr["has_emissive"])
+                        pbr_sh.set_float("u_metallic", pr["metallic"])
+                        pbr_sh.set_float("u_roughness", pr["roughness"])
+                        pbr_sh.set_vec("u_emissiveFactor", pr["emissive"])
+                    else:
+                        pbr_sh.set_int("u_hasAlbedoMap", 0)
+                        pbr_sh.set_int("u_hasMRMap", 0)
+                        pbr_sh.set_int("u_hasNormalMap", 0)
+                        pbr_sh.set_int("u_hasEmissiveMap", 0)
+                        pbr_sh.set_float("u_metallic", 0.15)
+                        pbr_sh.set_float("u_roughness", 0.68)
+                        pbr_sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
                 C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
             assets.wood.set_vec("u_uvScale", (1.0, 1.0))
             for mesh, side in self.walls:

@@ -20,6 +20,12 @@ uniform float u_cosInner;
 uniform float u_cosOuter;
 uniform vec3 u_lightColor;
 uniform vec3 u_bounceColor;
+uniform int u_isDirectional;
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
+uniform float u_rimStrength;
+uniform float u_sunIntensity;
 
 uniform float u_hpRatio;      // 1 = intact
 uniform float u_hitFlash;
@@ -106,7 +112,7 @@ float voronoiEdge(vec3 p) {
 void main() {
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(u_viewPos - fragPosition);
-    vec3 L = normalize(u_spotlightPos - fragPosition);
+    vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(u_spotlightPos - fragPosition);
 
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = pow(1.0 - NdotV, 3.0);
@@ -137,16 +143,23 @@ void main() {
     vec3 rimGlow = u_teamColor * fresnel * (2.65 * rtBoost);
     vec3 baseGel = mix(vec3(0.02, 0.02, 0.05), u_teamColor * (0.38 * rtBoost), fresnel);
 
-    float theta = dot(-L, normalize(u_spotlightDir));
-    float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
-    spot = spot * spot * (3.0 - 2.0 * spot);
+    float spot = 1.0;
+    if (u_isDirectional == 0) {
+        float theta = dot(-L, normalize(u_spotlightDir));
+        spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
+        spot = spot * spot * (3.0 - 2.0 * spot);
+    }
     float wrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
     float lit = (1.0 - shadowAt(fragPosLightSpace, N, L)) * spot;
     vec3 H = normalize(L + V);
     vec3 sheen = u_lightColor * pow(max(dot(N, H), 0.0), 48.0) * 0.55;
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
+    float backSun = pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 2.4);
+    vec3 sunRim = (u_isDirectional != 0)
+                ? (u_rimColor * fresnel * (0.28 + 0.95 * backSun) * u_rimStrength * 0.65)
+                : vec3(0.0);
 
-    vec3 color = baseGel * (0.55 + 0.9 * wrap * lit) + innerGlow * 0.82 + rimGlow
+    vec3 color = baseGel * (0.55 + 0.9 * wrap * lit) + innerGlow * 0.82 + rimGlow + sunRim
                + u_teamColor * u_lightColor * wrap * lit * 0.25 + sheen * lit
                + u_bounceColor * (0.4 + 0.8 * side) * 0.35
                + u_teamColor * u_lightColor * spot * 0.22 * (0.5 + 0.5 * NdotV);

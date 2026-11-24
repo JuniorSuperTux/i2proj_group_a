@@ -15,11 +15,13 @@ import pyray as rl
 from raylib import rl as C
 
 from .. import config
-from ..render.assets import DEPTH_SLOT, GL_FUNC_ADD, GL_ONE, RT_HALF_SLOT, RenderAssets
-from ..render.gl import draw_fullscreen_quad, load_post_target, unload_post_target
+from ..render.assets import ANAM_SLOT, BLOOM_SLOT, DEPTH_SLOT, GL_FUNC_ADD, GL_ONE, RT_HALF_SLOT, RenderAssets
+from ..render.gl import (draw_fullscreen_quad, load_hdr_color_target, load_post_target, unload_hdr_color_target,
+                         unload_post_target)
 from ..render.menu_world import MenuWorld
 from ..render.world import update_void_cache
 from ..ui.fonts import load_fonts
+from .hdr import SystemHDRController
 from .profile import Profile
 from .scene import Scene, SceneManager
 from .tween import damp
@@ -402,6 +404,7 @@ class App:
         self.fonts = load_fonts()
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
         self.assets.ray_tracing = self.profile.ray_tracing
+        self.assets.hdr_mode = self.profile.hdr
         self.combat_assets = None
         self.preloader: Optional[CombatPreloader] = None
         self.booted = False
@@ -411,10 +414,25 @@ class App:
         self.fxaa = self.profile.fxaa
         self.ray_tracing = self.profile.ray_tracing
         self.rt_half_res = self.profile.rt_half_res
+        self.hdr = self.profile.hdr
+        self.hdr_ctrl = SystemHDRController()
+        if self.hdr:
+            self.hdr_ctrl.apply(True, hwnd=self._window_handle())
         self.show_fps = False
         self.quit_requested = False
         self._post_rt = None
         self._post_size = (0, 0)
+        self._post_hdr_rt = None
+        self._post_hdr_size = (0, 0)
+        self._post_hdr_fmt_flag: bool | None = None
+        self._hdr_lit_rt = None
+        self._bloom_a = None
+        self._bloom_b = None
+        self._anam_a = None
+        self._anam_b = None
+        self._bloom_size = (0, 0)
+        self.cinematic_mood = None
+        self.cinematic_letterbox = 0.0
         self._rt_half = None
         self._rt_half_size = (0, 0)
         self._ui_rt = None
@@ -496,6 +514,22 @@ class App:
         self.profile.ray_tracing = self.ray_tracing
         self.assets.set_ray_tracing(self.ray_tracing)
         self.profile.save()
+
+    def _window_handle(self):
+        import sys
+        if sys.platform != "win32":
+            return None
+        try:
+            return int(rl.ffi.cast("uintptr_t", C.GetWindowHandle()))
+        except Exception:
+            return None
+
+    def set_hdr(self, enabled: bool) -> None:
+        self.hdr = bool(enabled)
+        self.profile.hdr = self.hdr
+        self.assets.hdr_mode = self.hdr
+        self.profile.save()
+        self.hdr_ctrl.apply(self.hdr, hwnd=self._window_handle())
 
     def set_rt_half_res(self, enabled: bool) -> None:
         """Half-res (True) or full-res (False) RT; only takes effect while global illumination is on."""
@@ -595,6 +629,192 @@ class App:
             self._post_size = (w, h)
         return self._post_rt
 
+    def _hdr_post_targets(self):
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        use_hdr = bool(self.hdr)
+        if self._post_hdr_rt is None or self._post_hdr_size != (w, h) or self._post_hdr_fmt_flag != use_hdr:
+            for t in (self._post_hdr_rt,):
+                if t is not None:
+                    unload_post_target(t)
+            for t in (self._hdr_lit_rt, self._bloom_a, self._bloom_b, self._anam_a, self._anam_b):
+                if t is not None:
+                    unload_hdr_color_target(t)
+            self._post_hdr_rt = load_post_target(w, h, hdr=use_hdr)
+            self._hdr_lit_rt = load_hdr_color_target(w, h, hdr=use_hdr)
+            bw, bh = max(1, w // 2), max(1, h // 2)
+            aw, ah = max(1, w // 4), max(1, h // 4)
+            self._bloom_a = load_hdr_color_target(bw, bh, hdr=use_hdr)
+            self._bloom_b = load_hdr_color_target(bw, bh, hdr=use_hdr)
+            self._anam_a = load_hdr_color_target(aw, ah, hdr=use_hdr)
+            self._anam_b = load_hdr_color_target(aw, ah, hdr=use_hdr)
+            self._post_hdr_size = (w, h)
+            self._post_hdr_fmt_flag = use_hdr
+            self._bloom_size = (bw, bh)
+        return self._post_hdr_rt, self._hdr_lit_rt, self._bloom_a, self._bloom_b, self._anam_a, self._anam_b
+
+    def _sun_screen_uv(self, mood) -> tuple[tuple[float, float], float]:
+        """Project the distant sun direction through cam_vp into [0, 1] screen UV."""
+        vp = self.assets.cam_vp
+        vx, vy, vz = self.assets.cam_view_pos
+        sx, sy, sz = mood.sun_dir
+        px, py, pz = vx + sx * 400.0, vy + sy * 400.0, vz + sz * 400.0
+        # Raylib Matrix is column-major (m0..m3 col0, m4..m7 col1, m8..m11 col2, m12..m15 col3)
+        cx = vp.m0 * px + vp.m4 * py + vp.m8 * pz + vp.m12
+        cy = vp.m1 * px + vp.m5 * py + vp.m9 * pz + vp.m13
+        cw = vp.m3 * px + vp.m7 * py + vp.m11 * pz + vp.m15
+        if cw <= 1e-4:
+            return ((0.5, 0.5), 0.0)
+        u = 0.5 * (cx / cw) + 0.5
+        v = 0.5 * (cy / cw) + 0.5
+        # Smooth fade when sun leaves viewport edges
+        dx = max(0.0, abs(u - 0.5) - 0.5)
+        dy = max(0.0, abs(v - 0.5) - 0.5)
+        vis = max(0.0, 1.0 - math.hypot(dx, dy) * 2.2)
+        return ((u, v), vis)
+
+    def _draw_cinematic_world(self, scene: Scene) -> None:
+        """HDR scene -> optional SSR/SSAO/FXAA -> half-res bloom + sun shafts + anamorphic flare -> ACES composite."""
+        mood = self.cinematic_mood
+        rt, lit_rt, bloom_a, bloom_b, anam_a, anam_b = self._hdr_post_targets()
+        w, h = rt.texture.width, rt.texture.height
+
+        # 1. Render 3D scene into 16-bit HDR framebuffer + depth texture
+        rl.begin_texture_mode(rt[0])
+        rl.clear_background(rl.Color(*config.VOID_BG))
+        scene.draw_world()
+        rl.end_texture_mode()
+
+        # 2. Optional screen-space RT / FXAA into HDR lit buffer
+        lit_tex = rt.texture
+        if self.fxaa or self.ray_tracing:
+            sh = self.assets.raytrace
+            sh.set_vec("u_resolution", (float(w), float(h)))
+            sh.set_mat("u_vp", self.assets.cam_vp)
+            sh.set_mat("u_invVP", self.assets.cam_inv_vp)
+            sh.set_vec("u_viewPos", self.assets.cam_view_pos)
+            sh.set_vec("u_lightPos", self.assets.light.pos)
+            sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
+            sh.set_int("u_fxaa", 1 if self.fxaa else 0)
+            half_rt = self.ray_tracing and self.rt_half_res
+            sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
+            if half_rt:
+                rt_half = self._rt_half_target(w, h)
+                hw, hh = rt_half.texture.width, rt_half.texture.height
+                sh.set_vec("u_halfRes", (float(hw), float(hh)))
+                sh.set_int("u_pass", 1)
+                rl.begin_texture_mode(rt_half)
+                rl.clear_background(rl.Color(0, 0, 0, 255))
+                rl.rl_active_texture_slot(DEPTH_SLOT)
+                rl.rl_enable_texture(rt.depth.id)
+                rl.rl_active_texture_slot(0)
+                C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+                rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+                rl.begin_shader_mode(sh.shader)
+                rl.draw_texture_pro(
+                    rt.texture,
+                    rl.Rectangle(0, 0, float(w), -float(h)),
+                    rl.Rectangle(0, 0, float(hw), float(hh)),
+                    rl.Vector2(0, 0), 0.0, rl.WHITE,
+                )
+                rl.end_shader_mode()
+                rl.end_blend_mode()
+                rl.end_texture_mode()
+                rl.rl_active_texture_slot(RT_HALF_SLOT)
+                rl.rl_enable_texture(rt_half.texture.id)
+            sh.set_int("u_pass", 2 if half_rt else 0)
+            rl.begin_texture_mode(lit_rt[0])
+            rl.clear_background(rl.Color(0, 0, 0, 255))
+            rl.rl_active_texture_slot(DEPTH_SLOT)
+            rl.rl_enable_texture(rt.depth.id)
+            rl.rl_active_texture_slot(0)
+            C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+            rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+            rl.begin_shader_mode(sh.shader)
+            rl.draw_texture_rec(rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
+            rl.end_shader_mode()
+            rl.end_blend_mode()
+            rl.end_texture_mode()
+            lit_tex = lit_rt.texture
+
+        # 3. Extract HDR bloom + screen-space crepuscular sun shafts at half-res
+        bw, bh = bloom_a.texture.width, bloom_a.texture.height
+        sun_uv, sun_vis = self._sun_screen_uv(mood)
+        bext = self.assets.bloom_extract
+        bext.set_vec("u_resolution", (float(w), float(h)))
+        bext.set_float("u_threshold", mood.bloom_threshold)
+        bext.set_vec("u_sunScreenUV", sun_uv)
+        bext.set_float("u_sunVisible", sun_vis)
+        bext.set_vec("u_sunColor", mood.sun_color)
+        bext.set_float("u_godrayStrength", mood.godray_strength)
+        bext.set_int("u_hdrMode", 1 if self.hdr else 0)
+        rl.begin_texture_mode(bloom_a[0])
+        rl.clear_background(rl.Color(0, 0, 0, 255))
+        rl.rl_active_texture_slot(DEPTH_SLOT)
+        rl.rl_enable_texture(rt.depth.id)
+        rl.rl_active_texture_slot(0)
+        C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+        rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+        rl.begin_shader_mode(bext.shader)
+        rl.draw_texture_pro(
+            lit_tex,
+            rl.Rectangle(0, 0, float(w), -float(h)),
+            rl.Rectangle(0, 0, float(bw), float(bh)),
+            rl.Vector2(0, 0), 0.0, rl.WHITE,
+        )
+        rl.end_shader_mode()
+        rl.end_blend_mode()
+        rl.end_texture_mode()
+
+        # 4. Separable Gaussian blur (2 isotropic iterations -> bloom_a)
+        blur = self.assets.bloom_blur
+
+        def _blur_pass(src_tex, dst_rt, step_xy):
+            dw, dh = dst_rt.texture.width, dst_rt.texture.height
+            sw, sh_ = src_tex.width, src_tex.height
+            blur.set_vec("u_texelStep", step_xy)
+            rl.begin_texture_mode(dst_rt[0])
+            C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+            rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+            rl.begin_shader_mode(blur.shader)
+            rl.draw_texture_pro(
+                src_tex,
+                rl.Rectangle(0, 0, float(sw), -float(sh_)),
+                rl.Rectangle(0, 0, float(dw), float(dh)),
+                rl.Vector2(0, 0), 0.0, rl.WHITE,
+            )
+            rl.end_shader_mode()
+            rl.end_blend_mode()
+            rl.end_texture_mode()
+
+        _blur_pass(bloom_a.texture, bloom_b, (1.45 / bw, 0.0))
+        _blur_pass(bloom_b.texture, bloom_a, (0.0, 1.45 / bh))
+        _blur_pass(bloom_a.texture, bloom_b, (2.40 / bw, 0.0))
+        _blur_pass(bloom_b.texture, bloom_a, (0.0, 2.40 / bh))
+
+        # 5. Wide horizontal anamorphic streak at quarter-res -> anam_b
+        aw, ah = anam_a.texture.width, anam_a.texture.height
+        _blur_pass(bloom_a.texture, anam_a, (4.2 / aw, 0.0))
+        _blur_pass(anam_a.texture, anam_b, (7.5 / aw, 0.0))
+
+        # 6. Final ACES Filmic Tone Mapping + Bloom + Anamorphic + Vignette + Letterbox to screen
+        cpost = self.assets.cinematic_post
+        cpost.set_vec("u_resolution", (float(w), float(h)))
+        cpost.set_float("u_bloomIntensity", mood.bloom_intensity)
+        cpost.set_vec("u_anamorphicTint", mood.anamorphic_tint)
+        cpost.set_float("u_anamorphicStrength", mood.anamorphic_strength)
+        cpost.set_float("u_exposure", mood.exposure)
+        cpost.set_float("u_vignetteStrength", mood.vignette_strength)
+        cpost.set_float("u_letterbox", self.cinematic_letterbox)
+        cpost.set_int("u_hdrMode", 1 if self.hdr else 0)
+        rl.rl_active_texture_slot(BLOOM_SLOT)
+        rl.rl_enable_texture(bloom_a.texture.id)
+        rl.rl_active_texture_slot(ANAM_SLOT)
+        rl.rl_enable_texture(anam_b.texture.id)
+        rl.rl_active_texture_slot(0)
+        rl.begin_shader_mode(cpost.shader)
+        rl.draw_texture_rec(lit_tex, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
+        rl.end_shader_mode()
+
     def _rt_half_target(self, w: int, h: int):
         hw, hh = max(1, w // 2), max(1, h // 2)
         if self._rt_half is None or self._rt_half_size != (hw, hh):
@@ -629,6 +849,8 @@ class App:
             self.show_fps = not self.show_fps
         if rl.is_key_pressed(rl.KEY_F4):
             self.set_ray_tracing(not self.ray_tracing)
+        if rl.is_key_pressed(rl.KEY_F5):
+            self.set_hdr(not self.hdr)
         if rl.is_key_pressed(rl.KEY_F11):
             rl.toggle_borderless_windowed()
         if self.check_escape():
@@ -643,7 +865,9 @@ class App:
         update_void_cache(self.assets, self.time)
         if scene is not None:
             scene.prepare_world()
-            if (self.fxaa or self.ray_tracing) and self.assets.ready:
+            if self.cinematic_mood is not None and self.assets.ready and getattr(self.assets, "cinematic_post", None) is not None and self.assets.cinematic_post.valid:
+                self._draw_cinematic_world(scene)
+            elif (self.fxaa or self.ray_tracing) and self.assets.ready:
                 rt = self._post_target()
                 rl.begin_texture_mode(rt[0])
                 rl.clear_background(rl.Color(*config.VOID_BG))
@@ -713,7 +937,7 @@ class App:
         if self.preloader is not None:
             self.preloader.draw_ui(self, dt)
         if self.show_fps:
-            tags = f"{('  RT' + ('/2' if self.rt_half_res else '')) if self.ray_tracing else ''}{'  FXAA' if self.fxaa else ''}"
+            tags = f"{('  RT' + ('/2' if self.rt_half_res else '')) if self.ray_tracing else ''}{'  HDR' if self.hdr else ''}{'  FXAA' if self.fxaa else ''}"
             rl.draw_text_ex(self.font, f"{rl.get_fps()} FPS{tags}",
                             rl.Vector2(10, rl.get_screen_height() - 26), 18, 1, rl.Color(120, 200, 220, 200))
         if self.screenshot_request:
@@ -752,6 +976,14 @@ class App:
         if self._post_rt is not None:
             unload_post_target(self._post_rt)
             self._post_rt = None
+        if self._post_hdr_rt is not None:
+            unload_post_target(self._post_hdr_rt)
+            self._post_hdr_rt = None
+        for attr in ("_hdr_lit_rt", "_bloom_a", "_bloom_b", "_anam_a", "_anam_b"):
+            t = getattr(self, attr, None)
+            if t is not None:
+                unload_hdr_color_target(t)
+                setattr(self, attr, None)
         if self._rt_half is not None:
             rl.unload_render_texture(self._rt_half)
             self._rt_half = None
@@ -767,6 +999,8 @@ class App:
         audio.shutdown()
         if rl.is_audio_device_ready():
             rl.close_audio_device()           # opened once at start (31)
+        if getattr(self, "hdr_ctrl", None) is not None:
+            self.hdr_ctrl.restore(hwnd=self._window_handle())
         rl.close_window()
 
 

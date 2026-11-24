@@ -15,6 +15,8 @@ uniform vec3 u_viewPos;
 uniform sampler2D u_shadowMap;
 uniform vec3 u_spotlightPos;
 uniform vec3 u_lightColor;
+uniform int u_isDirectional;
+uniform vec3 u_sunDir;
 uniform vec2 u_fadeCenter;
 uniform vec2 u_fadeRange;
 uniform int u_rayTracing;
@@ -90,15 +92,15 @@ void main() {
     }
 
     vec3 crust = mix(vec3(0.045, 0.028, 0.028), vec3(0.17, 0.085, 0.065), fbm(w * 4.0));
-    vec3 Ls = normalize(u_spotlightPos - fragPosition);
+    vec3 Ls = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(u_spotlightPos - fragPosition);
     float diff = max(dot(N, Ls), 0.0);
     float spec = pow(max(dot(N, normalize(Ls + V)), 0.0), 48.0) * (1.0 - heat);
     float shadow = shadowAt(fragPosLightSpace);
-    vec3 col = crust * (0.35 + 0.92 * diff * (1.0 - 0.6 * shadow)) + u_lightColor * spec * 0.16;
+    vec3 col = crust * (0.35 + 0.92 * diff * (1.0 - 0.6 * shadow)) + u_lightColor * spec * 0.24;
 
-    vec3 molten = mix(vec3(0.88, 0.16, 0.02), vec3(1.0, 0.82, 0.28), heat * heat);
-    molten += vec3(0.35, 0.25, 0.10) * pow(heat, 4.0);
-    col = mix(col, molten * 1.38, heat);
+    vec3 molten = mix(vec3(0.95, 0.18, 0.02), vec3(1.35, 0.92, 0.34), heat * heat);
+    molten += vec3(0.55, 0.35, 0.12) * pow(heat, 4.0);
+    col = mix(col, molten * (u_isDirectional != 0 ? 1.85 : 1.38), heat);
 
     float d = length(fragPosition.xz - u_fadeCenter);
     float fade = 1.0 - smoothstep(u_fadeRange.x, u_fadeRange.y, d);

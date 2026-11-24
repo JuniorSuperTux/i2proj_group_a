@@ -32,6 +32,7 @@ from ..combat.mathx import add, mul, norm, sub
 from ..core.scene import Scene
 from ..game.pieces import Kind, Side
 from ..render import layout
+from ..render.atmosphere import get_atmosphere
 from ..render.characters import CombatAssets, FlashLight
 from ..render.combat_vfx import VFXSystem
 from ..render.skill_fx import SkillRenderer
@@ -41,6 +42,7 @@ from ..ui.widgets import C as UIC
 from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
+from .backdrop_world import (AmbientMotes, draw_cinematic_sky, draw_colossal_backdrop, load_backdrop_bundle)
 from .back_emblem import (
     EMBLEM_TRANSITION_END_SEC,
     BackEmblemRenderer,
@@ -302,6 +304,14 @@ class DuelScene(Scene):
         self.arena.set_terrain(self.sim.terrain)
         if getattr(self.arena, "custom_model", None) is not None:
             self.app.assets.set_calm_rects([(-18.5, 18.5, -18.5, 18.5)])
+        # Configure per-(Env, Arena) cinematic atmosphere, directional sun & colossal backdrop
+        self.mood = get_atmosphere(self.env, st.arena)
+        self.app.cinematic_mood = self.mood
+        self.app.cinematic_letterbox = 0.0
+        self.app.assets.light.set_directional_sun(self.mood, 0.0, 0.0, ortho_half=28.0)
+        self.backdrop_bundle = load_backdrop_bundle(self.app.assets, st.arena)
+        self.motes = AmbientMotes(count=90, seed=s.seed & 0xFFFF)
+        self._letterbox_t = 0.0
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
@@ -341,6 +351,8 @@ class DuelScene(Scene):
         if self._rt is not None and getattr(self, "_owns_rt", True):
             rl.unload_render_texture(self._rt)
         self._rt = None
+        self.app.cinematic_mood = None
+        self.app.cinematic_letterbox = 0.0
         a.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         a.set_calm_rects(a.board_calm_rects())
         a.set_sdf_scene()
@@ -524,6 +536,14 @@ class DuelScene(Scene):
             self.back_emblems.emit_sand_stream(self.sim.vfx, self.sim.fighters, em_prog, dt * d.slow)
         self.skill.update(dt * d.slow, self.sim.engine)
         self.sim.vfx.update(dt * d.slow, terrain=self.sim.terrain)
+        if getattr(self, "motes", None) is not None and getattr(self, "mood", None) is not None:
+            self.motes.update(dt * d.slow, self.mood)
+        # Smooth widescreen letterbox bars during the 3-stage cinematic intro & Ultimate casts
+        intro_cin = (not self._intro_skip) and d.phase in ("connecting", "countdown") and self._intro_cam_u() < 0.88
+        ult_cin = any(f.state is State.ULT_CAST for f in self.sim.fighters.values())
+        want_lb = 1.0 if intro_cin else (0.55 if ult_cin else 0.0)
+        self._letterbox_t += (want_lb - self._letterbox_t) * min(1.0, dt * 6.5)
+        self.app.cinematic_letterbox = self._letterbox_t
         self.water.update(dt * d.slow, self.sim.terrain, list(self.sim.fighters.values()), self.sim.engine, self.sim.vfx)
         if self.water.pending_splashes:
             lis_pos = self.sim.local.position
@@ -875,16 +895,35 @@ class DuelScene(Scene):
         return self._rt
 
     def _render(self) -> None:
-        """Void -> arena -> fighters -> battlefield surface -> VFX (mirrors render.world.render_world)."""
+        """Cinematic 3D Sky -> Colossal World Backdrop -> Arena PBR -> Fighters -> Water/Clouds -> VFX."""
         a = self.app.assets
         t = self.app.time
         light = a.light
-        draw_void(a, t)
+        mood = getattr(self, "mood", None)
         view_pos = self.camera.position
         a.camera = self.camera.cam
-        for prog in (a.wood, a.water, a.arena_water, a.sky_clouds, a.lava):
+
+        # Update camera VP / invVP early so the 3D sky dome rotates accurately in world space!
+        rl.begin_mode_3d(self.camera.cam)
+        a.capture_camera(view_pos)
+        rl.end_mode_3d()
+
+        if mood is not None and getattr(a, "cinematic_sky", None) is not None and a.cinematic_sky.valid:
+            draw_cinematic_sky(a, mood, t)
+        else:
+            draw_void(a, t)
+
+        progs = [a.wood, a.water, a.arena_water, a.sky_clouds, a.lava]
+        if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
+            progs.append(a.arena_pbr)
+        for prog in progs:
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
+        if mood is not None and getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
+            a.arena_pbr.set_vec("u_fogColor", mood.fog_color)
+            a.arena_pbr.set_vec("u_fogSunColor", mood.fog_sun_color)
+            a.arena_pbr.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
+            a.arena_pbr.set_int("u_hdrMode", 1 if getattr(a, "hdr_mode", False) else 0)
         boxes = [
             ((b.x0, 0.0, b.z0, 0.0), (b.x1, b.top, b.z1, 1.0 if (b.x0 + b.x1) < 0 else -1.0))
             for b in self.sim.terrain.boxes[:12]
@@ -905,9 +944,14 @@ class DuelScene(Scene):
         a.set_sdf_scene(boxes=boxes, flash=self.flash, gels=gels, emitters=emitters)
         self.combat.apply_frame(view_pos, t, self.flash, gels=gels, emitters=emitters)
 
+        # Pass 1: Colossal outer-world backdrop rendered with extended far clip plane (depth cleared
+        # afterwards? No — keep depth test against real distance so near arena sits cleanly in front!)
+        C.rlSetClipPlanes(0.20, 1600.0)
         rl.begin_mode_3d(self.camera.cam)
         a.capture_camera(view_pos)
         light.bind()
+        if mood is not None and getattr(self, "backdrop_bundle", None) is not None:
+            draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t)
         self.arena.draw_opaque(a)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
         self.skill.draw_pickups(self.sim.state, t, terrain=self.sim.terrain)
@@ -922,6 +966,8 @@ class DuelScene(Scene):
         rl.rl_disable_depth_mask()
         self.arena.draw_transparent(a, self.sim.state, water=self.water)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
+        if getattr(self, "motes", None) is not None and mood is not None:
+            self.motes.draw(self.camera.cam, a.puff_tex, mood)
         self.vfx.draw_ghosts()
         self.vfx.draw_world(self.camera.cam)
         emblem_form = self._back_emblem_progress()
@@ -936,6 +982,7 @@ class DuelScene(Scene):
         rl.rl_enable_depth_mask()
         rl.end_blend_mode()
         rl.end_mode_3d()
+        C.rlSetClipPlanes(0.05, 1000.0)
 
     def _draw_hitboxes(self) -> None:
         for f in self.sim.fighters.values():

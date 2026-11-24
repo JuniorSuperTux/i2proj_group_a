@@ -25,6 +25,12 @@ uniform float u_cosInner;
 uniform float u_cosOuter;
 uniform vec3 u_lightColor;
 uniform vec3 u_bounceColor;
+uniform int u_isDirectional;
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
+uniform float u_rimStrength;
+uniform float u_sunIntensity;
 
 uniform float u_metallic;        // glTF metalness
 uniform float u_roughness;       // 0.12 = honed weapon blade, 0.48 = brushed forged armor
@@ -137,7 +143,7 @@ void main() {
     if (u_hasNormalMap != 0) {
         N = perturbNormal(N, V, fragTexCoord);
     }
-    vec3 L = normalize(u_spotlightPos - fragPosition);
+    vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(u_spotlightPos - fragPosition);
     vec3 H = normalize(L + V);
 
     bool isWeapon = (u_isWeapon != 0);
@@ -151,9 +157,12 @@ void main() {
     float rough = clamp(baseRough + (brush - 0.5) * (isWeapon ? 0.04 : 0.10), 0.06, 0.88);
     float smoothK = 1.0 - rough;
 
-    float theta = dot(-L, normalize(u_spotlightDir));
-    float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
-    spot = spot * spot * (3.0 - 2.0 * spot);
+    float spot = 1.0;
+    if (u_isDirectional == 0) {
+        float theta = dot(-L, normalize(u_spotlightDir));
+        spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
+        spot = spot * spot * (3.0 - 2.0 * spot);
+    }
     float lit = (1.0 - shadowAt(fragPosLightSpace, N, L)) * spot;
     float diff = max(dot(N, L), 0.0);
 
@@ -175,31 +184,39 @@ void main() {
     vec3 specular = u_lightColor * fresnel * (aniso * specScale + coat * (isWeapon ? 1.45 : 0.22));
 
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
-    vec3 ambient = albedo * vec3(0.07, 0.06, 0.10)
+    vec3 skyFill = (u_isDirectional != 0) ? u_skyAmbient : vec3(0.07, 0.06, 0.10);
+    vec3 ambient = albedo * skyFill * 1.15
                  + albedo * u_bounceColor * (0.55 + 0.85 * side);
 
     // Subtle directional fill without washing armor plates out into shiny plastic.
     vec3 fill = albedo * u_lightColor * spot * (0.14 + 0.12 * NdotV) * (1.0 - 0.55 * effMetal);
 
-    // Procedural Arena / Studio Environment Reflection (high-contrast chrome streaks
-    // along R on honed blades & metal projectiles, restrained satin bounce on armor plates).
+    // Procedural Arena / Studio Environment Reflection (sky-matched in directional mode)
     vec3 R = reflect(-V, N);
     float envUp = smoothstep(-0.10, 0.78, R.y);
     float skySpot = pow(max(dot(R, L), 0.0), mix(14.0, 96.0, smoothK));
     float az = atan(R.z, R.x);
     float studioBand = smoothstep(0.35, 0.95, sin(az * 2.0 + R.y * 5.0));
-    float horizonStrip = pow(clamp(1.0 - abs(R.y - 0.18) * 4.5, 0.0, 1.0), 2.5);
+    float horizonStrip = pow(clamp(1.0 - abs(R.y - 0.14) * 4.2, 0.0, 1.0), 2.2);
     float rimStrip = pow(clamp(1.0 - abs(R.y + 0.06) * 5.5, 0.0, 1.0), 2.5);
-    vec3 envSky = mix(vec3(0.02, 0.05, 0.10), vec3(0.18, 0.28, 0.42), envUp)
-                + u_lightColor * skySpot * (isWeapon ? 2.4 : 0.42)
-                + vec3(0.48, 0.70, 0.95) * horizonStrip * (isWeapon ? (0.85 + 0.95 * studioBand) : 0.18)
-                + vec3(0.85, 0.56, 0.30) * rimStrip * (isWeapon ? 0.65 : 0.12);
+    vec3 envTop = (u_isDirectional != 0) ? (u_skyAmbient * 2.4) : vec3(0.18, 0.28, 0.42);
+    vec3 envHoriz = (u_isDirectional != 0) ? u_rimColor : vec3(0.48, 0.70, 0.95);
+    vec3 envSky = mix(vec3(0.02, 0.05, 0.10), envTop, envUp)
+                + u_lightColor * skySpot * (isWeapon ? 2.4 : 0.48)
+                + envHoriz * horizonStrip * (isWeapon ? (0.85 + 0.95 * studioBand) : 0.28)
+                + u_lightColor * rimStrip * (isWeapon ? 0.65 : 0.18);
     vec3 envGround = mix(vec3(0.05, 0.03, 0.03), u_bounceColor * 1.5, 0.70);
     vec3 envCol = mix(envGround, envSky, smoothstep(-0.18, 0.18, R.y));
-    float envGain = isWeapon ? (0.68 + 0.78 * smoothK) : (0.08 + 0.14 * smoothK);
+    float envGain = isWeapon ? (0.68 + 0.78 * smoothK) : (0.10 + 0.18 * smoothK);
     vec3 envRefl = envCol * fresnel * envGain * mix(0.65, 1.0, spot * 0.65 + 0.35);
 
-    vec3 color = ambient * 0.58 + fill + envRefl + lit * (diffuse + specular);
+    // Backlit cinematic sun silhouette rim on armor and blades
+    float backSun = pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 2.2);
+    vec3 sunRim = (u_isDirectional != 0)
+                ? (u_rimColor * pow(1.0 - NdotV, 3.0) * (0.25 + 1.05 * backSun) * u_rimStrength * (isWeapon ? 0.95 : 0.72))
+                : vec3(0.0);
+
+    vec3 color = ambient * 0.62 + fill + envRefl + lit * (diffuse + specular) + sunRim;
     if (u_rayTracing != 0 && u_gelCount > 0) {
         for (int i = 0; i < 2; ++i) {
             if (i >= u_gelCount) break;
