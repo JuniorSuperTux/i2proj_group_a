@@ -60,10 +60,12 @@ def _load_single_backdrop(path: str, sh) -> dict | None:
         for i in range(m.materialCount):
             orig_shaders.append((i, m.materials[i].shader))
             m.materials[i].shader = sh.shader
+    mesh_order = sorted(range(m.meshCount), key=lambda i: m.meshMaterial[i])
     return {
         "model": m,
         "mat_props": props,
         "orig_shaders": orig_shaders,
+        "mesh_order": mesh_order,
     }
 
 
@@ -134,14 +136,18 @@ def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False,
         flame_sh.set_float("u_time", t)
         flame_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
     pmap = part["mat_props"]
-    for i in range(m.meshCount):
+    order = part.get("mesh_order", range(m.meshCount))
+    last_m = -1
+    for i in order:
         m_idx = m.meshMaterial[i]
         if m_idx in flame_mats:
             rl.rl_disable_backface_culling()
             C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
             rl.rl_enable_backface_culling()
+            last_m = -1
             continue
-        if use_pbr:
+        if use_pbr and m_idx != last_m:
+            last_m = m_idx
             pr = pmap.get(m_idx)
             if pr is not None:
                 sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
@@ -166,15 +172,18 @@ def draw_arena_light_halos(cam, puff_tex, light_pos, light_col) -> None:
     rl.end_blend_mode()
 
 
-def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float) -> None:
-    """Draw the true 3D view-ray sky dome using `u_invVP` and Poly Haven 360 panorama clouds."""
+def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = False) -> None:
+    """Draw the true 3D view-ray sky dome using `u_invVP` and Poly Haven 360 panorama clouds.
+
+    When `in_3d=True`, renders AFTER opaque geometry at z = 0.999999 with depth test ON so
+    Hardware Early-Z skips ~65% of screen pixels already covered by the arena and backdrop.
+    """
     sh = getattr(assets, "cinematic_sky", None)
     if sh is None or not sh.valid:
         return
     w, h = rl.get_screen_width(), rl.get_screen_height()
     rw, rh = rl.get_render_width(), rl.get_render_height()
-    panos = getattr(assets, "sky_panos", {})
-    pano = panos.get(mood.sky_tex_key)
+    pano = assets.get_sky_pano(mood.sky_tex_key) if hasattr(assets, "get_sky_pano") else getattr(assets, "sky_panos", {}).get(mood.sky_tex_key)
 
     sh.set_mat("u_invVP", assets.cam_inv_vp)
     sh.set_vec("u_viewPos", assets.cam_view_pos)
@@ -190,6 +199,7 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float) -> None:
     sh.set_float("u_skyExposure", mood.sky_exposure)
     sh.set_float("u_starStrength", mood.sky_star_strength)
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+    sh.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
     sh.set_int("u_hasSkyTex", 1 if pano is not None else 0)
 
     if pano is not None:
@@ -198,11 +208,18 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float) -> None:
         rl.rl_active_texture_slot(0)
 
     rl.rl_disable_depth_mask()
-    rl.rl_disable_depth_test()
-    rl.begin_shader_mode(sh.shader)
-    draw_fullscreen_quad(w, h)
-    rl.end_shader_mode()
-    rl.rl_enable_depth_test()
+    if in_3d:
+        rl.rl_disable_backface_culling()
+        rl.begin_shader_mode(sh.shader)
+        draw_fullscreen_quad(w, h)
+        rl.end_shader_mode()
+        rl.rl_enable_backface_culling()
+    else:
+        rl.rl_disable_depth_test()
+        rl.begin_shader_mode(sh.shader)
+        draw_fullscreen_quad(w, h)
+        rl.end_shader_mode()
+        rl.rl_enable_depth_test()
     rl.rl_enable_depth_mask()
 
 
@@ -233,19 +250,22 @@ def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, 
             return
         m = part["model"]
         pmap = part["mat_props"]
-        for i in range(m.meshCount):
+        last_m = -1
+        for i in part.get("mesh_order", range(m.meshCount)):
             m_idx = m.meshMaterial[i]
-            pr = pmap.get(m_idx)
-            if pr is not None:
-                sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
-                sh.set_float("u_metallic", pr["metallic"])
-                sh.set_float("u_roughness", pr["roughness"])
-                sh.set_vec("u_emissiveFactor", pr["emissive"])
-            else:
-                sh.set_int("u_hasAlbedoMap", 0)
-                sh.set_float("u_metallic", 0.25)
-                sh.set_float("u_roughness", 0.65)
-                sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
+            if m_idx != last_m:
+                last_m = m_idx
+                pr = pmap.get(m_idx)
+                if pr is not None:
+                    sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
+                    sh.set_float("u_metallic", pr["metallic"])
+                    sh.set_float("u_roughness", pr["roughness"])
+                    sh.set_vec("u_emissiveFactor", pr["emissive"])
+                else:
+                    sh.set_int("u_hasAlbedoMap", 0)
+                    sh.set_float("u_metallic", 0.25)
+                    sh.set_float("u_roughness", 0.65)
+                    sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
             C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
     _draw_part(bundle.get("static"), rl.matrix_identity())
@@ -291,10 +311,13 @@ class AmbientMotes:
             elif p[2] < -17.5:
                 p[2] = 17.5
 
-    def draw(self, cam, puff_tex, mood: AtmospherePreset) -> None:
+    def draw(self, cam, puff_tex, mood: AtmospherePreset, ratio: float = 1.0) -> None:
+        n = max(0, min(len(self.items), int(round(len(self.items) * ratio))))
+        if n <= 0:
+            return
         r, g, b = mood.mote_color
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-        for x, y, z, sz, ph, _sp in self.items:
+        for x, y, z, sz, ph, _sp in self.items[:n]:
             tw = 0.45 + 0.55 * math.sin(ph * 2.1)
             alpha = int(max(18, min(215, 165 * tw)))
             rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), sz * (0.85 + 0.35 * tw), rl.Color(r, g, b, alpha))

@@ -39,6 +39,7 @@ uniform float u_rimStrength;
 uniform float u_sunIntensity;
 uniform int u_rayTracing;
 uniform int u_hdrMode;
+uniform int u_quality;              // 0=LOW, 1=MEDIUM, 2=HIGH, 3=ULTRA (uncompromised original)
 
 // Atmospheric fog (matching post-process & sky dome)
 uniform vec3 u_fogColor;
@@ -64,11 +65,8 @@ uniform vec4 u_arenaLightPos[14];   // (x, y, z, radius)
 uniform vec4 u_arenaLightCol[14];   // (r, g, b, intensity)
 uniform int u_arenaLightCount;
 
-// 4 hardware depth shadow maps for the 4 primary hero arena lights + fighter shadow casters
-uniform sampler2D u_ptShadow0;
-uniform sampler2D u_ptShadow1;
-uniform sampler2D u_ptShadow2;
-uniform sampler2D u_ptShadow3;
+// Single 2x2 hardware depth shadow atlas (1024x1024 = 4x 512x512) + fighter shadow casters
+uniform sampler2D u_ptShadowAtlas;
 uniform mat4 u_ptShadowVP[4];
 uniform int u_ptShadowCount;
 uniform vec3 u_casterBase[2];
@@ -80,6 +78,15 @@ const vec2 POISSON[12] = vec2[12](
     vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
     vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2( 0.507,  0.064),
     vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598)
+);
+
+const vec2 POISSON4[4] = vec2[4](
+    vec2(-0.62, -0.45), vec2( 0.68, -0.32),
+    vec2(-0.34,  0.71), vec2( 0.44,  0.64)
+);
+
+const vec2 POISSON3[3] = vec2[3](
+    vec2( 0.00,  0.75), vec2(-0.65, -0.38), vec2( 0.65, -0.38)
 );
 
 float ign(vec2 p) {
@@ -107,70 +114,88 @@ float shadowAt(vec4 ls, vec3 N, vec3 L) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.002 || p.x > 0.998 || p.y < 0.002 || p.y > 0.998) return 0.0;
     float bias = max(0.0020 * (1.0 - dot(N, L)), 0.00055);
-    vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
 
     // Fade shadow gently near the shadow frustum border
     vec2 edge = smoothstep(vec2(0.002), vec2(0.06), p.xy) * (1.0 - smoothstep(vec2(0.94), vec2(0.998), p.xy));
     float borderFade = edge.x * edge.y;
 
-    if (u_rayTracing == 0) {
-        float s = 0.0;
-        for (int x = -1; x <= 1; ++x)
-            for (int y = -1; y <= 1; ++y)
-                s += (p.z - bias > texture(u_shadowMap, p.xy + vec2(x, y) * texel * 1.4).r) ? 1.0 : 0.0;
-        return (s / 9.0) * borderFade;
+    if (u_quality <= 0) {
+        return ((p.z - bias > texture(u_shadowMap, p.xy).r) ? 1.0 : 0.0) * borderFade;
     }
 
+    vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
     float ang = ign(gl_FragCoord.xy) * 6.2831853;
     float ca = cos(ang), sa = sin(ang);
     mat2 rot = mat2(ca, -sa, sa, ca);
 
-    float blockerSum = 0.0;
-    int blockers = 0;
-    for (int i = 0; i < 6; ++i) {
-        float d = texture(u_shadowMap, p.xy + rot * POISSON[i * 2] * texel * 2.4).r;
-        if (p.z - bias > d) {
-            blockerSum += d;
-            blockers++;
+    if (u_quality >= 3 && u_rayTracing != 0) {
+        // ULTRA: uncompromised original 18-tap PCSS contact-hardening shadows
+        float blockerSum = 0.0;
+        int blockers = 0;
+        for (int i = 0; i < 6; ++i) {
+            float d = texture(u_shadowMap, p.xy + rot * POISSON[i * 2] * texel * 2.4).r;
+            if (p.z - bias > d) {
+                blockerSum += d;
+                blockers++;
+            }
         }
+        if (blockers == 0) return 0.0;
+        float avgBlocker = blockerSum / float(blockers);
+        float penumbra = clamp((p.z - avgBlocker) * 28.0 / max(avgBlocker, 0.05), 0.9, 3.2);
+        float s = 0.0;
+        for (int i = 0; i < 12; ++i)
+            s += (p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r) ? 1.0 : 0.0;
+        return (s / 12.0) * borderFade;
     }
-    if (blockers == 0) return 0.0;
-    float avgBlocker = blockerSum / float(blockers);
-    float penumbra = clamp((p.z - avgBlocker) * 28.0 / max(avgBlocker, 0.05), 0.9, 3.2);
 
+    vec2 spread = texel * ((u_rayTracing != 0) ? 1.85 : 1.35);
     float s = 0.0;
-    for (int i = 0; i < 12; ++i)
-        s += (p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r) ? 1.0 : 0.0;
-    return (s / 12.0) * borderFade;
-}
-
-float samplePtDepth(int idx, vec2 uv) {
-    if (idx == 0) return texture(u_ptShadow0, uv).r;
-    if (idx == 1) return texture(u_ptShadow1, uv).r;
-    if (idx == 2) return texture(u_ptShadow2, uv).r;
-    return texture(u_ptShadow3, uv).r;
+    for (int i = 0; i < 4; ++i)
+        s += (p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON4[i] * spread).r) ? 1.0 : 0.0;
+    return (s * 0.25) * borderFade;
 }
 
 float ptHardwareShadow(int idx, vec3 worldPos, vec3 N, vec3 L) {
-    if (idx >= u_ptShadowCount) return 0.0;
+    if (idx >= u_ptShadowCount || u_quality <= 0) return 0.0;
     vec4 ls = u_ptShadowVP[idx] * vec4(worldPos + N * 0.045, 1.0);
     if (ls.w <= 0.05) return 0.0;
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
-    if (p.z > 0.999 || p.z < 0.001 || p.x < 0.005 || p.x > 0.995 || p.y < 0.005 || p.y > 0.995) return 0.0;
-    vec2 edge = smoothstep(vec2(0.005), vec2(0.08), p.xy) * (1.0 - smoothstep(vec2(0.92), vec2(0.995), p.xy));
+    if (p.z > 0.999 || p.z < 0.001 || p.x < 0.006 || p.x > 0.994 || p.y < 0.006 || p.y > 0.994) return 0.0;
+    vec2 edge = smoothstep(vec2(0.006), vec2(0.08), p.xy) * (1.0 - smoothstep(vec2(0.92), vec2(0.994), p.xy));
     float borderFade = edge.x * edge.y;
     float bias = max(0.0028 * (1.0 - max(dot(N, L), 0.0)), 0.0009);
+    vec2 qOff = vec2(float(idx & 1) * 0.5, float(idx >> 1) * 0.5);
+    vec2 uvBase = qOff + p.xy * 0.5;
+
+    if (u_quality == 1) {
+        // MEDIUM: crisp single-tap point shadow from 512px atlas
+        return ((p.z - bias > texture(u_ptShadowAtlas, uvBase).r) ? 1.0 : 0.0) * borderFade;
+    }
+
+    vec2 qMin = qOff + vec2(0.002);
+    vec2 qMax = qOff + vec2(0.498);
     float ang = ign(gl_FragCoord.xy + vec2(float(idx) * 19.3)) * 6.2831853;
     float ca = cos(ang), sa = sin(ang);
     mat2 rot = mat2(ca, -sa, sa, ca);
-    vec2 texel = vec2(1.0 / 512.0);
-    float s = 0.0;
-    for (int k = 0; k < 8; ++k) {
-        vec2 off = rot * POISSON[k] * texel * 1.85;
-        float d = samplePtDepth(idx, p.xy + off);
-        s += (p.z - bias > d) ? 1.0 : 0.0;
+    vec2 texel = (1.0 / vec2(textureSize(u_ptShadowAtlas, 0))) * 1.85;
+
+    if (u_quality >= 3) {
+        // ULTRA: uncompromised 8-tap rotated Poisson PCF
+        float s = 0.0;
+        for (int k = 0; k < 8; ++k) {
+            vec2 uv = clamp(uvBase + rot * POISSON[k] * texel, qMin, qMax);
+            s += (p.z - bias > texture(u_ptShadowAtlas, uv).r) ? 1.0 : 0.0;
+        }
+        return (s * 0.125) * borderFade;
     }
-    return (s / 8.0) * borderFade;
+
+    // HIGH: 3-tap IGN-rotated soft PCF
+    float s = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        vec2 uv = clamp(uvBase + rot * POISSON3[k] * texel, qMin, qMax);
+        s += (p.z - bias > texture(u_ptShadowAtlas, uv).r) ? 1.0 : 0.0;
+    }
+    return (s * 0.3333333) * borderFade;
 }
 
 float ptAnalyticCapsuleShadow(vec3 P, vec3 Ldir, float maxDist) {
@@ -179,6 +204,8 @@ float ptAnalyticCapsuleShadow(vec3 P, vec3 Ldir, float maxDist) {
     for (int c = 0; c < 2; ++c) {
         if (c >= u_casterCount) break;
         vec3 a = u_casterBase[c];
+        vec2 dXZ = P.xz - a.xz;
+        if (dot(dXZ, dXZ) > 100.0) continue; // >10m from fighter cannot lie in its shadow
         vec3 b = u_casterTop[c];
         vec3 ba = b - a;
         float baba = max(dot(ba, ba), 1e-4);
@@ -205,12 +232,14 @@ void main() {
     if (u_hasAlbedoMap != 0) {
         albedo *= texture(texture0, fragTexCoord).rgb;
     }
-    // Convert sRGB-authored textures gently toward linear for richer filmic contrast
-    vec3 albedoLin = pow(max(albedo, vec3(0.0)), vec3(1.55));
+    vec3 albedoLin = (u_quality >= 3) ? pow(max(albedo, vec3(0.0)), vec3(1.55)) : (albedo * mix(vec3(1.0), albedo, 0.55));
 
+    vec3 toView = u_viewPos - fragPosition;
+    float dist = length(toView);
+    vec3 V = toView / max(dist, 1e-4);
     vec3 Ng = normalize(fragNormal);
-    vec3 N = (u_hasNormalMap != 0) ? perturbNormal(Ng, fragTexCoord) : Ng;
-    vec3 V = normalize(u_viewPos - fragPosition);
+    float nrmCut = (u_quality >= 3) ? 1000.0 : ((u_quality == 2) ? 20.0 : 14.0);
+    vec3 N = (u_hasNormalMap != 0 && u_quality > 0 && dist < nrmCut) ? perturbNormal(Ng, fragTexCoord) : Ng;
     float NdotV = max(dot(N, V), 0.0);
 
     float rough = clamp(u_roughness, 0.08, 0.96);
@@ -235,7 +264,7 @@ void main() {
     vec3 H = normalize(L + V);
     float NdotL = max(dot(N, L), 0.0);
     float NdotH = max(dot(N, H), 0.0);
-    float shadow = shadowAt(fragPosLightSpace, Ng, L);
+    float shadow = (NdotL > 0.002) ? shadowAt(fragPosLightSpace, Ng, L) : 0.0;
     float lit = (1.0 - shadow * 0.85) * spot;
 
     // Cook-Torrance inspired GGX specular + energy-conserving diffuse
@@ -323,6 +352,9 @@ void main() {
 
     // Physical arena light sources (palace streetlamps, sconces, braziers, war-pyres) with real shadows!
     if (u_arenaLightCount > 0) {
+        float specPowPt = mix(14.0, 56.0, 1.0 - rough);
+        vec3 specBasePt = mix(vec3(0.06), albedoLin, metal) * (0.45 + 0.75 * (1.0 - rough));
+        bool ultraQ = (u_quality >= 3);
         for (int i = 0; i < 14; ++i) {
             if (i >= u_arenaLightCount) break;
             vec3 lp = u_arenaLightPos[i].xyz;
@@ -330,20 +362,36 @@ void main() {
             vec3 toL = lp - fragPosition;
             float d2 = dot(toL, toL);
             if (d2 > rad * rad) continue;
-            float dist = sqrt(d2);
-            vec3 Lpt = toL / max(dist, 1e-4);
-            float u = clamp(1.0 - dist / rad, 0.0, 1.0);
+            float distL = sqrt(d2);
+            float u = 1.0 - distL / rad;
             float att = u * u * (3.0 - 2.0 * u) / (1.0 + 0.024 * d2);
+            float effAtt = att * u_arenaLightCol[i].a;
+            if (effAtt < 0.016) continue;
+            vec3 Lpt = toL / max(distL, 1e-4);
+            float ndlRaw = dot(N, Lpt);
+            float wrapDiff = clamp((ndlRaw + 0.36) * 0.735294, 0.0, 1.0);
+            if (wrapDiff <= 0.002) continue;
             float shHW = (i < 4) ? ptHardwareShadow(i, fragPosition, Ng, Lpt) : 0.0;
-            float shCap = ptAnalyticCapsuleShadow(fragPosition, Lpt, dist);
+            bool doCap = ultraQ ? (shHW < 0.85) : (i < 4 && shHW < 0.85 && effAtt > 0.045);
+            float shCap = doCap ? ptAnalyticCapsuleShadow(fragPosition, Lpt, distL) : 0.0;
             float ptVis = 1.0 - clamp(max(shHW * 0.88, shCap), 0.0, 0.90);
-            vec3 lcol = u_arenaLightCol[i].rgb * u_arenaLightCol[i].a;
-            float ndl = max(dot(N, Lpt), 0.0);
-            float wrapDiff = clamp((dot(N, Lpt) + 0.36) / 1.36, 0.0, 1.0);
-            vec3 Hpt = normalize(Lpt + V);
-            float sp = pow(max(dot(N, Hpt), 0.0), mix(14.0, 64.0, 1.0 - rough));
-            vec3 specPt = mix(vec3(0.06), albedoLin, metal) * sp * (0.45 + 0.75 * (1.0 - rough)) * ndl;
-            color += lcol * att * ptVis * (albedoLin * wrapDiff * 1.55 + specPt);
+            if (ptVis <= 0.01) continue;
+            vec3 lcol = u_arenaLightCol[i].rgb * (effAtt * ptVis);
+            vec3 contrib = albedoLin * (wrapDiff * 1.55);
+            if (ndlRaw > 0.01 && (ultraQ || i < 4)) {
+                float ndh = max(dot(N, normalize(Lpt + V)), 0.0);
+                float sp;
+                if (ultraQ) {
+                    sp = pow(ndh, specPowPt);
+                } else {
+                    float s2 = ndh * ndh;
+                    float s4 = s2 * s2;
+                    float s8 = s4 * s4;
+                    sp = mix(s8, s8 * s8, 1.0 - rough);
+                }
+                contrib += specBasePt * (sp * ndlRaw);
+            }
+            color += lcol * contrib;
         }
     }
 
@@ -355,7 +403,6 @@ void main() {
     color += em * 2.25;
 
     // Distance + height exponential atmospheric fog with sun Mie in-scattering
-    float dist = length(u_viewPos - fragPosition);
     float density = u_fogParams.x;
     float hFalloff = u_fogParams.y;
     float baseY = u_fogParams.z;

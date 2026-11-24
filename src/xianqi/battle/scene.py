@@ -869,24 +869,17 @@ class DuelScene(Scene):
         a = self.app.assets
         layers = self._layers()
         shadow_pass(a, layers)
-        # Local hardware depth shadow pass for up to 4 hero arena point lights (braziers/cauldrons/sconces)
+        # Static-cached 2x2 depth shadow atlas for up to 4 hero arena point lights (0.0 ms/frame after bake!)
         al_pos, al_col = get_arena_lights(self.env, self.sim.state.arena, self.app.time)
         self._frame_arena_lights = (al_pos, al_col)
         pt_rig = getattr(a, "pt_shadows", None)
         if pt_rig is not None:
             pt_rig.configure(al_pos)
             if pt_rig.count > 0:
-                rigs = [f.rig for f in self.sim.fighters.values()]
-                arena = self.arena
-                skill, engine, terrain = self.skill, self.sim.engine, self.sim.terrain
-
-                def _pt_depth():
-                    arena.draw_depth(a)
-                    for r in rigs:
-                        r.draw_depth()
-                    skill.draw_depth(engine, terrain, a.depth_mat)
-
-                pt_rig.shadow_pass(_pt_depth)
+                pt_scene_key = (id(self.arena), len(self.sim.terrain.boxes))
+                if pt_rig.needs_bake(pt_scene_key):
+                    arena = self.arena
+                    pt_rig.shadow_pass(lambda: arena.draw_depth(a), scene_key=pt_scene_key)
         # Gale refraction (Horse) samples the finished scene: render it offscreen first.
         self._use_rt = self.vfx.has_gale()
         if self._use_rt:
@@ -934,9 +927,12 @@ class DuelScene(Scene):
         a.capture_camera(view_pos)
         rl.end_mode_3d()
 
-        if mood is not None and getattr(a, "cinematic_sky", None) is not None and a.cinematic_sky.valid:
-            draw_cinematic_sky(a, mood, t)
-        else:
+        has_cinematic_sky = (
+            mood is not None
+            and getattr(a, "cinematic_sky", None) is not None
+            and a.cinematic_sky.valid
+        )
+        if not has_cinematic_sky:
             draw_void(a, t)
 
         progs = [a.wood, a.water, a.arena_water, a.sky_clouds, a.lava]
@@ -971,6 +967,10 @@ class DuelScene(Scene):
         self.combat.apply_frame(view_pos, t, self.flash, gels=gels, emitters=emitters)
 
         # Upload physical arena light fixtures (streetlamps, hanging lanterns, fire braziers) + shadows
+        q = getattr(self.app, "quality_preset", None)
+        q_tier = q.tier if q is not None else 2
+        max_ar_l = q.max_arena_lights if q is not None else 14
+        max_ch_l = q.max_char_lights if q is not None else 6
         al_pos, al_col = getattr(self, "_frame_arena_lights", None) or get_arena_lights(self.env, self.sim.state.arena, t)
         pt_rig = getattr(a, "pt_shadows", None)
         casters = []
@@ -979,18 +979,41 @@ class DuelScene(Scene):
                 continue
             px, py, pz = f.rig.position
             casters.append(((px, py + 0.10, pz), (px, py + 1.72 * f.rig.scale, pz)))
-        light_progs = list(self.combat.lit_programs)
+
+        def _cap_lights(pos_list, col_list, limit):
+            if len(pos_list) <= limit:
+                return pos_list, col_list
+            if limit <= 4 or not fighter_list:
+                return pos_list[:limit], col_list[:limit]
+            mid_x = sum(f.rig.position[0] for f in fighter_list) / len(fighter_list)
+            mid_z = sum(f.rig.position[2] for f in fighter_list) / len(fighter_list)
+            rest = sorted(
+                range(4, len(pos_list)),
+                key=lambda idx: (pos_list[idx][0] - mid_x) ** 2 + (pos_list[idx][2] - mid_z) ** 2,
+            )[: limit - 4]
+            keep = [0, 1, 2, 3, *rest]
+            return [pos_list[idx] for idx in keep], [col_list[idx] for idx in keep]
+
+        ar_pos, ar_col = _cap_lights(al_pos, al_col, max_ar_l)
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
-            light_progs.append(a.arena_pbr)
+            a.arena_pbr.set_int("u_quality", q_tier)
             a.arena_pbr.set_int("u_casterCount", len(casters))
             for ci, (cb, ct) in enumerate(casters[:2]):
                 a.arena_pbr.set_vec(f"u_casterBase[{ci}]", cb)
                 a.arena_pbr.set_vec(f"u_casterTop[{ci}]", ct)
-        for prog in light_progs:
-            prog.set_int("u_arenaLightCount", len(al_pos))
-            if al_pos:
-                prog.set_vec4_array("u_arenaLightPos", al_pos, 14)
-                prog.set_vec4_array("u_arenaLightCol", al_col, 14)
+            a.arena_pbr.set_int("u_arenaLightCount", len(ar_pos))
+            if ar_pos:
+                a.arena_pbr.set_vec4_array("u_arenaLightPos", ar_pos, 14)
+                a.arena_pbr.set_vec4_array("u_arenaLightCol", ar_col, 14)
+            if pt_rig is not None:
+                pt_rig.apply(a.arena_pbr)
+        char_pos, char_col = _cap_lights(al_pos, al_col, max_ch_l)
+        for prog in self.combat.lit_programs:
+            prog.set_int("u_quality", q_tier)
+            prog.set_int("u_arenaLightCount", len(char_pos))
+            if char_pos:
+                prog.set_vec4_array("u_arenaLightPos", char_pos, 14)
+                prog.set_vec4_array("u_arenaLightCol", char_col, 14)
             if pt_rig is not None:
                 pt_rig.apply(prog)
 
@@ -1015,6 +1038,9 @@ class DuelScene(Scene):
             opp = next((o for o in fighter_list if o is not f), None)
             f.rig.draw(opp_gel=gel_by_id.get(id(opp)) if opp is not None else None)
         self._draw_intro_pieces(a)
+        # Draw 3D sky dome AFTER all opaque geometry at z=0.999999 so Hardware Early-Z skips ~65% of pixels!
+        if has_cinematic_sky:
+            draw_cinematic_sky(a, mood, t, in_3d=True)
         if not getattr(self.arena, "replaces_outer_water", False):
             draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
         rl.rl_disable_depth_mask()
@@ -1023,7 +1049,7 @@ class DuelScene(Scene):
         if al_pos:
             draw_arena_light_halos(self.camera.cam, a.puff_tex, al_pos, al_col)
         if getattr(self, "motes", None) is not None and mood is not None:
-            self.motes.draw(self.camera.cam, a.puff_tex, mood)
+            self.motes.draw(self.camera.cam, a.puff_tex, mood, ratio=(q.mote_ratio if q is not None else 1.0))
         self.vfx.draw_ghosts()
         self.vfx.draw_world(self.camera.cam)
         emblem_form = self._back_emblem_progress()

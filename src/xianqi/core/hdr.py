@@ -69,12 +69,21 @@ def _edid_supports_hdr(edid: bytes) -> bool:
     return False
 
 
+def _is_kde_session() -> bool:
+    if os.environ.get("KDE_FULL_SESSION"):
+        return True
+    desktop = (os.environ.get("XDG_CURRENT_DESKTOP", "") + ":" + os.environ.get("DESKTOP_SESSION", "")).lower()
+    return ("kde" in desktop) or ("plasma" in desktop)
+
+
 def _detect_linux_kscreen() -> HDRStatus | None:
+    if not _is_kde_session():
+        return None
     exe = shutil.which("kscreen-doctor")
     if not exe:
         return None
     try:
-        res = subprocess.run([exe, "-o"], capture_output=True, text=True, timeout=2.0, check=False)
+        res = subprocess.run([exe, "-o"], capture_output=True, text=True, timeout=0.6, check=False)
         if res.returncode != 0 or not res.stdout:
             return None
         # Strip ANSI escape codes from kscreen-doctor output

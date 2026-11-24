@@ -120,6 +120,7 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             trans_meshes.append((i, (cx, cy, cz)))
         else:
             opaque_meshes.append(i)
+    opaque_meshes.sort(key=lambda idx: m.meshMaterial[idx])
 
     return {
         "model": m,
@@ -532,9 +533,11 @@ class ArenaView:
             pbr_sh = getattr(assets, "arena_pbr", None)
             use_pbr = pbr_sh is not None and pbr_sh.valid
             props_map = getattr(self, "_mat_props", {})
+            last_m = -1
             for i in self._opaque_meshes:
                 m_idx = self.custom_model.meshMaterial[i]
-                if use_pbr:
+                if use_pbr and m_idx != last_m:
+                    last_m = m_idx
                     pr = props_map.get(m_idx)
                     if pr is not None:
                         pbr_sh.set_int("u_hasAlbedoMap", pr["has_albedo"])

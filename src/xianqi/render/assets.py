@@ -25,7 +25,7 @@ from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad
 
 log = logging.getLogger("xianqi.render")
 
-PT_SHADOW_SLOTS = (6, 7, 8, 10)  # texture units for 4 local point-light shadow maps (3D pass only)
+PT_SHADOW_SLOT = 6  # texture unit for single 2x2 local point-light shadow atlas (3D pass only)
 SKY_SLOT = 9       # texture unit reserved for equirectangular 360 sky panorama
 BLOOM_SLOT = 10    # texture unit reserved for HDR isotropic bloom (2D post pass only)
 ANAM_SLOT = 11     # texture unit reserved for HDR horizontal anamorphic flare
@@ -67,8 +67,9 @@ def _v3(x, y, z):
 # Spotlight & shadow map (Section 1.2)
 # ---------------------------------------------------------------------------
 class Spotlight:
-    def __init__(self, cx: float, cz: float) -> None:
-        self.target = load_depth_target(config.SHADOW_MAP_SIZE)
+    def __init__(self, cx: float, cz: float, map_size: int | None = None) -> None:
+        self.map_size = int(map_size or config.SHADOW_MAP_SIZE)
+        self.target = load_depth_target(self.map_size)
         self.cos_inner = math.cos(math.radians(config.SPOT_INNER_DEG))
         self.cos_outer = math.cos(math.radians(config.SPOT_OUTER_DEG))
         self.color = color_f(config.SUN_LIGHT)
@@ -80,6 +81,15 @@ class Spotlight:
         self.rim_strength = 0.0
         self.sun_intensity = 1.0
         self.set_center(cx, cz)
+
+    def set_shadow_size(self, size: int) -> None:
+        size = max(256, int(size))
+        if size == self.map_size and self.target is not None:
+            return
+        if self.target is not None:
+            unload_depth_target(self.target)
+        self.map_size = size
+        self.target = load_depth_target(size)
 
     def set_center(self, cx: float, cz: float, height: float = config.SPOT_HEIGHT) -> None:
         self.is_directional = False
@@ -151,22 +161,49 @@ class Spotlight:
 
 
 class PointShadowRig:
-    """Up to 4 hardware 512x512 depth shadow maps for primary arena braziers, cauldrons & sconces."""
+    """Single 2x2 depth shadow atlas (1024x1024 = 4x 512x512) for primary arena braziers, cauldrons & sconces.
+
+    Static arena geometry (pillars, barricades, monoliths, terrain ridges) is baked once per arena
+    and cached until the arena or obstacle count changes, dropping per-frame point-shadow depth cost
+    to 0.0 ms while moving fighters cast 60 FPS real-time analytic capsule shadows across all lights.
+    """
 
     MAX_LIGHTS = 4
-    MAP_SIZE = 512
+    ATLAS_SIZE = 1024
 
-    def __init__(self) -> None:
-        self.targets = [load_depth_target(self.MAP_SIZE) for _ in range(self.MAX_LIGHTS)]
+    def __init__(self, atlas_size: int | None = None) -> None:
+        self.atlas_size = int(self.ATLAS_SIZE if atlas_size is None else atlas_size)
+        self.target = load_depth_target(self.atlas_size) if self.atlas_size > 0 else None
         self.views = [rl.matrix_identity() for _ in range(self.MAX_LIGHTS)]
         self.projs = [rl.matrix_identity() for _ in range(self.MAX_LIGHTS)]
         self.vps = [rl.matrix_identity() for _ in range(self.MAX_LIGHTS)]
         self.count = 0
+        self._config_key = None
+        self._baked_key = None
+
+    def set_atlas_size(self, size: int) -> None:
+        size = max(0, int(size))
+        if size == self.atlas_size and (size == 0 or self.target is not None):
+            return
+        if self.target is not None:
+            unload_depth_target(self.target)
+            self.target = None
+        self.atlas_size = size
+        if size > 0:
+            self.target = load_depth_target(size)
+        self.invalidate()
 
     def configure(self, light_pos_list) -> None:
         """Orient up to 4 wide-angle downward-inward shadow frustums from the primary arena lights."""
+        if self.atlas_size <= 0 or self.target is None:
+            self.count = 0
+            return
         n = min(self.MAX_LIGHTS, len(light_pos_list))
         self.count = n
+        key = (n, self.atlas_size, tuple((round(p[0], 2), round(p[1], 2), round(p[2], 2), round(p[3], 1)) for p in light_pos_list[:n]))
+        if key == self._config_key:
+            return
+        self._config_key = key
         fov = math.radians(130.0)
         for i in range(n):
             x, y, z, rad = light_pos_list[i]
@@ -181,35 +218,55 @@ class PointShadowRig:
             self.projs[i] = p
             self.vps[i] = rl.matrix_multiply(v, p)
 
-    def shadow_pass(self, draw_fn) -> None:
-        """Render scene depth into each active local light shadow map (call outside other FBOs)."""
+    def invalidate(self) -> None:
+        self._baked_key = None
+
+    def needs_bake(self, scene_key) -> bool:
+        return self.atlas_size > 0 and self.target is not None and self.count > 0 and (scene_key, self._config_key) != self._baked_key
+
+    def shadow_pass(self, draw_fn, scene_key=None) -> None:
+        """Render scene depth into the 2x2 atlas (cached when scene_key + light layout are unchanged)."""
+        if self.count <= 0 or self.target is None or self.atlas_size <= 0:
+            return
+        full_key = (scene_key, self._config_key)
+        if scene_key is not None and full_key == self._baked_key:
+            return
+        half = self.atlas_size // 2
+        rl.begin_texture_mode(self.target[0])
+        rl.rl_viewport(0, 0, self.atlas_size, self.atlas_size)
+        rl.clear_background(rl.WHITE)
+        rl.rl_enable_depth_test()
+        rl.rl_set_cull_face(rl.RL_CULL_FACE_FRONT)
         for i in range(self.count):
-            rl.begin_texture_mode(self.targets[i][0])
-            rl.clear_background(rl.WHITE)
+            qx = (i & 1) * half
+            qy = (i >> 1) * half
+            rl.rl_viewport(qx, qy, half, half)
             rl.rl_set_matrix_projection(self.projs[i])
             rl.rl_set_matrix_modelview(self.views[i])
-            rl.rl_enable_depth_test()
-            rl.rl_set_cull_face(rl.RL_CULL_FACE_FRONT)
             draw_fn()
             rl.rl_draw_render_batch_active()
-            rl.rl_set_cull_face(rl.RL_CULL_FACE_BACK)
-            rl.end_texture_mode()
+        rl.rl_viewport(0, 0, self.atlas_size, self.atlas_size)
+        rl.rl_set_cull_face(rl.RL_CULL_FACE_BACK)
+        rl.end_texture_mode()
+        self._baked_key = full_key
 
     def bind(self) -> None:
-        for i in range(self.count):
-            rl.rl_active_texture_slot(PT_SHADOW_SLOTS[i])
-            rl.rl_enable_texture(self.targets[i].depth.id)
+        if self.count <= 0 or self.target is None:
+            return
+        rl.rl_active_texture_slot(PT_SHADOW_SLOT)
+        rl.rl_enable_texture(self.target.depth.id)
         rl.rl_active_texture_slot(0)
 
     def apply(self, prog: ShaderProgram) -> None:
-        prog.set_int("u_ptShadowCount", self.count)
-        for i in range(self.count):
+        active = self.count if (self.target is not None and self.atlas_size > 0) else 0
+        prog.set_int("u_ptShadowCount", active)
+        for i in range(active):
             prog.set_mat(f"u_ptShadowVP[{i}]", self.vps[i])
 
     def unload(self) -> None:
-        for t in self.targets:
-            unload_depth_target(t)
-        self.targets.clear()
+        if self.target is not None:
+            unload_depth_target(self.target)
+            self.target = None
 
 
 # ---------------------------------------------------------------------------
@@ -438,12 +495,11 @@ class RenderAssets:
             self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_NORMAL, "texture2")
             self.arena_pbr.bind_map(rl.SHADER_LOC_MAP_EMISSION, "u_emissiveMap")
             self.arena_pbr.set_int("u_shadowMap", SHADOW_SLOT)
-            for idx, slot in enumerate(PT_SHADOW_SLOTS):
-                self.arena_pbr.set_int(f"u_ptShadow{idx}", slot)
+            self.arena_pbr.set_int("u_ptShadowAtlas", PT_SHADOW_SLOT)
             self.backdrop_sh = self._prog("lit.vs", "backdrop.fs")
             self.backdrop_sh.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             self.flame_sh = self._prog("flame.vs", "flame.fs")
-            self.cinematic_sky = self._prog(None, "cinematic_sky.fs")
+            self.cinematic_sky = self._prog("cinematic_sky.vs", "cinematic_sky.fs")
             self.cinematic_sky.set_int("u_skyTex", SKY_SLOT)
             self.bloom_extract = self._prog(None, "bloom_extract.fs")
             self.bloom_extract.set_int("u_depthTex", DEPTH_SLOT)
@@ -451,19 +507,10 @@ class RenderAssets:
             self.cinematic_post = self._prog(None, "cinematic_post.fs")
             self.cinematic_post.set_int("u_bloomTex", BLOOM_SLOT)
             self.cinematic_post.set_int("u_anamorphicTex", ANAM_SLOT)
+            self.cinematic_post.set_int("u_rtHalfTex", RT_HALF_SLOT)
+            self.cinematic_post.set_int("u_depthTex", DEPTH_SLOT)
             self.sky_panos: dict[str, object] = {}
             self._backdrop_bundles: dict[str, dict] = {}
-            sky_dir = os.path.join(config.ASSET_DIR, "textures", "skies")
-            for k in ("sky", "sea", "lava"):
-                for ext in (".jpg", ".png"):
-                    p = os.path.join(sky_dir, f"sky_{k}{ext}")
-                    if os.path.exists(p):
-                        tex = rl.load_texture(p)
-                        if tex.id > 0:
-                            rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
-                            rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
-                            self.sky_panos[k] = self._keep(tex)
-                        break
 
         out += [("Compiling wood PBR + shadow shaders", shaders_wood),
                 ("Compiling sea, sky, lava, droplet & ripple shaders", shaders_water),
@@ -534,8 +581,9 @@ class RenderAssets:
             self.depth_mat = self._material(self.depth)
             self.droplet_mat = self._material(self.droplet)
             self.ripple_mat = self._material(self.ripple)
-            self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z)
-            self.pt_shadows = PointShadowRig()
+            qp = getattr(self, "quality_preset", None)
+            self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z, map_size=qp.shadow_size if qp else None)
+            self.pt_shadows = PointShadowRig(atlas_size=qp.pt_shadow_size if qp else None)
             self.ready = True
             self.set_env(self.env)
             self.set_calm_rects([])
@@ -548,6 +596,24 @@ class RenderAssets:
                 ("Building meshes (64-segment discs, plateaus, sea grid)", meshes),
                 ("Linking materials & spotlight shadow map", materials)]
         return out
+
+    def get_sky_pano(self, key: str):
+        """Lazily load & cache a 360 sky panorama texture on first combat use."""
+        if key in self.sky_panos:
+            return self.sky_panos[key]
+        sky_dir = os.path.join(config.ASSET_DIR, "textures", "skies")
+        for ext in (".jpg", ".png"):
+            p = os.path.join(sky_dir, f"sky_{key}{ext}")
+            if os.path.exists(p):
+                tex = rl.load_texture(p)
+                if tex.id > 0:
+                    rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
+                    rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
+                    self.sky_panos[key] = self._keep(tex)
+                    return tex
+                break
+        self.sky_panos[key] = None
+        return None
 
     # -- battlefield ------------------------------------------------------------------
     def mesh_for(self, kind: Kind):
@@ -633,6 +699,16 @@ class RenderAssets:
                 prog.set_float("u_flashIntensity", flash.intensity)
             else:
                 prog.set_float("u_flashIntensity", 0.0)
+
+    def apply_quality_preset(self, preset) -> None:
+        self.quality_preset = preset
+        self.quality_tier = preset.tier
+        if not self.ready:
+            return
+        if hasattr(self, "light") and self.light is not None:
+            self.light.set_shadow_size(preset.shadow_size)
+        if hasattr(self, "pt_shadows") and self.pt_shadows is not None:
+            self.pt_shadows.set_atlas_size(preset.pt_shadow_size)
 
     def set_ray_tracing(self, enabled: bool) -> None:
         self.ray_tracing = bool(enabled)

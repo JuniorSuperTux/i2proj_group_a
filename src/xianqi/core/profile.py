@@ -29,6 +29,7 @@ class Profile:
     ray_tracing: bool = True   # global illumination on/off
     rt_half_res: bool = True   # True = half-res RT (fast), False = full-res RT (only used while ray_tracing is on)
     hdr: bool = False          # 16-bit float HDR rendering + OS HDR toggle (False = SDR-calibrated mode)
+    quality: str = "high"      # "low" | "medium" | "high" | "ultra" (graphics quality preset)
     env: str = "sea"          # current battlefield / menu backdrop (CLAUDE.md 12.1)
     default_env: str = "sea"  # "sea" | "sky" | "lava" | "last" (follow the last battle's battlefield)
     last_env: str = "sea"     # battlefield of the most recent match
@@ -52,6 +53,8 @@ class Profile:
                 p.rt_half_res = data["rt_half_res"]
             if isinstance(data.get("hdr"), bool):
                 p.hdr = data["hdr"]
+            if isinstance(data.get("quality"), str) and data["quality"].lower() in ("low", "medium", "high", "ultra"):
+                p.quality = data["quality"].lower()
             if isinstance(data.get("unrestricted_movement"), bool):
                 p.unrestricted_movement = data["unrestricted_movement"]
             side_val = data.get("default_side") or data.get("preferred_side")

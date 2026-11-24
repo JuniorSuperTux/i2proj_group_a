@@ -1183,5 +1183,48 @@ class TestArenaColliderShapesAndAccuracy(unittest.TestCase):
                     )
 
 
+class TestGraphicsQualityPresets(unittest.TestCase):
+    def test_quality_presets_monotonic_and_ultra_uncompromised(self):
+        from xianqi.core.quality import PRESETS, QUALITY_ORDER, get_quality_preset, parse_quality
+
+        self.assertEqual(QUALITY_ORDER, ("low", "medium", "high", "ultra"))
+        self.assertEqual(parse_quality(None), "high")
+        self.assertEqual(parse_quality("invalid"), "high")
+        self.assertEqual(parse_quality("ULTRA"), "ultra")
+
+        low, med, high, ultra = [get_quality_preset(k) for k in QUALITY_ORDER]
+        self.assertEqual((low.tier, med.tier, high.tier, ultra.tier), (0, 1, 2, 3))
+        self.assertLess(low.render_scale, med.render_scale)
+        self.assertLess(med.render_scale, high.render_scale)
+        self.assertEqual(high.render_scale, 1.0)
+        self.assertEqual(ultra.render_scale, 1.0)
+        self.assertEqual(ultra.shadow_size, 2048)
+        self.assertEqual(ultra.pt_shadow_size, 1024)
+        self.assertEqual(ultra.max_arena_lights, 14)
+        self.assertEqual(ultra.max_char_lights, 14)
+        self.assertEqual(ultra.bloom_divisor, 2)
+        self.assertTrue(ultra.bloom_dual_pass)
+        self.assertTrue(ultra.default_rt and not ultra.default_rt_half)
+        self.assertEqual(len(PRESETS), 4)
+
+    def test_profile_quality_roundtrip_and_fallback(self):
+        import os
+        import tempfile
+        from xianqi.core.profile import Profile
+
+        with tempfile.TemporaryDirectory() as td:
+            p_path = os.path.join(td, "prof.json")
+            prof = Profile(name="Tester", quality="medium")
+            prof.save(p_path)
+            loaded = Profile.load(p_path)
+            self.assertEqual(loaded.quality, "medium")
+
+            # Invalid value falls back to default "high"
+            with open(p_path, "w", encoding="utf-8") as fh:
+                fh.write('{"name": "Tester", "quality": "potato"}')
+            loaded2 = Profile.load(p_path)
+            self.assertEqual(loaded2.quality, "high")
+
+
 if __name__ == "__main__":
     unittest.main()

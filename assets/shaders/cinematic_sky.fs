@@ -23,6 +23,7 @@ uniform vec3 u_cloudDark;
 uniform float u_skyExposure;
 uniform float u_starStrength;
 uniform int u_hdrMode;             // 1 = 16-bit float HDR, 0 = SDR-safe soft-shoulder output
+uniform int u_quality;             // 0=LOW, 1=MEDIUM, 2=HIGH, 3=ULTRA (original 20-octave clouds)
 
 const float PI = 3.14159265359;
 
@@ -43,7 +44,7 @@ float noise2(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float fbm(vec2 p) {
+float fbm5(vec2 p) {
     float v = 0.0;
     float a = 0.5;
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
@@ -53,6 +54,23 @@ float fbm(vec2 p) {
         a *= 0.5;
     }
     return v;
+}
+
+float fbm3(vec2 p) {
+    float v = 0.0;
+    float a = 0.52;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 3; ++i) {
+        v += a * noise2(p);
+        p = rot * p * 2.06 + vec2(7.3, 4.1);
+        a *= 0.5;
+    }
+    return v;
+}
+
+float fbm2(vec2 p) {
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    return 0.62 * noise2(p) + 0.38 * noise2(rot * p * 2.08 + vec2(5.1, 3.7));
 }
 
 float starField(vec3 rd) {
@@ -103,14 +121,28 @@ void main() {
         sky = mix(sky, blended, upperMask * 0.82);
     }
 
-    // 3. Dramatic painterly sunset storm clouds streaking across the upper sky (matching reference!)
+    // 3. Dramatic painterly sunset storm clouds streaking across the upper sky
     if (elev > -0.02) {
         float projH = max(elev + 0.05, 0.06);
         vec2 cUV = rd.xz / projH * 0.72;
         vec2 drift = vec2(u_time * 0.007, -u_time * 0.004);
-        vec2 warp = vec2(fbm(cUV * 0.85 + drift), fbm(cUV * 0.85 - drift + 5.2));
-        float c1 = fbm(cUV * 1.45 + warp * 1.05 + drift * 1.6);
-        float c2 = fbm(cUV * 3.10 - warp * 0.60 - drift * 1.1 + 9.4);
+        float c1, c2;
+        if (u_quality >= 3) {
+            // ULTRA: original uncompromised 4x 5-octave domain-warped storm clouds
+            vec2 warp = vec2(fbm5(cUV * 0.85 + drift), fbm5(cUV * 0.85 - drift + 5.2));
+            c1 = fbm5(cUV * 1.45 + warp * 1.05 + drift * 1.6);
+            c2 = fbm5(cUV * 3.10 - warp * 0.60 - drift * 1.1 + 9.4);
+        } else if (u_quality <= 0) {
+            // LOW: ultra-fast 2-octave sky wisps over the 360 panorama
+            c1 = fbm2(cUV * 1.35 + drift * 1.4);
+            c2 = c1;
+        } else {
+            // MEDIUM / HIGH: fast 5-octave-total warped clouds
+            float w0 = fbm2(cUV * 0.85 + drift);
+            vec2 warp = vec2(w0, 1.0 - w0 * 0.85);
+            c1 = fbm3(cUV * 1.45 + warp * 0.95 + drift * 1.6);
+            c2 = noise2(cUV * 3.10 - warp * 0.55 - drift * 1.1 + 9.4);
+        }
         float cloudDens = smoothstep(0.36, 0.76, c1 * 0.68 + c2 * 0.38);
         float horizonFade = smoothstep(-0.01, 0.08, elev) * (1.0 - smoothstep(0.72, 0.98, elev) * 0.30);
         cloudDens *= horizonFade;

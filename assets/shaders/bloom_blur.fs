@@ -1,5 +1,5 @@
 #version 330
-// Separable 9-tap HDR Gaussian Blur (supports wide horizontal anamorphic stretch).
+// Separable 5-tap Hardware-Bilinear Gaussian Blur (equivalent to 9-tap kernel with 45% fewer fetches).
 in vec2 fragTexCoord;
 out vec4 finalColor;
 
@@ -7,12 +7,12 @@ uniform sampler2D texture0;
 uniform vec2 u_texelStep;   // (dx, 0) for horizontal or (0, dy) for vertical
 
 void main() {
-    const float W[5] = float[5](0.22702703, 0.19459459, 0.12162162, 0.05405405, 0.01621622);
-    vec3 sum = texture(texture0, fragTexCoord).rgb * W[0];
-    for (int i = 1; i < 5; ++i) {
-        vec2 off = u_texelStep * float(i);
-        sum += texture(texture0, clamp(fragTexCoord + off, vec2(0.001), vec2(0.999))).rgb * W[i];
-        sum += texture(texture0, clamp(fragTexCoord - off, vec2(0.001), vec2(0.999))).rgb * W[i];
-    }
+    vec2 o1 = u_texelStep * 1.38461538;
+    vec2 o2 = u_texelStep * 3.23076923;
+    vec3 sum = texture(texture0, fragTexCoord).rgb * 0.22702703;
+    sum += texture(texture0, clamp(fragTexCoord + o1, vec2(0.001), vec2(0.999))).rgb * 0.31621622;
+    sum += texture(texture0, clamp(fragTexCoord - o1, vec2(0.001), vec2(0.999))).rgb * 0.31621622;
+    sum += texture(texture0, clamp(fragTexCoord + o2, vec2(0.001), vec2(0.999))).rgb * 0.07027027;
+    sum += texture(texture0, clamp(fragTexCoord - o2, vec2(0.001), vec2(0.999))).rgb * 0.07027027;
     finalColor = vec4(sum, 1.0);
 }

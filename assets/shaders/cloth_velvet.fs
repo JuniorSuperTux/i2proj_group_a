@@ -60,18 +60,21 @@ uniform int u_emitCount;
 uniform vec4 u_arenaLightPos[14];
 uniform vec4 u_arenaLightCol[14];
 uniform int u_arenaLightCount;
-uniform sampler2D u_ptShadow0;
-uniform sampler2D u_ptShadow1;
-uniform sampler2D u_ptShadow2;
-uniform sampler2D u_ptShadow3;
+uniform sampler2D u_ptShadowAtlas;
 uniform mat4 u_ptShadowVP[4];
 uniform int u_ptShadowCount;
+uniform int u_quality;
 
 const vec2 POISSON[12] = vec2[12](
     vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
     vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
     vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2( 0.507,  0.064),
     vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598)
+);
+
+const vec2 POISSON4[4] = vec2[4](
+    vec2(-0.62, -0.45), vec2( 0.68, -0.32),
+    vec2(-0.34,  0.71), vec2( 0.44,  0.64)
 );
 
 float ign(vec2 p) {
@@ -108,50 +111,41 @@ float shadowAt(vec4 ls, vec3 N, vec3 L) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
     float bias = max(0.0016 * (1.0 - dot(N, L)), 0.0005);
+    if (u_quality <= 0) return (p.z - bias > texture(u_shadowMap, p.xy).r) ? 1.0 : 0.0;
     vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
-
-    if (u_rayTracing == 0) {
-        float s = 0.0;
-        for (int x = -1; x <= 1; ++x)
-            for (int y = -1; y <= 1; ++y)
-                s += p.z - bias > texture(u_shadowMap, p.xy + vec2(x, y) * texel).r ? 1.0 : 0.0;
-        return s / 9.0;
-    }
-
     float ang = ign(gl_FragCoord.xy) * 6.2831853;
     float ca = cos(ang), sa = sin(ang);
     mat2 rot = mat2(ca, -sa, sa, ca);
-
-    float blockerSum = 0.0;
-    int blockers = 0;
-    for (int i = 0; i < 6; ++i) {
-        float d = texture(u_shadowMap, p.xy + rot * POISSON[i * 2] * texel * 2.2).r;
-        if (p.z - bias > d) {
-            blockerSum += d;
-            blockers++;
+    if (u_quality >= 3 && u_rayTracing != 0) {
+        float blockerSum = 0.0; int blockers = 0;
+        for (int i = 0; i < 6; ++i) {
+            float d = texture(u_shadowMap, p.xy + rot * POISSON[i * 2] * texel * 2.2).r;
+            if (p.z - bias > d) { blockerSum += d; blockers++; }
         }
+        if (blockers == 0) return 0.0;
+        float avgBlocker = blockerSum / float(blockers);
+        float penumbra = clamp((p.z - avgBlocker) * 28.0 / max(avgBlocker, 0.05), 0.7, 2.5);
+        float s = 0.0;
+        for (int i = 0; i < 12; ++i)
+            s += p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r ? 1.0 : 0.0;
+        return s / 12.0;
     }
-    if (blockers == 0) return 0.0;
-    float avgBlocker = blockerSum / float(blockers);
-    float penumbra = clamp((p.z - avgBlocker) * 28.0 / max(avgBlocker, 0.05), 0.7, 2.5);
-
+    vec2 spread = texel * ((u_rayTracing != 0) ? 1.7 : 1.25);
     float s = 0.0;
-    for (int i = 0; i < 12; ++i)
-        s += p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON[i] * texel * penumbra).r ? 1.0 : 0.0;
-    return s / 12.0;
+    for (int i = 0; i < 4; ++i)
+        s += p.z - bias > texture(u_shadowMap, p.xy + rot * POISSON4[i] * spread).r ? 1.0 : 0.0;
+    return s * 0.25;
 }
 
 float ptShadowCloth(int idx, vec3 worldPos, vec3 N, vec3 L) {
-    if (idx >= u_ptShadowCount) return 0.0;
+    if (idx >= u_ptShadowCount || u_quality <= 0) return 0.0;
     vec4 ls = u_ptShadowVP[idx] * vec4(worldPos + N * 0.05, 1.0);
     if (ls.w <= 0.05) return 0.0;
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 0.999 || p.z < 0.001 || p.x < 0.01 || p.x > 0.99 || p.y < 0.01 || p.y > 0.99) return 0.0;
     float bias = max(0.0032 * (1.0 - max(dot(N, L), 0.0)), 0.0012);
-    float d = (idx == 0) ? texture(u_ptShadow0, p.xy).r
-            : (idx == 1) ? texture(u_ptShadow1, p.xy).r
-            : (idx == 2) ? texture(u_ptShadow2, p.xy).r
-            : texture(u_ptShadow3, p.xy).r;
+    vec2 qOff = vec2(float(idx & 1) * 0.5, float(idx >> 1) * 0.5);
+    float d = texture(u_ptShadowAtlas, qOff + p.xy * 0.5).r;
     return (p.z - bias > d) ? 0.78 : 0.0;
 }
 
@@ -241,6 +235,7 @@ void main() {
         }
     }
     if (u_arenaLightCount > 0) {
+        float rimBase = pow(1.0 - NdotV, 2.2);
         for (int i = 0; i < 14; ++i) {
             if (i >= u_arenaLightCount) break;
             vec3 lp = u_arenaLightPos[i].xyz;
@@ -249,14 +244,16 @@ void main() {
             float d2 = dot(toL, toL);
             if (d2 > rad * rad) continue;
             float dist = sqrt(d2);
+            float u = 1.0 - dist / rad;
+            float effAtt = (u * u / (1.0 + 0.032 * d2)) * u_arenaLightCol[i].a;
+            if (effAtt < 0.015) continue;
             vec3 Lpt = toL / max(dist, 1e-4);
-            float u = clamp(1.0 - dist / rad, 0.0, 1.0);
-            float att = u * u / (1.0 + 0.032 * d2);
+            float ndl = dot(N, Lpt);
+            float wrapL = clamp((ndl + 0.30) * 0.76923, 0.0, 1.0);
+            if (wrapL <= 0.002) continue;
             float ptVis = 1.0 - ((i < 4) ? ptShadowCloth(i, fragPosition, N, Lpt) : 0.0);
-            vec3 lcol = u_arenaLightCol[i].rgb * u_arenaLightCol[i].a;
-            float wrapL = clamp((dot(N, Lpt) + 0.30) / 1.30, 0.0, 1.0);
-            float rimL = pow(1.0 - NdotV, 2.2) * max(dot(N, Lpt) * 0.5 + 0.5, 0.0);
-            color += lcol * att * ptVis * (albedo * wrapL * 0.95 + u_sheenColor * rimL * 0.25);
+            float rimL = rimBase * max(ndl * 0.5 + 0.5, 0.0);
+            color += u_arenaLightCol[i].rgb * (effAtt * ptVis) * (albedo * wrapL * 0.95 + u_sheenColor * rimL * 0.25);
         }
     }
     if (u_flashIntensity > 0.0) {

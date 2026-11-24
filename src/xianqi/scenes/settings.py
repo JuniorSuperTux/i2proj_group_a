@@ -8,6 +8,7 @@ from typing import Callable
 import pyray as rl
 
 from .. import config
+from ..core.quality import PRESETS, QUALITY_ORDER, get_quality_preset
 from ..core.tween import damp
 from ..ui.widgets import (C, Selector, TextButton, glow_line, glow_text, measure, page_columns, text, ui_scale,
                           wrap_text)
@@ -32,7 +33,7 @@ class Row:
 
 
 class SettingsScene(BackdropScene):
-    TABS = ("APPEARANCE", "DEFAULTS")
+    TABS = ("GRAPHICS", "DISPLAY", "DEFAULTS")
 
     def __init__(self, app) -> None:
         super().__init__(app)
@@ -50,6 +51,8 @@ class SettingsScene(BackdropScene):
         self.back_btn = TextButton("BACK", self.back, size=44)
         self.rows: list[list[Row]] = [
             [
+                self._row("GRAPHICS QUALITY", [PRESETS[k].label for k in QUALITY_ORDER], self._step_quality,
+                          self._quality_value, self._quality_hint),
                 self._row("GLOBAL ILLUMINATION", ["ON", "OFF"], lambda d: self._toggle_rt(),
                           self._rt_value,
                           "Screen-space ray-marched global illumination: reflections, contact shadows and ambient "
@@ -64,10 +67,12 @@ class SettingsScene(BackdropScene):
                           self._hdr_value, self._hdr_hint),
                 self._row("ANTI-ALIASING (FXAA)", ["ON", "OFF"], lambda d: self._toggle_fxaa(),
                           self._fxaa_value, "Fast approximate anti-aliasing smooths jagged edges (F2)."),
+            ],
+            [
+                self._row("WINDOW MODE", ["FULLSCREEN", "WINDOWED"], lambda d: self._toggle_full(),
+                          self._display_value, "Switch between borderless fullscreen and windowed display (F11)."),
                 self._row("FPS COUNTER", ["ON", "OFF"], lambda d: self._toggle_fps(),
-                          self._fps_value, "Show a real-time framerate counter in the corner (F3)."),
-                self._row("DISPLAY", ["FULLSCREEN", "WINDOWED"], lambda d: self._toggle_full(),
-                          self._display_value, "Switch between fullscreen and windowed display (F11)."),
+                          self._fps_value, "Show a real-time framerate & quality tier counter in the corner (F3)."),
             ],
             [
                 self._row("DEFAULT BATTLEFIELD", list(ENV_LABELS.values()), self._step_env, self._env_value,
@@ -86,6 +91,20 @@ class SettingsScene(BackdropScene):
         return Row(label, hint, Selector(step, options), value, enabled=enabled)
 
     # -- value getters ------------------------------------------------------
+    def _quality_value(self):
+        p = getattr(self.app, "quality_preset", None) or get_quality_preset(getattr(self.app, "quality", "high"))
+        accents = {
+            "low": config.CYAN_ACCENT,
+            "medium": (140, 230, 180, 255),
+            "high": config.GOLD,
+            "ultra": config.RED_ACCENT,
+        }
+        return p.label, accents.get(p.key, config.GOLD)
+
+    def _quality_hint(self) -> str:
+        p = getattr(self.app, "quality_preset", None) or get_quality_preset(getattr(self.app, "quality", "high"))
+        return f"Graphics preset ({p.label}): {p.summary}"
+
     def _rt_value(self):
         on = self.app.ray_tracing
         return ("ON" if on else "OFF"), (config.RED_ACCENT if on else config.TEXT_DIM)
@@ -141,6 +160,11 @@ class SettingsScene(BackdropScene):
         return ("RED" if red else "BLACK"), (config.RED_ACCENT if red else config.CYAN_ACCENT)
 
     # -- actions ------------------------------------------------------------
+    def _step_quality(self, d: int) -> None:
+        cur = getattr(self.app, "quality", "high")
+        i = QUALITY_ORDER.index(cur) if cur in QUALITY_ORDER else 2
+        self.app.set_quality(QUALITY_ORDER[(i + d) % len(QUALITY_ORDER)], apply_defaults=True)
+
     def _toggle_rt(self) -> None:
         self.app.set_ray_tracing(not self.app.ray_tracing)
 

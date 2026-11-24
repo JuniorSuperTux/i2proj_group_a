@@ -35,7 +35,7 @@ from ..combat.mathx import (add, compose, invert, mul, norm, rot_axis, rot_y, sc
 from ..combat.obb import OBB
 from ..combat.verlet import ChainBehavior, VerletChain
 from ..game.pieces import Kind, Side
-from .assets import PT_SHADOW_SLOTS, SHADOW_SLOT
+from .assets import PT_SHADOW_SLOT, SHADOW_SLOT
 from .gl import ShaderProgram
 
 MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
@@ -195,8 +195,7 @@ class CombatAssets:
         self.depth_skinned = ShaderProgram("skinned_depth.vs", "depth.fs")
         for p in (self.gel, self.armor, self.cloth, self.metal):
             p.set_int("u_shadowMap", SHADOW_SLOT)
-            for idx, slot in enumerate(PT_SHADOW_SLOTS):
-                p.set_int(f"u_ptShadow{idx}", slot)
+            p.set_int("u_ptShadowAtlas", PT_SHADOW_SLOT)
         for p in (self.armor, self.cloth, self.metal):
             p.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             p.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")

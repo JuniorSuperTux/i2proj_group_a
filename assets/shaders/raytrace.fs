@@ -19,6 +19,7 @@ uniform int u_rayTracing;
 uniform int u_fxaa;
 uniform int u_rtFull;           // 1 = full-quality RT (single pass, u_pass 0): longer SSR march, no distance fades, micro-gloss
 uniform int u_pass;             // 0 = single-pass legacy, 1 = half-res RT, 2 = full-res FXAA + composite
+uniform int u_quality;          // 0=LOW, 1=MED, 2=HIGH, 3=ULTRA (uncompromised original march)
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
@@ -178,11 +179,15 @@ void main() {
     vec4 clipOrigin = u_vp * vec4(P + N * 0.02, 1.0);
     float occ = 0.0;
     vec3 giBounce = vec3(0.0);
+    bool ultraRT = (fullRT && u_quality >= 3);
     float radScale = clamp(viewDist * 0.14, 0.6, 1.8);
-    int aoN = fullRT ? 10 : 6;
-    for (int i = 0; i < aoN; ++i) {
+    int aoN = ultraRT ? 10 : (fullRT ? 6 : 4);
+    for (int i = 0; i < 10; ++i) {
+        if (i >= aoN) break;
         vec3 h = HEMI_DIRS[i];
-        float rad = (0.10 + 0.055 * float(i < 6 ? i : i - 5) + (i < 6 ? 0.0 : 0.027)) * radScale;
+        float rad = ultraRT
+                  ? ((0.10 + 0.055 * float(i < 6 ? i : i - 5) + (i < 6 ? 0.0 : 0.027)) * radScale)
+                  : ((0.10 + 0.065 * float(i)) * radScale);
 
         vec4 clip = clipOrigin + (cT * h.x + cB * h.y + cN * h.z) * rad;
         if (clip.w <= 0.05) continue;
@@ -222,8 +227,8 @@ void main() {
         float cShadowFade = fullRT ? 1.0 : 1.0 - smoothstep(20.0, 26.0, viewDist);
         vec4 cS0 = clipOrigin;
         vec4 cSd = u_vp * vec4(L, 0.0);
-        int csN = fullRT ? 8 : 5;
-        float csStep = fullRT ? 0.0688 : 0.11;   // same ~0.55 reach, finer spacing in full RT
+        int csN = ultraRT ? 8 : (fullRT ? 5 : 4);
+        float csStep = ultraRT ? 0.0688 : (fullRT ? 0.105 : 0.135);
         for (int i = 1; i <= 8; ++i) {
             if (i > csN) break;
             float tS = (float(i) + jitter * 0.5 - 0.25) * csStep;
@@ -270,12 +275,15 @@ void main() {
         vec3 startP = P + N * 0.025;
         vec4 cR0 = u_vp * vec4(startP, 1.0);
         vec4 cRd = u_vp * vec4(R, 0.0);
-        float stepSize = fullRT ? 0.040 : 0.065;
+        float stepSize = ultraRT ? 0.040 : (fullRT ? 0.055 : 0.085);
         float t = 0.04 + jitter * stepSize;
         float tPrev = 0.02;
+        int maxSteps = ultraRT ? 48 : (fullRT ? 24 : 14);
+        int maxBin = ultraRT ? 8 : (fullRT ? 5 : 3);
+        float stepGrow = ultraRT ? 1.062 : (fullRT ? 1.095 : 1.145);
 
         for (int i = 0; i < 48; ++i) {
-            if (!fullRT && i >= 20) break;
+            if (i >= maxSteps) break;
             vec4 clip = cR0 + cRd * t;
             if (clip.w <= 0.05) break;
             vec3 ndc = clip.xyz / clip.w;
@@ -294,7 +302,7 @@ void main() {
                     float tA = tPrev, tB = t;
                     vec2 bestUV = uv;
                     for (int b = 0; b < 8; ++b) {
-                        if (!fullRT && b >= 4) break;
+                        if (b >= maxBin) break;
                         float tMid = 0.5 * (tA + tB);
                         vec4 cMid = cR0 + cRd * tMid;
                         vec3 nMid = cMid.xyz / max(cMid.w, 1e-5);
@@ -314,8 +322,7 @@ void main() {
                     float edgeFade = edge.x * edge.y;
                     float distFade = exp(-tHit * 0.11);
 
-                    if (fullRT) {
-                        // 2D micro-gloss filter eliminates thin-limb stepping & scanline striping
+                    if (ultraRT) {
                         vec2 blur = px * clamp(0.65 + tHit * 0.35, 0.7, 2.1);
                         vec3 c0 = texture(texture0, bestUV).rgb;
                         vec3 c1 = texture(texture0, bestUV + vec2( blur.x,  blur.y)).rgb;
@@ -335,7 +342,7 @@ void main() {
             }
             tPrev = t;
             t += stepSize;
-            stepSize *= fullRT ? 1.062 : 1.105;
+            stepSize *= stepGrow;
             if (t > 16.5) break;
         }
     }

@@ -23,6 +23,7 @@ from ..render.world import update_void_cache
 from ..ui.fonts import load_fonts
 from .hdr import SystemHDRController
 from .profile import Profile
+from .quality import get_quality_preset, parse_quality
 from .scene import Scene, SceneManager
 from .tween import damp
 
@@ -113,6 +114,16 @@ class CombatPreloader:
                 continue
             self._arena_futures[key] = self._ex.submit(prepare_arena_cpu, slug, env_val, existing_tex, False)
             added = True
+        if env_val not in self.app.assets.sky_panos:
+            self._gpu_tasks.append(("sky_pano", env_val))
+            added = True
+        for slug in ("imperial_palace", "riverside", "scarred_land"):
+            if slug not in getattr(self.app.assets, "_backdrop_bundles", {}):
+                self._gpu_tasks.append(("backdrop", slug))
+                added = True
+            if env_val == "lava" and (slug, env_val) not in getattr(self.app.assets, "_arena_light_models", {}):
+                self._gpu_tasks.append(("arena_lights", (slug, env_val)))
+                added = True
         if added:
             self._done = False
             self._hold_done = 0.25
@@ -271,6 +282,19 @@ class CombatPreloader:
                 cpu_data = self._arena_cpu.pop(payload, None)
                 if cpu_data is not None:
                     finalize_arena_model(app.assets, cpu_data)
+            elif kind == "sky_pano":
+                app.assets.get_sky_pano(payload)
+            elif kind == "backdrop":
+                from ..battle.backdrop_world import load_backdrop_bundle
+                from ..game.arena import Arena
+                ar = Arena.BATTLE_SCARRED_LAND if payload == "scarred_land" else Arena(payload)
+                load_backdrop_bundle(app.assets, ar)
+            elif kind == "arena_lights":
+                from ..battle.backdrop_world import load_arena_lights_model
+                from ..game.arena import Arena
+                slug, env_val = payload
+                ar = Arena.BATTLE_SCARRED_LAND if slug == "scarred_land" else Arena(slug)
+                load_arena_lights_model(app.assets, env_val, ar)
             if time.perf_counter() >= budget_end:
                 break
         if (
@@ -415,6 +439,10 @@ class App:
         self.ray_tracing = self.profile.ray_tracing
         self.rt_half_res = self.profile.rt_half_res
         self.hdr = self.profile.hdr
+        self.quality = parse_quality(self.profile.quality)
+        self.quality_preset = get_quality_preset(self.quality)
+        self.assets.quality_preset = self.quality_preset
+        self.assets.quality_tier = self.quality_preset.tier
         self.hdr_ctrl = SystemHDRController()
         if self.hdr:
             self.hdr_ctrl.apply(True, hwnd=self._window_handle())
@@ -424,7 +452,7 @@ class App:
         self._post_size = (0, 0)
         self._post_hdr_rt = None
         self._post_hdr_size = (0, 0)
-        self._post_hdr_fmt_flag: bool | None = None
+        self._post_hdr_sig = None
         self._hdr_lit_rt = None
         self._bloom_a = None
         self._bloom_b = None
@@ -531,6 +559,28 @@ class App:
         self.profile.save()
         self.hdr_ctrl.apply(self.hdr, hwnd=self._window_handle())
 
+    def set_quality(self, level: str, apply_defaults: bool = True) -> None:
+        """Apply an AAA graphics quality preset ('low' | 'medium' | 'high' | 'ultra') live."""
+        key = parse_quality(level)
+        preset = get_quality_preset(key)
+        self.quality = key
+        self.quality_preset = preset
+        self.profile.quality = key
+        self.assets.apply_quality_preset(preset)
+        if apply_defaults:
+            self.ray_tracing = preset.default_rt
+            self.rt_half_res = preset.default_rt_half
+            self.fxaa = preset.default_fxaa
+            self.profile.ray_tracing = self.ray_tracing
+            self.profile.rt_half_res = self.rt_half_res
+            self.profile.fxaa = self.fxaa
+            self.assets.set_ray_tracing(self.ray_tracing)
+            if not self.rt_half_res and self._rt_half is not None:
+                rl.unload_render_texture(self._rt_half)
+                self._rt_half = None
+                self._rt_half_size = (0, 0)
+        self.profile.save()
+
     def set_rt_half_res(self, enabled: bool) -> None:
         """Half-res (True) or full-res (False) RT; only takes effect while global illumination is on."""
         self.rt_half_res = bool(enabled)
@@ -629,27 +679,35 @@ class App:
             self._post_size = (w, h)
         return self._post_rt
 
-    def _hdr_post_targets(self):
-        w, h = rl.get_screen_width(), rl.get_screen_height()
+    def _hdr_post_targets(self, need_lit_rt: bool = False):
+        sw, sh = rl.get_screen_width(), rl.get_screen_height()
+        preset = self.quality_preset
+        rw = max(320, int(round(sw * preset.render_scale)))
+        rh = max(180, int(round(sh * preset.render_scale)))
         use_hdr = bool(self.hdr)
-        if self._post_hdr_rt is None or self._post_hdr_size != (w, h) or self._post_hdr_fmt_flag != use_hdr:
+        sig = (rw, rh, use_hdr, preset.bloom_divisor, preset.bloom_dual_pass)
+        if self._post_hdr_rt is None or self._post_hdr_sig != sig:
             for t in (self._post_hdr_rt,):
                 if t is not None:
                     unload_post_target(t)
             for t in (self._hdr_lit_rt, self._bloom_a, self._bloom_b, self._anam_a, self._anam_b):
                 if t is not None:
                     unload_hdr_color_target(t)
-            self._post_hdr_rt = load_post_target(w, h, hdr=use_hdr)
-            self._hdr_lit_rt = load_hdr_color_target(w, h, hdr=use_hdr)
-            bw, bh = max(1, w // 2), max(1, h // 2)
-            aw, ah = max(1, w // 4), max(1, h // 4)
+            self._hdr_lit_rt = None
+            self._anam_b = None
+            self._post_hdr_rt = load_post_target(rw, rh, hdr=use_hdr)
+            bw, bh = max(1, rw // preset.bloom_divisor), max(1, rh // preset.bloom_divisor)
+            aw, ah = max(1, rw // 4), max(1, rh // 4)
             self._bloom_a = load_hdr_color_target(bw, bh, hdr=use_hdr)
             self._bloom_b = load_hdr_color_target(bw, bh, hdr=use_hdr)
             self._anam_a = load_hdr_color_target(aw, ah, hdr=use_hdr)
-            self._anam_b = load_hdr_color_target(aw, ah, hdr=use_hdr)
-            self._post_hdr_size = (w, h)
-            self._post_hdr_fmt_flag = use_hdr
+            if preset.bloom_dual_pass:
+                self._anam_b = load_hdr_color_target(aw, ah, hdr=use_hdr)
+            self._post_hdr_size = (rw, rh)
+            self._post_hdr_sig = sig
             self._bloom_size = (bw, bh)
+        if need_lit_rt and self._hdr_lit_rt is None:
+            self._hdr_lit_rt = load_hdr_color_target(rw, rh, hdr=use_hdr)
         return self._post_hdr_rt, self._hdr_lit_rt, self._bloom_a, self._bloom_b, self._anam_a, self._anam_b
 
     def _sun_screen_uv(self, mood) -> tuple[tuple[float, float], float]:
@@ -673,30 +731,35 @@ class App:
         return ((u, v), vis)
 
     def _draw_cinematic_world(self, scene: Scene) -> None:
-        """HDR scene -> optional SSR/SSAO/FXAA -> half-res bloom + sun shafts + anamorphic flare -> ACES composite."""
+        """Scene (at quality render_scale) -> optional RT -> bloom + sun shafts + anamorphic -> native fused FXAA + ACES."""
         mood = self.cinematic_mood
-        rt, lit_rt, bloom_a, bloom_b, anam_a, anam_b = self._hdr_post_targets()
+        preset = self.quality_preset
+        sw, sh_scr = rl.get_screen_width(), rl.get_screen_height()
+        full_rt = self.ray_tracing and not self.rt_half_res
+        half_rt = self.ray_tracing and self.rt_half_res
+        rt, lit_rt, bloom_a, bloom_b, anam_a, anam_b = self._hdr_post_targets(need_lit_rt=full_rt)
         w, h = rt.texture.width, rt.texture.height
 
-        # 1. Render 3D scene into 16-bit HDR framebuffer + depth texture
+        # 1. Render 3D scene into HDR/SDR framebuffer + hardware depth texture
         rl.begin_texture_mode(rt[0])
         rl.clear_background(rl.Color(*config.VOID_BG))
         scene.draw_world()
         rl.end_texture_mode()
 
-        # 2. Optional screen-space RT / FXAA into HDR lit buffer
+        # 2. Optional screen-space RT (half-res composites directly inside cinematic_post to skip a full 1080p pass!)
         lit_tex = rt.texture
-        if self.fxaa or self.ray_tracing:
+        rt_half = None
+        if self.ray_tracing:
             sh = self.assets.raytrace
             sh.set_vec("u_resolution", (float(w), float(h)))
             sh.set_mat("u_vp", self.assets.cam_vp)
             sh.set_mat("u_invVP", self.assets.cam_inv_vp)
             sh.set_vec("u_viewPos", self.assets.cam_view_pos)
             sh.set_vec("u_lightPos", self.assets.light.pos)
-            sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
-            sh.set_int("u_fxaa", 1 if self.fxaa else 0)
-            half_rt = self.ray_tracing and self.rt_half_res
-            sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
+            sh.set_int("u_rayTracing", 1)
+            sh.set_int("u_fxaa", 1 if (full_rt and preset.tier >= 3 and self.fxaa) else 0)
+            sh.set_int("u_rtFull", 1 if full_rt else 0)
+            sh.set_int("u_quality", preset.tier)
             if half_rt:
                 rt_half = self._rt_half_target(w, h)
                 hw, hh = rt_half.texture.width, rt_half.texture.height
@@ -719,24 +782,23 @@ class App:
                 rl.end_shader_mode()
                 rl.end_blend_mode()
                 rl.end_texture_mode()
-                rl.rl_active_texture_slot(RT_HALF_SLOT)
-                rl.rl_enable_texture(rt_half.texture.id)
-            sh.set_int("u_pass", 2 if half_rt else 0)
-            rl.begin_texture_mode(lit_rt[0])
-            rl.clear_background(rl.Color(0, 0, 0, 255))
-            rl.rl_active_texture_slot(DEPTH_SLOT)
-            rl.rl_enable_texture(rt.depth.id)
-            rl.rl_active_texture_slot(0)
-            C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
-            rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
-            rl.begin_shader_mode(sh.shader)
-            rl.draw_texture_rec(rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
-            rl.end_shader_mode()
-            rl.end_blend_mode()
-            rl.end_texture_mode()
-            lit_tex = lit_rt.texture
+            else:
+                sh.set_int("u_pass", 0)
+                rl.begin_texture_mode(lit_rt[0])
+                rl.clear_background(rl.Color(0, 0, 0, 255))
+                rl.rl_active_texture_slot(DEPTH_SLOT)
+                rl.rl_enable_texture(rt.depth.id)
+                rl.rl_active_texture_slot(0)
+                C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+                rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+                rl.begin_shader_mode(sh.shader)
+                rl.draw_texture_rec(rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
+                rl.end_shader_mode()
+                rl.end_blend_mode()
+                rl.end_texture_mode()
+                lit_tex = lit_rt.texture
 
-        # 3. Extract HDR bloom + screen-space crepuscular sun shafts at half-res
+        # 3. Extract bloom + screen-space crepuscular sun shafts (half-res on Ultra, quarter-res on Low/Med/High)
         bw, bh = bloom_a.texture.width, bloom_a.texture.height
         sun_uv, sun_vis = self._sun_screen_uv(mood)
         bext = self.assets.bloom_extract
@@ -745,8 +807,9 @@ class App:
         bext.set_vec("u_sunScreenUV", sun_uv)
         bext.set_float("u_sunVisible", sun_vis)
         bext.set_vec("u_sunColor", mood.sun_color)
-        bext.set_float("u_godrayStrength", mood.godray_strength)
+        bext.set_float("u_godrayStrength", mood.godray_strength if preset.godrays_enabled else 0.0)
         bext.set_int("u_hdrMode", 1 if self.hdr else 0)
+        bext.set_int("u_quality", preset.tier)
         rl.begin_texture_mode(bloom_a[0])
         rl.clear_background(rl.Color(0, 0, 0, 255))
         rl.rl_active_texture_slot(DEPTH_SLOT)
@@ -765,12 +828,12 @@ class App:
         rl.end_blend_mode()
         rl.end_texture_mode()
 
-        # 4. Separable Gaussian blur (2 isotropic iterations -> bloom_a)
+        # 4. Separable 5-tap hardware-bilinear Gaussian blur
         blur = self.assets.bloom_blur
 
         def _blur_pass(src_tex, dst_rt, step_xy):
             dw, dh = dst_rt.texture.width, dst_rt.texture.height
-            sw, sh_ = src_tex.width, src_tex.height
+            sw_, sh_ = src_tex.width, src_tex.height
             blur.set_vec("u_texelStep", step_xy)
             rl.begin_texture_mode(dst_rt[0])
             C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
@@ -778,7 +841,7 @@ class App:
             rl.begin_shader_mode(blur.shader)
             rl.draw_texture_pro(
                 src_tex,
-                rl.Rectangle(0, 0, float(sw), -float(sh_)),
+                rl.Rectangle(0, 0, float(sw_), -float(sh_)),
                 rl.Rectangle(0, 0, float(dw), float(dh)),
                 rl.Vector2(0, 0), 0.0, rl.WHITE,
             )
@@ -786,17 +849,22 @@ class App:
             rl.end_blend_mode()
             rl.end_texture_mode()
 
-        _blur_pass(bloom_a.texture, bloom_b, (1.45 / bw, 0.0))
-        _blur_pass(bloom_b.texture, bloom_a, (0.0, 1.45 / bh))
-        _blur_pass(bloom_a.texture, bloom_b, (2.40 / bw, 0.0))
-        _blur_pass(bloom_b.texture, bloom_a, (0.0, 2.40 / bh))
+        if preset.bloom_dual_pass and anam_b is not None:
+            _blur_pass(bloom_a.texture, bloom_b, (1.45 / bw, 0.0))
+            _blur_pass(bloom_b.texture, bloom_a, (0.0, 1.45 / bh))
+            _blur_pass(bloom_a.texture, bloom_b, (2.40 / bw, 0.0))
+            _blur_pass(bloom_b.texture, bloom_a, (0.0, 2.40 / bh))
+            aw = anam_a.texture.width
+            _blur_pass(bloom_a.texture, anam_a, (4.2 / aw, 0.0))
+            _blur_pass(anam_a.texture, anam_b, (7.5 / aw, 0.0))
+            anam_final = anam_b.texture
+        else:
+            _blur_pass(bloom_a.texture, bloom_b, (1.65 / bw, 0.0))
+            _blur_pass(bloom_b.texture, bloom_a, (0.0, 1.65 / bh))
+            _blur_pass(bloom_a.texture, anam_a, (6.5 / bw, 0.0))
+            anam_final = anam_a.texture
 
-        # 5. Wide horizontal anamorphic streak at quarter-res -> anam_b
-        aw, ah = anam_a.texture.width, anam_a.texture.height
-        _blur_pass(bloom_a.texture, anam_a, (4.2 / aw, 0.0))
-        _blur_pass(anam_a.texture, anam_b, (7.5 / aw, 0.0))
-
-        # 6. Final ACES Filmic Tone Mapping + Bloom + Anamorphic + Vignette + Letterbox to screen
+        # 5. Final Fused Pass: FXAA + optional half-res RT composite + Bloom + Anamorphic + ACES -> native screen
         cpost = self.assets.cinematic_post
         cpost.set_vec("u_resolution", (float(w), float(h)))
         cpost.set_float("u_bloomIntensity", mood.bloom_intensity)
@@ -806,13 +874,28 @@ class App:
         cpost.set_float("u_vignetteStrength", mood.vignette_strength)
         cpost.set_float("u_letterbox", self.cinematic_letterbox)
         cpost.set_int("u_hdrMode", 1 if self.hdr else 0)
+        fxaa_already_ran = full_rt and preset.tier >= 3 and self.fxaa
+        cpost.set_int("u_fxaa", 1 if (self.fxaa and not fxaa_already_ran) else 0)
+        cpost.set_int("u_useRtHalf", 1 if (rt_half is not None) else 0)
+        cpost.set_int("u_quality", preset.tier)
+        if rt_half is not None:
+            cpost.set_vec("u_halfRes", (float(rt_half.texture.width), float(rt_half.texture.height)))
+            rl.rl_active_texture_slot(RT_HALF_SLOT)
+            rl.rl_enable_texture(rt_half.texture.id)
+            rl.rl_active_texture_slot(DEPTH_SLOT)
+            rl.rl_enable_texture(rt.depth.id)
         rl.rl_active_texture_slot(BLOOM_SLOT)
         rl.rl_enable_texture(bloom_a.texture.id)
         rl.rl_active_texture_slot(ANAM_SLOT)
-        rl.rl_enable_texture(anam_b.texture.id)
+        rl.rl_enable_texture(anam_final.id)
         rl.rl_active_texture_slot(0)
         rl.begin_shader_mode(cpost.shader)
-        rl.draw_texture_rec(lit_tex, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
+        rl.draw_texture_pro(
+            lit_tex,
+            rl.Rectangle(0, 0, float(w), -float(h)),
+            rl.Rectangle(0, 0, float(sw), float(sh_scr)),
+            rl.Vector2(0, 0), 0.0, rl.WHITE,
+        )
         rl.end_shader_mode()
 
     def _rt_half_target(self, w: int, h: int):
@@ -862,7 +945,8 @@ class App:
 
         rl.begin_drawing()
         rl.clear_background(rl.Color(*config.VOID_BG))
-        update_void_cache(self.assets, self.time)
+        if self.cinematic_mood is None:
+            update_void_cache(self.assets, self.time)
         if scene is not None:
             scene.prepare_world()
             if self.cinematic_mood is not None and self.assets.ready and getattr(self.assets, "cinematic_post", None) is not None and self.assets.cinematic_post.valid:
@@ -882,6 +966,7 @@ class App:
                 sh.set_vec("u_lightPos", self.assets.light.pos)
                 sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
                 sh.set_int("u_fxaa", 1 if self.fxaa else 0)
+                sh.set_int("u_quality", self.quality_preset.tier)
                 half_rt = self.ray_tracing and self.rt_half_res
                 sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
                 if half_rt:
@@ -937,7 +1022,8 @@ class App:
         if self.preloader is not None:
             self.preloader.draw_ui(self, dt)
         if self.show_fps:
-            tags = f"{('  RT' + ('/2' if self.rt_half_res else '')) if self.ray_tracing else ''}{'  HDR' if self.hdr else ''}{'  FXAA' if self.fxaa else ''}"
+            qtag = f"  {self.quality_preset.short_tag}"
+            tags = f"{qtag}{('  RT' + ('/2' if self.rt_half_res else '')) if self.ray_tracing else ''}{'  HDR' if self.hdr else ''}{'  FXAA' if self.fxaa else ''}"
             rl.draw_text_ex(self.font, f"{rl.get_fps()} FPS{tags}",
                             rl.Vector2(10, rl.get_screen_height() - 26), 18, 1, rl.Color(120, 200, 220, 200))
         if self.screenshot_request:
