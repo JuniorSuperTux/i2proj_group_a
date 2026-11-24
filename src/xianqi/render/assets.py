@@ -373,6 +373,31 @@ def build_unit_box() -> GpuMesh:
     return d.upload()
 
 
+def build_sky_beam_mesh(r_bot: float = 0.54, r_top: float = 2.15, height: float = 190.0, segs: int = 24) -> GpuMesh:
+    """Open tapered cylinder from y=0 to y=height for volumetric sky-piercing pillar light beams."""
+    d = MeshData()
+    rings = (0.0, 0.02, 0.12, 0.40, 0.78, 1.0)
+    rows = []
+    slope = (r_top - r_bot) / max(height, 1e-4)
+    ny = -slope / math.hypot(1.0, slope)
+    nr = 1.0 / math.hypot(1.0, slope)
+    for frac in rings:
+        y = frac * height
+        r = r_bot + (r_top - r_bot) * frac
+        ring = []
+        for j in range(segs + 1):
+            a = 2.0 * math.pi * j / segs
+            ca, sa = math.cos(a), math.sin(a)
+            ring.append(d.vertex((r * ca, y, r * sa), (nr * ca, ny, nr * sa), (j / segs, frac)))
+        rows.append(ring)
+    for i in range(len(rows) - 1):
+        r0, r1 = rows[i], rows[i + 1]
+        for j in range(segs):
+            d.tri(r0[j], r1[j], r1[j + 1])
+            d.tri(r0[j], r1[j + 1], r0[j + 1])
+    return d.upload()
+
+
 def build_water_grid(cx: float, cz: float, size: float = 52.0, res: int = 100) -> GpuMesh:
     d = MeshData()
     half = size / 2
@@ -458,6 +483,7 @@ class RenderAssets:
             self.wood.set_float("u_alpha", 1.0)
             self.wood.set_float("u_neon", 0.0)
             self.depth = self._prog("depth.vs", "depth.fs")
+            self.depth.set_float("u_shadowAlpha", 1.0)
 
         def shaders_water():
             self.water = self._prog("water.vs", "river_water.fs")
@@ -499,6 +525,8 @@ class RenderAssets:
             self.backdrop_sh = self._prog("lit.vs", "backdrop.fs")
             self.backdrop_sh.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             self.flame_sh = self._prog("flame.vs", "flame.fs")
+            self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
+            self.light_beam = self._prog("lit.vs", "light_beam.fs")
             self.cinematic_sky = self._prog("cinematic_sky.vs", "cinematic_sky.fs")
             self.cinematic_sky.set_int("u_skyTex", SKY_SLOT)
             self.bloom_extract = self._prog(None, "bloom_extract.fs")
@@ -552,6 +580,7 @@ class RenderAssets:
             self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
             self.quad = self._mesh(build_quad())
             self.box = self._mesh(build_unit_box())
+            self.sky_beam_mesh = self._mesh(build_sky_beam_mesh())
             self.sphere = self._mesh(wrap_mesh(rl.gen_mesh_sphere(1.0, 10, 14)))
             self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=76.0, res=120))
             self.puff_tex = self._keep(render_to_texture(128, 128, _draw_puff))
@@ -581,6 +610,7 @@ class RenderAssets:
             self.depth_mat = self._material(self.depth)
             self.droplet_mat = self._material(self.droplet)
             self.ripple_mat = self._material(self.ripple)
+            self.sky_beam_mat = self._material(self.light_beam)
             qp = getattr(self, "quality_preset", None)
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z, map_size=qp.shadow_size if qp else None)
             self.pt_shadows = PointShadowRig(atlas_size=qp.pt_shadow_size if qp else None)

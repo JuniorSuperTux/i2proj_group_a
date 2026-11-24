@@ -214,12 +214,22 @@ def get_atmosphere(env: Env, arena: Arena | None = None) -> AtmospherePreset:
 
 
 # ---------------------------------------------------------------------------
-# Physical Arena Light Fixtures -> Real 3D Point Lights (Lava Battlefield)
+# Physical Arena Light Fixtures -> Real 3D Point Lights
 # Each tuple: (x, y, z, radius, r, g, b, base_intensity) in Raylib world coords,
-# matching the exact lantern / flame-core positions exported from Blender MCP.
+# matching exact lantern / flame / planet / obelisk / orb / jellyfish positions.
+# Indices 0..3 receive the 4 hardware PointShadowRig depth shadow maps!
 # ---------------------------------------------------------------------------
-_LAVA_ARENA_LIGHTS: dict[Arena, list[tuple[float, float, float, float, float, float, float, float]]] = {
-    Arena.IMPERIAL_PALACE: [
+SKY_PALACE_PILLAR_TOPS: tuple[tuple[float, float, float], ...] = (
+    ( 11.20, 5.65,  0.00),
+    (  5.60, 5.65, -9.70),
+    ( -5.60, 5.65, -9.70),
+    (-11.20, 5.65,  0.00),
+    ( -5.60, 5.65,  9.70),
+    (  5.60, 5.65,  9.70),
+)
+
+_ARENA_LIGHTS: dict[tuple[Env, Arena], list[tuple[float, float, float, float, float, float, float, float]]] = {
+    (Env.LAVA, Arena.IMPERIAL_PALACE): [
         # 4 Mounted Pillar Sconces reaching inward over the central duel circle
         (-6.78, 3.31, -6.78, 15.0, 1.00, 0.66, 0.26, 2.2),
         ( 6.78, 3.31, -6.78, 15.0, 1.00, 0.66, 0.26, 2.2),
@@ -239,7 +249,7 @@ _LAVA_ARENA_LIGHTS: dict[Arena, list[tuple[float, float, float, float, float, fl
         (-4.20, 2.15, -11.80, 16.5, 1.00, 0.70, 0.30, 3.4),
         ( 4.20, 2.15, -11.80, 16.5, 1.00, 0.70, 0.30, 3.4),
     ],
-    Arena.RIVERSIDE: [
+    (Env.LAVA, Arena.RIVERSIDE): [
         # 4 Sculpted Volcanic Obsidian Shrine Braziers (wide, bright pools illuminating bridge & canyon banks!)
         (-4.40, 2.55, -3.50, 19.0, 1.00, 0.64, 0.26, 3.8),
         ( 4.40, 2.63,  3.50, 19.0, 1.00, 0.64, 0.26, 3.8),
@@ -251,7 +261,7 @@ _LAVA_ARENA_LIGHTS: dict[Arena, list[tuple[float, float, float, float, float, fl
         (-8.50, 4.92, -12.00, 18.0, 1.00, 0.58, 0.20, 3.2),
         ( 8.50, 4.52, -12.00, 18.0, 1.00, 0.58, 0.20, 3.2),
     ],
-    Arena.BATTLE_SCARRED_LAND: [
+    (Env.LAVA, Arena.BATTLE_SCARRED_LAND): [
         # 4 Rugged Forged-Iron War-Pyre Tripod Cauldrons (broad warm firelight across plain & hills)
         (-6.60, 2.50,  5.20, 17.5, 1.00, 0.60, 0.22, 2.65),
         ( 6.60, 3.20, -5.20, 17.5, 1.00, 0.60, 0.22, 2.65),
@@ -261,18 +271,59 @@ _LAVA_ARENA_LIGHTS: dict[Arena, list[tuple[float, float, float, float, float, fl
         (-9.50, 0.65, -9.00, 14.5, 1.00, 0.44, 0.12, 2.0),
         ( 9.50, 0.65,  9.00, 14.5, 1.00, 0.44, 0.12, 2.0),
     ],
+    (Env.SKY, Arena.IMPERIAL_PALACE): [
+        # 4 Symmetric Hero Obelisk Pillar Crowns (beam emitters with real point-light shadows!)
+        (  5.60, 5.85, -9.70, 15.0, 0.54, 0.88, 1.00, 1.30),
+        ( -5.60, 5.85, -9.70, 15.0, 0.54, 0.88, 1.00, 1.30),
+        ( -5.60, 5.85,  9.70, 15.0, 0.54, 0.88, 1.00, 1.30),
+        (  5.60, 5.85,  9.70, 15.0, 0.54, 0.88, 1.00, 1.30),
+        # 2 East/West Obelisk Pillar Crowns
+        ( 11.20, 5.85,  0.00, 14.5, 0.54, 0.88, 1.00, 1.20),
+        (-11.20, 5.85,  0.00, 14.5, 0.54, 0.88, 1.00, 1.20),
+        # North Orrery Golden Sun Orb (radiant warm golden light over north plinth & terrace)
+        (  0.00, 3.40,-13.00, 20.0, 1.00, 0.72, 0.16, 2.35),
+        # Colossal Horizon Ringed Yellow Planet (broad warm solar-gold illumination!)
+        ( 19.00,14.50,-34.00, 68.0, 1.00, 0.74, 0.16, 13.5),
+    ],
+    (Env.SEA, Arena.IMPERIAL_PALACE): [
+        # 4 Alternating Hero Nautilus Pillar Orbs (glowing aqua pearls with real point-light shadows!)
+        ( 10.53, 6.55, -4.36, 13.5, 0.16, 0.90, 1.00, 1.05),  # Orb 0
+        ( -4.36, 6.55,-10.53, 13.5, 0.16, 0.90, 1.00, 1.05),  # Orb 2
+        (-10.53, 6.55,  4.36, 13.5, 0.16, 0.90, 1.00, 1.05),  # Orb 4
+        (  4.36, 6.55, 10.53, 13.5, 0.16, 0.90, 1.00, 1.05),  # Orb 6
+        # 4 Remaining Nautilus Pillar Orbs
+        (  4.36, 6.55,-10.53, 13.0, 0.16, 0.90, 1.00, 0.92),  # Orb 1
+        (-10.53, 6.55, -4.36, 13.0, 0.16, 0.90, 1.00, 0.92),  # Orb 3
+        ( -4.36, 6.55, 10.53, 13.0, 0.16, 0.90, 1.00, 0.92),  # Orb 5
+        ( 10.53, 6.55,  4.36, 13.0, 0.16, 0.90, 1.00, 0.92),  # Orb 7
+        # 4 Inner Floating Colonnade Jellyfish (bioluminescent light sources!)
+        (  8.85, 5.85, -3.66, 13.0, 0.22, 0.88, 1.00, 1.15),  # Colonnade_Jelly_0
+        ( -3.66, 6.85, -8.85, 13.0, 0.22, 0.88, 1.00, 1.15),  # Colonnade_Jelly_2
+        ( -8.85, 6.35,  3.66, 13.0, 0.22, 0.88, 1.00, 1.15),  # Colonnade_Jelly_4
+        (  3.66, 5.85,  8.85, 13.0, 0.22, 0.88, 1.00, 1.15),  # Colonnade_Jelly_6
+        # 2 Outer Giant Floating Jellyfish (sweeping deep-sea bioluminescent glow!)
+        (-20.50,10.20,-18.00, 36.0, 0.16, 0.90, 1.00, 3.60),  # Outer_Giant_Jelly_NW
+        ( 21.00,10.84,-16.50, 36.0, 0.34, 0.72, 1.00, 3.60),  # Outer_Giant_Jelly_NE
+    ],
 }
 
 
 def get_arena_lights(env: Env, arena: Arena | None, t: float = 0.0):
     """Return `(pos_rad_vec4s, col_int_vec4s)` for physical light fixtures in the arena."""
-    if env is not Env.LAVA or arena not in _LAVA_ARENA_LIGHTS:
+    if arena is None or (env, arena) not in _ARENA_LIGHTS:
         return [], []
     pos_out = []
     col_out = []
-    for idx, (x, y, z, rad, r, g, b, intensity) in enumerate(_LAVA_ARENA_LIGHTS[arena]):
-        # Gentle organic firelight flicker
-        flicker = 0.92 + 0.08 * math.sin(t * (5.2 + (idx % 4) * 1.1) + idx * 2.17) + 0.04 * math.sin(t * 11.3 + idx * 4.1)
+    for idx, (x, y, z, rad, r, g, b, intensity) in enumerate(_ARENA_LIGHTS[(env, arena)]):
+        if env is Env.LAVA:
+            # Gentle organic firelight flicker
+            mod = 0.92 + 0.08 * math.sin(t * (5.2 + (idx % 4) * 1.1) + idx * 2.17) + 0.04 * math.sin(t * 11.3 + idx * 4.1)
+        elif env is Env.SEA:
+            # Smooth bioluminescent breathing pulse (jellyfish & pearl orbs)
+            mod = 0.88 + 0.14 * math.sin(t * (2.2 + (idx % 3) * 0.45) + idx * 1.65)
+        else:
+            # Serene celestial solar/beam shimmer
+            mod = 0.94 + 0.06 * math.sin(t * (2.0 + (idx % 4) * 0.35) + idx * 1.35)
         pos_out.append((x, y, z, rad))
-        col_out.append((r, g, b, intensity * flicker))
+        col_out.append((r, g, b, intensity * mod))
     return pos_out[:14], col_out[:14]

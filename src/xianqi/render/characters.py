@@ -193,6 +193,7 @@ class CombatAssets:
         self.glow = ShaderProgram("skinned.vs", "rune_glow.fs")
         self.metal = ShaderProgram("lit.vs", "metal_aniso.fs")
         self.depth_skinned = ShaderProgram("skinned_depth.vs", "depth.fs")
+        self.depth_skinned.set_float("u_shadowAlpha", 1.0)
         for p in (self.gel, self.armor, self.cloth, self.metal):
             p.set_int("u_shadowMap", SHADOW_SLOT)
             p.set_int("u_ptShadowAtlas", PT_SHADOW_SLOT)
@@ -1334,23 +1335,45 @@ class CharacterRig:
 
     # -- drawing -------------------------------------------------------------------
     def draw_depth(self) -> None:
-        """Spotlight shadow pass: characters and weapons cast shadows on the arena."""
-        if not self.visible or self.shatter > 0.5:
+        """Spotlight shadow pass: characters and weapons smoothly expand & fade in from their feet."""
+        form = max(0.0, min(1.0, 1.0 - self.shatter))
+        if not self.visible or form <= 0.01:
             return
+        sh_prog = self.assets.depth_skinned
+        sh_alpha = 1.0 if form >= 0.995 else min(1.0, form * 1.25)
+        sh_prog.set_float("u_shadowAlpha", sh_alpha)
         for i in range(self.model.materialCount):
-            self.model.materials[i].shader = self.assets.depth_skinned.shader
-        self.model.transform = self.world
+            self.model.materials[i].shader = sh_prog.shader
+        if form < 0.995:
+            # Expand organically outward & upward from the fighter's boots at local (0, 0, 0)
+            e_xz = 0.16 + 0.84 * (form ** 0.72)
+            e_y = 0.04 + 0.96 * (form ** 1.35)
+            self.model.transform = rl.matrix_multiply(rl.matrix_scale(e_xz, e_y, e_xz), self.world)
+        else:
+            self.model.transform = self.world
         C.DrawModel(self.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
         self.model.transform = rl.matrix_identity()
+        sh_prog.set_float("u_shadowAlpha", 1.0)
         for i, prog in enumerate(self._mat_progs):
             self.model.materials[i].shader = prog.shader
         depth_mat = self.assets.render.depth_mat
+        depth_prog = self.assets.render.depth
         for part in self.weapons:
-            if not self.part_visible(part) or (part.dropped is None and self.weapon_alpha < 0.5):
+            if not self.part_visible(part):
                 continue
+            w_form = 1.0 if part.dropped is not None else max(0.0, min(1.0, self.weapon_alpha * form))
+            if w_form <= 0.01:
+                continue
+            w_alpha = 1.0 if w_form >= 0.995 else min(1.0, w_form * 1.25)
+            depth_prog.set_float("u_shadowAlpha", w_alpha)
+            mat_xf = part.matrix
+            if w_form < 0.995:
+                ws = 0.15 + 0.85 * (w_form ** 0.85)
+                mat_xf = rl.matrix_multiply(rl.matrix_scale(ws, ws, ws), part.matrix)
             m = part.model
             for i in range(m.meshCount):
-                C.DrawMesh(m.meshes[i], depth_mat, part.matrix)
+                C.DrawMesh(m.meshes[i], depth_mat, mat_xf)
+        depth_prog.set_float("u_shadowAlpha", 1.0)
 
     def draw(self, opp_gel=None) -> None:
         if not self.visible:

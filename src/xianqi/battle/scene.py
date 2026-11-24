@@ -30,6 +30,7 @@ from ..combat.audio import ClashSound
 from ..combat.fighter import Fighter, Intent, State
 from ..combat.mathx import add, mul, norm, sub
 from ..core.scene import Scene
+from ..game.arena import Arena
 from ..game.pieces import Kind, Side
 from ..render import layout
 from ..render.atmosphere import get_arena_lights, get_atmosphere
@@ -43,7 +44,8 @@ from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
 from .backdrop_world import (AmbientMotes, draw_arena_light_halos, draw_arena_lights_model, draw_cinematic_sky,
-                             draw_colossal_backdrop, load_arena_lights_model, load_backdrop_bundle)
+                             draw_colossal_backdrop, draw_sky_pillar_beams, load_arena_lights_model,
+                             load_backdrop_bundle)
 from .back_emblem import (
     EMBLEM_TRANSITION_END_SEC,
     BackEmblemRenderer,
@@ -975,10 +977,13 @@ class DuelScene(Scene):
         pt_rig = getattr(a, "pt_shadows", None)
         casters = []
         for f in fighter_list:
-            if not f.rig.visible or f.rig.shatter > 0.85:
+            form = max(0.0, min(1.0, 1.0 - f.rig.shatter))
+            if not f.rig.visible or form <= 0.01:
                 continue
             px, py, pz = f.rig.position
-            casters.append(((px, py + 0.10, pz), (px, py + 1.72 * f.rig.scale, pz)))
+            c_alpha = form * form * (3.0 - 2.0 * form)
+            h_top = py + 0.12 + 1.60 * f.rig.scale * (form ** 1.25)
+            casters.append(((px, py + 0.08, pz), (px, h_top, pz), c_alpha))
 
         def _cap_lights(pos_list, col_list, limit):
             if len(pos_list) <= limit:
@@ -998,9 +1003,10 @@ class DuelScene(Scene):
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
             a.arena_pbr.set_int("u_quality", q_tier)
             a.arena_pbr.set_int("u_casterCount", len(casters))
-            for ci, (cb, ct) in enumerate(casters[:2]):
+            for ci, (cb, ct, ca) in enumerate(casters[:2]):
                 a.arena_pbr.set_vec(f"u_casterBase[{ci}]", cb)
                 a.arena_pbr.set_vec(f"u_casterTop[{ci}]", ct)
+                a.arena_pbr.set_float(f"u_casterAlpha[{ci}]", ca)
             a.arena_pbr.set_int("u_arenaLightCount", len(ar_pos))
             if ar_pos:
                 a.arena_pbr.set_vec4_array("u_arenaLightPos", ar_pos, 14)
@@ -1044,7 +1050,9 @@ class DuelScene(Scene):
         if not getattr(self.arena, "replaces_outer_water", False):
             draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
         rl.rl_disable_depth_mask()
-        self.arena.draw_transparent(a, self.sim.state, water=self.water)
+        self.arena.draw_transparent(a, self.sim.state, water=self.water, t=t)
+        if self.env is Env.SKY and self.sim.state.arena is Arena.IMPERIAL_PALACE:
+            draw_sky_pillar_beams(a, t)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
         if al_pos:
             draw_arena_light_halos(self.camera.cam, a.puff_tex, al_pos, al_col)

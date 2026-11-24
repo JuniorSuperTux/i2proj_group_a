@@ -50,10 +50,12 @@ WATER_STYLES = {
 }
 
 
-def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None) -> dict:
-    """Separate opaque vs translucent meshes, attach Arena PBR shader, and swap custom water shader."""
+def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None, glow_sh=None) -> dict:
+    """Separate opaque vs translucent meshes, attach Arena PBR / Glow-Trans shaders, and swap custom water shader."""
     blend_mats: set[int] = set()
     water_mats: dict[int, dict] = {}
+    glow_mats: dict[int, dict] = {}
+    obelisk_beam_mats: set[int] = set()
     exact_map = False
     try:
         if isinstance(gltf_mats_or_path, str):
@@ -74,6 +76,23 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             m_name = mat_def.get("name", "")
             if m_name in WATER_STYLES:
                 water_mats[rl_idx] = WATER_STYLES[m_name]
+            elif m_name == "Trans_Sky_Obelisk_Beam":
+                obelisk_beam_mats.add(rl_idx)
+                # Horizon_Planet_Ring_B shares this material and looks awesome with glow_trans
+                glow_mats[rl_idx] = {"emissive": (0.75, 1.55, 2.05), "pulse": 1.6, "rim": 2.0}
+            elif m_name == "Trans_Orrery_Sun":
+                glow_mats[rl_idx] = {"emissive": (2.25, 1.32, 0.16), "pulse": 2.1, "rim": 1.8}
+            elif m_name == "Trans_Astrolabe_Ring":
+                glow_mats[rl_idx] = {"emissive": (1.85, 1.45, 0.48), "pulse": 1.4, "rim": 2.0}
+            elif "jelly" in m_name.lower():
+                is_tent = "tent" in m_name.lower()
+                em_fac = mat_def.get("emissiveFactor", [0.22, 0.88, 1.0])
+                gain = 3.25 if is_tent else 4.85
+                glow_mats[rl_idx] = {
+                    "emissive": (float(em_fac[0]) * gain, float(em_fac[1]) * gain, float(em_fac[2]) * gain),
+                    "pulse": 2.6 if not is_tent else 3.2,
+                    "rim": 1.35 if not is_tent else 1.75,
+                }
     except Exception:
         mat_offset = 0
 
@@ -82,6 +101,7 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
     orig_shaders: list[tuple[int, object]] = []
     water_mat_indices: list[int] = []
     pbr_mat_indices: list[int] = []
+    glow_mat_indices: list[int] = []
     if exact_map and water_mats:
         for idx, style in water_mats.items():
             water_style = style
@@ -91,6 +111,14 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             if aw is not None and aw.valid:
                 orig_shaders.append((idx, m.materials[idx].shader))
                 m.materials[idx].shader = aw.shader
+
+    if exact_map and glow_mats and glow_sh is not None and glow_sh.valid:
+        for idx in glow_mats:
+            if idx in water_mats:
+                continue
+            orig_shaders.append((idx, m.materials[idx].shader))
+            m.materials[idx].shader = glow_sh.shader
+            glow_mat_indices.append(idx)
 
     if pbr_sh is not None and pbr_sh.valid:
         for rl_idx in range(m.materialCount):
@@ -117,6 +145,10 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             cx = (bb.min.x + bb.max.x) * 0.5
             cy = (bb.min.y + bb.max.y) * 0.5
             cz = (bb.min.z + bb.max.z) * 0.5
+            # Replace the 6 stubby Sky Palace obelisk beam cones (y=5.6..11.1 inside arena) with full
+            # sky-piercing volumetric light beams, while keeping Horizon_Planet_Ring_B (z=-34, y=14.5)!
+            if exact_map and m_idx in obelisk_beam_mats and cy < 12.0 and abs(cx) < 13.0 and abs(cz) < 12.0:
+                continue
             trans_meshes.append((i, (cx, cy, cz)))
         else:
             opaque_meshes.append(i)
@@ -130,6 +162,8 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
         "replaces_outer_water": replaces_outer_water,
         "water_mat_indices": water_mat_indices,
         "pbr_mat_indices": pbr_mat_indices,
+        "glow_mat_indices": glow_mat_indices,
+        "glow_props": glow_mats,
         "mat_props": rl_mat_props,
         "orig_shaders": orig_shaders,
     }
@@ -197,14 +231,23 @@ def prepare_arena_cpu(slug: str, env_val: str, existing_tex_keys: set[str] | fro
             mat_tex_slots.append((alb_k, mr_k, nrm_k, em_k))
             em_fac = mat.get("emissiveFactor", [0.0, 0.0, 0.0])
             em_str = float(mat.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0))
+            em_rgb = (float(em_fac[0]) * em_str, float(em_fac[1]) * em_str, float(em_fac[2]) * em_str)
+            m_name = mat.get("name", "")
+            if m_name == "Sky_Planet_GoldAmber":
+                # Rich molten golden-yellow glowing planet in Sky Imperial Palace
+                em_rgb = (1.35, 0.78, 0.10)
+            elif m_name == "Sea_Biolum_Coral":
+                # Vivid self-luminous aqua pillar pearls & coral without flooding the arena floor
+                em_rgb = (0.45, 2.85, 2.95)
             mat_props.append({
+                "name": m_name,
                 "has_albedo": 1 if alb_k is not None else 0,
                 "has_mr": 1 if mr_k is not None else 0,
                 "has_normal": 1 if nrm_k is not None else 0,
                 "has_emissive": 1 if em_k is not None else 0,
                 "metallic": float(pbr.get("metallicFactor", 0.15)),
                 "roughness": float(pbr.get("roughnessFactor", 0.68)),
-                "emissive": (float(em_fac[0]) * em_str, float(em_fac[1]) * em_str, float(em_fac[2]) * em_str),
+                "emissive": em_rgb,
             })
             mat.pop("normalTexture", None)
             mat.pop("emissiveTexture", None)
@@ -330,6 +373,7 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
         m, orig_mats, getattr(assets, "arena_water", None),
         pbr_sh=getattr(assets, "arena_pbr", None),
         mat_props=cpu_data.get("mat_props"),
+        glow_sh=getattr(assets, "glow_trans", None),
     )
     if bundle_cache is not None:
         bundle_cache[key] = bundle
@@ -351,6 +395,10 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
         if pbr_sh is not None and pbr_sh.valid:
             for idx in bundle.get("pbr_mat_indices", ()):
                 m.materials[idx].shader = pbr_sh.shader
+        glow_sh = getattr(assets, "glow_trans", None)
+        if glow_sh is not None and glow_sh.valid:
+            for idx in bundle.get("glow_mat_indices", ()):
+                m.materials[idx].shader = glow_sh.shader
         return bundle
 
     preloader = getattr(assets, "_preloader", None)
@@ -401,6 +449,7 @@ class ArenaView:
                 self._trans_meshes = bundle["trans"]
                 self._water_style = bundle["water_style"]
                 self._mat_props = bundle.get("mat_props", {})
+                self._glow_props = bundle.get("glow_props", {})
                 self.replaces_outer_water = bundle["replaces_outer_water"]
                 self._owns_custom_model = not had_cache
                 if self._owns_custom_model:
@@ -567,8 +616,8 @@ class ArenaView:
         for mesh, side in self.walls:
             mesh.draw(self.wall_mat[side], rl.matrix_identity())
 
-    def draw_transparent(self, assets, state: BattleState | None = None, water=None) -> None:
-        """Draw translucent custom arena elements (water, ice/crystal, aurora, mist); pickups are drawn by render/skill_fx.py (19.6)."""
+    def draw_transparent(self, assets, state: BattleState | None = None, water=None, t: float = 0.0) -> None:
+        """Draw translucent custom arena elements (water, jellyfish, orrery sun, rings, barrier)."""
         if self.custom_model is None or not self._trans_meshes:
             return
         aw = getattr(assets, "arena_water", None)
@@ -586,6 +635,13 @@ class ArenaView:
             else:
                 aw.set_float("u_time", 0.0)
                 aw.set_int("u_waveCount", 0)
+        glow_sh = getattr(assets, "glow_trans", None)
+        glow_props = getattr(self, "_glow_props", {})
+        use_glow = glow_sh is not None and glow_sh.valid and bool(glow_props)
+        if use_glow:
+            glow_sh.set_vec("u_viewPos", assets.cam_view_pos)
+            glow_sh.set_float("u_time", t)
+            glow_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
         cam = getattr(assets, "camera", None)
         if cam is not None:
             px, py, pz = cam.position.x, cam.position.y, cam.position.z
@@ -601,6 +657,11 @@ class ArenaView:
         rl.rl_disable_backface_culling()
         for i, _center in ordered:
             m_idx = self.custom_model.meshMaterial[i]
+            if use_glow and m_idx in glow_props:
+                gp = glow_props[m_idx]
+                glow_sh.set_vec("u_emissiveFactor", gp["emissive"])
+                glow_sh.set_float("u_pulseSpeed", gp["pulse"])
+                glow_sh.set_float("u_rimPower", gp["rim"])
             C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
         rl.rl_enable_backface_culling()
         rl.end_blend_mode()

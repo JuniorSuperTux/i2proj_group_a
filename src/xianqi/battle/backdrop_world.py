@@ -14,7 +14,7 @@ from raylib import rl as C
 from .. import config
 from ..game.arena import Arena
 from ..render.assets import SKY_SLOT
-from ..render.atmosphere import AtmospherePreset
+from ..render.atmosphere import SKY_PALACE_PILLAR_TOPS, AtmospherePreset
 from ..render.gl import draw_fullscreen_quad
 
 
@@ -160,14 +160,65 @@ def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False,
         C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
 
+def draw_sky_pillar_beams(assets, t: float = 0.0) -> None:
+    """Draw 6 volumetric additive light beams shooting from the Sky Palace obelisk tops up to the sky dome."""
+    sh = getattr(assets, "light_beam", None)
+    mesh = getattr(assets, "sky_beam_mesh", None)
+    mat = getattr(assets, "sky_beam_mat", None)
+    if sh is None or not sh.valid or mesh is None or mat is None:
+        return
+    sh.set_vec("u_viewPos", assets.cam_view_pos)
+    sh.set_float("u_time", t)
+    sh.set_float("u_yMin", 5.60)
+    sh.set_float("u_yMax", 195.60)
+    sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    rl.rl_disable_backface_culling()
+    # Layer 1: Wide soft cyan-azure celestial light shaft
+    sh.set_vec("u_beamColor", (0.24, 0.76, 1.00))
+    sh.set_vec("u_coreColor", (0.86, 0.95, 1.00))
+    sh.set_float("u_beamIntensity", 0.56)
+    for px, py, pz in SKY_PALACE_PILLAR_TOPS:
+        xf = rl.matrix_multiply(rl.matrix_scale(0.92, 1.0, 0.92), rl.matrix_translate(px, py - 0.05, pz))
+        mesh.draw(mat, xf)
+    # Layer 2: Tight blazing white-gold-cyan inner laser core
+    sh.set_vec("u_beamColor", (0.52, 0.90, 1.00))
+    sh.set_vec("u_coreColor", (1.00, 0.94, 0.74))
+    sh.set_float("u_beamIntensity", 0.92)
+    for px, py, pz in SKY_PALACE_PILLAR_TOPS:
+        xf = rl.matrix_multiply(rl.matrix_scale(0.40, 1.0, 0.40), rl.matrix_translate(px, py - 0.05, pz))
+        mesh.draw(mat, xf)
+    rl.rl_enable_backface_culling()
+    rl.end_blend_mode()
+
+
 def draw_arena_light_halos(cam, puff_tex, light_pos, light_col) -> None:
-    """Soft additive volumetric firelight halos around active lantern & brazier cores."""
+    """Soft additive volumetric halos around active lanterns, braziers, pillar orbs, jellyfish & planets."""
     if not light_pos:
         return
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-    for (x, y, z, _rad), (r, g, b, intensity) in zip(light_pos, light_col):
-        glow_sz = 1.45 + 0.24 * min(intensity, 4.5)
-        col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), 118)
+    for (x, y, z, rad), (r, g, b, intensity) in zip(light_pos, light_col):
+        if rad >= 55.0:
+            # Giant celestial planet corona (Horizon_Ringed_Planet in Sky Palace)
+            glow_sz = 20.5
+            alpha = 140
+        elif rad >= 32.0:
+            # Outer giant bioluminescent jellyfish aura (Sea Palace)
+            glow_sz = 8.8
+            alpha = 178
+        elif rad >= 23.0:
+            # North Orrery Sun orb aura (Sky Palace)
+            glow_sz = 4.6
+            alpha = 148
+        elif b >= 0.98 and r <= 0.35:
+            # Localized Sea Palace pearl orbs & inner colonnade jellyfish glow halos
+            glow_sz = 2.45
+            alpha = 165
+        else:
+            glow_sz = 1.45 + 0.24 * min(intensity, 4.5)
+            alpha = 118
+        col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), alpha)
         rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), glow_sz, col)
     rl.end_blend_mode()
 

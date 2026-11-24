@@ -71,6 +71,7 @@ uniform mat4 u_ptShadowVP[4];
 uniform int u_ptShadowCount;
 uniform vec3 u_casterBase[2];
 uniform vec3 u_casterTop[2];
+uniform float u_casterAlpha[2];
 uniform int u_casterCount;
 
 const vec2 POISSON[12] = vec2[12](
@@ -216,13 +217,15 @@ float ptAnalyticCapsuleShadow(vec3 P, vec3 Ldir, float maxDist) {
         vec3 cSeg = a + ba * s;
         float t = dot(cSeg - orig, Ldir);
         if (t <= 0.08 || t >= maxDist - 0.25) continue;
+        float ca = clamp(u_casterAlpha[c], 0.0, 1.0);
+        if (ca <= 0.005) continue;
         vec3 pRay = orig + Ldir * t;
         float s2 = clamp(dot(pRay - a, ba) / baba, 0.0, 1.0);
         float d = length(pRay - (a + ba * s2));
-        float capR = 0.34;
+        float capR = mix(0.10, 0.34, ca);
         float penumbra = 0.14 + 0.065 * t;
         float sh = 1.0 - smoothstep(capR - 0.08, capR + penumbra, d);
-        occ = max(occ, sh * 0.82);
+        occ = max(occ, sh * 0.82 * ca);
     }
     return occ;
 }
