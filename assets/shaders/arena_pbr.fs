@@ -284,25 +284,31 @@ void main() {
     spec = min(spec, vec3(3.5));
 
     vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
-    vec3 direct = (kD * albedoLin * NdotL * 1.10 + spec * 0.85) * u_lightColor * max(u_sunIntensity, 0.85);
+    // Keep specular physically energy-scaled on rough matte terrain (snow/sand/stone) so grazing sun
+    // doesn't turn rough ground into a moving wet-plastic specular stripe!
+    float specRoughMask = mix(0.22, 1.0, pow(1.0 - rough, 1.6));
+    vec3 direct = (kD * albedoLin * NdotL * 1.10 + spec * (0.85 * specRoughMask)) * u_lightColor * max(u_sunIntensity, 0.85);
 
     // Rich hemisphere ambient: cool zenith sky above, glowing sea/cloud/magma bounce below
     float upH = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 hemiAmb = mix(u_bounceColor * 1.25, u_skyAmbient * 1.35, upH);
     vec3 ambient = albedoLin * hemiAmb * (1.0 - 0.55 * metal);
 
-    // Subtle IBL environment reflection on wet stone / marble / metal arena trim
+    // Physically grounded IBL reflection (strong on polished marble/metal, calm on rough matte terrain)
+    float smoothPow = pow(1.0 - rough, 1.85);
     vec3 R = reflect(-V, N);
     float envUp = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 envCol = mix(u_bounceColor * 1.15, mix(u_fogColor, u_skyAmbient * 1.6, envUp), smoothstep(-0.1, 0.4, R.y));
-    envCol += u_lightColor * pow(max(dot(R, L), 0.0), mix(8.0, 96.0, 1.0 - rough)) * (0.65 - 0.50 * rough);
-    vec3 fresV = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - NdotV, 4.0);
-    vec3 ibl = envCol * fresV * (0.28 + 0.55 * (1.0 - rough));
+    envCol += u_lightColor * pow(max(dot(R, L), 0.0), mix(12.0, 96.0, 1.0 - rough)) * (0.42 * smoothPow) * (1.0 - shadow * 0.85);
+    vec3 fresV = F0 + (max(vec3(smoothPow), F0) - F0) * pow(1.0 - NdotV, 4.5);
+    vec3 ibl = envCol * fresV * (0.14 + 0.65 * smoothPow);
 
-    // Dramatic backlit rim highlight carving pillars, edges, and cliffs against the horizon
+    // Dramatic backlit rim highlight carving vertical pillars, edges & cliffs without washing out flat rough ground!
     float backMask = pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 2.2);
-    float fresRim = pow(1.0 - NdotV, 3.2);
-    vec3 rim = u_rimColor * fresRim * (0.14 + 0.46 * backMask) * u_rimStrength * (1.0 - shadow * 0.65) * (0.35 + 0.65 * (1.0 - rough * 0.5));
+    float fresRim = pow(1.0 - NdotV, 3.4);
+    float flatGroundMask = 1.0 - smoothstep(0.62, 0.90, Ng.y) * smoothstep(0.38, 0.68, rough);
+    vec3 rim = u_rimColor * fresRim * (0.14 + 0.46 * backMask) * u_rimStrength * (1.0 - shadow * 0.65)
+             * (0.28 + 0.72 * (1.0 - rough * 0.65)) * mix(0.16, 1.0, flatGroundMask);
 
     vec3 color = ambient + ibl + lit * direct + rim;
 
