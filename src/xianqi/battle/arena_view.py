@@ -84,6 +84,21 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
                 glow_mats[rl_idx] = {"emissive": (2.25, 1.32, 0.16), "pulse": 2.1, "rim": 1.8}
             elif m_name == "Trans_Astrolabe_Ring":
                 glow_mats[rl_idx] = {"emissive": (1.85, 1.45, 0.48), "pulse": 1.4, "rim": 2.0}
+            elif m_name == "Trans_Time_Fracture_Shard":
+                # Dreamcore opalescent lavender-pearl crystal shards & horizon star halo
+                glow_mats[rl_idx] = {"emissive": (0.96, 0.72, 1.38), "pulse": 1.8, "rim": 1.85}
+            elif m_name == "Trans_Gravity_Lens_Dome":
+                # Soft pearlescent rose-peach crater veil
+                glow_mats[rl_idx] = {"emissive": (1.18, 0.84, 0.98), "pulse": 1.4, "rim": 2.1}
+            elif m_name == "Trans_Ice_Crystal_Spire":
+                # Sparkling opalescent glacial crystal spires in Sky Riverside
+                glow_mats[rl_idx] = {"emissive": (0.58, 1.24, 1.52), "pulse": 1.7, "rim": 1.75}
+            elif m_name == "Trans_Aurora_GreenCyan":
+                # Luminous dreamy mint-cyan aurora ribbon in Sky Riverside
+                glow_mats[rl_idx] = {"emissive": (0.34, 1.32, 1.10), "pulse": 1.2, "rim": 1.5}
+            elif m_name == "Trans_Aurora_Violet":
+                # Luminous dreamy pastel-violet aurora ribbon in Sky Riverside
+                glow_mats[rl_idx] = {"emissive": (0.96, 0.58, 1.42), "pulse": 1.35, "rim": 1.5}
             elif "jelly" in m_name.lower():
                 is_tent = "tent" in m_name.lower()
                 em_fac = mat_def.get("emissiveFactor", [0.22, 0.88, 1.0])
@@ -239,6 +254,9 @@ def prepare_arena_cpu(slug: str, env_val: str, existing_tex_keys: set[str] | fro
             elif m_name == "Sea_Biolum_Coral":
                 # Vivid self-luminous aqua pillar pearls & coral without flooding the arena floor
                 em_rgb = (0.45, 2.85, 2.95)
+            elif m_name == "Star_Core_Fracture":
+                # Soft luminous dreamcore pearl-peach moon/star sphere on the Sky scarred_land horizon
+                em_rgb = (1.14, 0.88, 0.82)
             mat_props.append({
                 "name": m_name,
                 "has_albedo": 1 if alb_k is not None else 0,
@@ -318,8 +336,9 @@ def upload_arena_texture(assets, tex_key: str, img) -> None:
         C.UnloadImage(img)
         return
     tex = C.LoadTextureFromImage(img)
+    rl.gen_texture_mipmaps(tex)
     C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-    C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+    C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
     tex_cache[tex_key] = tex
     C.UnloadImage(img)
 
@@ -342,8 +361,9 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
         else:
             if tex_key not in local_textures:
                 tex = C.LoadTextureFromImage(img)
+                rl.gen_texture_mipmaps(tex)
                 C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-                C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+                C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
                 local_textures[tex_key] = tex
             C.UnloadImage(img)
     cpu_data["decoded_images"].clear()

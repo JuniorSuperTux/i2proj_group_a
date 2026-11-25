@@ -118,8 +118,8 @@ class CombatPreloader:
             self._gpu_tasks.append(("sky_pano", env_val))
             added = True
         for slug in ("imperial_palace", "riverside", "scarred_land"):
-            if slug not in getattr(self.app.assets, "_backdrop_bundles", {}):
-                self._gpu_tasks.append(("backdrop", slug))
+            if (slug, env_val) not in getattr(self.app.assets, "_backdrop_bundles", {}):
+                self._gpu_tasks.append(("backdrop", (slug, env_val)))
                 added = True
             if env_val == "lava" and (slug, env_val) not in getattr(self.app.assets, "_arena_light_models", {}):
                 self._gpu_tasks.append(("arena_lights", (slug, env_val)))
@@ -287,8 +287,9 @@ class CombatPreloader:
             elif kind == "backdrop":
                 from ..battle.backdrop_world import load_backdrop_bundle
                 from ..game.arena import Arena
-                ar = Arena.BATTLE_SCARRED_LAND if payload == "scarred_land" else Arena(payload)
-                load_backdrop_bundle(app.assets, ar)
+                slug, env_val = payload if isinstance(payload, tuple) else (payload, None)
+                ar = Arena.BATTLE_SCARRED_LAND if slug == "scarred_land" else Arena(slug)
+                load_backdrop_bundle(app.assets, ar, env=env_val)
             elif kind == "arena_lights":
                 from ..battle.backdrop_world import load_arena_lights_model
                 from ..game.arena import Arena
@@ -878,10 +879,18 @@ class App:
         cpost.set_int("u_fxaa", 1 if (self.fxaa and not fxaa_already_ran) else 0)
         cpost.set_int("u_useRtHalf", 1 if (rt_half is not None) else 0)
         cpost.set_int("u_quality", preset.tier)
+        dream_blur = float(getattr(mood, "dream_blur", 0.0))
+        lens_flare = float(getattr(mood, "lens_flare", 0.95))
+        cpost.set_float("u_dreamBlur", dream_blur)
+        cpost.set_float("u_lensFlare", lens_flare)
+        cpost.set_vec("u_sunScreenUV", sun_uv)
+        cpost.set_float("u_sunVisible", sun_vis)
+        cpost.set_vec("u_sunColor", mood.sun_color)
         if rt_half is not None:
             cpost.set_vec("u_halfRes", (float(rt_half.texture.width), float(rt_half.texture.height)))
             rl.rl_active_texture_slot(RT_HALF_SLOT)
             rl.rl_enable_texture(rt_half.texture.id)
+        if rt_half is not None or dream_blur > 0.005 or lens_flare > 0.005:
             rl.rl_active_texture_slot(DEPTH_SLOT)
             rl.rl_enable_texture(rt.depth.id)
         rl.rl_active_texture_slot(BLOOM_SLOT)

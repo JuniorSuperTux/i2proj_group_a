@@ -69,23 +69,32 @@ def _load_single_backdrop(path: str, sh) -> dict | None:
     }
 
 
-def load_backdrop_bundle(assets, arena: Arena) -> dict | None:
-    """Load & cache the colossal outer-world static + rotating GLBs for an arena."""
+def load_backdrop_bundle(assets, arena: Arena, env=None) -> dict | None:
+    """Load & cache the colossal outer-world static + rotating GLBs for an arena (with optional per-env override)."""
     slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
+    env_val = (env.value if hasattr(env, "value") else str(env).lower()) if env is not None else ""
     cache = getattr(assets, "_backdrop_bundles", None)
     if cache is None:
         cache = {}
         assets._backdrop_bundles = cache
-    if slug in cache:
-        return cache[slug]
-    sh = getattr(assets, "backdrop_sh", None)
     bdir = os.path.join(config.ASSET_DIR, "models", "backdrops")
-    static_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_{slug}.glb"), sh)
-    rot_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_{slug}_rot.glb"), sh)
+    env_static = os.path.join(bdir, f"backdrop_{slug}_{env_val}.glb") if env_val else ""
+    env_rot = os.path.join(bdir, f"backdrop_{slug}_{env_val}_rot.glb") if env_val else ""
+    use_env = bool(env_val and (os.path.exists(env_static) or os.path.exists(env_rot)))
+    cache_key = (slug, env_val) if use_env else slug
+    if cache_key in cache:
+        return cache[cache_key]
+    sh = getattr(assets, "backdrop_sh", None)
+    if use_env:
+        static_m = _load_single_backdrop(env_static, sh)
+        rot_m = _load_single_backdrop(env_rot, sh)
+    else:
+        static_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_{slug}.glb"), sh)
+        rot_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_{slug}_rot.glb"), sh)
     if static_m is None and rot_m is None:
         return None
     bundle = {"static": static_m, "rot": rot_m}
-    cache[slug] = bundle
+    cache[cache_key] = bundle
     return bundle
 
 

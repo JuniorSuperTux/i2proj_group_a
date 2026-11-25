@@ -24,6 +24,18 @@ uniform int u_hdrMode;             // 1 = 16-bit HDR + ACES filmic, 0 = SDR-cali
 uniform int u_fxaa;                // 1 = apply fast FXAA directly here
 uniform int u_useRtHalf;           // 1 = composite u_rtHalfTex via bilateral depth upsample
 uniform int u_quality;             // 3 = ULTRA (enables edge lens chromatic aberration)
+uniform float u_dreamBlur;         // 0..1 toned-down Pro-Mist sunlight softness + horizon DoF blur
+uniform float u_lensFlare;         // 0..1 physical camera lens sunlight artifacts (active across all arenas)
+uniform vec2 u_sunScreenUV;        // Sun position in screen UV [0,1]
+uniform float u_sunVisible;        // 0..1 visibility when sun is in front of camera
+uniform vec3 u_sunColor;           // Sunlight tint for physical lens veiling glare
+
+const vec2 BOKEH8[8] = vec2[8](
+    vec2( 1.000,  0.000), vec2( 0.707,  0.707),
+    vec2( 0.000,  1.000), vec2(-0.707,  0.707),
+    vec2(-1.000,  0.000), vec2(-0.707, -0.707),
+    vec2( 0.000, -1.000), vec2( 0.707, -0.707)
+);
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
@@ -91,6 +103,13 @@ vec3 acesFilm(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// Smooth hexagonal aperture SDF for realistic cinema-lens iris ghosts
+float hexBokeh(vec2 p, float rad, float soft) {
+    p = abs(p);
+    float d = max(dot(p, vec2(0.8660254, 0.5)), p.y);
+    return 1.0 - smoothstep(rad - soft, rad + soft, d);
+}
+
 void main() {
     // Smooth cinematic letterbox bars during intro & ultimate activations
     if (u_letterbox > 0.002) {
@@ -127,27 +146,153 @@ void main() {
     vec3 bloom = texture(u_bloomTex, fragTexCoord).rgb;
     vec3 anam = texture(u_anamorphicTex, fragTexCoord).rgb;
 
+    // 1. Subtle Cinematic Sunlight Blur & Pro-Mist Highlight Diffusion (toned down to preserve vivid original colors)
+    vec3 sunVeil = vec3(0.0);
+    if (u_dreamBlur > 0.005) {
+        float db = clamp(u_dreamBlur, 0.0, 1.2);
+        float dCenter = texture(u_depthTex, fragTexCoord).r;
+        float invD = 1.0 / max(1.0 - dCenter, 1e-5);
+        // Keep arena foreground & fighters sharp while distant monuments & sky drift gently soft
+        float farDoF = smoothstep(280.0, 960.0, invD) * db;
+        float ang = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+        float ca = cos(ang), sa = sin(ang);
+        mat2 rot = mat2(ca, -sa, sa, ca);
+
+        // Two-ring golden-angle bokeh for silky optical diffusion without washing out color saturation
+        float radInner = (2.0 + 2.2 * farDoF) * db;
+        float radOuter = (4.4 + 4.4 * farDoF) * db;
+        vec3 dofAcc = hdr;
+        float dofW = 1.0;
+        vec3 glareAcc = vec3(0.0);
+        float glareW = 0.0;
+
+        for (int i = 0; i < 8; ++i) {
+            vec2 dir = rot * BOKEH8[i];
+            float r = ((i & 1) == 0) ? radInner : radOuter;
+            vec2 suv = clamp(fragTexCoord + dir * r * px, vec2(0.002), vec2(0.998));
+            vec3 sCol = texture(texture0, suv).rgb;
+            float sD = texture(u_depthTex, suv).r;
+            float sInvD = 1.0 / max(1.0 - sD, 1e-5);
+
+            float sFar = smoothstep(245.0, 880.0, sInvD);
+            float wDof = mix(0.13, 1.0, sFar) * (((i & 1) == 0) ? 1.0 : 0.62);
+            dofAcc += sCol * wDof;
+            dofW += wDof;
+
+            // Bright direct & reflected sunlight peaks bleed softly into creamy optical blur
+            float sLum = luma(sCol);
+            float hl = smoothstep(0.55, 1.36, sLum);
+            float wGlare = (0.16 + 1.30 * hl * hl) * (((i & 1) == 0) ? 1.0 : 0.70);
+            glareAcc += sCol * hl * wGlare;
+            glareW += wGlare;
+        }
+        vec3 dofBlur = dofAcc / max(dofW, 1e-4);
+        vec3 sunHighlightBlur = glareAcc / max(glareW, 1e-4);
+
+        float centerHl = smoothstep(0.58, 1.38, luma(hdr));
+        hdr = mix(hdr, dofBlur, clamp(farDoF * 0.43 + centerHl * 0.17 * db, 0.0, 0.52));
+        // Luminous creamy optical halation on direct & reflected sunlight while preserving rich midtone colors
+        hdr += sunHighlightBlur * (0.18 * db);
+        sunVeil += bloom * (0.12 * db);
+    }
+
+    // 2. Universal Physical Camera Lens Sunlight Artifacts (active across ALL battlefields & arenas!)
+    if (u_lensFlare > 0.005 && u_sunVisible > 0.01) {
+        float lf = clamp(u_lensFlare, 0.0, 1.2);
+        float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+        vec2 asp = vec2(aspect, 1.0);
+        vec2 dSun = (fragTexCoord - u_sunScreenUV) * asp;
+        float sunDist = length(dSun);
+
+        // 5-tap sun occlusion check against depth buffer so flare dims naturally behind arches/cliffs
+        float sunOpen = 0.0;
+        vec2 sUVc = clamp(u_sunScreenUV, vec2(0.01), vec2(0.99));
+        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, sUVc).r);
+        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.018,  0.0), vec2(0.01), vec2(0.99))).r);
+        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2(-0.018,  0.0), vec2(0.01), vec2(0.99))).r);
+        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.0,  0.024), vec2(0.01), vec2(0.99))).r);
+        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.0, -0.024), vec2(0.01), vec2(0.99))).r);
+        sunOpen = clamp(sunOpen * 0.2, 0.0, 1.0);
+        float onScreen = smoothstep(-0.35, 0.08, u_sunScreenUV.x) * (1.0 - smoothstep(0.92, 1.35, u_sunScreenUV.x))
+                       * smoothstep(-0.35, 0.08, u_sunScreenUV.y) * (1.0 - smoothstep(0.92, 1.35, u_sunScreenUV.y));
+        float flareGain = u_sunVisible * onScreen * mix(0.18, 1.0, sunOpen) * lf;
+
+        vec3 sunTint = normalize(max(u_sunColor, vec3(0.05))) * 1.15;
+
+        // Subtle sunlit optical veiling glare (restrained so original colors stay crisp!)
+        float broadWash = exp(-sunDist * 2.25) * 0.085 + exp(-sunDist * 6.0) * 0.14;
+        sunVeil += sunTint * broadWash * flareGain;
+
+        // 6-blade aperture diffraction starburst radiating from the sun/moon core
+        float sunAng = atan(dSun.y, dSun.x);
+        float spikes6 = pow(abs(cos(sunAng * 3.0 + 0.22)), 18.0);
+        float spikes12 = pow(abs(cos(sunAng * 6.0 - 0.15)), 28.0) * 0.45;
+        float starEnv = exp(-sunDist * 3.4) * (1.0 - smoothstep(0.0, 0.012, sunDist) * 0.25);
+        vec3 starCol = mix(sunTint, sunTint * vec3(1.06, 0.92, 1.12), clamp(sunDist * 2.2, 0.0, 1.0));
+        sunVeil += starCol * (spikes6 + spikes12) * starEnv * 0.34 * flareGain * sunOpen;
+
+        // Delicate horizontal anamorphic lens streak across the sun/moon
+        float anamLine = exp(-abs(dSun.y) * 54.0) * exp(-abs(dSun.x) * 2.2);
+        sunVeil += mix(sunTint, vec3(0.92, 0.96, 1.18), 0.35) * anamLine * 0.24 * flareGain * sunOpen;
+
+        // Iridescent circular lens-coating rainbow halo ring around the sun
+        float haloR = smoothstep(0.052, 0.0, abs(sunDist - 0.31));
+        float haloG = smoothstep(0.052, 0.0, abs(sunDist - 0.325));
+        float haloB = smoothstep(0.052, 0.0, abs(sunDist - 0.342));
+        sunVeil += vec3(haloR * 1.05, haloG * 0.94, haloB * 1.16) * 0.068 * flareGain * sunOpen;
+
+        // Multi-element optical-axis hexagonal lens ghosts with real chromatic dispersion
+        vec2 axis = vec2(0.5) - u_sunScreenUV;
+        vec2 pA = (fragTexCoord - (u_sunScreenUV + axis * 0.58)) * asp;
+        float gAr = hexBokeh(pA + axis * 0.006, 0.052, 0.018);
+        float gAg = hexBokeh(pA,                0.050, 0.018);
+        float gAb = hexBokeh(pA - axis * 0.006, 0.048, 0.018);
+        sunVeil += vec3(gAr * 1.10, gAg * 0.86, gAb * 0.98) * sunTint * 0.072 * flareGain * sunOpen;
+
+        vec2 pB = (fragTexCoord - (u_sunScreenUV + axis * 1.18)) * asp;
+        float gBr = hexBokeh(pB + axis * 0.008, 0.032, 0.008);
+        float gBg = hexBokeh(pB,                0.030, 0.008);
+        float gBb = hexBokeh(pB - axis * 0.008, 0.028, 0.008);
+        sunVeil += vec3(gBr * 0.72, gBg * 1.00, gBb * 1.22) * 0.095 * flareGain * sunOpen;
+
+        vec2 pC = (fragTexCoord - (u_sunScreenUV + axis * 1.65)) * asp;
+        float rC = length(pC);
+        float ringC = smoothstep(0.022, 0.0, abs(rC - 0.095)) + hexBokeh(pC, 0.092, 0.026) * 0.36;
+        vec3 colC = vec3(
+            smoothstep(0.024, 0.0, abs(rC - 0.092)) * 1.05,
+            smoothstep(0.024, 0.0, abs(rC - 0.097)) * 0.86,
+            smoothstep(0.024, 0.0, abs(rC - 0.103)) * 1.18
+        );
+        sunVeil += (colC * 0.078 + sunTint * ringC * 0.032) * flareGain * sunOpen;
+
+        vec2 pD = (fragTexCoord - (u_sunScreenUV + axis * 2.08)) * asp;
+        float gD = hexBokeh(pD, 0.018, 0.006);
+        sunVeil += sunTint * vec3(1.12, 0.96, 0.88) * gD * 0.11 * flareGain * sunOpen;
+    }
+
     if (u_hdrMode != 0) {
         vec3 col = hdr
+                 + sunVeil
                  + bloom * u_bloomIntensity
                  + anam * u_anamorphicTint * u_anamorphicStrength;
         col *= u_exposure;
         col = acesFilm(col);
         col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
         float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(l), col, 1.08);
+        col = mix(vec3(l), col, 1.08 + 0.06 * clamp(u_dreamBlur, 0.0, 1.0));
         float vig = 1.0 - smoothstep(0.22, 0.86, r2) * u_vignetteStrength;
         col *= vig;
         finalColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     } else {
         vec3 col = hdr
+                 + sunVeil * 0.88
                  + bloom * (u_bloomIntensity * 0.85)
                  + anam * u_anamorphicTint * (u_anamorphicStrength * 0.75);
         col *= u_exposure * 1.12;
         col = col / (vec3(1.0) + max(col - vec3(0.65), vec3(0.0)) * 0.55);
         col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
         float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(l), col, 1.06);
+        col = mix(vec3(l), col, 1.06 + 0.07 * clamp(u_dreamBlur, 0.0, 1.0));
         float vig = 1.0 - smoothstep(0.22, 0.86, r2) * u_vignetteStrength;
         col *= vig;
         finalColor = vec4(clamp(col, 0.0, 1.0), 1.0);

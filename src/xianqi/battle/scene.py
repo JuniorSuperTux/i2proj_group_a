@@ -312,7 +312,7 @@ class DuelScene(Scene):
         self.app.cinematic_mood = self.mood
         self.app.cinematic_letterbox = 0.0
         self.app.assets.light.set_directional_sun(self.mood, 0.0, 0.0, ortho_half=28.0)
-        self.backdrop_bundle = load_backdrop_bundle(self.app.assets, st.arena)
+        self.backdrop_bundle = load_backdrop_bundle(self.app.assets, st.arena, env=self.env)
         self.lights_model = load_arena_lights_model(self.app.assets, self.env, st.arena)
         self.motes = AmbientMotes(count=90, seed=s.seed & 0xFFFF)
         self._letterbox_t = 0.0

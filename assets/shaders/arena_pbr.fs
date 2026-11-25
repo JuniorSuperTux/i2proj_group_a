@@ -94,9 +94,9 @@ float ign(vec2 p) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-vec3 perturbNormal(vec3 N, vec2 uv) {
+vec3 perturbNormal(vec3 N, vec2 uv, float strength) {
     vec3 mapN = texture(texture2, uv).xyz * 2.0 - 1.0;
-    mapN.xy *= 0.85;
+    mapN.xy *= 0.85 * strength;
     vec3 dp1 = dFdx(fragPosition);
     vec3 dp2 = dFdy(fragPosition);
     vec2 duv1 = dFdx(uv);
@@ -241,8 +241,10 @@ void main() {
     float dist = length(toView);
     vec3 V = toView / max(dist, 1e-4);
     vec3 Ng = normalize(fragNormal);
-    float nrmCut = (u_quality >= 3) ? 1000.0 : ((u_quality == 2) ? 20.0 : 14.0);
-    vec3 N = (u_hasNormalMap != 0 && u_quality > 0 && dist < nrmCut) ? perturbNormal(Ng, fragTexCoord) : Ng;
+    float nrmFade = (u_quality >= 3) ? 1.0
+                  : ((u_quality == 2) ? (1.0 - smoothstep(28.0, 54.0, dist))
+                                      : (1.0 - smoothstep(18.0, 34.0, dist)));
+    vec3 N = (u_hasNormalMap != 0 && u_quality > 0 && nrmFade > 0.002) ? perturbNormal(Ng, fragTexCoord, nrmFade) : Ng;
     float NdotV = max(dot(N, V), 0.0);
 
     float rough = clamp(u_roughness, 0.08, 0.96);

@@ -64,6 +64,10 @@ class AtmospherePreset:
     # Ambient drifting air particles
     mote_color: tuple[int, int, int]
     mote_rise: float                            # Vertical drift speed (+ rises like embers)
+    # Optional toned-down cinematic Pro-Mist sunlight softness & horizon DoF blur (0 = off)
+    dream_blur: float = 0.0
+    # Physical camera lens sunlight/moonlight flare artifacts (active across ALL battlefields!)
+    lens_flare: float = 0.95
 
 
 _BASE_BY_ENV: dict[Env, dict] = {
@@ -134,6 +138,8 @@ _BASE_BY_ENV: dict[Env, dict] = {
         monument_glow=(0.28, 1.25, 1.65),
         mote_color=(150, 228, 255),
         mote_rise=0.14,
+        dream_blur=0.28,
+        lens_flare=0.92,
     ),
     Env.LAVA: dict(
         name="Volcanic Cinder Dusk",
@@ -168,6 +174,8 @@ _BASE_BY_ENV: dict[Env, dict] = {
         monument_glow=(1.65, 0.44, 0.10),
         mote_color=(255, 140, 56),
         mote_rise=0.72,
+        dream_blur=0.32,
+        lens_flare=0.96,
     ),
 }
 
@@ -194,6 +202,119 @@ _ARENA_TWEAKS: dict[Arena, dict] = {
 }
 
 
+# Curated per-(Env, Arena) artistic atmosphere overrides (entire Sky Dreamcore lineup!)
+_ENV_ARENA_OVERRIDES: dict[tuple[Env, Arena], dict] = {
+    (Env.SKY, Arena.IMPERIAL_PALACE): dict(
+        name="Celestial Pastel Pantheon",
+        sun_dir=_norm3(0.46, 0.24, -0.85),
+        sun_color=(1.26, 1.00, 0.84),
+        sun_intensity=1.24,
+        sky_ambient=(0.24, 0.34, 0.68),
+        ground_bounce=(0.44, 0.34, 0.56),
+        rim_color=(1.34, 0.96, 1.04),
+        rim_strength=1.18,
+        sky_tex_key="sky",
+        sky_zenith=(0.12, 0.24, 0.58),
+        sky_mid=(0.38, 0.36, 0.68),
+        sky_horizon=(1.02, 0.72, 0.76),
+        sky_cloud_lit=(1.20, 0.92, 0.90),
+        sky_cloud_dark=(0.24, 0.28, 0.52),
+        sky_exposure=0.94,
+        sky_star_strength=0.34,
+        fog_color=(0.48, 0.42, 0.66),
+        fog_sun_color=(1.14, 0.86, 0.84),
+        fog_density=0.0033,
+        fog_height_falloff=0.078,
+        fog_base_y=-2.2,
+        fog_max_opacity=0.76,
+        bloom_threshold=0.98,
+        bloom_intensity=0.44,
+        anamorphic_tint=(1.12, 0.86, 0.96),
+        anamorphic_strength=0.40,
+        godray_strength=0.38,
+        exposure=1.01,
+        vignette_strength=0.25,
+        monument_glow=(1.40, 1.12, 0.94),
+        mote_color=(255, 232, 210),
+        mote_rise=0.20,
+        dream_blur=0.72,
+        lens_flare=1.0,
+    ),
+    (Env.SKY, Arena.RIVERSIDE): dict(
+        name="Opal Aurora Dreamcore",
+        sun_dir=_norm3(0.50, 0.25, -0.83),
+        sun_color=(1.16, 1.00, 1.10),
+        sun_intensity=1.22,
+        sky_ambient=(0.22, 0.40, 0.70),
+        ground_bounce=(0.34, 0.48, 0.64),
+        rim_color=(0.94, 1.18, 1.38),
+        rim_strength=1.20,
+        sky_tex_key="sky",
+        sky_zenith=(0.10, 0.24, 0.56),
+        sky_mid=(0.30, 0.48, 0.74),
+        sky_horizon=(0.90, 0.74, 0.94),
+        sky_cloud_lit=(1.12, 0.96, 1.12),
+        sky_cloud_dark=(0.20, 0.34, 0.58),
+        sky_exposure=0.94,
+        sky_star_strength=0.42,
+        fog_color=(0.42, 0.50, 0.72),
+        fog_sun_color=(0.98, 0.86, 1.06),
+        fog_density=0.0038,
+        fog_height_falloff=0.080,
+        fog_base_y=-1.2,
+        fog_max_opacity=0.78,
+        bloom_threshold=0.98,
+        bloom_intensity=0.42,
+        anamorphic_tint=(0.86, 1.02, 1.24),
+        anamorphic_strength=0.38,
+        godray_strength=0.36,
+        exposure=1.02,
+        vignette_strength=0.24,
+        monument_glow=(0.86, 1.26, 1.44),
+        mote_color=(214, 242, 255),
+        mote_rise=0.16,
+        dream_blur=0.74,
+        lens_flare=1.0,
+    ),
+    (Env.SKY, Arena.BATTLE_SCARRED_LAND): dict(
+        name="Liminal Pastel Dreamcore",
+        sun_dir=_norm3(0.54, 0.25, -0.80),
+        sun_color=(1.22, 0.96, 0.92),
+        sun_intensity=1.24,
+        sky_ambient=(0.30, 0.38, 0.68),
+        ground_bounce=(0.50, 0.38, 0.58),
+        rim_color=(1.32, 0.88, 1.10),
+        rim_strength=1.20,
+        sky_tex_key="sky",
+        sky_zenith=(0.15, 0.28, 0.62),
+        sky_mid=(0.44, 0.38, 0.70),
+        sky_horizon=(1.02, 0.72, 0.84),
+        sky_cloud_lit=(1.18, 0.92, 0.98),
+        sky_cloud_dark=(0.28, 0.30, 0.56),
+        sky_exposure=0.94,
+        sky_star_strength=0.28,
+        fog_color=(0.52, 0.44, 0.68),
+        fog_sun_color=(1.10, 0.84, 0.92),
+        fog_density=0.0034,
+        fog_height_falloff=0.078,
+        fog_base_y=-2.0,
+        fog_max_opacity=0.76,
+        bloom_threshold=0.96,
+        bloom_intensity=0.44,
+        anamorphic_tint=(1.10, 0.80, 1.00),
+        anamorphic_strength=0.40,
+        godray_strength=0.38,
+        exposure=1.01,
+        vignette_strength=0.25,
+        monument_glow=(1.38, 1.10, 1.28),
+        mote_color=(255, 224, 246),
+        mote_rise=0.18,
+        dream_blur=0.78,
+        lens_flare=1.0,
+    ),
+}
+
+
 def _rotate_y(v: tuple[float, float, float], ang: float) -> tuple[float, float, float]:
     c, s = math.cos(ang), math.sin(ang)
     return _norm3(v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c)
@@ -201,6 +322,8 @@ def _rotate_y(v: tuple[float, float, float], ang: float) -> tuple[float, float, 
 
 def get_atmosphere(env: Env, arena: Arena | None = None) -> AtmospherePreset:
     """Return the tailored cinematic AtmospherePreset for a combat arena + battlefield."""
+    if arena is not None and (env, arena) in _ENV_ARENA_OVERRIDES:
+        return AtmospherePreset(**_ENV_ARENA_OVERRIDES[(env, arena)])
     base = dict(_BASE_BY_ENV.get(env, _BASE_BY_ENV[Env.SKY]))
     if arena is not None and arena in _ARENA_TWEAKS:
         tw = _ARENA_TWEAKS[arena]
@@ -284,6 +407,12 @@ _ARENA_LIGHTS: dict[tuple[Env, Arena], list[tuple[float, float, float, float, fl
         (  0.00, 3.40,-13.00, 20.0, 1.00, 0.72, 0.16, 2.35),
         # Colossal Horizon Ringed Yellow Planet (broad warm solar-gold illumination!)
         ( 19.00,14.50,-34.00, 68.0, 1.00, 0.74, 0.16, 13.5),
+    ],
+    (Env.SKY, Arena.BATTLE_SCARRED_LAND): [
+        # Opalescent Dreamcore Crater Crystals (subtle lavender-pearl local shimmer)
+        (  7.20, 1.45,  5.80, 11.5, 0.86, 0.64, 1.00, 0.85),
+        # Luminous Pastel Dream Moon / Horizon Shattered Star (soft warm peach-rose corona)
+        (-16.00,13.50,-33.00, 56.0, 1.00, 0.82, 0.88, 2.50),
     ],
     (Env.SEA, Arena.IMPERIAL_PALACE): [
         # 4 Alternating Hero Nautilus Pillar Orbs (glowing aqua pearls with real point-light shadows!)
