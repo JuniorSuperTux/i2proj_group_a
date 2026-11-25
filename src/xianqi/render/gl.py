@@ -382,6 +382,7 @@ def render_to_texture(width: int, height: int, draw_fn, mipmaps: bool = True, fl
     if mipmaps:
         rl.gen_texture_mipmaps(tex)
         rl.set_texture_filter(tex, rl.TEXTURE_FILTER_TRILINEAR)
+        rl.set_texture_filter(tex, rl.TEXTURE_FILTER_ANISOTROPIC_16X)
     else:
         rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
     return tex

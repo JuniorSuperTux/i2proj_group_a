@@ -338,7 +338,10 @@ def upload_arena_texture(assets, tex_key: str, img) -> None:
     tex = C.LoadTextureFromImage(img)
     rl.gen_texture_mipmaps(tex)
     C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+    # Raylib's TEXTURE_FILTER_ANISOTROPIC_16X only sets GL_TEXTURE_MAX_ANISOTROPY_EXT and leaves
+    # MIN/MAG at GL_NEAREST unless TEXTURE_FILTER_TRILINEAR is applied first!
     C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
+    C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
     tex_cache[tex_key] = tex
     C.UnloadImage(img)
 
@@ -364,6 +367,7 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
                 rl.gen_texture_mipmaps(tex)
                 C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
                 C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
+                C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
                 local_textures[tex_key] = tex
             C.UnloadImage(img)
     cpu_data["decoded_images"].clear()

@@ -254,17 +254,17 @@ void main() {
     // 3. 3D Screen-Space Ray-Marched Reflections (SSR) with Binary Refinement
     //    Linear clip-space interpolation eliminates all 33 loop matrix multiplies.
     // -----------------------------------------------------------------------
-    vec3 Nrefl = N;
-    if (N.y > 0.78) {
-        Nrefl = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.55));
-    }
+    // Smooth transition on undulating hill slopes (no hard binary N.y > 0.78 reflection step!)
+    float horizFactor = smoothstep(0.68, 0.88, N.y);
+    vec3 Nrefl = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.55 * horizFactor));
     vec3 R = reflect(-V, Nrefl);
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.0);
-    bool isHorizontal = N.y > 0.78;
-    float reflStrength = isHorizontal
-                       ? clamp(0.20 + 0.42 * fresnel, 0.0, 0.58)
-                       : clamp(0.06 + 0.44 * fresnel, 0.0, 0.48);
+    float reflStrength = mix(
+        clamp(0.06 + 0.44 * fresnel, 0.0, 0.48),
+        clamp(0.20 + 0.42 * fresnel, 0.0, 0.58),
+        horizFactor
+    );
     if (!fullRT) reflStrength *= 1.0 - smoothstep(20.0, 28.0, viewDist);
 
     vec3 ssrCol = vec3(0.0);

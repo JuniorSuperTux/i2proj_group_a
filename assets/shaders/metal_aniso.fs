@@ -142,12 +142,14 @@ vec3 perturbNormal(vec3 N, vec3 V, vec2 uv) {
     vec3 dp2 = dFdy(fragPosition);
     vec2 duv1 = dFdx(uv);
     vec2 duv2 = dFdy(uv);
-    vec3 dp2perp = cross(dp2, N);
-    vec3 dp1perp = cross(N, dp1);
-    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
-    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    vec3 dp2perp = cross(dp2, N) * 1024.0;
+    vec3 dp1perp = cross(N, dp1) * 1024.0;
+    vec2 duv1s = duv1 * 1024.0;
+    vec2 duv2s = duv2 * 1024.0;
+    vec3 T = dp2perp * duv1s.x + dp1perp * duv2s.x;
+    vec3 B = dp2perp * duv1s.y + dp1perp * duv2s.y;
     float maxL = max(dot(T, T), dot(B, B));
-    if (maxL < 1e-8) return N;
+    if (maxL < 1e-12) return N;
     float invmax = inversesqrt(maxL);
     return normalize(mat3(T * invmax, B * invmax, N) * mapN);
 }
