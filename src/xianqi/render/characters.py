@@ -40,8 +40,13 @@ from .gl import ShaderProgram
 
 MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
 CROSSFADE_SEC = 0.12
-CLIMB_TRANSITION_CLIPS = {"Anim_Climb_Enter", "Anim_Climb_Exit"}
+COMBO_CHAIN_FADE = 0.14          # smooth pose-to-pose flow between consecutive attacks
+IDLE_RECOVER_FADE = 0.34         # graceful smoothstep ease back to neutral idle after attacks
+MOVE_RECOVER_FADE = 0.20         # smooth ease from attack follow-through into walk/run
+CLIMB_TRANSITION_CLIPS = {"Anim_Climb_Enter", "Anim_Climb_Exit", "Anim_Aim_Enter"}
 CLIMB_TRANSITION_FADE = 0.07
+COMBAT_CLIPS_PREFIX = ("Anim_Combo_", "Anim_Bow_", "Anim_Special_", "Anim_Aim_", "Anim_Air_Swing",
+                       "Anim_Cannon_Fire", "Anim_Ult_Cast", "Anim_Throw")
 GRIP_CLEAR = 0.08            # melee hit boxes start this far past the grip (weapon-local m)
 TEAM_RGB = {Side.RED: (1.0, 0.16, 0.29), Side.BLACK: (0.0, 0.9, 1.0)}
 
@@ -604,6 +609,7 @@ class CharacterRig:
         self.prev_time = 0.0
         self.fade = 1.0
         self.fade_sec = CROSSFADE_SEC
+        self.pose_hold_t = 0.0       # brief combat follow-through linger before easing back to Idle
         self.speed = 1.0
         self.frozen = False
 
@@ -641,6 +647,15 @@ class CharacterRig:
         # The General's two burning chains, simulated from the hands (19.5).
         self.chain_mode = "idle"
         self.bow_drawn = False
+        self.bow_draw_t = 0.0
+        self.bow_charge = 0.0
+        self.bow_full_t = 0.0
+        self.bow_ult = False
+        self.bow_aim_target = None
+        self.bow_tip_world = None
+        self.bow_combo_step = -1
+        self.bow_combo_nocked = False
+        self.bow_vfx_t = 0.0
         self.war_chains: list[VerletChain] = []
         self._war_chains = False             # the General now fights with a spear (23)
         self.update_pose(0.0)
@@ -977,11 +992,37 @@ class CharacterRig:
             mats[idx] = d_b
 
     # -- animation -----------------------------------------------------------------
+    @staticmethod
+    def _is_combat_clip(clip: str | None) -> bool:
+        return bool(clip) and clip.startswith(COMBAT_CLIPS_PREFIX)
+
     def play(self, clip: str, restart: bool = True, speed: float = 1.0) -> None:
         if clip == self.clip and not restart:
             return
-        self.fade_sec = CLIMB_TRANSITION_FADE if (clip in CLIMB_TRANSITION_CLIPS or self.clip in CLIMB_TRANSITION_CLIPS) else CROSSFADE_SEC
-        self.prev_clip, self.prev_time = self.clip, self.clip_time
+        from_combat = self._is_combat_clip(self.clip)
+        to_combat = self._is_combat_clip(clip)
+        if clip in CLIMB_TRANSITION_CLIPS or self.clip in CLIMB_TRANSITION_CLIPS:
+            self.fade_sec = CLIMB_TRANSITION_FADE
+            self.pose_hold_t = 0.0
+        elif from_combat and clip == "Anim_Idle":
+            # Hold combat follow-through stance briefly (so next combo click never drops to idle!),
+            # then gracefully smoothstep back to neutral idle over IDLE_RECOVER_FADE.
+            self.fade_sec = IDLE_RECOVER_FADE
+            self.pose_hold_t = 0.42 if self.family == "bow" else 0.18
+        elif from_combat and clip in ("Anim_Walk", "Anim_Run"):
+            self.fade_sec = MOVE_RECOVER_FADE
+            self.pose_hold_t = 0.0
+        elif from_combat and to_combat:
+            self.fade_sec = COMBO_CHAIN_FADE
+            self.pose_hold_t = 0.0
+        else:
+            self.fade_sec = CROSSFADE_SEC
+            self.pose_hold_t = 0.0
+        # Preserve the held combat pose if interrupted mid-hold before the blend back to Idle started
+        if self.pose_hold_t <= 0.0 and self.prev_clip and self.fade < 0.05 and self._is_combat_clip(self.prev_clip):
+            pass  # keep prev_clip / prev_time as the true source pose!
+        else:
+            self.prev_clip, self.prev_time = self.clip, self.clip_time
         self.clip = clip
         self.clip_time = 0.0
         self.speed = speed
@@ -1020,7 +1061,10 @@ class CharacterRig:
             self.clip_time += dt * self.speed
             if self.prev_clip:
                 self.prev_time += dt
-            self.fade = min(1.0, self.fade + dt / max(1e-3, self.fade_sec))
+            if self.pose_hold_t > 0.0:
+                self.pose_hold_t = max(0.0, self.pose_hold_t - dt)
+            else:
+                self.fade = min(1.0, self.fade + dt / max(1e-3, self.fade_sec))
         clips = self.assets.clips[self.family]
         cur = clips[self.clip]
         legs_local = None
@@ -1033,8 +1077,10 @@ class CharacterRig:
             legs_local = [(b, compose(transform_to_matrix(pose[b]), hip_inv)) for b in self._legs]
         if self.prev_clip and self.fade < 1.0:
             prev = clips[self.prev_clip]
+            # Cubic smoothstep blend feels much more natural & less robotic than raw linear fade
+            f_blend = self.fade * self.fade * (3.0 - 2.0 * self.fade)
             C.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),
-                                     cur, self._frame_of(self.clip, self.clip_time), self.fade)
+                                     cur, self._frame_of(self.clip, self.clip_time), f_blend)
         else:
             C.UpdateModelAnimation(self.model, cur, self._frame_of(self.clip, self.clip_time))
         if legs_local is not None:
@@ -1441,26 +1487,117 @@ class CharacterRig:
         self._draw_bow_string()
 
     def _draw_bow_string(self) -> None:
-        """Bow string + nocked arrow (20.3): pulled back to the right hand while aiming."""
+        """3D bowstring + nocked arrow(s). Charge ring/emblem sigil is rendered by VFXSystem."""
+        self.bow_vfx_t += 1.0 / 60.0
+        self.bow_tip_world = None
         for part in self.weapons:
             tips = part.meta.get("bow_tips")
             if not tips or part.matrix is None or not self.part_visible(part):
                 continue
             a, b = (xform_point(part.matrix, t) for t in tips)
+            string_col = (246, 234, 198, 255)
+            fletch_col = (255, 58, 86, 255) if self.side is Side.RED else (35, 225, 255, 255)
+
+            def _draw_arrow_mesh(p_nock, d_vec, p_rest, ult_on: bool, full_on: bool) -> tuple:
+                p_head = add(p_rest, mul(d_vec, 0.32))
+                p_tip = add(p_head, mul(d_vec, 0.14))
+                shaft_c = (245, 250, 255, 255) if (ult_on or full_on) else (238, 208, 146, 255)
+                head_c = (255, 248, 224, 255) if (full_on or ult_on) else (235, 240, 248, 255)
+                C.DrawCylinderEx(p_nock, p_head, 0.0115, 0.0115, 6, shaft_c)
+                C.DrawCylinderEx(p_head, p_tip, 0.032, 0.0, 6, head_c)
+                C.DrawCylinderEx(sub(p_head, mul(d_vec, 0.038)), p_head, 0.016, 0.016, 6, (255, 208, 96, 255))
+                ref = (0.0, 1.0, 0.0) if abs(d_vec[1]) < 0.9 else (1.0, 0.0, 0.0)
+                u_v = norm((d_vec[1] * ref[2] - d_vec[2] * ref[1],
+                            d_vec[2] * ref[0] - d_vec[0] * ref[2],
+                            d_vec[0] * ref[1] - d_vec[1] * ref[0]))
+                v_v = norm((d_vec[1] * u_v[2] - d_vec[2] * u_v[1],
+                            d_vec[2] * u_v[0] - d_vec[0] * u_v[2],
+                            d_vec[0] * u_v[1] - d_vec[1] * u_v[0]))
+                f0 = add(p_nock, mul(d_vec, 0.03))
+                f1 = add(p_nock, mul(d_vec, 0.16))
+                for vane_i in range(3):
+                    ang = vane_i * (2.0 * math.pi / 3.0) + 0.4
+                    rad = add(mul(u_v, math.cos(ang)), mul(v_v, math.sin(ang)))
+                    p_out = add(add(p_nock, mul(d_vec, 0.06)), mul(rad, 0.038))
+                    C.DrawCylinderEx(f0, p_out, 0.004, 0.0085, 4, fletch_col)
+                    C.DrawCylinderEx(p_out, f1, 0.0085, 0.003, 4, fletch_col)
+                return p_head, p_tip
+
             if self.bow_drawn and part.dropped is None:
+                draw_u = max(0.0, min(1.0, getattr(self, "bow_draw_t", 1.0)))
+                rest = xform_point(part.matrix, (-0.035, -0.02, 0.055))
+                if draw_u < 0.30:
+                    C.DrawCylinderEx(a, b, 0.0045, 0.0045, 5, string_col)
+                    # Anchor sigil smoothly at the bow rest even during the early lift-in
+                    self.bow_tip_world = add(rest, mul(self.forward(), 0.22))
+                    continue
+                nock_raw = self.bone_world("Hand_R")
+                mid_str = mul(add(a, b), 0.5)
+                pull_k = min(1.0, (draw_u - 0.30) / 0.28)
+                nock = add(mul(mid_str, 1.0 - pull_k), mul(nock_raw, pull_k))
+                C.DrawCylinderEx(a, nock, 0.0048, 0.0048, 5, string_col)
+                C.DrawCylinderEx(nock, b, 0.0048, 0.0048, 5, string_col)
+
+                raw_vec = sub(rest, nock)
+                raw_len = math.sqrt(raw_vec[0] ** 2 + raw_vec[1] ** 2 + raw_vec[2] ** 2)
+                d_pose = norm(raw_vec) if raw_len > 0.08 else self.forward()
+                d = d_pose
+                if self.bow_aim_target is not None:
+                    to_tgt = sub(self.bow_aim_target, rest)
+                    if math.sqrt(to_tgt[0] ** 2 + to_tgt[1] ** 2 + to_tgt[2] ** 2) > 0.8:
+                        d_tgt = norm(to_tgt)
+                        if d_tgt[0] * d_pose[0] + d_tgt[1] * d_pose[1] + d_tgt[2] * d_pose[2] > 0.65:
+                            d = d_tgt
+                draw_len = max(0.32, raw_len)
+                nock_arrow = sub(rest, mul(d, draw_len))
+
+                chg = max(0.0, min(1.0, self.bow_charge))
+                ult = bool(self.bow_ult)
+                head, tip = _draw_arrow_mesh(nock_arrow, d, rest, ult, chg >= 0.96)
+                # Center the shader-driven shrinking ring -> shining emblem right on the arrowhead!
+                self.bow_tip_world = add(head, mul(d, 0.07))
+
+                # Sleek luminous sheen along the taut bowstring and arrow shaft
+                if ult:
+                    glow = (255, 95, 65) if self.side is Side.RED else (55, 235, 255)
+                else:
+                    glow = (255, 222, 60) if self.side is Side.RED else (140, 255, 92)
+                C.rlDisableDepthMask()
+                C.BeginBlendMode(C.BLEND_ADDITIVE)
+                str_a = int(35 + 110 * chg)
+                C.DrawCylinderEx(a, nock, 0.008, 0.008, 5, (*glow, str_a))
+                C.DrawCylinderEx(nock, b, 0.008, 0.008, 5, (*glow, str_a))
+                C.DrawCylinderEx(nock_arrow, tip, 0.015 + 0.008 * chg, 0.020 + 0.012 * chg, 6, (*glow, int(45 + 95 * chg)))
+                C.EndBlendMode()
+                C.rlEnableDepthMask()
+            elif self.bow_combo_nocked and part.dropped is None:
+                # Hip-fire combo draw frames: show taut string + nocked arrow (tight small triangle on Combo 3!)
                 nock = self.bone_world("Hand_R")
-                C.DrawLine3D(a, nock, (235, 225, 200, 255))
-                C.DrawLine3D(nock, b, (235, 225, 200, 255))
-                grip = xform_point(part.matrix, (0.0, 0.0, 0.0))
-                d = norm(sub(grip, nock))
-                head = add(grip, mul(d, 0.18))
-                C.DrawCylinderEx(nock, head, 0.008, 0.008, 5, (120, 80, 40, 255))
-                C.DrawCylinderEx(head, add(head, mul(d, 0.09)), 0.022, 0.0, 6, (200, 205, 215, 255))
-                for k in (-1, 1):                              # fletching
-                    off = (0.0, 0.025 * k, 0.0)
-                    C.DrawLine3D(add(nock, off), add(add(nock, mul(d, 0.12)), (0.0, 0.0, 0.0)), (220, 40, 50, 255))
+                rest = xform_point(part.matrix, (-0.035, -0.02, 0.055))
+                C.DrawCylinderEx(a, nock, 0.0048, 0.0048, 5, string_col)
+                C.DrawCylinderEx(nock, b, 0.0048, 0.0048, 5, string_col)
+                raw_vec = sub(rest, nock)
+                raw_len = math.sqrt(raw_vec[0] ** 2 + raw_vec[1] ** 2 + raw_vec[2] ** 2)
+                d_base = norm(raw_vec) if raw_len > 0.08 else self.forward()
+                if self.bow_combo_step == 2:
+                    ref = (0.0, 1.0, 0.0) if abs(d_base[1]) < 0.92 else (1.0, 0.0, 0.0)
+                    r_b = norm((d_base[1] * ref[2] - d_base[2] * ref[1],
+                                d_base[2] * ref[0] - d_base[0] * ref[2],
+                                d_base[0] * ref[1] - d_base[1] * ref[0]))
+                    u_b = norm((r_b[1] * d_base[2] - r_b[2] * d_base[1],
+                                r_b[2] * d_base[0] - r_b[0] * d_base[2],
+                                r_b[0] * d_base[1] - r_b[1] * d_base[0]))
+                    tri = ((0.0, 0.024, 0.0, 0.055), (-0.022, -0.014, -0.048, -0.032), (0.022, -0.014, 0.048, -0.032))
+                    for dx_a, dy_a, ox, oy in tri:
+                        off = add(mul(r_b, ox), mul(u_b, oy))
+                        d_i = norm(add(d_base, add(mul(r_b, dx_a), mul(u_b, dy_a))))
+                        p_n = add(nock, mul(off, 0.5))
+                        p_r = add(add(nock, mul(d_i, max(0.36, raw_len))), off)
+                        _draw_arrow_mesh(p_n, d_i, p_r, bool(self.bow_ult), False)
+                else:
+                    _draw_arrow_mesh(nock, d_base, add(nock, mul(d_base, max(0.36, raw_len))), bool(self.bow_ult), False)
             else:
-                C.DrawLine3D(a, b, (235, 225, 200, 255))
+                C.DrawCylinderEx(a, b, 0.0042, 0.0042, 5, string_col)
 
     def draw_weapons(self) -> None:
         prog = self.assets.metal
@@ -1477,15 +1614,23 @@ class CharacterRig:
             if not self.part_visible(part):
                 continue
             prog.set_float("u_dissolve", 0.0 if part.dropped is not None else 1.0 - self.weapon_alpha)
+            is_bow = part.meta.get("bow_tips") is not None
             m = part.model
             for i in range(m.meshCount):
                 mi = m.meshMaterial[i]
                 mat = m.materials[mi]
                 mat.shader = prog.shader
-                prog.set_float("u_metallic", max(0.75, float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)))
+                raw_met = float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)
+                if is_bow and raw_met < 0.35:
+                    prog.set_float("u_metallic", raw_met)
+                    prog.set_float("u_roughness", 0.34)
+                else:
+                    prog.set_float("u_metallic", max(0.75, raw_met))
+                    prog.set_float("u_roughness", 0.12)
                 emissive = mi < len(part.emissive) and part.emissive[mi]
                 prog.set_float("u_emissive", 2.5 if emissive else 0.0)
                 C.DrawMesh(m.meshes[i], mat, part.matrix)
+        prog.set_float("u_roughness", 0.12)
         prog.set_float("u_dissolve", 0.0)
 
     def draw_chains(self) -> None:

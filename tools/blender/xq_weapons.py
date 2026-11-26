@@ -414,29 +414,55 @@ def arbalest():
 
 
 def longbow():
-    """Elephant (20.3): a recurve longbow held in the LEFT fist. Socket frame: limbs
-    along +-Y (the fist points up the bow), string side toward +Z (back at the
-    archer). The string and the nocked arrow are drawn at runtime from `bow_tips`."""
+    """Elephant (20.3): an ornate imperial recurve warbow held in the LEFT fist.
+    Socket frame: grip at origin, limbs along +-Y (-Y = top limb, +Y = bottom limb),
+    belly toward -Z (forward), string side toward +Z (back at the archer).
+    The string and nocked arrow are drawn at runtime from `bow_tips`."""
     b = Builder()
-    b.cyl("leather_straps", 0.09, -0.09, 0.026)                         # grip wrap
-    n = 10
+    b.cyl("leather_straps", 0.11, -0.11, 0.030)                          # thick leather-wrapped riser grip
+    # Sculpted golden riser collars, arrow-rest shelf & center crest
+    for s in (1, -1):
+        b.cyl("engraved_gold", s * 0.105, s * 0.135, 0.036, 0.033)
+        b.box("engraved_gold", (0.0, s * 0.14, -0.022), (0.068, 0.045, 0.026))
+    b.box("engraved_gold", (0.0, 0.0, -0.034), (0.062, 0.16, 0.024))     # riser belly plate
+    b.box("emissive_lava", (0.0, 0.0, -0.047), (0.026, 0.09, 0.012))     # glowing centerpiece rune
+    b.box("engraved_gold", (-0.028, -0.055, -0.015), (0.032, 0.018, 0.042))  # arrow rest shelf
+
+    n = 14
     for s in (1, -1):
         prev = None
         for i in range(n + 1):
             t = i / n
-            y = s * (0.09 + 0.66 * t)
-            z = 0.13 * t * t - 0.03 * math.sin(t * math.pi)              # recurve: bends back, tips flick out
+            y = s * (0.11 + 0.77 * t)
+            flick = max(0.0, (t - 0.68) / 0.32)
+            z = 0.22 * t * t - 0.055 * math.sin(t * math.pi) - 0.05 * flick * flick
             if prev is not None:
                 (py, pz) = prev
                 L = math.hypot(y - py, z - pz)
-                tmp_r = 0.022 * (1.0 - 0.55 * t)
-                b.box("wood_lacquer", (0.0, (y + py) / 2, (z + pz) / 2), (tmp_r * 1.6, L + 0.004, tmp_r),
-                      rot=(math.atan2(z - pz, y - py), 0, 0))
+                ang = math.atan2(z - pz, y - py)
+                w_x = 0.058 * (1.0 - 0.44 * t)
+                t_z = 0.034 * (1.0 - 0.46 * t)
+                cy, cz = (y + py) / 2, (z + pz) / 2
+                # Main lacquered crimson limb body
+                b.box("wood_lacquer", (0.0, cy, cz), (w_x, L + 0.006, t_z), rot=(ang, 0, 0))
+                # Gilded spine inlay along outer belly so limbs read cleanly from every angle
+                nx = -math.sin(ang) * s
+                nz = -math.cos(ang) * s
+                b.box("engraved_gold", (0.0, cy + nx * t_z * 0.42, cz + nz * t_z * 0.42),
+                      (w_x * 0.46, L + 0.004, t_z * 0.34), rot=(ang, 0, 0))
+                # Ornate limb bands & glowing ember inlays along the limbs
+                if i in (4, 8, 11):
+                    b.box("engraved_gold", (0.0, cy, cz), (w_x * 1.18, 0.028, t_z * 1.20), rot=(ang, 0, 0))
+                if i in (5, 9):
+                    b.box("emissive_lava", (0.0, cy + nx * t_z * 0.56, cz + nz * t_z * 0.56),
+                          (w_x * 0.28, L * 0.78, 0.010), rot=(ang, 0, 0))
             prev = (y, z)
-        b.sphere("engraved_gold", (0.0, s * 0.75, 0.10), 0.016)            # horn nocks
-    b.box("engraved_gold", (0.0, 0.0, -0.02), (0.05, 0.05, 0.02))
-    return b, dict(base=(0, 0.0, 0), tip=(0, -0.75, 0.10), width=0.06, thick=0.06, chains=[],
-                   muzzle=(0, 0.0, 0.02), bow_tips=[(0.0, 0.75, 0.10), (0.0, -0.75, 0.10)])
+        # Recurve horn siyah finial & golden nock
+        b.sphere("engraved_gold", (0.0, s * 0.88, 0.17), 0.024)
+        b.box("engraved_gold", (0.0, s * 0.915, 0.155), (0.024, 0.065, 0.018), rot=(s * -0.45, 0, 0))
+        b.sphere("emissive_lava", (0.0, s * 0.88, 0.145), 0.014)
+    return b, dict(base=(0, 0.0, 0), tip=(0, -0.88, 0.17), width=0.07, thick=0.07, chains=[],
+                   muzzle=(0, -0.04, -0.06), bow_tips=[(0.0, 0.88, 0.17), (0.0, -0.88, 0.17)])
 
 
 # piece -> list of (part_id, builder_fn, attach_bone, mirror_x, offset, rot_steps)

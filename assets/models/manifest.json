@@ -1186,6 +1186,18 @@
     "fps": 60,
     "loop": true
    },
+   "Anim_Climb_Enter": {
+    "file": "anims/bow/Anim_Climb_Enter.glb",
+    "frames": 25,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Climb_Exit": {
+    "file": "anims/bow/Anim_Climb_Exit.glb",
+    "frames": 25,
+    "fps": 60,
+    "loop": false
+   },
    "Anim_Block_Hold": {
     "file": "anims/bow/Anim_Block_Hold.glb",
     "frames": 31,
@@ -1234,14 +1246,26 @@
     "fps": 60,
     "loop": false
    },
-   "Anim_Climb_Enter": {
-    "file": "anims/bow/Anim_Climb_Enter.glb",
-    "frames": 25,
+   "Anim_Aim_Enter": {
+    "file": "anims/bow/Anim_Aim_Enter.glb",
+    "frames": 16,
     "fps": 60,
     "loop": false
    },
-   "Anim_Climb_Exit": {
-    "file": "anims/bow/Anim_Climb_Exit.glb",
+   "Anim_Bow_Combo_1": {
+    "file": "anims/bow/Anim_Bow_Combo_1.glb",
+    "frames": 19,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Bow_Combo_2": {
+    "file": "anims/bow/Anim_Bow_Combo_2.glb",
+    "frames": 21,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Bow_Combo_3": {
+    "file": "anims/bow/Anim_Bow_Combo_3.glb",
     "frames": 25,
     "fps": 60,
     "loop": false
@@ -1829,43 +1853,43 @@
    ],
    "blade_tip": [
     0.0,
-    0.1,
-    0.75
+    0.17,
+    0.88
    ],
    "obb": {
     "center": [
      0.0,
-     0.05,
-     0.375
+     0.085,
+     0.44
     ],
     "axis": [
      0.0,
-     0.13216,
-     0.99123
+     0.18967,
+     0.98185
     ],
     "half_extents": [
-     0.4083,
-     0.05,
-     0.05
+     0.4781,
+     0.055,
+     0.055
     ]
    },
    "chains": [],
    "muzzle": [
     0,
-    0.02,
-    -0.0
+    -0.06,
+    0.04
    ],
    "show": "always",
    "bow_tips": [
     [
      0.0,
-     0.1,
-     -0.75
+     0.17,
+     -0.88
     ],
     [
      0.0,
-     0.1,
-     0.75
+     0.17,
+     0.88
     ]
    ]
   },
