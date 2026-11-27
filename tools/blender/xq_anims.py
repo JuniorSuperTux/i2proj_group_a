@@ -48,7 +48,8 @@ FAMILY_CLIPS = {
     "polearm": COMMON_CLIPS + COMBO + ["Anim_Air_Swing", "Anim_Special_Plant", "Anim_Special_Plunge",
                                        "Anim_Special_Flurry", "Anim_Special_Slam"],
     "chains": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Chain_Whirl"],
-    "bow": COMMON_CLIPS + ["Anim_Aim_Hold", "Anim_Aim_Walk", "Anim_Bow_Shoot"],
+    "bow": COMMON_CLIPS + ["Anim_Aim_Enter", "Anim_Aim_Hold", "Anim_Aim_Walk", "Anim_Bow_Shoot",
+                           "Anim_Bow_Combo_1", "Anim_Bow_Combo_2", "Anim_Bow_Combo_3"],
     "cannon": COMMON_CLIPS + ["Anim_Cannon_Fire", "Anim_Nuke_Load"],
     "sword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spiral", "Anim_Throw"],
     "csword": COMMON_CLIPS + COMBO[:3] + ["Anim_Air_Swing", "Anim_Special_Spin"],
@@ -97,10 +98,11 @@ def guard_chains():
 
 
 def guard_bow():
-    # Bow carried low in the left hand (fist points up the bow, palm forward), right hand free.
-    hL = (V(0.26, -0.28, 1.00), V(0.0, -0.20, 0.98), V(0, -1, 0))
+    # Bow carried cleanly outside the left shoulder/cape so its full curved length
+    # and bowstring read unmistakably from the default third-person camera.
+    hL = (V(0.48, -0.26, 1.16), V(0.28, -0.32, 0.90).normalized(), V(0.35, -0.88, -0.32).normalized())
     hR = (V(-0.27, -0.10, 1.00), V(0.0, -0.45, -0.89), V(1, 0, 0))
-    return dict(hips=(0, 0.02, -0.06), spine=[("X", 4)], chest=[("Z", -4)], head=[("Z", 4)],
+    return dict(hips=(0, 0.02, -0.06), spine=[("X", 4)], chest=[("Z", -8)], head=[("Z", 8)],
                 hR=hR, hL=hL, fL=(0.16, -0.14, 0.09), fR=(-0.15, 0.16, 0.09), grip=1.0)
 
 
@@ -308,25 +310,156 @@ def _nuke_load_keys(g):
 
 
 def _bow(g):
-    """Drawn bow (20.3): bow arm straight out at shoulder height, string hand anchored
-    at the cheek with the elbow high and back; release snaps the string hand back."""
-    bow_hand = (V(0.12, -0.60, 1.44), V(0.0, -0.12, 0.99), V(0, -1, 0))
-    draw = (V(-0.04, -0.10, 1.52), V(0.0, -1.0, 0.0), V(1, 0, 0))
-    aim = P(g, hL=bow_hand, hR=draw, chest=[("Z", 10)], head=[("Z", -6), ("X", 4)], spine=[("X", 4)],
-            hips=(0, 0.03, -0.08), fL=(0.17, -0.22, 0.09), fR=(-0.15, 0.18, 0.09),
-            pole_R=(-0.55, 0.35, 1.60), pole_L=(0.40, 0.10, 1.20))
-    release = P(aim, hR=(V(-0.16, 0.12, 1.50), V(-0.3, 0.9, 0.0), V(1, 0, 0)),
-                hL=(V(0.13, -0.58, 1.47), V(0.0, -0.05, 1.0), V(0, -1, 0)), spine=[("X", 1)])
+    """Drawn bow (tight over-the-shoulder sideways archery stance):
+    - Pelvis & chest opened right (-62 deg total sideways archery stance) so the left
+      shoulder points straight at the target and the right shoulder/elbow clear the
+      over-the-right-shoulder camera sightline.
+    - Bow canted diagonally 38 deg (top limb tilted inward/right) so both limbs, the
+      drawn string V, and the full nocked arrow sit clearly visible beside the crosshair.
+    - Draw hand anchored beside the right cheek straight behind the bow grip so the
+      nocked arrow points dead straight along -Y toward the reticle."""
+    chest_yaw_rad = math.radians(-62.0)   # hipsrot(-22) + spine(-14) + chest(-26)
+    inv_z = Matrix.Rotation(-chest_yaw_rad, 3, "Z")
+    cant = math.radians(38.0)
+    bow_d_world = V(-math.sin(cant), -0.04, math.cos(cant)).normalized()
+    bow_n_world = V(0.0, -1.0, 0.0)
+    bow_d_local = (inv_z @ bow_d_world).normalized()
+    bow_n_local = (inv_z @ bow_n_world).normalized()
+    draw_d_local = (inv_z @ V(0.0, -1.0, 0.0)).normalized()
+    draw_n_local = (inv_z @ V(1.0, 0.0, 0.0)).normalized()
+    rel_d_local = (inv_z @ V(-0.35, 0.92, 0.08)).normalized()
+
+    bow_ahL = (V(-0.17, -0.58, 1.44), bow_d_local, bow_n_local)
+    draw_ahR = (V(-0.15, -0.06, 1.50), draw_d_local, draw_n_local)
+    rel_ahR = (V(-0.28, 0.16, 1.51), rel_d_local, draw_n_local)
+    rel_ahL = (V(-0.15, -0.56, 1.47), (inv_z @ V(-math.sin(cant) * 0.9, 0.04, math.cos(cant))).normalized(), bow_n_local)
+
+    aim = P(g, ahL=bow_ahL, ahR=draw_ahR, ik_bend=True,
+            hipsrot=[("Z", -22)], spine=[("X", 2), ("Z", -14)], chest=[("Z", -26)],
+            head=[("Z", 60), ("X", 2)],
+            hips=(0.0, 0.03, -0.07), fL=(0.14, -0.28, 0.09), fR=(-0.18, 0.24, 0.09),
+            apole_R=(-0.05, 0.95, 0.20), apole_L=(0.55, -0.22, 1.15))
+    # Dedicated raise-nock-draw transition (15 frames = 0.25 s at 60 fps) so switching
+    # into aim ALWAYS plays a clear, fluid draw animation whether idle or moving.
+    inv_mid = Matrix.Rotation(-math.radians(-33.0), 3, "Z")
+    cant_mid = math.radians(20.0)
+    lift_d_local = (inv_mid @ V(-math.sin(cant_mid), -0.14, math.cos(cant_mid)).normalized()).normalized()
+    lift_n_local = (inv_mid @ V(0.10, -0.99, -0.08).normalized()).normalized()
+    lift = P(g, ik_bend=True,
+             ahL=(V(0.12, -0.48, 1.32), lift_d_local, lift_n_local),
+             ahR=(V(-0.04, -0.34, 1.38), (inv_mid @ V(0.20, -0.96, 0.18).normalized()).normalized(), draw_n_local),
+             hipsrot=[("Z", -12)], spine=[("X", 3), ("Z", -7)], chest=[("Z", -14)],
+             head=[("Z", 31), ("X", 2)],
+             hips=(0.0, 0.02, -0.065), fL=(0.15, -0.20, 0.09), fR=(-0.16, 0.20, 0.09),
+             apole_R=(-0.22, 0.72, 0.35), apole_L=(0.50, -0.20, 1.12))
+
+    inv_pull = Matrix.Rotation(-math.radians(-54.0), 3, "Z")
+    cant_pull = math.radians(33.0)
+    pull_d_local = (inv_pull @ V(-math.sin(cant_pull), -0.06, math.cos(cant_pull)).normalized()).normalized()
+    pull_n_local = (inv_pull @ V(0.0, -1.0, 0.0)).normalized()
+    pull = P(aim,
+             ahL=(V(-0.13, -0.56, 1.42), pull_d_local, pull_n_local),
+             ahR=(V(-0.13, -0.22, 1.47), (inv_pull @ V(0.0, -1.0, 0.0)).normalized(), (inv_pull @ V(1.0, 0.0, 0.0)).normalized()),
+             hipsrot=[("Z", -19)], spine=[("X", 2), ("Z", -12)], chest=[("Z", -23)],
+             head=[("Z", 52), ("X", 2)],
+             apole_R=(-0.10, 0.88, 0.24), apole_L=(0.54, -0.22, 1.14))
+
+    release = P(aim, ahR=rel_ahR, ahL=rel_ahL, spine=[("X", 0), ("Z", -16)], chest=[("Z", -30)])
+
+    # ── 3-hit continuous hip-fire bow combo (distinct stances + 3-arrow triangle finisher) ──
+    # Clips end in poised archery follow-through stances (not low side-carry `g`) so
+    # continuous combos flow smoothly without abruptly dropping the bow to the side.
+    # Combo 1 (18 frames): brisk upright snap-shot (bow canted 24 deg, quick forward step)
+    c1_inv = Matrix.Rotation(-math.radians(-42.0), 3, "Z")
+    c1_cant = math.radians(24.0)
+    c1_d = (c1_inv @ V(-math.sin(c1_cant), -0.05, math.cos(c1_cant)).normalized()).normalized()
+    c1_n = (c1_inv @ V(0.0, -1.0, 0.0)).normalized()
+    c1_ready = P(g, ik_bend=True,
+                 ahL=(V(-0.02, -0.52, 1.36), c1_d, c1_n),
+                 ahR=(V(-0.14, -0.26, 1.40), (c1_inv @ V(0.0, -1.0, 0.0)).normalized(), (c1_inv @ V(1.0, 0.0, 0.0)).normalized()),
+                 hipsrot=[("Z", -12)], spine=[("X", 4), ("Z", -8)], chest=[("Z", -16)],
+                 head=[("Z", 36), ("X", 2)], hips=(0.0, -0.02, -0.07),
+                 fL=(0.15, -0.28, 0.09), fR=(-0.16, 0.20, 0.09),
+                 apole_R=(-0.14, 0.80, 0.24), apole_L=(0.50, -0.22, 1.14))
+    c1_draw = P(c1_ready,
+                ahL=(V(-0.04, -0.58, 1.42), c1_d, c1_n),
+                ahR=(V(-0.14, -0.10, 1.46), (c1_inv @ V(0.0, -1.0, 0.0)).normalized(), (c1_inv @ V(1.0, 0.0, 0.0)).normalized()),
+                hipsrot=[("Z", -14)], spine=[("X", 4), ("Z", -10)], chest=[("Z", -18)],
+                head=[("Z", 40), ("X", 2)], hips=(0.0, -0.03, -0.07),
+                fL=(0.15, -0.32, 0.09), fR=(-0.16, 0.22, 0.09))
+    c1_rel = P(c1_draw,
+               ahL=(V(-0.03, -0.56, 1.46), (c1_inv @ V(-math.sin(c1_cant), 0.06, math.cos(c1_cant)).normalized()).normalized(), c1_n),
+               ahR=(V(-0.30, 0.14, 1.47), (c1_inv @ V(-0.4, 0.9, 0.1).normalized()).normalized(), (c1_inv @ V(1.0, 0.0, 0.0)).normalized()),
+               chest=[("Z", -22)], spine=[("X", 1), ("Z", -12)])
+
+    # Combo 2 (20 frames): stylish low-canted cross-step sideways sweep (bow ~70 deg)
+    c2_inv = Matrix.Rotation(-math.radians(-68.0), 3, "Z")
+    c2_cant = math.radians(70.0)
+    c2_d = (c2_inv @ V(-math.sin(c2_cant), -0.06, math.cos(c2_cant)).normalized()).normalized()
+    c2_n = (c2_inv @ V(0.0, -1.0, 0.0)).normalized()
+    c2_wind = P(g, ik_bend=True,
+                ahL=(V(-0.10, -0.54, 1.34), (c2_inv @ V(-math.sin(math.radians(48.0)), -0.05, math.cos(math.radians(48.0))).normalized()).normalized(), c2_n),
+                ahR=(V(-0.18, -0.24, 1.36), (c2_inv @ V(0.0, -1.0, 0.0)).normalized(), (c2_inv @ V(0.0, 0.0, 1.0)).normalized()),
+                hipsrot=[("Z", -22)], spine=[("X", 8), ("Z", -12)], chest=[("Z", -24)],
+                head=[("Z", 56), ("X", -2)], hips=(0.03, -0.04, -0.12),
+                fL=(0.18, -0.34, 0.09), fR=(-0.20, 0.24, 0.09),
+                apole_R=(-0.12, 0.86, 0.18), apole_L=(0.54, -0.24, 1.06))
+    c2_draw = P(c2_wind,
+                ahL=(V(-0.18, -0.58, 1.28), c2_d, c2_n),
+                ahR=(V(-0.20, -0.04, 1.32), (c2_inv @ V(0.0, -1.0, 0.0)).normalized(), (c2_inv @ V(0.0, 0.0, 1.0)).normalized()),
+                hipsrot=[("Z", -26)], spine=[("X", 10), ("Z", -14)], chest=[("Z", -28)],
+                head=[("Z", 64), ("X", -4)], hips=(0.04, -0.06, -0.15),
+                fL=(0.20, -0.38, 0.09), fR=(-0.22, 0.26, 0.09),
+                apole_R=(-0.10, 0.90, 0.15), apole_L=(0.55, -0.25, 1.02))
+    c2_rel = P(c2_draw,
+               ahL=(V(-0.20, -0.55, 1.33), (c2_inv @ V(-math.sin(c2_cant), 0.08, math.cos(c2_cant)).normalized()).normalized(), c2_n),
+               ahR=(V(-0.40, 0.22, 1.32), (c2_inv @ V(-0.5, 0.85, 0.0).normalized()).normalized(), (c2_inv @ V(0.0, 0.0, 1.0)).normalized()),
+               chest=[("Z", -34)], hips=(0.02, -0.04, -0.11))
+
+    # Combo 3 (24 frames): dynamic hop & wide horizontal 3-arrow triangle volley finisher (~82 deg)
+    c3_inv = Matrix.Rotation(-math.radians(-52.0), 3, "Z")
+    c3_cant = math.radians(82.0)
+    c3_d = (c3_inv @ V(-math.sin(c3_cant), -0.04, math.cos(c3_cant)).normalized()).normalized()
+    c3_n = (c3_inv @ V(0.0, -1.0, 0.0)).normalized()
+    c3_wind = P(g, ik_bend=True,
+                ahL=(V(-0.02, -0.50, 1.30), (c3_inv @ V(-0.80, -0.10, 0.58).normalized()).normalized(), c3_n),
+                ahR=(V(-0.18, -0.24, 1.32), (c3_inv @ V(0.0, -1.0, 0.0)).normalized(), (c3_inv @ V(0.0, 0.0, 1.0)).normalized()),
+                hipsrot=[("Z", -18)], spine=[("X", 12), ("Z", -10)], chest=[("Z", -22)],
+                head=[("Z", 48), ("X", -4)], hips=(0.0, 0.0, -0.16),
+                fL=(0.16, -0.24, 0.09), fR=(-0.16, 0.20, 0.09),
+                apole_R=(-0.22, 0.74, 0.20), apole_L=(0.52, -0.20, 1.04))
+    c3_draw = P(g, ik_bend=True,
+                ahL=(V(-0.08, -0.64, 1.56), c3_d, c3_n),
+                ahR=(V(-0.12, -0.04, 1.58), (c3_inv @ V(0.0, -1.0, 0.0)).normalized(), (c3_inv @ V(0.0, 0.0, 1.0)).normalized()),
+                hipsrot=[("Z", -20)], spine=[("X", -8), ("Z", -12)], chest=[("Z", -20)],
+                head=[("Z", 50), ("X", 8)], hips=(0.0, 0.06, 0.16),
+                fL=(0.18, -0.28, 0.34), fR=(-0.18, 0.24, 0.26),
+                apole_R=(-0.12, 0.92, 0.40), apole_L=(0.56, -0.24, 1.32))
+    c3_rel = P(c3_draw,
+               ahL=(V(0.06, -0.58, 1.60), (c3_inv @ V(-0.94, 0.14, 0.28).normalized()).normalized(), c3_n),
+               ahR=(V(-0.42, 0.26, 1.58), (c3_inv @ V(-0.6, 0.8, 0.1).normalized()).normalized(), (c3_inv @ V(0.0, 0.0, 1.0)).normalized()),
+               spine=[("X", -10), ("Z", -15)], chest=[("Z", -28)], hips=(0.0, 0.09, 0.10),
+               fL=(0.18, -0.30, 0.20), fR=(-0.18, 0.26, 0.16))
+    c3_land = P(c3_rel,
+                ahL=(V(-0.02, -0.56, 1.42), (c3_inv @ V(-0.65, -0.06, 0.75).normalized()).normalized(), c3_n),
+                ahR=(V(-0.24, 0.06, 1.44), (c3_inv @ V(-0.3, 0.9, 0.1).normalized()).normalized(), (c3_inv @ V(1.0, 0.0, 0.0)).normalized()),
+                spine=[("X", 2), ("Z", -10)], chest=[("Z", -20)], head=[("Z", 46), ("X", 2)],
+                hips=(0.0, 0.03, -0.07), fL=(0.16, -0.26, 0.09), fR=(-0.16, 0.22, 0.09))
+
     walk = []
-    for f, (fl, fr, dz) in zip((0, 10, 20, 30), (((0.15, -0.26, 0.11), (-0.14, 0.18, 0.14), -0.07),
-                                                 ((0.15, -0.06, 0.09), (-0.14, 0.02, 0.20), -0.05),
-                                                 ((0.15, 0.14, 0.14), (-0.14, -0.22, 0.11), -0.07),
-                                                 ((0.15, -0.02, 0.20), (-0.14, -0.02, 0.09), -0.05))):
-        walk.append((f, P(aim, fL=fl, fR=fr, hips=(0, 0.02, dz))))
+    for f, (fl, fr, dz) in zip((0, 10, 20, 30), (((0.14, -0.30, 0.11), (-0.18, 0.22, 0.14), -0.06),
+                                                 ((0.14, -0.06, 0.09), (-0.18, 0.04, 0.20), -0.04),
+                                                 ((0.14, 0.14, 0.14), (-0.18, -0.20, 0.11), -0.06),
+                                                 ((0.14, -0.02, 0.20), (-0.18, -0.02, 0.09), -0.04))):
+        walk.append((f, P(aim, fL=fl, fR=fr, hips=(0.0, 0.02, dz))))
     walk.append((40, None))
-    return {"Anim_Aim_Hold": (40, [(0, aim), (20, P(aim, hips=(0, 0.03, -0.09))), (40, None)]),
+    return {"Anim_Aim_Enter": (15, [(0, g), (5, lift), (10, pull), (15, aim)]),
+            "Anim_Aim_Hold": (40, [(0, aim), (20, P(aim, hips=(0.0, 0.03, -0.085))), (40, None)]),
             "Anim_Aim_Walk": (40, walk),
-            "Anim_Bow_Shoot": (20, [(0, aim), (2, release), (12, P(release, hR=draw)), (20, aim)])}
+            "Anim_Bow_Shoot": (20, [(0, aim), (3, release), (12, P(release, ahR=draw_ahR, ahL=bow_ahL)), (20, aim)]),
+            "Anim_Bow_Combo_1": (18, [(0, c1_ready), (4, c1_draw), (7, c1_rel), (18, c1_rel)]),
+            "Anim_Bow_Combo_2": (20, [(0, c2_wind), (5, c2_draw), (8, c2_rel), (20, c2_rel)]),
+            "Anim_Bow_Combo_3": (24, [(0, c3_wind), (7, c3_draw), (10, c3_rel), (17, c3_land), (24, c3_land)])}
 
 
 def _rot_add(rots, axis, deg):
@@ -577,6 +710,10 @@ def apply_pose(arm, ctrls, pose, family):
     for b in pb:
         b.rotation_quaternion = Quaternion()
         b.location = (0, 0, 0)
+    if pose.get("ik_bend"):
+        # Break the T-pose 180-deg straight-arm singularity for tight close-to-shoulder IK draws
+        pb["LowerArm_R"].rotation_quaternion = Quaternion((0.96, 0.0, 0.0, 0.28))
+        pb["LowerArm_L"].rotation_quaternion = Quaternion((0.98, 0.0, 0.0, -0.20))
     hips = Vector(pose.get("hips", (0, 0, 0)))
     pb["Hips"].location = _rest_rot(arm, "Hips").inverted() @ hips
     if pose.get("hipsrot"):                      # pelvis twist / tilt: the whole body turns (22)

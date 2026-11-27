@@ -196,7 +196,7 @@ class BattleHUD:
         self._draw_top(state, w, sc, t, alpha=top_alpha, hp_u=hp_u, hp_surge=hp_surge)
         self._draw_bottom(state, w, h, sc, t, ult_u=ult_u, slot_us=slot_us)
         if phase == "fight" and ov.get("waiting") is None:
-            self._reticle(w, h, sc)
+            self._reticle(w, h, sc, t, ov)
             self._kit_overlay(w, h, sc, t, ov)
         self._draw_arena_banner(state, w, h, sc, ov)
         self.toasts.draw(self.fonts.ui, w / 2, h * 0.30)
@@ -239,17 +239,24 @@ class BattleHUD:
 
     def _kit_overlay(self, w: int, h: int, sc: float, t: float, ov: dict) -> None:
         """Crossbow charge ring, cannon targeting prompt and status badges (19.9)."""
-        cx, cy = w / 2, h * 0.46
+        from .camera import RETICLE_Y
+        cx, cy = w / 2, h * RETICLE_Y
         charge = ov.get("charge", 0.0)
         if charge > 0.0:
-            c = (cx, cy)
             full = charge >= 0.999
-            col = config.GOLD if full else config.CYAN_ACCENT
-            _C.DrawRing(c, 26 * sc, 30 * sc, 0, 360, 64, _rgba(config.TEXT_FAINT, 90))
-            _C.DrawRing(c, 26 * sc, 30 * sc, -90, -90 + 360 * charge, 64, _rgba(col, 255))
-            if full:
-                _C.DrawRing(c, 33 * sc, 35 * sc, 0, 360, 64, _rgba(config.GOLD, 120 + 120 * math.sin(t * 12)))
-            text(self.fonts.ui, f"{int(charge * 100)}%", cx, cy + 40 * sc, 13 * sc, C(col), spacing=2, align="center")
+            on_tgt = bool(ov.get("on_target"))
+            col = config.GOLD if full else ((255, 195, 110) if on_tgt else (245, 248, 255))
+            # Sleek dark-backed charge percentage pill below the high-contrast crosshair
+            # (keeps the center open so the 3D shrinking ring -> shining emblem on the bow takes focus)
+            lbl = f"{int(charge * 100)}%"
+            fs = 13.0 * sc
+            m = measure(self.fonts.ui, lbl, fs, 2)
+            py = cy + 28 * sc
+            _C.DrawRectangleRounded(
+                (cx - m.x * 0.5 - 7 * sc, py - 2.5 * sc, m.x + 14 * sc, m.y + 5 * sc),
+                0.45, 6, (4, 6, 10, 175),
+            )
+            text(self.fonts.ui, lbl, cx, py, fs, C(config.GOLD if full else col), spacing=2, align="center")
         if ov.get("targeting"):
             glow_text(self.fonts.ui, "SELECT THE BLAST ZONE", cx, h * 0.62, 30 * sc, C(config.TEXT),
                       C(config.GOLD), spacing=4, strength=0.7)
@@ -681,15 +688,66 @@ class BattleHUD:
             _C.DrawRing((cx, cy_eff), r_eff, r_eff + 3 * sc, 0, 360, 64,
                         _rgba(config.TEXT_DIM, 200 * self._deny[slot.label]))
 
-    def _reticle(self, w: int, h: int, sc: float) -> None:
+    def _reticle(self, w: int, h: int, sc: float, t: float = 0.0, ov: dict | None = None) -> None:
+        """High-contrast tactical reticle with obsidian outline, target-lock tint, and bow charge contraction."""
         from .camera import RETICLE_Y
+        ov = ov or {}
         cx, cy = w / 2, h * RETICLE_Y
-        col = _rgba(config.TEXT, 150)
-        g, L = 6 * sc, 9 * sc
-        th = max(1.0, 1.6 * sc)
+        aiming = bool(ov.get("aiming"))
+        on_tgt = bool(ov.get("on_target"))
+        charge = max(0.0, min(1.0, float(ov.get("charge", 0.0))))
+        full = aiming and charge >= 0.999
+
+        # Dynamic spread: tightens cleanly as bow draws, and snaps slightly inward when locked on an enemy
+        if aiming:
+            g = (12.5 - 6.5 * charge) * sc
+            L = (11.5 + 2.0 * charge) * sc
+        else:
+            g = (5.8 if on_tgt else 7.2) * sc
+            L = (11.0 if on_tgt else 10.2) * sc
+
+        outline = (4, 6, 10, 225)
+        if on_tgt:
+            tick_col = (255, 86, 102, 250)
+            dot_col = (255, 226, 120, 255)
+        elif full:
+            tick_col = _rgba(config.GOLD, 255)
+            dot_col = (255, 252, 232, 255)
+        else:
+            tick_col = (255, 252, 244, 242)
+            dot_col = _rgba(config.GOLD, 255)
+
+        th_out = max(3.0, 4.4 * sc)
+        th_in = max(1.6, 2.2 * sc)
+        pad = 1.0 * sc
+
+        # 4-way crosshair ticks: dark outline pass first, then luminous core
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            _C.DrawLineEx((cx + dx * g, cy + dy * g), (cx + dx * (g + L), cy + dy * (g + L)), th, col)
-        _C.DrawCircleV((cx, cy), 1.6 * sc, _rgba(config.GOLD, 220))
+            p0 = (cx + dx * (g - pad), cy + dy * (g - pad))
+            p1 = (cx + dx * (g + L + pad), cy + dy * (g + L + pad))
+            _C.DrawLineEx(p0, p1, th_out, outline)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            p0 = (cx + dx * g, cy + dy * g)
+            p1 = (cx + dx * (g + L), cy + dy * (g + L))
+            _C.DrawLineEx(p0, p1, th_in, tick_col)
+
+        # Diagonal precision chevrons when locked on target (or during full bow aim)
+        if on_tgt or aiming:
+            diag_r = (g + 1.5 * sc) if on_tgt else (17.5 * sc)
+            diag_len = (4.2 if on_tgt else 3.2) * sc
+            d_col = (255, 96, 112, 245) if on_tgt else _rgba(config.GOLD if full else (240, 245, 255), 210)
+            inv_s2 = 0.70710678
+            for sx, sy in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                dx, dy = sx * inv_s2, sy * inv_s2
+                q0 = (cx + dx * diag_r, cy + dy * diag_r)
+                q1 = (cx + dx * (diag_r + diag_len), cy + dy * (diag_r + diag_len))
+                _C.DrawLineEx(q0, q1, max(2.4, 3.6 * sc), outline)
+                _C.DrawLineEx(q0, q1, max(1.2, 1.8 * sc), d_col)
+
+        # Center dot: obsidian halo + crisp glowing pip
+        dot_r = (2.6 if (on_tgt or full) else 2.2) * sc
+        _C.DrawCircleV((cx, cy), dot_r + 1.6 * sc, outline)
+        _C.DrawCircleV((cx, cy), dot_r, dot_col)
 
     def _banner(self, w, h, sc, t, title: str, sub: str, glow, dim: bool = False) -> None:
         if dim:

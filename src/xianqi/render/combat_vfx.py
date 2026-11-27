@@ -163,13 +163,14 @@ def create_vfx_gpu_resources() -> dict:
         "arc_sh": ShaderProgram(None, "dragon_arc.fs"),
         "soft_sh": ShaderProgram(None, "soft_particle.fs"),
         "fireball_sh": ShaderProgram(None, "raymarch_fireball.fs"),
+        "bow_sigil_sh": ShaderProgram(None, "bow_charge_sigil.fs"),
         "noise_tex": noise_tex,
         "normal_tex": normal_tex,
     }
 
 
 def unload_vfx_gpu_resources(res: dict) -> None:
-    for key in ("trail_sh", "spark_sh", "burn_sh", "gale_sh", "arc_sh", "soft_sh", "fireball_sh"):
+    for key in ("trail_sh", "spark_sh", "burn_sh", "gale_sh", "arc_sh", "soft_sh", "fireball_sh", "bow_sigil_sh"):
         res[key].unload()
     C.UnloadTexture(res["noise_tex"])
     C.UnloadTexture(res["normal_tex"])
@@ -191,6 +192,7 @@ class VFXSystem:
         self.arc_sh = res["arc_sh"]
         self.soft_sh = res["soft_sh"]
         self.fireball_sh = res["fireball_sh"]
+        self.bow_sigil_sh = res["bow_sigil_sh"]
         self.noise_tex = res["noise_tex"]
         self.normal_tex = res["normal_tex"]
 
@@ -207,6 +209,8 @@ class VFXSystem:
         self.ghosts: list[list] = []            # [rig, pos, yaw, tint, life, age]
         self.nukes: list[list] = []             # [pos, radius, age]
         self.gales: list[list] = []             # [world_pos, age]
+        self.bow_bursts: list[list] = []        # [pos, age, life, col_f, max_size]
+        self.bow_sigils: list[tuple] = []       # per-frame [(pos, charge, full_t, col_f, size)]
         self.flashes: list[Flash] = []
         self.time = 0.0
         self._terrain = None
@@ -224,8 +228,9 @@ class VFXSystem:
     def clear(self) -> None:
         for lst in (self.particles, self.sparks, self.burns, self.arcs, self.slashes, self.stabs, self.shockwaves,
                     self.projectiles,
-                    self.cones, self.ghosts, self.gales, self.flashes, self.nukes):
+                    self.cones, self.ghosts, self.gales, self.flashes, self.nukes, self.bow_bursts):
             lst.clear()
+        self.bow_sigils.clear()
         self.trails.clear()
 
     # ── Spawners ────────────────────────────────────────────────────────────
@@ -253,6 +258,59 @@ class VFXSystem:
         for _ in range(10):
             self.particles.append(Particle(pos, add(mul(forward, 6.0), mul(rand_unit(), 2.5)), 0.25, 0.25, 0.05,
                                            (255, 170, 60), "ember"))
+
+    @staticmethod
+    def _bow_sigil_color(side: int, ult: bool) -> tuple[float, float, float]:
+        if ult:
+            return (1.0, 0.34, 0.22) if side == 0 else (0.18, 0.94, 1.0)
+        # Radiant luminous gold-amber (Red) / luminous jade-gold (Black) — high contrast across all arenas
+        return (1.0, 0.86, 0.22) if side == 0 else (0.55, 1.0, 0.36)
+
+    def set_bow_sigils(self, fighters) -> None:
+        """Collect active aiming archers' 3D charge sigils for this frame."""
+        out = []
+        for f in fighters:
+            rig = f.rig
+            if not getattr(rig, "visible", True) or not getattr(rig, "bow_drawn", False):
+                continue
+            pos = getattr(rig, "bow_tip_world", None)
+            if pos is None:
+                continue
+            chg = max(0.0, min(1.0, float(getattr(rig, "bow_charge", 0.0))))
+            full_t = max(0.0, float(getattr(rig, "bow_full_t", 0.0)))
+            ult = bool(getattr(rig, "bow_ult", False))
+            side = 0 if getattr(rig, "side", None) is not None and int(rig.side) == 0 else 1
+            col_f = self._bow_sigil_color(side, ult)
+            size = 0.54 * rig.scale
+            out.append((pos, chg, full_t, col_f, size))
+        self.bow_sigils = out
+
+    def bow_burst(self, pos, forward, charge: float = 1.0, side: int = 0, ult: bool = False,
+                  spread: bool = False) -> None:
+        """Explosive shockwave dome + radiant orb spray on charged bow release."""
+        c = max(0.25, min(1.0, charge))
+        col_f = self._bow_sigil_color(side, ult)
+        col_u8 = (int(col_f[0] * 255), int(col_f[1] * 255), int(col_f[2] * 255))
+        bright_u8 = (255, 250, 210)
+        max_size = (0.95 if spread else 1.25 + 2.35 * c) * (1.18 if ult else 1.0)
+        life = 0.30 if spread else (0.38 + 0.20 * c)
+        self.bow_bursts.append([pos, 0.0, life, col_f, max_size])
+        self.flash(pos, col_f, (20.0 + 22.0 * c) * (1.2 if ult else 1.0), 0.12 + 0.06 * c)
+        # Radiant floating orbs + star glitters bursting radially around the release point
+        n_orbs = 18 if spread else int(22 + 24 * c)
+        for i in range(n_orbs):
+            d = rand_unit()
+            spd = random.uniform(1.6, 5.4) * (0.75 + 0.55 * c)
+            vel = add(mul(d, spd), mul(forward, random.uniform(0.5, 2.8)))
+            lf = random.uniform(0.28, 0.62)
+            sz = random.uniform(0.045, 0.105) * (0.8 + 0.45 * c)
+            pcol = bright_u8 if (i % 3 == 0) else col_u8
+            kind = "glitter" if (i % 4 == 0) else "ember"
+            self.particles.append(Particle(pos, vel, lf, lf, sz, pcol, kind, gravity=0.8))
+        for _ in range(10 if spread else int(12 + 12 * c)):
+            d = rand_unit()
+            vel = add(mul(d, random.uniform(3.5, 8.5)), mul(forward, 3.0))
+            self.particles.append(Particle(pos, vel, 0.26, 0.26, 0.035, bright_u8, "spark", gravity=3.0))
 
     def explosion(self, pos, size: float = 1.0) -> None:
         """Shell blast; `size` ~ the blast radius in metres / 1.5 (17.5)."""
@@ -448,6 +506,9 @@ class VFXSystem:
         for n in self.nukes:
             n[2] += dt
         self.nukes = [n for n in self.nukes if n[2] < 3.0]
+        for b in self.bow_bursts:
+            b[1] += dt
+        self.bow_bursts = [b for b in self.bow_bursts if b[1] < b[2]]
         for lst, limit in ((self.sparks, 0.15), (self.cones, 0.6), (self.gales, 0.4)):
             for e in lst:
                 e[-1] += dt
@@ -529,6 +590,7 @@ class VFXSystem:
         self._draw_projectiles(fwd, up)
         self._draw_particles(right, up, additive=True)
         self._draw_sparks(right, up)
+        self._draw_bow_sigils_and_bursts(right, up)
         C.EndBlendMode()
         self._draw_particles(right, up, additive=False)
         C.rlEnableDepthMask()
@@ -631,6 +693,48 @@ class VFXSystem:
             self._billboard(pos, right, up, 0.9)
             C.rlEnd()
             C.EndShaderMode()
+
+    def _draw_bow_sigils_and_bursts(self, right, up) -> None:
+        """Draw fade-in shrinking ring -> radiant 6-petal emblem, full-charge ring, & release explosions."""
+        if not self.bow_sigils and not self.bow_bursts:
+            return
+        sh = self.bow_sigil_sh
+        sh.set_float("u_time", self.time)
+        if self.bow_sigils:
+            sh.set_int("u_mode", 0)
+            for pos, chg, full_t, col_f, size in self.bow_sigils:
+                sh.set_float("u_charge", chg)
+                sh.set_float("u_fullTime", full_t)
+                sh.set_vec("u_color", col_f)
+                C.BeginShaderMode(sh.shader)
+                C.rlBegin(rl.RL_QUADS)
+                self._billboard(pos, right, up, size)
+                C.rlEnd()
+                C.EndShaderMode()
+            # Crisp expanding shock ring that sweeps outward and fades quickly on hitting 100% charge
+            sh.set_int("u_mode", 2)
+            sh.set_float("u_fullTime", 0.0)
+            for pos, chg, full_t, col_f, size in self.bow_sigils:
+                if chg >= 0.99 and 0.0 <= full_t < 0.24:
+                    sh.set_float("u_charge", full_t / 0.24)
+                    sh.set_vec("u_color", col_f)
+                    C.BeginShaderMode(sh.shader)
+                    C.rlBegin(rl.RL_QUADS)
+                    self._billboard(pos, right, up, size * 1.95)
+                    C.rlEnd()
+                    C.EndShaderMode()
+        if self.bow_bursts:
+            sh.set_int("u_mode", 1)
+            sh.set_float("u_fullTime", 0.0)
+            for pos, age, life, col_f, max_size in self.bow_bursts:
+                u = max(0.0, min(1.0, age / max(1e-3, life)))
+                sh.set_float("u_charge", u)
+                sh.set_vec("u_color", col_f)
+                C.BeginShaderMode(sh.shader)
+                C.rlBegin(rl.RL_QUADS)
+                self._billboard(pos, right, up, max_size)
+                C.rlEnd()
+                C.EndShaderMode()
 
     def _draw_particles(self, right, up, additive: bool) -> None:
         particles = self.particles

@@ -52,7 +52,7 @@ from .back_emblem import (
     back_emblem_progress,
     overhead_emblem_dissolve,
 )
-from .camera import ThirdPersonCamera, crosshair_target, sample_intent
+from .camera import ThirdPersonCamera, crosshair_hits_target, crosshair_target, sample_intent
 from .duel import RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
 from .hud import BattleHUD
 from .water import ArenaWater
@@ -498,7 +498,8 @@ class DuelScene(Scene):
         elif not targeting:
             self._nuke_aim = None
             self.camera.aerial = None
-        self.camera.aim_t += ((1.0 if me.state == State.AIM else 0.0) - self.camera.aim_t) * min(1.0, dt * 10.0)
+        bow_aim = me.state == State.AIM or (me.state == State.SHOOT and me.kit.kit == "crossbow" and me.aimed_shot)
+        self.camera.aim_t += ((1.0 if bow_aim else 0.0) - self.camera.aim_t) * min(1.0, dt * (12.0 if bow_aim else 7.5))
 
         if self.overlay is not None:
             intent = Intent(face_yaw=self.camera.yaw)
@@ -1059,6 +1060,7 @@ class DuelScene(Scene):
         if getattr(self, "motes", None) is not None and mood is not None:
             self.motes.draw(self.camera.cam, a.puff_tex, mood, ratio=(q.mote_ratio if q is not None else 1.0))
         self.vfx.draw_ghosts()
+        self.vfx.set_bow_sigils(fighter_list)
         self.vfx.draw_world(self.camera.cam)
         emblem_form = self._back_emblem_progress()
         if emblem_form > 0.005 and getattr(self, "back_emblems", None) is not None:
@@ -1095,7 +1097,13 @@ class DuelScene(Scene):
                    "intro_skip": self._intro_skip}
         me = self.sim.local
         from ..combat.fighter import CHARGE_MAX
-        overlay.update(charge=(me.charge / CHARGE_MAX) if me.state == State.AIM else 0.0,
+        from . import data as _bdata
+        cmax = _bdata.BOW_ULT_CHARGE if me.ult_left > 0.0 else CHARGE_MAX
+        foe = self.sim.remote
+        on_tgt = (d.phase == "fight" and foe.state != State.DEATH
+                  and crosshair_hits_target(self.camera, foe.rig.hurt_spheres()))
+        overlay.update(charge=min(1.0, me.charge / max(1e-3, cmax)) if me.state == State.AIM else 0.0,
+                       aiming=me.state == State.AIM, on_target=on_tgt,
                        targeting=me.state == State.ULT_TARGET, target_left=me.timer,
                        stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t)
         self.hud.draw(self.sim.state, self.app.time, overlay)

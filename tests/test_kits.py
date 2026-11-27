@@ -198,18 +198,178 @@ class TestFighterFacingAndRayTracing(unittest.TestCase):
 
     def test_elephant_bow_aim_turns_back_straight(self):
         import math
-        from xianqi.combat.fighter import Fighter, Intent, State
+        from xianqi.combat.fighter import BOW_HOLD_THRESHOLD, Fighter, Intent, State
 
         f = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT)
         for _ in range(15):
             f.update(1 / 60, Intent(move=(-1.0, 0.0), face_yaw=0.0), None)
         self.assertAlmostEqual(f.yaw, -math.pi / 2, delta=0.05)
 
-        # Aiming bow with Elephant snaps back straight
-        f.update(1 / 60, Intent(move=(-1.0, 0.0), light_held=True, face_yaw=0.0), None)
+        # Holding aim past BOW_HOLD_THRESHOLD with Elephant snaps back straight into State.AIM
+        steps = int(BOW_HOLD_THRESHOLD * 60) + 2
+        for i in range(steps):
+            f.update(1 / 60, Intent(move=(-1.0, 0.0), light=(i == 0), light_held=True, face_yaw=0.0), None)
         self.assertEqual(f.state, State.AIM)
         self.assertAlmostEqual(f.yaw, 0.0, places=5)
         self.assertAlmostEqual(f.rig.yaw, 0.0, places=5)
+
+    def test_elephant_click_shoots_without_aiming_and_hold_enters_aim(self):
+        from xianqi.combat.fighter import BOW_HOLD_THRESHOLD, Fighter, Intent, State
+
+        # Case 1: Quick click (press & release < BOW_HOLD_THRESHOLD) fires directly without entering State.AIM
+        f = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT)
+        f.update(1 / 60, Intent(light=True, light_held=True, face_yaw=0.0), None)
+        self.assertNotEqual(f.state, State.AIM)
+        for _ in range(3):
+            f.update(1 / 60, Intent(light_held=True, face_yaw=0.0), None)
+            self.assertNotEqual(f.state, State.AIM)
+        # Release early -> immediate hip-fire State.SHOOT with aimed_shot=False
+        f.update(1 / 60, Intent(light_held=False, face_yaw=0.0), None)
+        self.assertEqual(f.state, State.SHOOT)
+        self.assertFalse(f.aimed_shot)
+        self.assertAlmostEqual(f.shot_charge, 0.0, places=5)
+
+        # Case 2: Single-frame tap (light=True, light_held=False) fires immediately
+        f2 = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT)
+        f2.update(1 / 60, Intent(light=True, light_held=False, face_yaw=0.0), None)
+        self.assertEqual(f2.state, State.SHOOT)
+        self.assertFalse(f2.aimed_shot)
+
+        # Case 3: Holding >= BOW_HOLD_THRESHOLD enters State.AIM with aimed_shot=True
+        f3 = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT)
+        steps = int(BOW_HOLD_THRESHOLD * 60) + 2
+        for i in range(steps):
+            f3.update(1 / 60, Intent(light=(i == 0), light_held=True, face_yaw=0.0), None)
+        self.assertEqual(f3.state, State.AIM)
+        self.assertTrue(f3.aimed_shot)
+
+    def test_elephant_bow_aim_pitches_torso_and_syncs_charge(self):
+        from xianqi.combat.fighter import Fighter, Intent, State
+
+        f = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT)
+        # Hold LMB past BOW_HOLD_THRESHOLD aiming upward: bow pitch tilts upward and charge rises
+        for i in range(42):
+            f.update(1 / 60, Intent(light=(i == 0), light_held=True, face_yaw=0.0, aim=(0.0, 5.0, 6.0)), None)
+        self.assertEqual(f.state, State.AIM)
+        self.assertTrue(f.rig.bow_drawn)
+        self.assertGreater(f.rig.bow_charge, 0.30)
+        self.assertGreater(f.rig.pitch_w, 0.8)
+        self.assertLess(f.rig.aim_pitch, -0.3)
+
+    def test_elephant_aim_while_moving_plays_transition_without_snapping(self):
+        from xianqi.combat.fighter import BOW_HOLD_THRESHOLD, Fighter, Intent, State
+
+        rig = _DummyRig("crossbow")
+        rig.assets.clips["crossbow"]["Anim_Aim_Enter"] = None
+        rig.clip_length = lambda clip=None: (15.0 / 60.0) if (clip or rig.clip) == "Anim_Aim_Enter" else 1.0
+        f = Fighter(rig, Kind.ELEPHANT)
+        # Run first while holding movement input
+        for _ in range(15):
+            f.update(1 / 60, Intent(move=(1.0, 0.0), face_yaw=0.0), None)
+        self.assertEqual(f.state, State.RUN)
+
+        # Hold aim past BOW_HOLD_THRESHOLD while STILL moving: must play Anim_Aim_Enter cleanly
+        steps = int(BOW_HOLD_THRESHOLD * 60) + 2
+        for i in range(steps):
+            f.update(1 / 60, Intent(move=(1.0, 0.0), light=(i == 0), light_held=True, face_yaw=0.0), None)
+        self.assertEqual(f.state, State.AIM)
+        self.assertEqual(rig.clip, "Anim_Aim_Enter")
+        for _ in range(5):
+            f.update(1 / 60, Intent(move=(1.0, 0.0), light_held=True, face_yaw=0.0), None)
+        self.assertEqual(rig.clip, "Anim_Aim_Enter")
+        self.assertGreater(rig.leg_w, 0.1)
+
+        # Once Anim_Aim_Enter finishes (~0.25s), smoothly hands off to Anim_Aim_Walk while moving
+        for _ in range(15):
+            f.update(1 / 60, Intent(move=(1.0, 0.0), light_held=True, face_yaw=0.0), None)
+        self.assertEqual(rig.clip, "Anim_Aim_Walk")
+
+    def test_elephant_three_hit_bow_combo_spread_and_faster_charge(self):
+        from xianqi.battle.state import BattleState
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import CHARGE_MAX, Fighter, Intent, State
+        from xianqi.game.pieces import Side
+
+        self.assertAlmostEqual(CHARGE_MAX, 0.9, places=5)
+
+        rig = _DummyRig("crossbow")
+        for c in ("Anim_Bow_Combo_1", "Anim_Bow_Combo_2", "Anim_Bow_Combo_3"):
+            rig.assets.clips["crossbow"][c] = None
+        rig.clip_length = lambda clip=None: 0.30
+        rig.hurt_spheres = lambda: []
+        rig.weapon_obbs = lambda s=1.0: []
+        foe_rig = _DummyRig("polearm")
+        foe_rig.hurt_spheres = lambda: [((0.0, 1.0, 20.0), 0.5)]
+        foe_rig.weapon_obbs = lambda s=1.0: []
+        f = Fighter(rig, Kind.ELEPHANT)
+        foe = Fighter(foe_rig, Kind.CHARIOT, position=(0.0, 0.0, 20.0))
+        bs = BattleState.create(Kind.ELEPHANT, Kind.CHARIOT, attacker_side=Side.RED, local_side=Side.RED)
+
+        class _VFX:
+            def __init__(self):
+                self.bursts = 0
+                self.muzzles = 0
+                self.burns = []
+                self.projectiles = []
+                self.particles = []
+            def trail(self, *a, **k): pass
+            def muzzle(self, *a, **k): self.muzzles += 1
+            def bow_burst(self, *a, **k): self.bursts += 1
+            def hit_sparks(self, *a, **k): pass
+            def spark(self, *a, **k): pass
+            def flash(self, *a, **k): pass
+            def blood(self, *a, **k): pass
+            def shockwave(self, *a, **k): pass
+            def clash(self, *a, **k): pass
+            def dust(self, *a, **k): pass
+            def shatter(self, *a, **k): pass
+
+        vfx = _VFX()
+        shake = CameraShake()
+        eng = CombatEngine(bs, {Side.RED: f, Side.BLACK: foe}, vfx, shake, None, authoritative=True)
+
+        # Rapid 3-hit continuous click combo -> distinct clips, tight 3-arrow triangle on hit 3, NO shake!
+        clips_seen = []
+        bolts_per_step = []
+        last_bolts = []
+        for step in range(3):
+            eng.entities.clear()
+            f.update(1 / 60, Intent(light=True, light_held=False, face_yaw=0.0, aim=(0.0, 1.2, 20.0)), foe)
+            self.assertEqual(f.state, State.SHOOT)
+            self.assertFalse(f.aimed_shot)
+            self.assertEqual(f.combo_step, step)
+            clips_seen.append(rig.clip)
+            for _ in range(25):
+                f.update(1 / 60, Intent(face_yaw=0.0, aim=(0.0, 1.2, 20.0)), foe)
+                eng.update(1 / 60)
+                if f.state != State.SHOOT:
+                    break
+            step_bolts = [e for e in eng.entities if e.kind == "bolt"]
+            bolts_per_step.append(len(step_bolts))
+            last_bolts = step_bolts
+
+        self.assertEqual(clips_seen, ["Anim_Bow_Combo_1", "Anim_Bow_Combo_2", "Anim_Bow_Combo_3"])
+        self.assertEqual(bolts_per_step, [1, 1, 3])
+        # Verify tight triangle: top arrow higher than bottom two, bottom two symmetric horizontally
+        ys = [b.p[1] for b in last_bolts]
+        xs = [b.p[0] for b in last_bolts]
+        self.assertGreater(ys[0], ys[1])
+        self.assertGreater(ys[0], ys[2])
+        self.assertAlmostEqual(ys[1], ys[2], delta=0.02)
+        self.assertGreater(abs(xs[1] - xs[2]), 0.05)
+        self.assertLess(abs(xs[1] - xs[2]), 0.9)
+        # No camera shake on normal 3rd combo attack
+        self.assertEqual(shake.amp, 0.0)
+
+    def test_camera_zoom_min_and_elephant_tutorial_meta(self):
+        from xianqi.battle.camera import BASE_DIST, ZOOM_MIN
+        from xianqi.ui.skill_showcase import SHOWCASE_META
+
+        self.assertLessEqual(ZOOM_MIN, 0.6)
+        self.assertLess(ZOOM_MIN, BASE_DIST * 0.4)
+        basic_info = SHOWCASE_META[Kind.ELEPHANT]["skills"][0]
+        self.assertIn("3-shot", basic_info["desc"].lower())
+        self.assertIn("triangle", basic_info["desc"].lower())
 
     def test_profile_ray_tracing_default(self):
         from xianqi.core.profile import Profile
