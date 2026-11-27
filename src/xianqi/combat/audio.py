@@ -169,30 +169,36 @@ class DuelSound:
     }
     BASE_VOLUME = {"clang": 0.9, "hit": 0.85, "hit_heavy": 1.0, "step": 0.30, "jump": 0.45, "land": 0.55, "dash": 0.55}
     # (30) recorded samples (file glob in assets/sounds) and their mix volume
-    FILES = {"step": ("footstep_wood_*.ogg", 0.55), "hit": ("impactPunch_medium_*.ogg", 0.9),
-             "hit_heavy": ("impactPunch_heavy_*.ogg", 1.0), "land": ("impactSoft_heavy_*.ogg", 0.8),
+    FILES = {"step": ("step_dry_0*.wav", 0.55), "hit": ("hit_body_0*.wav", 0.9),
+             "hit_heavy": ("hit_heavy_body_0*.wav", 1.0), "land": ("land_thud_0*.wav", 0.8), "jump": ("jump_air_0*.wav", 1.0),
              # (31) dash, menu and board sounds (assets/sounds/CREDITS.txt)
-             "dash": ("dash_swish_*.wav", 0.75),
-             "swing": ("swing_swish_*.wav", 0.55),       # (32) weapon slices through the air
+             "dash": ("dash_mix_0*.wav", 0.75),
+             "bow_charge": ("bow_magic_charge_0*.wav", 0.8),
+             "bow_charged": ("bow_charged_0*.wav", 0.95),
+             "bow_hold": ("bow_power_01.wav", 0.5),
+             "swing": ("swing_mix_0*.wav", 0.55),       # (32) weapon slices through the air
              # (33) weapon sounds (assets/sounds/CREDITS.txt)
-             "swing_sword": ("katana_swing_*.wav", 0.6),   # sword blades cutting the air
-             "clash": ("impactMetal_heavy_*.ogg", 1.0),     # blade meets blade
-             "cannon": ("cannon_boom_*.ogg", 0.85),         # hand mortar shot
-             "explosion": ("explosion_*.ogg", 0.8),         # shells, meteors, missiles
-             "nuke": ("nuke_boom_*.ogg", 1.0),              # the big one
-             "crossbow": ("crossbow_shoot_*.wav", 0.9),     # crossbow release
-             "bolt_fly": ("bolt_passby_*.wav", 0.45),       # the bolt whistling away
-             "kunai": ("kunai_*.ogg", 0.7),                 # thrown blades
-             "laser": ("laser_*.ogg", 0.55),                # Chariot beams
-             "peril": ("peril_*.wav", 0.9),                 # (34) danger cue when an ultimate starts
-             "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_click_*.ogg", 0.45),
-             "piece_pick": ("impactWood_light_*.ogg", 0.45), "piece_place": ("impactWood_medium_*.ogg", 0.7),
-             "piece_break": ("impactWood_heavy_*.ogg", 0.9), "piece_crack": ("impactPlank_medium_*.ogg", 0.55),
+             "swing_sword": ("sword_whoosh_v2_*.wav", 0.8),   # sword blades cutting the air (new)
+"sword_hit": ("sword_swing_metal_0*.wav", 0.9),          # sword landing on a body (new)
+             "clash": ("sword_clash_0*.wav", 1.0),     # blade meets blade (new)
+             "cannon": ("cannon_boom_0*.wav", 0.85),         # hand mortar shot
+             "explosion": ("explosion_blast_0*.wav", 0.8),         # shells, meteors, missiles
+             "nuke_drop": ("nuke_drop_0*.wav", 0.9),
+             "nuke": ("nuke_big_0*.wav", 1.0),              # the big one
+             "crossbow": ("crossbow_shot_0*.wav", 0.9),     # crossbow release
+             "bolt_fly": ("bolt_flight_0*.wav", 0.45),       # the bolt whistling away
+             "kunai": ("kunai_dry_0*.wav", 1.0),           # thrown blades (dry)
+             "laser": ("laser_zap_0*.wav", 0.55),                # Chariot beams
+             "peril": ("peril_*.wav", 0.0),                 # (34) danger cue when an ultimate starts
+                          "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_soft_click_0*.wav", 0.6),
+             "menu_boom": ("menu_boom_*.ogg", 1.0),
+             "piece_pick": ("piece_pick_0*.wav", 0.45), "piece_place": ("piece_place_0*.wav", 0.7),
+             "piece_break": ("piece_break_0*.wav", 0.9), "piece_crack": ("piece_crack_0*.wav", 0.55),
              # (34) soft, varied water: a splash, a small plop as the droplets fall back, then bubbles
              "splash": ("water_splash_*.wav", 0.42), "plop": ("water_plop_*.wav", 0.30),
              "bubbles": ("water_bubbles_*.wav", 0.28), "lava": ("lava_sizzle.wav", 0.6),
              "cloud": ("impactSoft_medium_*.ogg", 0.45)}
-    PITCH = {"dash": (0.80, 0.90), "splash": (0.86, 1.08), "plop": (0.9, 1.3), "bubbles": (0.85, 1.15)}       # (31) the swishes are weapon-length: played lower they read as a body dash
+    PITCH = {"dash": (0.97, 1.05), "splash": (0.86, 1.08), "plop": (0.9, 1.3), "bubbles": (0.85, 1.15)}       # (31) the swishes are weapon-length: played lower they read as a body dash
 
     def __init__(self) -> None:
         self.ok = bool(C.IsAudioDeviceReady())
@@ -230,11 +236,31 @@ class DuelSound:
         group = random.choice(self._sets[name])
         i = self._next[name] = (self._next[name] + 1) % len(group)
         snd = group[i]
-        C.SetSoundVolume(snd, min(1.0, volume * self.base.get(name, 1.0)))
+        from ..volume import state as _v
+        C.SetSoundVolume(snd, min(1.0, volume * self.base.get(name, 1.0) * _v.sfx))
         lo, hi = self.PITCH.get(name, (0.95, 1.05))
         C.SetSoundPitch(snd, pitch if pitch is not None else random.uniform(lo, hi))
         C.SetSoundPan(snd, max(0.0, min(1.0, pan)))
         C.PlaySound(snd)
+
+    def hold(self, name: str, volume: float = 1.0, period: float = 1.995) -> None:
+        """Keep a looping sound going: restart it every `period` s (its file overlap-fades by 30 ms)."""
+        import time
+        last = self.__dict__.setdefault("_hold_last", {})
+        now = time.monotonic()
+        if now - last.get(name, -1e9) >= period:
+            last[name] = now
+            self.play(name, volume, pitch=1.0)
+
+    def stop(self, name: str) -> None:
+        """Cut a sound short (e.g. the bow charge-up when the shot is released)."""
+        self.__dict__.setdefault("_hold_last", {}).pop(name, None)
+        if not self.ok or name not in self._sets:
+            return
+        for group in self._sets[name]:
+            for snd in group:
+                if C.IsSoundPlaying(snd):
+                    C.StopSound(snd)
 
     def clang(self) -> None:
         self.play("clang")

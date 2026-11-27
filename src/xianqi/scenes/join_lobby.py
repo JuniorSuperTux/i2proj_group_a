@@ -133,6 +133,8 @@ class JoinLobbyScene(BackdropScene):
         self._set_status(f"Connecting to {label}…", config.CYAN_ACCENT)
 
     def connect_manual(self) -> None:
+        from ..combat.audio import sfx  # connect_boom
+        sfx("menu_boom")
         addr = parse_address(self.addr_input.value)
         if addr is None:
             self._set_status("Enter an address like 192.168.1.20 or 192.168.1.20:47800", config.RED_ACCENT)
@@ -166,6 +168,8 @@ class JoinLobbyScene(BackdropScene):
         self.handed_off = True
         from .game import GameScene
 
+        from ..combat.audio import sfx
+        sfx("menu_boom")
         self.app.go(GameScene(self.app, link))
 
     def _lobby_rows(self, font, left: float, top: float, lw: float, sc: float) -> list[tuple]:
