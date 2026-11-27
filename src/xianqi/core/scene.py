@@ -94,6 +94,20 @@ class SceneManager:
                 self._ui_only = False
         if self.current is not None:
             self.current.update(dt)
+        self._update_music(dt)
+
+    def _update_music(self, dt: float) -> None:
+        from ..music import bgm
+        name = type(self.current).__name__ if self.current is not None else ""
+        if name == "MainMenuScene":
+            bgm.play("menu")
+        elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "SettingsScene"):
+            bgm.play("menu", ducked=True)
+        elif name == "DuelScene":
+            bgm.play("combat")
+        else:
+            bgm.play(None)
+        bgm.update(dt)
 
     def draw_fade(self) -> None:
         if not self._ui_only and self._fade > 0.001:

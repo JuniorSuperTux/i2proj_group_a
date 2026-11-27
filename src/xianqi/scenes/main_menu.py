@@ -10,6 +10,14 @@ from ..ui.widgets import ButtonColumn, C, TextButton, glow_line, glow_text, text
 from .backdrop import BackdropScene
 
 
+def _boom(fn):
+    def run(*a, **k):
+        from ..combat.audio import sfx
+        sfx("menu_boom")
+        return fn(*a, **k)
+    return run
+
+
 class MainMenuScene(BackdropScene):
     def __init__(self, app, intro: bool = False) -> None:
         super().__init__(app)
@@ -23,7 +31,7 @@ class MainMenuScene(BackdropScene):
             TextButton("START LOBBY", self.start_lobby, hint="Host a LAN match on your network"),
             TextButton("JOIN LOBBY", self.join_lobby, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
                        hint="Find a lobby on your network"),
-            TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
+            TextButton("RULES & TUTORIAL", _boom(self.rules), size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
             TextButton("SETTINGS", self.settings, size=28, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
                        hint="Graphics, Battlefield, Default Rules & Side"),
             TextButton("QUIT", self.ask_quit, size=24),
@@ -39,13 +47,17 @@ class MainMenuScene(BackdropScene):
         self.t = 0.0
 
     def start_lobby(self) -> None:
+        from ..combat.audio import sfx
         from .host_lobby import HostLobbyScene
 
+        sfx("menu_boom")
         self.app.go(HostLobbyScene(self.app))
 
     def join_lobby(self) -> None:
+        from ..combat.audio import sfx
         from .join_lobby import JoinLobbyScene
 
+        sfx("menu_boom")
         self.app.go(JoinLobbyScene(self.app))
 
     def rules(self) -> None:
@@ -54,8 +66,10 @@ class MainMenuScene(BackdropScene):
         self.app.go(RulesScene(self.app))
 
     def settings(self) -> None:
+        from ..combat.audio import sfx
         from .settings import SettingsScene
 
+        sfx("menu_boom")
         self.app.go(SettingsScene(self.app))
 
     def ask_quit(self) -> None:

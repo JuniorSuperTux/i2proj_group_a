@@ -33,7 +33,7 @@ class Row:
 
 
 class SettingsScene(BackdropScene):
-    TABS = ("GRAPHICS", "DISPLAY", "DEFAULTS")
+    TABS = ("GRAPHICS", "DISPLAY", "AUDIO", "DEFAULTS")
 
     def __init__(self, app) -> None:
         super().__init__(app)
@@ -86,6 +86,40 @@ class SettingsScene(BackdropScene):
                           "Side you take when creating a lobby: Red moves first, Black moves second."),
             ],
         ]
+        self.rows.insert(2, self._audio_rows())
+
+    def _audio_rows(self):
+        from .. import volume
+        from ..music import bgm
+        from ..ui.slider import Slider
+
+        def pct(v):
+            return f"{round(v * 100)}%"
+
+        def set_music(v):
+            volume.state.music = v
+            bgm.master = v
+
+        def set_sfx(v):
+            volume.state.sfx = v
+
+        def done_sfx():
+            volume.save()
+            try:
+                from ..combat.audio import sfx
+                sfx("ui_click")                 # sample sound so you hear the new level
+            except Exception:
+                pass
+
+        music = Slider(lambda: volume.state.music, set_music, volume.save)
+        effects = Slider(lambda: volume.state.sfx, set_sfx, done_sfx)
+        return [
+            Row("MUSIC VOLUME", "Menu and combat music loudness. Saved automatically.", music,
+                lambda: (pct(volume.state.music), config.CYAN_ACCENT)),
+            Row("EFFECTS VOLUME", "Loudness of all sound effects: hits, clashes, footsteps, menu clicks.", effects,
+                lambda: (pct(volume.state.sfx), config.GOLD)),
+        ]
+
 
     def _row(self, label, options, step, value, hint, enabled=None) -> Row:
         return Row(label, hint, Selector(step, options), value, enabled=enabled)
@@ -198,6 +232,8 @@ class SettingsScene(BackdropScene):
         rl.toggle_borderless_windowed()
 
     def back(self) -> None:
+        from ..combat.audio import sfx
+        sfx("menu_boom")
         self.app.go_menu()
 
     def handle_escape(self) -> bool:
@@ -264,6 +300,9 @@ class SettingsScene(BackdropScene):
             hot = rl.check_collision_point_rec(mouse, r)
             self.tab_hover[i] = damp(self.tab_hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
+                if self.tab != i:
+                    from ..combat.audio import sfx
+                    sfx("ui_click")
                 self.tab = i
                 self._sb_dragging = False
                 self._layout_rows()
@@ -302,7 +341,11 @@ class SettingsScene(BackdropScene):
         hint_row = None
         for row in self.rows[self.tab]:
             if in_view and not self._sb_dragging:
+                _before = row.value()[0]
                 row.selector.update(dt, mouse, clicked)
+                if row.value()[0] != _before and type(row.selector).__name__ != "Slider":
+                    from ..combat.audio import sfx
+                    sfx("ui_click")
                 hot = row.selector.hovered or rl.check_collision_point_rec(mouse, row.rect)
             else:
                 row.selector.update(dt, rl.Vector2(-9999, -9999), False)

@@ -447,9 +447,14 @@ class CombatEngine:
                 ox, oz = d[0] * random.uniform(0.3, 0.9), d[2] * random.uniform(0.3, 0.9)
                 self.add_mark(tgt.position[0] + ox, tgt.position[2] + oz, random.uniform(0.18, 0.34) * (1.4 if heavy else 1.0),
                               "stain", int(side))
-        self._sfx("hit_heavy" if heavy else "hit", tgt)
+        if not blocked and opp.kit.kit in ("pawn", "queen"):
+            # new sword hit for the Soldier
+            self._sfx("sword_hit", tgt, 1.0 if heavy else 0.85,
+                      pitch=random.uniform(0.82, 0.9) if heavy else random.uniform(0.95, 1.08))
+        else:
+            self._sfx("hit_heavy" if heavy else "hit", tgt)
         if not blocked and opp.kit.kit not in ("cannon", "crossbow") and opp.state in ATTACK_STATES:
-            self._sfx("swing", tgt, 0.6 if heavy else 0.45, pitch=1.45 if not heavy else 1.25)   # (32) blade bite
+            self._sfx("swing", tgt, 0.0 if heavy else 0.0, pitch=1.45 if not heavy else 1.25)   # (32) blade bite
 
     # -- sounds (30) ----------------------------------------------------------------------------------
     def sfx_at(self, name: str, p, volume: float = 1.0, pitch: float | None = None) -> None:
@@ -483,6 +488,17 @@ class CombatEngine:
         was_air, was_state, feet, was_vy, was_pos = prev
         if f.state == State.DASH and was_state != State.DASH:
             self._sfx("dash", f)
+        if f.kit.kit == "crossbow":                       # bow charge-up: starts on hold, stops on release/cancel
+            if f.state == State.AIM and was_state != State.AIM:
+                self._sfx("bow_charge", f, 1.0, pitch=1.0)
+            elif was_state == State.AIM and f.state != State.AIM:
+                if self.sound and hasattr(self.sound, "stop"):
+                    self.sound.stop("bow_charge")
+                    self.sound.stop("bow_hold")
+            if f.state == State.AIM and self.sound and hasattr(self.sound, "hold") and (self.listener is None or f is self.listener):
+                from . import fighter as _fm                      # full draw reached: keep the charged hum going
+                if f.charge >= (data.BOW_ULT_CHARGE if f.ult_left > 0.0 else _fm.CHARGE_MAX) - 1e-6:
+                    self.sound.hold("bow_hold", 1.0)
         if air and not was_air and f.velocity[1] > 5.0 and f.state != State.DEATH:
             self._sfx("jump", f)
         elif air and was_air and f.velocity[1] - was_vy > 2.0 and f.state == State.AIRBORNE and f.knock_t <= 0.0:
@@ -1082,7 +1098,7 @@ class CombatEngine:
             dmg *= data.BOW_ULT_MULT                              # double damage, team trail (24)
         self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
         self.vfx.muzzle(src, aim)
-        self._sfx("crossbow", f, 0.75 + 0.25 * f.shot_charge)          # (33) release thwack...
+        self._sfx("bow_charged" if f.shot_charge >= 0.97 else "crossbow", f, 0.75 + 0.25 * f.shot_charge)          # (33) release thwack...
         self._sfx("bolt_fly", f, 0.4 + 0.4 * f.shot_charge)            # ...and the bolt whistling off
 
     # -- continuous per-frame visuals (both sides) -------------------------------------------------------

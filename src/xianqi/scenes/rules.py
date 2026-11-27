@@ -175,13 +175,21 @@ CONTENT_TOP = 76         # px (x ui_scale) below the title baseline
 # RulesScene Main Controller
 # -----------------------------------------------------------------------------
 
+def _boom(fn):
+    def run(*a, **k):
+        from ..combat.audio import sfx
+        sfx("menu_boom")
+        return fn(*a, **k)
+    return run
+
+
 class RulesScene(BackdropScene):
     def __init__(self, app, page: int = 0) -> None:
         super().__init__(app)
         self.dim = 0.58
         self.page = page % len(PAGES)
         self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=34)
-        self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=34)
+        self.next_btn = TextButton("NEXT ›", _boom(lambda: self.turn(1)), size=34)
         self.back_btn = TextButton("BACK", self.back, size=34)
         self.fade = 1.0
         self.scroll = 0.0
