@@ -361,7 +361,7 @@ class SkillRenderer:
         for i in range(segs):
             C.DrawLine3D(pts[i], pts[(i + 1) % segs], color)
 
-    _METAL_PROPS = frozenset({"mini_nuke", "atomic_bomb", "siege_missile"})
+    _METAL_PROPS = frozenset({"mini_nuke", "atomic_bomb", "siege_missile", "rpg_rocket"})
 
     def prop(self, name: str, m, emissive: float = 0.0, emissive_col=(1.0, 0.45, 0.08)) -> None:
         model = self.ca.prop(name)
@@ -431,6 +431,33 @@ class SkillRenderer:
                     py = (ter.surface_y(px, pz) if ter is not None else 0.0) + 0.1
                     v.particles.append(Particle((px, py, pz), (random.uniform(-1, 1), random.uniform(2, 5), random.uniform(-1, 1)),
                                                 0.9, 0.9, 0.08, (120, 100, 80), "chunk", gravity=9.81))
+            elif e.kind == "bomb" and e.age < E.BOMB_DELAY:
+                u = e.age / E.BOMB_DELAY
+                by = ter.floor_y(e.x, e.z) if ter is not None else 0.0
+                y = by + 24.0 * (1.0 - u) ** 1.6 + 0.8
+                tail_p = (e.x + random.uniform(-0.18, 0.18), y + 1.8, e.z + random.uniform(-0.18, 0.18))
+                v.particles.append(Particle(tail_p, (random.uniform(-0.6, 0.6), 2.5, random.uniform(-0.6, 0.6)),
+                                            0.85, 0.85, 0.34, (195, 195, 200), "smoke", grow=1.15))
+                if random.random() < 0.75:
+                    nose_p = (e.x + random.uniform(-0.35, 0.35), y - 0.8, e.z + random.uniform(-0.35, 0.35))
+                    v.particles.append(Particle(nose_p, (random.uniform(-1.5, 1.5), 4.0, random.uniform(-1.5, 1.5)),
+                                                0.28, 0.28, 0.08, (255, random.randint(140, 220), 65), "ember"))
+            elif e.kind == "net":
+                if e.caught is None and not e.landed:
+                    if random.random() < 0.75:
+                        r = e.radius()
+                        a = random.uniform(0.0, math.tau)
+                        sp = (e.p[0] + math.cos(a) * r * 0.85, e.p[1] + random.uniform(-0.12, 0.12),
+                              e.p[2] + math.sin(a) * r * 0.85)
+                        v.particles.append(Particle(sp, (random.uniform(-0.6, 0.6), random.uniform(-0.3, 0.8),
+                                                         random.uniform(-0.6, 0.6)),
+                                                    0.30, 0.30, 0.04, (255, 215, 115), "spark", gravity=2.0))
+                elif e.caught is not None and random.random() < 0.35:
+                    a = random.uniform(0.0, math.tau)
+                    y0 = e.caught.position[1]
+                    sp = (e.p[0] + math.cos(a) * 0.72, y0 + random.uniform(0.15, 1.95), e.p[2] + math.sin(a) * 0.72)
+                    v.particles.append(Particle(sp, (math.cos(a) * 0.4, random.uniform(0.6, 1.5), math.sin(a) * 0.4),
+                                                0.40, 0.40, 0.045, (255, 215, 110), "ember"))
             elif e.kind == "field" and not e.pushed:
                 c = e.center(engine)
                 for _ in range(3):
@@ -585,8 +612,11 @@ class SkillRenderer:
             elif e.kind == "bomb" and e.age < E.BOMB_DELAY:
                 u = e.age / E.BOMB_DELAY
                 by = terrain.floor_y(e.x, e.z) if terrain is not None else 0.0
-                y = by + 24.0 * (1.0 - u) ** 1.6 + 0.8
-                self.prop("atomic_bomb", compose(rot_axis("X", 180.0), rot_y(e.age), translate((e.x, y, e.z))))
+                y = by + 24.0 * (1.0 - u) ** 1.6 + 1.05
+                # Nose-down Fat Man atomic bomb (tail box-shroud pointing skyward)
+                self.prop("atomic_bomb", compose(scale(1.18), rot_y(e.age * 2.2), translate((e.x, y, e.z))))
+            elif e.kind == "net":
+                self._draw_net_solid(e, terrain)
             elif e.kind == "spears" and self.spear_model is not None:
                 spear_col = TEAM.get(e.owner, (0.7, 0.9, 1.0))
                 for hx, hy, hz, a in e.heads(engine):
@@ -594,6 +624,13 @@ class SkillRenderer:
                     m = compose(scale((1.2, 1.2, 2.2)), rot_axis("Z", math.degrees(spin)),
                                 rot_y(math.pi / 2 - a), translate((hx - math.cos(a) * 1.1, hy, hz - math.sin(a) * 1.1)))
                     self._model(self.spear_model, m, emissive=0.55, col=spear_col)
+        # Solid 3D RPG rocket warheads for live Cannon shells
+        for pr in getattr(self.vfx, "projectiles", ()):
+            if pr.kind == "shell" and not pr.done:
+                d = norm(pr.vel)
+                s = 1.15 * (0.95 + 0.35 * max(0.0, pr.big - 1.0))
+                roll = math.degrees(getattr(pr, "age", 0.0) * 16.0)
+                self.prop("rpg_rocket", compose(rot_axis("Z", roll), self._aim_matrix(d, pr.pos, s)), emissive=0.0)
         self._draw_rider_props(engine)
 
     def draw_depth(self, engine, terrain, depth_mat) -> None:
@@ -641,13 +678,25 @@ class SkillRenderer:
                 self._lane_quad(e.start, e.d, e.length, E.CHARIOT_HALF_W, (1.0, 0.25, 0.15),
                                 life=1.0 if e.age < E.CHARIOT_DELAY else max(0.0, 1.0 - (e.age - E.CHARIOT_DELAY) / 0.6))
             elif e.kind == "bomb":
-                self._floor_quad(e.x, e.z, E.BOMB_R, 3, (1.0, 0.85, 0.2), fill=min(1.0, e.age / E.BOMB_DELAY))
+                fill_u = min(1.0, e.age / E.BOMB_DELAY)
+                self._floor_quad(e.x, e.z, E.BOMB_R, 3, (1.0, 0.32, 0.08), fill=fill_u)
+                self._floor_quad(e.x, e.z, E.BOMB_R * 0.45, 3, (1.0, 0.85, 0.15), fill=fill_u)
+                if e.age < E.BOMB_DELAY:
+                    by = self._terrain.floor_y(e.x, e.z) if self._terrain is not None else 0.0
+                    y_b = by + 24.0 * (1.0 - fill_u) ** 1.6 + 1.05
+                    # Supersonic Mach condensation cone + nose re-entry glow
+                    C.DrawCylinderEx((e.x, y_b - 1.35, e.z), (e.x, y_b + 0.55, e.z), 0.16, 1.65, 16,
+                                     (255, 240, 210, 68))
+                    C.DrawSphere((e.x, y_b - 1.45, e.z), 0.55, (255, 185, 70, 95))
+                    # Vertical nuclear drop targeting beam
+                    C.DrawCylinderEx((e.x, by + 0.05, e.z), (e.x, y_b - 1.2, e.z), 0.14, 0.05, 8,
+                                     (255, 90, 30, int(90 * (0.4 + 0.6 * fill_u))))
             elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL:
                 self._floor_quad(e.x, e.z, E.MiniMeteor.R, 3, (1.0, 0.45, 0.1), fill=e.age / E.MiniMeteor.FALL)
             elif e.kind == "achariot" and e.age < 0.5:
                 self._lane_quad(e.start, e.d, e.length, E.CHARIOT_HALF_W, col, life=1.0 - e.age / 0.5)
             elif e.kind == "net":
-                self._draw_net(e, col)
+                self._draw_net_fx(e, col, fwd)
             elif e.kind == "kunai":
                 tail_c = (1.0, 0.65, 0.15) if e.owner == 0 else (0.55, 0.25, 1.0)
                 self.vfx.draw_ribbon_trail([e.p] + list(e.trail), 0.13, col, fwd, intensity=1.25, tail_color=tail_c)
@@ -696,30 +745,204 @@ class SkillRenderer:
                 C.DrawCylinderEx(tail, (tail[0] + d[0] * 0.18, tail[1] + d[1] * 0.18 + 0.038 * k, tail[2] + d[2] * 0.18),
                                  0.005, 0.036, 4, _c(glow, 255))
 
-    def _draw_net(self, e, col) -> None:
-        """Elephant net (24): a rope mesh in flight / on the ground, wrapped round whoever it caught."""
-        rope = (230, 205, 140, 230)
+    def _draw_net_solid(self, e, terrain=None) -> None:
+        """Elephant special: solid 3D unfolding bola-snare in flight/on ground, snapping shut into
+        a heavy forged-iron & bronze domed prison cage around the caught enemy."""
+        ter = terrain if terrain is not None else self._terrain
+        iron = (56, 60, 70, 255)
+        iron_dark = (36, 39, 46, 255)
+        bronze = (196, 152, 68, 255)
+        gold = (238, 196, 92, 255)
+        rope = (212, 178, 108, 255)
+
         if e.caught is not None:
-            c = e.p
-            for k in range(5):                                 # rings around the body
-                y = c[1] - 0.8 + k * 0.4
-                C.DrawCircle3D((c[0], y, c[2]), 0.45, (1, 0, 0), 90.0, rope)
-            for k in range(8):                                 # vertical ropes
-                a = k * math.pi / 4
-                x, z = c[0] + math.cos(a) * 0.45, c[2] + math.sin(a) * 0.45
-                C.DrawLine3D((x, c[1] - 0.85, z), (x, c[1] + 0.9, z), rope)
+            f = e.caught
+            # Punchy 0.22s clamp-shut animation with slight elastic settle
+            u = min(1.0, getattr(e, "catch_age", 1.0) / 0.22)
+            ease = 1.0 - (1.0 - u) ** 3
+            overshoot = 1.0 + 0.08 * math.sin(u * math.pi) if u < 1.0 else 1.0
+            # Subtle metallic rattle right before breaking free
+            rattle = 0.0
+            if e.hold < 0.28:
+                rattle = 0.028 * math.sin(self.time * 62.0) * (1.0 - e.hold / 0.28)
+            cx = f.position[0] + rattle
+            cz = f.position[2] - rattle * 0.7
+            y0 = f.position[1]
+            # Snap from wide unfolded snare (1.40 m) into tight prison cage (0.72 m)
+            R = (1.40 + (0.72 - 1.40) * ease) * overshoot
+            H = 1.88 * ease
+            y_top = y0 + H
+            dome_h = 0.44 * ease
+            y_apex = y_top + dome_h
+            n_bars = 8
+
+            ring_bot = []
+            ring_mid1 = []
+            ring_mid2 = []
+            ring_top = []
+            ring_dome = []
+            for k in range(n_bars):
+                a = k * (math.tau / n_bars) + 0.2
+                ca, sa = math.cos(a), math.sin(a)
+                ring_bot.append((cx + ca * R, y0 + 0.05, cz + sa * R))
+                ring_mid1.append((cx + ca * R, y0 + H * 0.34, cz + sa * R))
+                ring_mid2.append((cx + ca * R, y0 + H * 0.68, cz + sa * R))
+                ring_top.append((cx + ca * R, y_top, cz + sa * R))
+                ring_dome.append((cx + ca * (R * 0.54), y_top + dome_h * 0.68, cz + sa * (R * 0.54)))
+
+            # 8 heavy forged-iron vertical prison bars + bronze collars + ground anchor spikes
+            for k in range(n_bars):
+                a = k * (math.tau / n_bars) + 0.2
+                ca, sa = math.cos(a), math.sin(a)
+                pb, pt = ring_bot[k], ring_top[k]
+                C.DrawCylinderEx((pb[0], y0, pb[2]), pt, 0.032, 0.030, 8, iron)
+                # Decorative bronze cuff rivets at base, waist, and crown
+                C.DrawSphere(ring_bot[k], 0.054, bronze)
+                C.DrawSphere(ring_mid1[k], 0.042, bronze)
+                C.DrawSphere(ring_mid2[k], 0.042, bronze)
+                C.DrawSphere(ring_top[k], 0.054, gold)
+                # Ground-anchoring iron claws pinning the cage to the floor
+                claw_tip = (cx + ca * (R + 0.28), y0 - 0.04, cz + sa * (R + 0.28))
+                C.DrawCylinderEx((pb[0], y0 + 0.16, pb[2]), claw_tip, 0.034, 0.008, 6, iron_dark)
+
+            # Heavy octagonal bottom collar, top collar, and two mid-height reinforcement rings
+            for k in range(n_bars):
+                kn = (k + 1) % n_bars
+                C.DrawCylinderEx(ring_bot[k], ring_bot[kn], 0.044, 0.044, 8, iron_dark)
+                C.DrawCylinderEx(ring_top[k], ring_top[kn], 0.042, 0.042, 8, iron_dark)
+                C.DrawCylinderEx(ring_mid1[k], ring_mid1[kn], 0.025, 0.025, 6, bronze)
+                C.DrawCylinderEx(ring_mid2[k], ring_mid2[kn], 0.025, 0.025, 6, bronze)
+                # Diagonal criss-cross iron chain straps across the mid panels (real cage lattice)
+                C.DrawCylinderEx(ring_mid1[k], ring_mid2[kn], 0.016, 0.016, 5, rope)
+                C.DrawCylinderEx(ring_mid2[k], ring_mid1[kn], 0.016, 0.016, 5, rope)
+
+            # Domed iron crown roof converging into the ornate golden Imperial Padlock keystone
+            apex = (cx, y_apex, cz)
+            for k in range(n_bars):
+                kn = (k + 1) % n_bars
+                C.DrawCylinderEx(ring_top[k], ring_dome[k], 0.028, 0.024, 6, iron)
+                C.DrawCylinderEx(ring_dome[k], apex, 0.024, 0.018, 6, bronze)
+                C.DrawCylinderEx(ring_dome[k], ring_dome[kn], 0.020, 0.020, 6, bronze)
+
+            # Ornate golden padlock/seal crown on top
+            C.DrawCylinderEx((cx, y_apex - 0.06, cz), (cx, y_apex + 0.14, cz), 0.16, 0.13, 10, gold)
+            C.DrawSphere((cx, y_apex + 0.16, cz), 0.11, bronze)
+            C.DrawCylinderEx((cx - 0.08, y_apex + 0.14, cz), (cx - 0.08, y_apex + 0.30, cz), 0.024, 0.024, 6, iron)
+            C.DrawCylinderEx((cx + 0.08, y_apex + 0.14, cz), (cx + 0.08, y_apex + 0.30, cz), 0.024, 0.024, 6, iron)
+            C.DrawCylinderEx((cx - 0.08, y_apex + 0.30, cz), (cx + 0.08, y_apex + 0.30, cz), 0.024, 0.024, 6, iron)
             return
+
         r = e.radius()
         p = e.p
-        n = 6
-        for i in range(n + 1):                                 # square rope grid, flat
-            o = -r + 2 * r * i / n
-            sag = 0.0 if e.landed else -0.15 * (1 - (o / r) ** 2)
-            C.DrawLine3D((p[0] + o, p[1] + sag, p[2] - r), (p[0] + o, p[1] + sag, p[2] + r), rope)
-            C.DrawLine3D((p[0] - r, p[1] + sag, p[2] + o), (p[0] + r, p[1] + sag, p[2] + o), rope)
-        for sx in (-1, 1):                                     # weights at the corners
-            for sz in (-1, 1):
-                C.DrawSphere((p[0] + sx * r, p[1], p[2] + sz * r), 0.06, (90, 80, 70, 255))
+        n_arms = 6
+
+        if e.landed:
+            # Ground-deployed snare trap conforming to terrain with 6 driven iron stakes
+            cy = ter.surface_y(p[0], p[2]) if ter is not None else p[1]
+            hub = (p[0], cy + 0.09, p[2])
+            C.DrawCylinderEx((p[0], cy, p[2]), (p[0], cy + 0.12, p[2]), 0.18, 0.14, 10, bronze)
+            C.DrawSphere((p[0], cy + 0.13, p[2]), 0.09, gold)
+            outer_pts = []
+            mid_pts = []
+            for k in range(n_arms):
+                a = k * (math.tau / n_arms) + e.age * 0.4
+                ca, sa = math.cos(a), math.sin(a)
+                mx, mz = p[0] + ca * (r * 0.52), p[2] + sa * (r * 0.52)
+                ox, oz = p[0] + ca * r, p[2] + sa * r
+                my = (ter.surface_y(mx, mz) if ter is not None else cy) + 0.06
+                oy = (ter.surface_y(ox, oz) if ter is not None else cy) + 0.06
+                mid_pts.append((mx, my, mz))
+                outer_pts.append((ox, oy, oz))
+                # Driven iron corner stake + bronze cap
+                C.DrawCylinderEx((ox, oy - 0.10, oz), (ox, oy + 0.24, oz), 0.048, 0.024, 6, iron_dark)
+                C.DrawSphere((ox, oy + 0.24, oz), 0.055, gold)
+            for k in range(n_arms):
+                kn = (k + 1) % n_arms
+                C.DrawCylinderEx(hub, mid_pts[k], 0.022, 0.020, 6, rope)
+                C.DrawCylinderEx(mid_pts[k], outer_pts[k], 0.020, 0.020, 6, rope)
+                C.DrawCylinderEx(mid_pts[k], mid_pts[kn], 0.018, 0.018, 6, rope)
+                C.DrawCylinderEx(outer_pts[k], outer_pts[kn], 0.026, 0.026, 6, bronze)
+                C.DrawCylinderEx(mid_pts[k], outer_pts[kn], 0.014, 0.014, 5, rope)
+            return
+
+        # In flight: spinning, unfolding 3D parabolic bola-cage oriented along velocity
+        fwd_v = norm(e.v)
+        ref = (0.0, 1.0, 0.0) if abs(fwd_v[1]) < 0.9 else (1.0, 0.0, 0.0)
+        right_v = norm(cross(fwd_v, ref))
+        up_v = cross(right_v, fwd_v)
+        spin = e.age * 11.5
+        billow = 0.88 * min(1.0, 0.42 + e.age * 2.8)
+
+        # Leading bronze-and-iron lock hub
+        hub = add(p, mul(fwd_v, billow * 0.48))
+        C.DrawSphere(hub, 0.125, gold)
+        C.DrawCylinderEx(sub(hub, mul(fwd_v, 0.11)), add(hub, mul(fwd_v, 0.11)), 0.085, 0.06, 8, iron_dark)
+
+        mid_pts = []
+        outer_pts = []
+        for k in range(n_arms):
+            a = spin + k * (math.tau / n_arms)
+            radial = add(mul(right_v, math.cos(a)), mul(up_v, math.sin(a)))
+            # Deep sweeping capture dome so it reads boldly from both side and behind
+            mp = add(add(p, mul(radial, r * 0.58)), mul(fwd_v, billow * 0.06))
+            op = add(add(p, mul(radial, r)), mul(fwd_v, -billow * 0.72))
+            mid_pts.append(mp)
+            outer_pts.append(op)
+            # Heavy bronze-capped iron bola anchor weight at each outer corner
+            C.DrawSphere(op, 0.095, iron_dark)
+            C.DrawCylinderEx(op, add(op, mul(radial, 0.16)), 0.062, 0.014, 6, bronze)
+
+        for k in range(n_arms):
+            kn = (k + 1) % n_arms
+            C.DrawCylinderEx(hub, mid_pts[k], 0.024, 0.020, 6, bronze)
+            C.DrawCylinderEx(mid_pts[k], outer_pts[k], 0.020, 0.022, 6, rope)
+            C.DrawCylinderEx(mid_pts[k], mid_pts[kn], 0.018, 0.018, 6, rope)
+            C.DrawCylinderEx(outer_pts[k], outer_pts[kn], 0.022, 0.022, 6, gold)
+            C.DrawCylinderEx(mid_pts[k], outer_pts[kn], 0.014, 0.014, 5, rope)
+
+    def _draw_net_fx(self, e, col, fwd) -> None:
+        """Elephant special additive energy overlay: flight ribbon + ground ring + cage lock glow."""
+        gold_f = (1.0, 0.78, 0.26)
+        if e.caught is not None:
+            f = e.caught
+            u = min(1.0, getattr(e, "catch_age", 1.0) / 0.22)
+            ease = 1.0 - (1.0 - u) ** 3
+            cx, y0, cz = f.position
+            R = 1.40 + (0.72 - 1.40) * ease
+            H = 1.88 * ease
+            snap_flash = max(0.0, 1.0 - getattr(e, "catch_age", 1.0) / 0.35)
+            pulse = 0.65 + 0.35 * math.sin(self.time * 8.0)
+            # Glowing imperial containment seal on the ground beneath the cage
+            self._floor_quad(cx, cz, R + 0.28, 3, gold_f, life=0.85 + 0.15 * pulse, fill=1.0 - (e.hold / max(e.max_hold, 0.1)))
+            # Subtle translucent energy accent along the iron bars + padlock aura (lets solid metal shine!)
+            bar_a = int(28 + 115 * snap_flash + 16 * pulse)
+            bar_col = _c((255, 200, 78), bar_a)
+            for k in range(8):
+                a = k * (math.tau / 8.0) + 0.2
+                x, z = cx + math.cos(a) * R, cz + math.sin(a) * R
+                C.DrawCylinderEx((x, y0 + 0.04, z), (x, y0 + H, z), 0.038, 0.038, 6, bar_col)
+            # Crisp subtle halo around the top padlock crown
+            C.DrawSphere((cx, y0 + H + 0.44 * ease + 0.12, cz), 0.19 + 0.12 * snap_flash,
+                         _c((255, 215, 95), int(62 + 95 * snap_flash)))
+            # Expanding clamp shock-ring at waist height during the snap-shut transition
+            if snap_flash > 0.02:
+                self._draw_ground_ring(cx, cz, R + (1.0 - snap_flash) * 0.65,
+                                       _c((255, 225, 130), int(230 * snap_flash)), lift=1.05)
+            return
+
+        r = e.radius()
+        p = e.p
+        if not e.landed:
+            # Kinetic golden/team ribbon trail following the thrown snare pod
+            pts = [p] + list(getattr(e, "trail", ()))
+            self.vfx.draw_ribbon_trail(pts, 0.22, gold_f, fwd, intensity=1.15, tail_color=col)
+            C.DrawSphere(p, 0.20, _c((255, 215, 105), 115))
+            # Crisp landing projection ring directly beneath the flying net
+            self._floor_quad(p[0], p[2], r, 3, gold_f, life=0.55, fill=0.18)
+        else:
+            # Pulsing armed snare trap circle on the ground
+            fill = min(1.0, getattr(e, "landed_age", 0.0) / 0.5)
+            self._floor_quad(p[0], p[2], r + 0.18, 3, gold_f, life=0.85, fill=0.35 + 0.35 * fill)
 
     def _draw_lasers(self, e, col) -> None:
         fade = max(0.0, 1.0 - e.age / E.LASER_LIFE)

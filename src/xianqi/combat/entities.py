@@ -583,54 +583,69 @@ class AimedChariot(Ent):
 
 
 class Net(Ent):
-    """Elephant special (24): a thrown net; whoever it catches (or lands close to) is held
-    still, then slowed."""
+    """Elephant special (24): a thrown snare cage; unfolds in flight and clamps shut around whoever it catches."""
     kind = "net"
 
     def __init__(self, owner, args):            # x, y, z, dx, dy, dz
         super().__init__(owner, args)
         x, y, z, dx, dy, dz = args
-        from ..battle.data import NET_SPEED
+        from ..battle.data import NET_SPEED, NET_STUN
         L = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+        self.start = (x, y, z)
         self.p = (x, y, z)
         self.v = (dx / L * NET_SPEED, dy / L * NET_SPEED + 2.5, dz / L * NET_SPEED)
-        self.caught = None                     # fighter it wraps
+        self.trail = [self.p]
+        self.launched = False
+        self.caught = None                     # fighter it cages
         self.landed = False
+        self.landed_age = 0.0
+        self.catch_age = 0.0
         self.hold = 0.0
+        self.max_hold = NET_STUN
 
     def radius(self) -> float:
         from ..battle.data import NET_R
-        return NET_R * min(1.0, 0.35 + self.age * 2.5)
+        return NET_R * min(1.0, 0.25 + self.age * 3.0)
 
     def update(self, dt, eng):
         super().update(dt, eng)
         from ..battle.data import NET_SLOW, NET_STUN
+        if not self.launched:
+            self.launched = True
+            eng.fx_impact(self.p, 0.8, "net_launch", self.owner)
         if self.caught is not None:
+            self.catch_age += dt
             self.hold -= dt
             f = self.caught
             self.p = (f.position[0], f.position[1] + 0.9, f.position[2])
             if self.hold <= 0.0 or f.state.name == "DEATH":
+                eng.fx_impact(self.p, 1.0, "net_break", self.owner)
                 self.alive = False
             return
         if not self.landed:
             p = self.p
             self.v = (self.v[0], self.v[1] - 9.0 * dt, self.v[2])
             self.p = (p[0] + self.v[0] * dt, p[1] + self.v[1] * dt, p[2] + self.v[2] * dt)
+            self.trail = ([self.p] + self.trail)[:12]
             floor_y = eng.terrain.surface_y(self.p[0], self.p[2]) if eng.terrain is not None else 0.0
             if self.p[1] <= floor_y + 0.05 or (eng.terrain is not None and eng.terrain.blocks(self.p)):
                 self.landed = True
                 self.p = (self.p[0], floor_y + 0.05, self.p[2])
                 eng.water_impacts.append((self.p[0], self.p[1], self.p[2], 0.8, 0.7))
+        else:
+            self.landed_age += dt
         reach = self.radius() + (0.6 if self.landed else 0.4)
         for f in eng.enemies_of(self.owner):
             c = (f.position[0], f.position[1] + 0.9, f.position[2])
             if math.dist(c, self.p) < reach + 0.5 and f.state.name != "DEATH":
                 self.caught = f
+                self.catch_age = 0.0
                 self.hold = NET_STUN
+                self.max_hold = NET_STUN
                 if eng.scoring:
                     f.apply_stun(NET_STUN)
                     f.slow_t = max(f.slow_t, NET_STUN + NET_SLOW)
-                eng.fx_impact(c, 1.0, "net", self.owner)
+                eng.fx_impact(c, 1.2, "net", self.owner)
                 return
         if self.landed and self.age > 0.6 or self.age > 2.0:
             self.alive = False

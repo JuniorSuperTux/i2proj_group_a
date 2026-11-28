@@ -1386,5 +1386,271 @@ class TestGraphicsQualityPresets(unittest.TestCase):
             self.assertEqual(loaded2.quality, "high")
 
 
+class TestSolidRocksAndVisualOverhauls(unittest.TestCase):
+    def test_no_single_sided_paper_thin_rocks_in_any_arena_glb(self):
+        import json
+        import math
+        import os
+        import struct
+        from xianqi import config
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        for env in (Env.LAVA, Env.SEA, Env.SKY):
+            for arena in (Arena.IMPERIAL_PALACE, Arena.RIVERSIDE, Arena.BATTLE_SCARRED_LAND):
+                slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
+                glb = os.path.join(config.ASSET_DIR, "models", f"arena_{slug}_{env.value}.glb")
+                with open(glb, "rb") as fh:
+                    hdr = fh.read(20)
+                    jlen = struct.unpack_from("<I", hdr, 12)[0]
+                    j = json.loads(fh.read(jlen).decode("utf-8"))
+                    fh.read(8)
+                    bin_data = fh.read()
+                bviews, accs, meshes = j["bufferViews"], j["accessors"], j["meshes"]
+                for nd in j["nodes"]:
+                    if "mesh" not in nd:
+                        continue
+                    nm = nd.get("name", "")
+                    mname = meshes[nd["mesh"]].get("name", "")
+                    lname = (nm + " " + mname).lower()
+                    if not any(w in lname for w in ("rock", "cliff", "mountain", "boulder", "peak", "outcrop")):
+                        continue
+                    if any(s in lname for s in ("terrain", "skirt", "floor", "reef_floor")):
+                        continue
+                    nx = ny = nz = tot_area = 0.0
+                    for prim in meshes[nd["mesh"]]["primitives"]:
+                        pi = prim.get("attributes", {}).get("POSITION")
+                        ii = prim.get("indices")
+                        if pi is None or ii is None:
+                            continue
+                        pacc = accs[pi]
+                        pbv = bviews[pacc["bufferView"]]
+                        poff = pbv.get("byteOffset", 0) + pacc.get("byteOffset", 0)
+                        pstride = pbv.get("byteStride", 12)
+                        pts = [struct.unpack_from("<3f", bin_data, poff + k * pstride) for k in range(pacc["count"])]
+                        iacc = accs[ii]
+                        ibv = bviews[iacc["bufferView"]]
+                        ioff = ibv.get("byteOffset", 0) + iacc.get("byteOffset", 0)
+                        fmt = {5121: "B", 5123: "H", 5125: "I"}[iacc["componentType"]]
+                        idxs = struct.unpack_from(f"<{iacc['count']}{fmt}", bin_data, ioff)
+                        for k in range(0, len(idxs), 3):
+                            a, b, c = pts[idxs[k]], pts[idxs[k + 1]], pts[idxs[k + 2]]
+                            ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+                            ac = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+                            cx = ab[1] * ac[2] - ab[2] * ac[1]
+                            cy = ab[2] * ac[0] - ab[0] * ac[2]
+                            cz = ab[0] * ac[1] - ab[1] * ac[0]
+                            ar = math.sqrt(cx * cx + cy * cy + cz * cz) * 0.5
+                            nx += cx * 0.5
+                            ny += cy * 0.5
+                            nz += cz * 0.5
+                            tot_area += ar
+                    osv = math.sqrt(nx * nx + ny * ny + nz * nz) / max(tot_area, 1e-6)
+                    self.assertLess(osv, 0.12, f"{glb} rock {nm} ({mname}) is single-sided ({osv:.3f})")
+
+    def test_elephant_net_cage_lifecycle_and_cannon_rpg_behavior(self):
+        import json
+        import math
+        import os
+        from xianqi import config
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import Fighter, Intent
+        from xianqi.game.pieces import Side
+        from xianqi.render.combat_vfx import VFXSystem
+
+        # Manifest registers rpg_rocket & atomic_bomb props on disk
+        with open(os.path.join(config.ASSET_DIR, "models", "manifest.json"), encoding="utf-8") as fh:
+            mf = json.load(fh)
+        for key in ("rpg_rocket", "atomic_bomb"):
+            self.assertIn(key, mf["props"])
+            self.assertTrue(os.path.exists(os.path.join(config.ASSET_DIR, mf["props"][key])))
+
+        # Elephant Net launches -> trails -> clamps onto target with catch_age -> breaks with net_break
+        vfx = VFXSystem.__new__(VFXSystem)
+        vfx._terrain = None
+        vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
+        vfx.nukes, vfx.fireballs, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], [], []
+        vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
+        vfx.cones, vfx.ghosts, vfx.gales, vfx.bow_bursts, vfx.bow_sigils = [], [], [], [], []
+        vfx.time = 0.0
+
+        state = BattleState.create(Kind.ELEPHANT, Kind.SOLDIER, seed=9)
+        ele = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT, position=(-3.0, 0.0, 0.0))
+        foe = Fighter(_DummyRig("polearm"), Kind.SOLDIER, position=(1.0, 0.0, 0.0))
+        eng = CombatEngine(state, {Side.RED: ele, Side.BLACK: foe}, vfx, CameraShake(), authoritative=True)
+        net = E.Net(int(Side.RED), [-2.5, 1.1, 0.0, 1.0, 0.0, 0.0])
+        eng.spawn(net)
+        for _ in range(40):
+            eng.update(1 / 60)
+            if net.caught is not None:
+                break
+        self.assertTrue(net.launched)
+        self.assertIs(net.caught, foe)
+        self.assertGreater(len(net.trail), 1)
+        for _ in range(10):
+            eng.update(1 / 60)
+        self.assertGreater(net.catch_age, 0.10)
+        # Advance past hold duration to trigger net_break shatter
+        for _ in range(100):
+            eng.update(1 / 60)
+        self.assertFalse(net.alive)
+
+        # Cannon RPG shell accelerates smoothly, leaves smoke/ember exhaust, and spawns fireball + scorch crater
+        vfx.clear()
+        vfx.muzzle((0.0, 1.2, 0.0), (1.0, 0.0, 0.0), backblast=True, scale=1.0)
+        self.assertGreater(len(vfx.particles), 35)
+        vfx.projectile((0.0, 1.2, 0.0), (1.0, 0.0, 0.0), id(ele), 50.0, "shell",
+                       blast=(1.5, 3.5, 50.0, 25.0), self_hit=True, big=1.0, speed=24.0)
+        pr = vfx.projectiles[0]
+        self.assertTrue(pr.is_rpg)
+        v0 = math.hypot(pr.vel[0], pr.vel[1], pr.vel[2])
+        for _ in range(12):
+            vfx.update(1 / 60)
+        v1 = math.hypot(pr.vel[0], pr.vel[1], pr.vel[2])
+        self.assertGreater(v1, v0 * 1.25)
+        vfx.explosion((4.0, 0.0, 4.0), size=1.4)
+        self.assertEqual(len(vfx.fireballs), 1)
+        self.assertGreaterEqual(len(vfx.shockwaves), 2)
+        # Cannon smoke is now predominantly glowing emissive wisps/embers/sparks, not thick grey smoke balls
+        emissive_cnt = sum(1 for p in vfx.particles if p.kind in ("wisp", "ember", "spark", "glitter"))
+        smoke_cnt = sum(1 for p in vfx.particles if p.kind == "smoke")
+        self.assertGreater(emissive_cnt, smoke_cnt * 4)
+
+        # Cannon normal RPG attack leaves ZERO ground marks; Cannon special RPG still leaves a scorch crater
+        st_c = BattleState.create(Kind.CANNON, Kind.GENERAL, seed=17)
+        can = Fighter(_DummyRig("cannon"), Kind.CANNON, position=(-3.0, 0.0, 0.0))
+        foe_c = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.0, 0.0, 0.0))
+        can.rig.hurt_spheres = lambda: [((can.position[0], can.position[1] + 1.0, can.position[2]), 0.55)]
+        foe_c.rig.hurt_spheres = lambda: [((foe_c.position[0], foe_c.position[1] + 1.0, foe_c.position[2]), 0.55)]
+        eng_c = CombatEngine(st_c, {Side.RED: can, Side.BLACK: foe_c}, vfx, CameraShake(), authoritative=True)
+        vfx.clear()
+        vfx.projectile((-2.0, 1.0, 0.0), (1.0, 0.0, 0.0), id(can), 50.0, "shell",
+                       blast=(1.5, 3.5, 50.0, 25.0), self_hit=True, big=1.0, speed=24.0)
+        for _ in range(25):
+            vfx.update(1 / 60)
+            eng_c.update(1 / 60)
+            if not vfx.projectiles:
+                break
+        self.assertEqual(len(vfx.projectiles), 0)
+        # Normal Cannon RPG leaves ZERO ground burn/scorch marks (hit stains remain allowed)
+        self.assertEqual([m for m in eng_c.marks if m[3] == "scorch"], [])
+        # Special RPG (big=1.6) still leaves its scorch crater on impact
+        foe_c.position = (1.0, 0.0, 0.0)
+        foe_c.velocity = (0.0, 0.0, 0.0)
+        vfx.projectile((-2.0, 1.0, 0.0), (1.0, -0.15, 0.0), id(can), 75.0, "shell",
+                       blast=(2.2, 5.2, 75.0, 37.5), self_hit=True, big=1.6, speed=24.0)
+        for _ in range(35):
+            vfx.update(1 / 60)
+            eng_c.update(1 / 60)
+            if not vfx.projectiles:
+                break
+        self.assertEqual(len(vfx.projectiles), 0)
+        self.assertTrue(any(m[3] == "scorch" for m in eng_c.marks))
+
+        # Upgraded Cannon dragon-head RPG launcher GLB is high-poly & multi-material
+        import struct
+        can_glb = os.path.join(config.ASSET_DIR, "models", "weapons", "W_cannon_mortar.glb")
+        with open(can_glb, "rb") as fh:
+            hdr = fh.read(20)
+            jlen = struct.unpack_from("<I", hdr, 12)[0]
+            jc = json.loads(fh.read(jlen).decode("utf-8"))
+        tot_v = sum(jc["accessors"][p["attributes"]["POSITION"]]["count"] for p in jc["meshes"][0]["primitives"])
+        self.assertGreater(tot_v, 2000)
+        self.assertGreaterEqual(len(jc["materials"]), 6)
+
+    def test_elephant_normal_no_marks_emissive_vfx_and_sculpted_bow(self):
+        import json
+        import os
+        import struct
+        from xianqi import config
+        from xianqi.combat.engine import CameraShake, CombatEngine
+        from xianqi.combat.fighter import Fighter
+        from xianqi.game.pieces import Side
+        from xianqi.render.combat_vfx import VFXSystem
+
+        vfx = VFXSystem.__new__(VFXSystem)
+        vfx._terrain = None
+        vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
+        vfx.nukes, vfx.fireballs, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], [], []
+        vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
+        vfx.cones, vfx.ghosts, vfx.gales, vfx.bow_bursts, vfx.bow_sigils = [], [], [], [], []
+        vfx.time = 0.0
+
+        state = BattleState.create(Kind.ELEPHANT, Kind.GENERAL, seed=11)
+        ele = Fighter(_DummyRig("crossbow"), Kind.ELEPHANT, position=(-2.0, 0.0, 0.0))
+        foe = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(1.2, 0.0, 0.0))
+        foe.rig.hurt_spheres = lambda: [((foe.position[0], foe.position[1] + 1.0, foe.position[2]), 0.55)]
+        eng = CombatEngine(state, {Side.RED: ele, Side.BLACK: foe}, vfx, CameraShake(), authoritative=True)
+
+        # Normal arrow release emits glowing wisps/sparks and zero opaque smoke balls
+        vfx.bow_release((-1.6, 1.3, 0.0), (1.0, 0.0, 0.0), int(Side.RED), ult=False, spread=False)
+        self.assertGreater(len(vfx.particles), 10)
+        self.assertEqual([p for p in vfx.particles if p.kind == "smoke"], [])
+        self.assertTrue(any(p.kind in ("glitter", "ember", "spark") for p in vfx.particles))
+
+        # Normal arrow hit deals damage and leaves ZERO burn/scorch marks (regular hit stains stay enabled)
+        bolt = E.Bolt(int(Side.RED), [-1.4, 1.1, 0.0, 1.0, 0.0, 0.0, 22.0, 0.0])
+        eng.spawn(bolt)
+        for _ in range(30):
+            eng.update(1 / 60)
+            if not bolt.alive:
+                break
+        self.assertFalse(bolt.alive)
+        self.assertEqual([m for m in eng.marks if m[3] == "scorch"], [])
+
+        # Special snare launch also uses emissive wisps instead of grey smoke balls
+        vfx.clear()
+        eng.fx_impact((0.0, 1.2, 0.0), 0.7, "net_launch", int(Side.RED))
+        self.assertEqual([p for p in vfx.particles if p.kind == "smoke"], [])
+        self.assertGreater(len(vfx.particles), 12)
+
+        # Sculpted Imperial Recurve Warbow GLB is high-poly & multi-material
+        bow_glb = os.path.join(config.ASSET_DIR, "models", "weapons", "W_elephant_bow.glb")
+        with open(bow_glb, "rb") as fh:
+            hdr = fh.read(20)
+            jlen = struct.unpack_from("<I", hdr, 12)[0]
+            j = json.loads(fh.read(jlen).decode("utf-8"))
+        tot_verts = sum(j["accessors"][p["attributes"]["POSITION"]]["count"] for p in j["meshes"][0]["primitives"])
+        self.assertGreater(tot_verts, 2500)
+        self.assertGreaterEqual(len(j["materials"]), 5)
+
+    def test_mesa_rocks_climbable_from_all_four_directions(self):
+        from xianqi.battle.terrain import Terrain
+        from xianqi.combat.fighter import Fighter, Intent, State
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        t_ss = Terrain.for_arena(Arena.BATTLE_SCARRED_LAND, Env.SKY)
+        # Every Mesa_Rock (0, 1, 2) must be smoothly climbable to its summit from N, S, E, and W
+        rocks = (
+            ("Mesa_Rock_0", (9.99, -9.59), 2.80),
+            ("Mesa_Rock_1", (-9.71, 9.64), 3.51),
+            ("Mesa_Rock_2", (-2.27, -11.65), 2.56),
+        )
+        dirs = (
+            ("S->N", (0.0, 2.2), (0.0, -1.0)),
+            ("N->S", (0.0, -2.2), (0.0, 1.0)),
+            ("W->E", (-2.2, 0.0), (1.0, 0.0)),
+            ("E->W", (2.2, 0.0), (-1.0, 0.0)),
+        )
+        for rname, (cx, cz), top_y in rocks:
+            for dname, (ox, oz), (mx, mz) in dirs:
+                sx, sz = cx + ox, cz + oz
+                f = Fighter(_DummyRig("polearm"), Kind.GENERAL, position=(sx, t_ss.surface_y(sx, sz), sz), terrain=t_ss)
+                f.ground = f.position[1]
+                climbed = False
+                reached = False
+                for _ in range(420):
+                    f.update(1 / 60, Intent(move=(mx, mz)), None)
+                    if f.state == State.CLIMB:
+                        climbed = True
+                    elif climbed and f.state != State.CLIMB and f.position[1] >= top_y - 0.08:
+                        reached = True
+                        break
+                self.assertTrue(climbed, f"{rname} ({dname}) never entered CLIMB (pos={f.position})")
+                self.assertTrue(reached, f"{rname} ({dname}) failed to reach summit {top_y} (pos={f.position}, state={f.state})")
+                self.assertAlmostEqual(f.position[1], top_y, places=2)
+
+
 if __name__ == "__main__":
     unittest.main()

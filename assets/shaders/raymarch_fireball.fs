@@ -1,7 +1,9 @@
 #version 330
-// Ray-Marched 3D Volumetric Pyroclastic Fireball & Mushroom Cloud Shader (Tier 2 VFX).
-// Marches rays through an SDF mushroom cap + rising stem + base fireball displaced by
-// 3D turbulent FBM, mapping density/temperature to a blackbody emission ramp.
+// Ray-Marched 3D Volumetric Pyroclastic Fireball & Atomic Mushroom Cloud Shader.
+//   u_mode == 0: Towering Atomic Bomb Mushroom Cloud (deeply sculpted cauliflower ash billows,
+//                blazing blackbody nuclear fire fissures & glowing underside, pinched convective
+//                suction stem, wide ground base-surge skirt, and delicate Wilson vapor collars)
+//   u_mode == 1: Fierce RPG / Shell Pyroclastic Fireball (billowing fiery blast + dark smoke mantle)
 in vec2 fragTexCoord;
 in vec4 fragColor;
 
@@ -10,6 +12,7 @@ out vec4 finalColor;
 uniform float u_time;
 uniform float u_progress;   // 0..1 expansion phase
 uniform float u_fade;       // 1..0 lifetime fade
+uniform int u_mode;         // 0 = atomic mushroom cloud, 1 = RPG blast fireball
 
 float hash3(vec3 p) {
     return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
@@ -27,82 +30,194 @@ float noise3d(vec3 p) {
 
 float fbm3(vec3 p) {
     float v = 0.0, a = 0.5;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         v += a * noise3d(p);
-        p = p * 2.05 + vec3(1.7, -2.3, 1.1);
+        p = p * 2.03 + vec3(1.7, -2.3, 1.1);
         a *= 0.5;
     }
     return v;
 }
 
-// Signed distance to a mushroom cloud + fireball in local normalized space [-1, 1]^3
-float sdPyroVolume(vec3 p, float prog, out float heatOut) {
-    // 1. Base fireball
-    vec3 pBase = p - vec3(0.0, -0.42, 0.0);
-    float rBase = 0.30 + 0.16 * prog;
-    float dBase = length(pBase) - rBase;
+float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
 
-    // 2. Rising stem column
-    float topY = -0.25 + 0.68 * prog;
-    float clampedY = clamp(p.y, -0.45, topY);
-    float stemR = mix(0.18, 0.12, (clampedY + 0.45) / max(topY + 0.45, 0.01)) * (0.5 + 0.5 * prog);
+float sdTorus(vec3 p, vec2 t) {
+    vec2 q = vec2(length(p.xz) - t.x, p.y);
+    return length(q) - t.y;
+}
+
+// Atomic bomb mushroom cloud in normalized space [-1, 1]^3 (y = -0.92 is ground)
+float sdAtomicCloud(vec3 p, float prog, out float heatOut, out float vaporOut, out float lobeOut) {
+    float rise = clamp(prog, 0.0, 1.0);
+    float riseEase = 1.0 - pow(1.0 - rise, 2.1);
+
+    // 1. Wide rolling ground base-surge dust skirt hugging the floor
+    vec3 pSurge = p - vec3(0.0, -0.82, 0.0);
+    float surgeR = 0.22 + 0.54 * riseEase;
+    float dSurge = sdTorus(pSurge * vec3(1.0, 2.4, 1.0), vec2(surgeR * 0.78, 0.14 + 0.07 * riseEase)) * 0.50;
+    float dFoot = length((p - vec3(0.0, -0.76, 0.0)) / vec3(1.35, 0.72, 1.35)) - (0.26 + 0.12 * (1.0 - riseEase * 0.4));
+    float dBase = smin(dSurge, dFoot, 0.14);
+
+    // 2. Tall pinched convective suction stem (flared at base, slim waist, flaring into cap)
+    float stemTop = -0.48 + 0.88 * riseEase;
+    float clampedY = clamp(p.y, -0.82, stemTop);
+    float uStem = clamp((clampedY + 0.82) / max(stemTop + 0.82, 0.05), 0.0, 1.0);
+    float stemR = mix(0.24, 0.095, smoothstep(0.0, 0.48, uStem));
+    stemR = mix(stemR, 0.16, smoothstep(0.74, 1.0, uStem));
+    stemR *= (0.72 + 0.28 * riseEase);
     float dStem = length(p - vec3(0.0, clampedY, 0.0)) - stemR;
 
-    // 3. Expanding mushroom cap dome + toroidal rim
-    vec3 pCap = (p - vec3(0.0, topY, 0.0)) / vec3(1.25, 0.72, 1.25);
-    float rCap = 0.24 + 0.32 * prog;
-    float dCap = (length(pCap) - rCap) * 0.85;
+    // 3. Classic overhanging cauliflower mushroom cap + rolling toroidal rim
+    vec3 pCapC = p - vec3(0.0, stemTop + 0.14 * riseEase, 0.0);
+    float capR = 0.24 + 0.42 * riseEase;
+    // Wide slightly flattened domed crown
+    float dCrown = (length(pCapC / vec3(1.42, 0.72, 1.42)) - capR) * 0.68;
+    // Bulging toroidal underside curl (classic rolling nuclear vortex)
+    float dTorus = sdTorus(pCapC - vec3(0.0, -0.10 * riseEase, 0.0),
+                           vec2(capR * 0.90, 0.15 + 0.11 * riseEase));
+    float dCap = smin(dCrown, dTorus, 0.14);
 
-    // Smooth union of base, stem and cap
-    float h1 = clamp(0.5 + 0.5 * (dStem - dBase) / 0.18, 0.0, 1.0);
-    float d = mix(dStem, dBase, h1) - 0.18 * h1 * (1.0 - h1);
-    float h2 = clamp(0.5 + 0.5 * (dCap - d) / 0.20, 0.0, 1.0);
-    d = mix(dCap, d, h2) - 0.20 * h2 * (1.0 - h2);
+    float d = smin(dBase, dStem, 0.12);
+    d = smin(d, dCap, 0.15);
 
-    // Rising turbulent advection
-    float turb = fbm3(p * 3.8 - vec3(0.0, u_time * 2.4, 0.0));
-    heatOut = clamp(1.0 - (d + 0.28) * 2.4 + (turb - 0.5) * 0.75, 0.0, 1.0);
-    return d - (turb - 0.42) * 0.26;
+    // Deep billowing cauliflower lobes (low-freq chunky billows + high-freq pyroclastic folds)
+    vec3 adv = p * 3.4 - vec3(0.0, u_time * 1.45, 0.0);
+    float bigLobes = fbm3(adv);
+    float fineFolds = fbm3(adv * 2.3 + vec3(2.9, -u_time * 1.1, 1.7));
+    float billow = (bigLobes - 0.46) * 0.28 + (fineFolds - 0.5) * 0.10;
+    lobeOut = clamp(bigLobes * 0.75 + fineFolds * 0.25, 0.0, 1.0);
+    float dFinal = d - billow;
+
+    // 4. Delicate wispy Wilson condensation vapor skirt around the stem
+    float collarY = mix(-0.34, 0.02, riseEase);
+    float collarR = 0.30 + 0.28 * riseEase;
+    float dCollar = sdTorus((p - vec3(0.0, collarY, 0.0)) * vec3(1.0, 4.2, 1.0), vec2(collarR, 0.055)) * 0.36;
+    float vNoise = fbm3(p * 5.2 + vec3(u_time * 0.4, 0.0, -u_time * 0.3));
+    vaporOut = smoothstep(0.05, -0.02, dCollar) * smoothstep(0.28, 0.72, vNoise)
+             * smoothstep(0.12, 0.40, rise) * smoothstep(0.0, 0.45, u_fade);
+
+    // Internal incandescent nuclear fire: blazing inside deep fissures, underside of cap, and stem core
+    float deepCore = clamp(1.0 - (d + 0.16) * 2.8, 0.0, 1.0);
+    float underCap = smoothstep(stemTop + 0.18, stemTop - 0.06, p.y) * smoothstep(stemTop - 0.28, stemTop - 0.02, p.y);
+    float stemGlow = exp(-dot(p.xz, p.xz) / max(stemR * stemR * 1.15, 0.01)) * smoothstep(stemTop + 0.12, -0.82, p.y);
+    // Cracks between dark cauliflower lobes glow white-orange hot!
+    float crackGlow = smoothstep(0.62, 0.28, bigLobes);
+    float cool = mix(1.0, 0.34, smoothstep(0.20, 1.0, 1.0 - u_fade));
+    heatOut = clamp((deepCore * 0.52 + underCap * 0.60 + stemGlow * 0.56 + crackGlow * 0.42 * deepCore) * cool, 0.0, 1.0);
+    heatOut = mix(1.0, heatOut, smoothstep(0.0, 0.22, rise));
+    return dFinal;
+}
+
+// Jagged, multi-lobe turbulent RPG detonation fire-plume (non-spherical, deeply emissive)
+float sdBlastBall(vec3 p, float prog, out float heatOut, out float lobeOut) {
+    float expn = 1.0 - pow(1.0 - clamp(prog, 0.0, 1.0), 2.1);
+    vec3 q = p - vec3(0.0, -0.34 + 0.30 * expn, 0.0);
+
+    // 1. Wide horizontal shock-plume base hugging the detonation plane
+    vec3 qBase = q - vec3(0.0, -0.14, 0.0);
+    float dSkirt = length(qBase / vec3(1.45, 0.42, 1.45)) - (0.20 + 0.34 * expn);
+
+    // 2. Asymmetric fiery jets shooting upward and diagonally outward (breaks spherical look!)
+    float spread = 0.16 + 0.42 * expn;
+    vec3 j1 = (q - vec3(0.02, 0.24 * expn, 0.0)) / vec3(0.62, 1.38, 0.62);
+    vec3 j2 = (q - vec3(spread * 0.72, spread * 0.58, 0.10)) / vec3(0.75, 0.95, 0.75);
+    vec3 j3 = (q - vec3(-spread * 0.78, spread * 0.44, -0.08)) / vec3(0.82, 0.85, 0.75);
+    vec3 j4 = (q - vec3(spread * 0.32, spread * 0.96, -0.12)) / vec3(0.55, 1.05, 0.58);
+    vec3 j5 = (q - vec3(-spread * 0.38, spread * 0.88, 0.14)) / vec3(0.58, 0.98, 0.58);
+
+    float d = smin(dSkirt, length(j1) - (0.18 + 0.22 * expn), 0.16);
+    d = smin(d, length(j2) - (0.12 + 0.16 * expn), 0.15);
+    d = smin(d, length(j3) - (0.12 + 0.16 * expn), 0.15);
+    d = smin(d, length(j4) - (0.10 + 0.14 * expn), 0.14);
+    d = smin(d, length(j5) - (0.10 + 0.14 * expn), 0.14);
+
+    // 3. Deep multi-octave upward-advected turbulent flame tendrils carving torn voids
+    vec3 adv = p * 3.1 - vec3(0.0, u_time * 3.8 + expn * 1.6, 0.0);
+    float nBig = fbm3(adv);
+    float nFine = fbm3(adv * 2.4 + vec3(3.1, -u_time * 2.5, -1.9));
+    float turb = nBig * 0.65 + nFine * 0.35;
+    lobeOut = turb;
+
+    // Strong turbulent carving tears the outer silhouette into ragged wispy tongues of fire
+    float erode = mix(0.30, 0.56, expn);
+    float dFinal = d - (turb - 0.48) * 0.52 + (0.42 - nFine) * erode * 0.45;
+
+    // Rich fiery temperature gradient: incandescent yellow-white core fading to deep orange-red flame tongues
+    float core = clamp(1.0 - (d + 0.06) * 2.5, 0.0, 1.0);
+    float cool = mix(1.0, 0.24, smoothstep(0.16, 0.95, prog));
+    heatOut = clamp((core * 0.78 + turb * 0.34) * cool, 0.0, 1.0);
+    heatOut = mix(0.95, heatOut, smoothstep(0.0, 0.14, prog));
+    return dFinal;
 }
 
 vec3 blackbody(float temp) {
-    vec3 c = mix(vec3(0.14, 0.05, 0.03), vec3(0.95, 0.22, 0.03), smoothstep(0.0, 0.45, temp));
-    c = mix(c, vec3(1.0, 0.68, 0.16), smoothstep(0.40, 0.78, temp));
-    c = mix(c, vec3(1.0, 0.96, 0.82), smoothstep(0.75, 1.0, temp));
+    vec3 c = mix(vec3(0.14, 0.03, 0.01), vec3(0.95, 0.18, 0.02), smoothstep(0.05, 0.40, temp));
+    c = mix(c, vec3(1.0, 0.58, 0.09), smoothstep(0.36, 0.72, temp));
+    c = mix(c, vec3(1.0, 0.94, 0.76), smoothstep(0.70, 0.98, temp));
     return c;
 }
 
 void main() {
     vec2 uv = (fragTexCoord - 0.5) * 2.0;
-    if (dot(uv, uv) > 1.0) discard;
+    if (max(abs(uv.x), abs(uv.y)) > 0.995) discard;
 
-    vec3 ro = vec3(uv.x, -uv.y, -1.35);
-    vec3 rd = normalize(vec3(uv.x * 0.18, -uv.y * 0.18, 1.0));
+    // fragTexCoord.y = 0 at billboard bottom, 1 at top -> +uv.y is world +Y (up)
+    vec3 ro = vec3(uv.x, uv.y, -1.65);
+    vec3 rd = normalize(vec3(uv.x * 0.14, uv.y * 0.14, 1.0));
 
     float t = 0.25;
-    const int STEPS = 14;
-    float stepSize = 0.14;
-    vec3 col = vec3(0.0);
-    float transmittance = 1.0;
+    const int STEPS = 24;
+    vec3 accumCol = vec3(0.0);
+    float trans = 1.0;
+
+    vec3 sunDir = normalize(vec3(-0.45, 0.80, -0.40));
 
     for (int i = 0; i < STEPS; ++i) {
         vec3 p = ro + rd * t;
         float heat = 0.0;
-        float sd = sdPyroVolume(p, u_progress, heat);
-        if (sd < 0.04) {
-            float dens = clamp((-sd + 0.04) * 5.5, 0.0, 1.0);
-            float temp = heat * (0.45 + 0.55 * u_fade);
-            vec3 emit = blackbody(temp) * (1.2 + 2.8 * pow(temp, 2.0));
-            float a = 1.0 - exp(-dens * 0.85);
-            col += transmittance * emit * a;
-            transmittance *= (1.0 - a * 0.88);
-            if (transmittance < 0.03) break;
+        float vapor = 0.0;
+        float lobe = 0.5;
+        float sd = (u_mode == 0) ? sdAtomicCloud(p, u_progress, heat, vapor, lobe)
+                                 : sdBlastBall(p, u_progress, heat, lobe);
+
+        if (vapor > 0.02 && u_mode == 0) {
+            float va = vapor * 0.30;
+            vec3 vCol = vec3(0.88, 0.92, 0.98);
+            accumCol += trans * vCol * va;
+            trans *= (1.0 - va * 0.65);
         }
-        t += max(0.06, sd * 0.55 + 0.05);
-        if (t > 2.6) break;
+
+        if (sd < 0.045) {
+            float dens = clamp((-sd + 0.045) * 5.8, 0.0, 1.0);
+            float litH = clamp(dot(normalize(p + vec3(0.0, 0.15, 0.0)), sunDir) * 0.5 + 0.5, 0.0, 1.0);
+            float heightGrad = clamp((p.y + 0.85) * 0.62, 0.0, 1.0);
+            // Rich dark charcoal/ash for atomic mushroom (u_mode==0); rich fiery orange-crimson wisps for RPG blast (u_mode==1)
+            vec3 ashDark = (u_mode == 0) ? vec3(0.05, 0.042, 0.046) : vec3(0.24, 0.05, 0.015);
+            vec3 ashWarm = (u_mode == 0) ? vec3(0.36, 0.24, 0.19) : vec3(0.92, 0.28, 0.04);
+            vec3 smokeCol = mix(ashDark, ashWarm, clamp(litH * 0.55 * lobe + (1.0 - heightGrad) * 0.30, 0.0, 1.0));
+
+            // Incandescent blackbody fire shining through crevices & fiery tendrils (vivid orange-gold without white clipping)
+            float fireMask = (u_mode == 0) ? smoothstep(0.32, 0.84, heat) : smoothstep(0.22, 0.72, heat);
+            vec3 fireCol = blackbody(heat) * ((u_mode == 0) ? (1.25 + 2.8 * pow(heat, 2.2))
+                                                            : (1.15 + 1.55 * pow(heat, 2.0)));
+            vec3 voxelCol = mix(smokeCol, fireCol, fireMask);
+
+            float stepAlpha = 1.0 - exp(-dens * (u_mode == 0 ? 1.35 : 0.62));
+            accumCol += trans * voxelCol * stepAlpha;
+            trans *= (1.0 - stepAlpha * (u_mode == 0 ? 0.94 : 0.76));
+            if (trans < 0.02) break;
+        }
+        t += max(0.058, sd * 0.48 + 0.048);
+        if (t > 3.05) break;
     }
 
-    float alpha = (1.0 - transmittance) * u_fade;
+    float radialFade = 1.0 - smoothstep(0.84, 1.0, length(uv));
+    float boxFade = (1.0 - smoothstep(0.82, 0.99, abs(uv.x))) * (1.0 - smoothstep(0.84, 0.99, abs(uv.y)));
+    float edgeFade = radialFade * boxFade;
+    float alpha = clamp((1.0 - trans) * u_fade * edgeFade, 0.0, 1.0);
     if (alpha < 0.01) discard;
-    finalColor = vec4(col * u_fade, alpha);
+    vec3 outRgb = accumCol / max(1.0 - trans, 0.08);
+    finalColor = vec4(outRgb, alpha);
 }

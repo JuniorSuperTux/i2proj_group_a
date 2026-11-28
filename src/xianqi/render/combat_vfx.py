@@ -83,7 +83,7 @@ class Projectile:
     color: tuple
     kind: str                     # "bolt" | "shell" | "wave"
     life: float = 1.6
-    trail: deque = field(default_factory=lambda: deque(maxlen=10))
+    trail: deque = field(default_factory=lambda: deque(maxlen=16))
     gravity: float = 0.0
     radius: float = 0.18
     # shells (CLAUDE.md 17.5): two damage rings around the blast; may hurt the shooter
@@ -92,6 +92,9 @@ class Projectile:
     done: bool = False                    # reached the floor / end of life: detonate
     big: float = 1.0                      # visual size multiplier
     hit: set = field(default_factory=set)  # waves: fighters already hit
+    age: float = 0.0
+    base_speed: float = 24.0
+    is_rpg: bool = False
 
 
 @dataclass
@@ -208,6 +211,7 @@ class VFXSystem:
         self.cones: list[list] = []             # [start, end, age]
         self.ghosts: list[list] = []            # [rig, pos, yaw, tint, life, age]
         self.nukes: list[list] = []             # [pos, radius, age]
+        self.fireballs: list[list] = []         # [pos, radius, age, max_life]
         self.gales: list[list] = []             # [world_pos, age]
         self.bow_bursts: list[list] = []        # [pos, age, life, col_f, max_size]
         self.bow_sigils: list[tuple] = []       # per-frame [(pos, charge, full_t, col_f, size)]
@@ -228,7 +232,8 @@ class VFXSystem:
     def clear(self) -> None:
         for lst in (self.particles, self.sparks, self.burns, self.arcs, self.slashes, self.stabs, self.shockwaves,
                     self.projectiles,
-                    self.cones, self.ghosts, self.gales, self.flashes, self.nukes, self.bow_bursts):
+                    self.cones, self.ghosts, self.gales, self.flashes, self.nukes,
+                    getattr(self, "fireballs", []), self.bow_bursts):
             lst.clear()
         self.bow_sigils.clear()
         self.trails.clear()
@@ -248,16 +253,41 @@ class VFXSystem:
             self.particles.append(Particle(pos, mul(d, random.uniform(3.0, 9.0)), 0.35, 0.35, 0.03,
                                            (255, 220, 140), "spark", gravity=6.0))
 
-    def muzzle(self, pos, forward) -> None:
-        self.flash(pos, (1.0, 0.6, 0.2), 25.0, 0.08)            # I = 25, RGB (1, .6, .2), 0.08 s
-        for _ in range(16):
-            v = add(mul(forward, random.uniform(0.5, 2.5)), mul(rand_unit(), 0.6))
-            g = random.randint(60, 110)
-            self.particles.append(Particle(pos, add(v, (0, 0.4, 0)), 1.4, 1.4, random.uniform(0.15, 0.3),
-                                           (g, g, g + 8), "smoke", grow=0.9))
-        for _ in range(10):
-            self.particles.append(Particle(pos, add(mul(forward, 6.0), mul(rand_unit(), 2.5)), 0.25, 0.25, 0.05,
-                                           (255, 170, 60), "ember"))
+    def muzzle(self, pos, forward, backblast: bool = False, scale: float = 1.0) -> None:
+        self.flash(pos, (1.0, 0.65, 0.22), 34.0 * scale, 0.11)
+        # Sleek emissive fiery muzzle flare wisps + bright sparks (light wispy heat haze, never thick grey balls)
+        for _ in range(int(14 * scale)):
+            v = add(mul(forward, random.uniform(2.5, 7.2) * scale), mul(rand_unit(), 1.1 * scale))
+            col = (255, 232, 145) if random.random() < 0.38 else (255, random.randint(120, 178), 38)
+            self.particles.append(Particle(pos, add(v, (0, 0.25, 0)), 0.34, 0.34,
+                                           random.uniform(0.11, 0.22) * scale, col, "wisp", grow=0.45 * scale))
+        for _ in range(int(5 * scale)):
+            v = add(mul(forward, random.uniform(1.5, 4.0) * scale), mul(rand_unit(), 0.7 * scale))
+            self.particles.append(Particle(pos, add(v, (0, 0.45, 0)), 0.55, 0.55,
+                                           random.uniform(0.11, 0.19) * scale, (170, 118, 82),
+                                           "smoke", grow=0.42 * scale))
+        for _ in range(int(16 * scale)):
+            v = add(mul(forward, random.uniform(5.5, 12.0) * scale), mul(rand_unit(), 2.6 * scale))
+            col = (255, 244, 185) if random.random() < 0.4 else (255, random.randint(130, 195), 40)
+            self.particles.append(Particle(pos, v, 0.26, 0.26, 0.055 * scale, col, "ember"))
+        if backblast:
+            # Iconic RPG rear vent backblast: incandescent orange-gold exhaust wisps & streaking sparks
+            back = mul(forward, -1.0)
+            vent = add(pos, mul(back, 0.72))
+            for _ in range(int(14 * scale)):
+                v = add(mul(back, random.uniform(5.2, 11.5) * scale), mul(rand_unit(), 1.6 * scale))
+                col = (255, 215, 115) if random.random() < 0.35 else (255, random.randint(105, 165), 32)
+                self.particles.append(Particle(vent, add(v, (0, 0.22, 0)), 0.36, 0.36,
+                                               random.uniform(0.12, 0.24) * scale, col, "wisp", grow=0.55 * scale))
+            for _ in range(int(5 * scale)):
+                v = add(mul(back, random.uniform(4.0, 8.5) * scale), mul(rand_unit(), 1.2 * scale))
+                self.particles.append(Particle(vent, add(v, (0, 0.35, 0)), 0.52, 0.52,
+                                               random.uniform(0.12, 0.20) * scale, (185, 130, 92),
+                                               "smoke", grow=0.48 * scale))
+            for _ in range(int(16 * scale)):
+                v = add(mul(back, random.uniform(6.5, 14.0) * scale), mul(rand_unit(), 2.4 * scale))
+                self.particles.append(Particle(vent, v, 0.24, 0.24, 0.05 * scale,
+                                               (255, random.randint(165, 235), 75), "spark", gravity=3.0))
 
     @staticmethod
     def _bow_sigil_color(side: int, ult: bool) -> tuple[float, float, float]:
@@ -284,6 +314,26 @@ class VFXSystem:
             size = 0.54 * rig.scale
             out.append((pos, chg, full_t, col_f, size))
         self.bow_sigils = out
+
+    def bow_release(self, pos, forward, side: int = 0, ult: bool = False, spread: bool = False) -> None:
+        """Sleek luminous emissive energy wisps, starlight glitters & forward streaks on bow release (no grey smoke)."""
+        col_f = self._bow_sigil_color(side, ult)
+        col_u8 = (int(col_f[0] * 255), int(col_f[1] * 255), int(col_f[2] * 255))
+        bright_u8 = (255, 250, 215)
+        self.flash(pos, col_f, 18.0 if spread else 13.0, 0.09)
+        if spread:
+            self.bow_bursts.append([pos, 0.0, 0.26, col_f, 0.90 * (1.15 if ult else 1.0)])
+        n_wisp = 14 if spread else 8
+        for i in range(n_wisp):
+            vel = add(mul(forward, random.uniform(2.2, 6.2)), mul(rand_unit(), random.uniform(0.4, 1.5)))
+            lf = random.uniform(0.22, 0.42)
+            sz = random.uniform(0.032, 0.068)
+            pcol = bright_u8 if (i % 3 == 0) else col_u8
+            kind = "glitter" if (i % 2 == 0) else "ember"
+            self.particles.append(Particle(pos, vel, lf, lf, sz, pcol, kind, grow=0.06, gravity=0.35))
+        for _ in range(10 if spread else 6):
+            vel = add(mul(forward, random.uniform(6.0, 12.5)), mul(rand_unit(), 1.8))
+            self.particles.append(Particle(pos, vel, 0.20, 0.20, 0.028, bright_u8, "spark", gravity=1.8))
 
     def bow_burst(self, pos, forward, charge: float = 1.0, side: int = 0, ult: bool = False,
                   spread: bool = False) -> None:
@@ -313,17 +363,50 @@ class VFXSystem:
             self.particles.append(Particle(pos, vel, 0.26, 0.26, 0.035, bright_u8, "spark", gravity=3.0))
 
     def explosion(self, pos, size: float = 1.0) -> None:
-        """Shell blast; `size` ~ the blast radius in metres / 1.5 (17.5)."""
-        self.flash(pos, (1.0, 0.55, 0.15), 30.0 * min(size, 2.5), 0.15 + 0.05 * size)
-        self.shockwaves.append([(pos[0], pos[1] + 0.02, pos[2]), 0.0, size, (255, 150, 60)])
-        for _ in range(int(22 * size)):
-            v = mul(rand_unit(), random.uniform(1.0, 4.0) * size)
-            g = random.randint(50, 90)
-            self.particles.append(Particle(pos, add(v, (0, 1.0, 0)), 1.2, 1.2, 0.3 * size, (g, g, g), "smoke",
-                                           grow=1.2 * size))
-        for _ in range(int(18 * size)):
-            self.particles.append(Particle(pos, mul(rand_unit(), random.uniform(3, 8) * size), 0.4, 0.4, 0.06,
-                                           (255, 150, 40), "ember", gravity=4.0))
+        """Layered RPG / shell blast: volumetric pyroclastic fireball, double shockwave, shrapnel & billowing smoke."""
+        if not hasattr(self, "fireballs"):
+            self.fireballs = []
+        blast_r = max(1.05, 1.45 * size)
+        blast_life = 0.78 + 0.30 * min(size, 2.2)
+        self.fireballs.append([(pos[0], pos[1], pos[2]), blast_r, 0.0, blast_life])
+        self.flash(add(pos, (0.0, 0.45 * size, 0.0)), (1.0, 0.62, 0.20), 38.0 * min(size, 2.6), 0.20 + 0.06 * size)
+        # Double blast ring: hot inner detonation wave + fast outer pressure shockwave
+        self.shockwaves.append([(pos[0], pos[1] + 0.03, pos[2]), 0.0, size * 1.15, (255, 175, 75)])
+        self.shockwaves.append([(pos[0], pos[1] + 0.06, pos[2]), 0.0, size * 0.68, (255, 235, 175)])
+        # Glowing fiery wisps rising around the detonation plume + minimal whisper-thin heat veil
+        for _ in range(int(26 * min(size, 2.2))):
+            d = rand_unit()
+            v = (d[0] * random.uniform(2.2, 6.8) * size, random.uniform(2.0, 7.2) * size,
+                 d[2] * random.uniform(2.2, 6.8) * size)
+            col = (255, 224, 125) if random.random() < 0.38 else (255, random.randint(95, 165), 28)
+            self.particles.append(Particle(add(pos, (0.0, 0.18, 0.0)), v, random.uniform(0.38, 0.74), 0.74,
+                                           random.uniform(0.16, 0.30) * size, col, "wisp", grow=0.48 * size))
+        for _ in range(int(3 * min(size, 2.0))):
+            d = rand_unit()
+            v = (d[0] * random.uniform(1.2, 3.0) * size, random.uniform(2.6, 5.8) * size,
+                 d[2] * random.uniform(1.2, 3.0) * size)
+            self.particles.append(Particle(add(pos, (0.0, 0.35, 0.0)), v, 0.78, 0.78,
+                                           random.uniform(0.18, 0.28) * size, (155, 96, 62),
+                                           "smoke", grow=0.45 * size))
+        # Blazing fiery core embers & streaking high-velocity shrapnel sparks
+        for _ in range(int(26 * min(size, 2.2))):
+            v = add(mul(rand_unit(), random.uniform(3.0, 9.5) * size), (0.0, random.uniform(1.5, 4.5), 0.0))
+            col = (255, 240, 150) if random.random() < 0.4 else (255, random.randint(105, 175), 28)
+            self.particles.append(Particle(pos, v, random.uniform(0.32, 0.62), 0.62,
+                                           random.uniform(0.055, 0.115) * min(size, 1.6), col, "ember", gravity=5.0))
+        for _ in range(int(10 * min(size, 2.0))):
+            v = add(mul(rand_unit(), random.uniform(3.5, 8.5) * size), (0.0, random.uniform(1.5, 4.5), 0.0))
+            self.particles.append(Particle(pos, v, 0.36, 0.36, 0.06 * min(size, 1.4),
+                                           (255, 235, 155), "glitter", gravity=2.2))
+        for _ in range(int(18 * min(size, 2.0))):
+            v = add(mul(rand_unit(), random.uniform(6.0, 14.0) * size), (0.0, random.uniform(2.0, 6.0), 0.0))
+            self.particles.append(Particle(pos, v, 0.42, 0.42, 0.04, (255, 225, 130), "spark", gravity=8.0))
+        for _ in range(int(14 * min(size, 2.0))):
+            v = add(mul(rand_unit(), random.uniform(3.0, 8.0) * size), (0.0, random.uniform(3.0, 7.5), 0.0))
+            self.particles.append(Particle(add(pos, (0.0, 0.12, 0.0)), v, 1.15, 1.15,
+                                           random.uniform(0.04, 0.095) * min(size, 1.5),
+                                           random.choice([(55, 50, 48), (110, 68, 38), (220, 120, 35)]),
+                                           "chunk", gravity=11.5))
 
     def dragon_arc(self, origin, forward, size: float = 1.0, life: float = 0.45, speed: float = ARC_SPEED) -> None:
         f = norm((forward[0], 0.0, forward[2]))
@@ -401,10 +484,14 @@ class VFXSystem:
             self.projectiles.append(Projectile(pos, mul(d, speed), owner, damage, (255, 190, 70), "wave",
                                                life=life, radius=0.0, big=big))
         else:
-            # Flat trajectory: shells land exactly under the crosshair (16.5).
-            self.projectiles.append(Projectile(pos, mul(norm(direction), speed), owner, damage, (255, 150, 40),
+            # Flat trajectory: RPG rockets accelerate cleanly out of the tube while staying dead-on the crosshair.
+            d_n = norm(direction)
+            is_rpg = bool(self_hit)
+            init_spd = speed * 0.74 if is_rpg else speed
+            self.projectiles.append(Projectile(pos, mul(d_n, init_spd), owner, damage, (255, 145, 38),
                                                "shell", life=life, gravity=0.0, radius=0.25 * big,
-                                               blast=blast or (0.0, 0.0, 0.0, 0.0), self_hit=self_hit, big=big))
+                                               blast=blast or (0.0, 0.0, 0.0, 0.0), self_hit=self_hit, big=big,
+                                               base_speed=speed, is_rpg=is_rpg))
 
     def focus_cone(self, start, end) -> None:
         self.cones.append([start, end, 0.0])
@@ -415,18 +502,43 @@ class VFXSystem:
             self.ghosts.pop(0)
 
     def nuke(self, pos, radius: float) -> None:
-        """Cannon ult blast (19.5): fireball, mushroom stem and cap, ground shock ring."""
+        """Cannon ult atomic bomb detonation: blinding nuclear flash, Wilson shock dome, base surge & mushroom cloud."""
         self.nukes.append([(pos[0], pos[1], pos[2]), radius, 0.0])
-        self.flash((pos[0], pos[1] + 3.0, pos[2]), (1.0, 0.7, 0.3), 60.0, 0.6)
-        self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, radius / 2.5, (255, 200, 120)])
-        for _ in range(70):
-            d = norm((random.uniform(-1, 1), random.uniform(0.0, 0.6), random.uniform(-1, 1)))
-            g = random.randint(60, 100)
-            self.particles.append(Particle(add(pos, (0, 0.5, 0)), mul(d, random.uniform(3, 10)), 2.4, 2.4,
-                                           random.uniform(0.5, 0.9), (g + 30, g, g - 10), "smoke", grow=1.6))
-        for _ in range(60):
-            self.particles.append(Particle(add(pos, (0, 1.0, 0)), mul(rand_unit(), random.uniform(6, 16)), 0.9, 0.9,
-                                           0.1, (255, random.randint(120, 200), 40), "ember", gravity=6.0))
+        self.flash((pos[0], pos[1] + 4.5, pos[2]), (1.0, 0.86, 0.58), 95.0, 0.95)
+        # Triple concentric nuclear Mach-stem shockwave rings
+        self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, radius / 1.9, (255, 245, 210)])
+        self.shockwaves.append([(pos[0], pos[1] + 0.08, pos[2]), 0.0, radius / 2.6, (255, 165, 65)])
+        self.shockwaves.append([(pos[0], pos[1] + 0.12, pos[2]), 0.0, radius / 3.4, (255, 95, 30)])
+        # Ground base-surge radial ash/dust cloud rolling outward across the floor
+        for _ in range(56):
+            ang = random.uniform(0.0, math.tau)
+            spd = random.uniform(4.5, 13.5)
+            v = (math.cos(ang) * spd, random.uniform(0.2, 2.2), math.sin(ang) * spd)
+            g = random.randint(42, 86)
+            self.particles.append(Particle(add(pos, (math.cos(ang) * 0.8, 0.35, math.sin(ang) * 0.8)), v,
+                                           3.6, 3.6, random.uniform(0.65, 1.20), (g + 24, g + 10, g),
+                                           "smoke", grow=1.75))
+        # Convective rising stem smoke + nuclear ash billowing high into the mushroom cap
+        for _ in range(44):
+            ang = random.uniform(0.0, math.tau)
+            r0 = random.uniform(0.2, 1.8)
+            v = (math.cos(ang) * random.uniform(0.3, 2.0), random.uniform(5.5, 12.5),
+                 math.sin(ang) * random.uniform(0.3, 2.0))
+            g = random.randint(36, 78)
+            self.particles.append(Particle(add(pos, (math.cos(ang) * r0, 0.6, math.sin(ang) * r0)), v,
+                                           3.8, 3.8, random.uniform(0.55, 1.05), (g + 28, g + 8, g - 6),
+                                           "smoke", grow=1.55))
+        # Blazing incandescent nuclear embers & fallout sparks
+        for _ in range(75):
+            d = norm((random.uniform(-1, 1), random.uniform(0.15, 1.3), random.uniform(-1, 1)))
+            col = (255, 245, 190) if random.random() < 0.3 else (255, random.randint(95, 180), 30)
+            self.particles.append(Particle(add(pos, (0, 1.2, 0)), mul(d, random.uniform(7.0, 20.0)),
+                                           random.uniform(1.0, 1.8), 1.8, random.uniform(0.09, 0.17),
+                                           col, "ember", gravity=6.5))
+        for _ in range(32):
+            d = norm((random.uniform(-1, 1), random.uniform(0.2, 1.1), random.uniform(-1, 1)))
+            self.particles.append(Particle(add(pos, (0, 0.8, 0)), mul(d, random.uniform(9.0, 22.0)),
+                                           0.95, 0.95, 0.06, (255, 235, 150), "spark", gravity=9.0))
 
     def pickup(self, pos, color) -> None:
         """Pickup feedback (19.6): a ring of glow and plus signs floating upward."""
@@ -505,7 +617,12 @@ class VFXSystem:
         self.ghosts = [g for g in self.ghosts if g[5] < g[4]]
         for n in self.nukes:
             n[2] += dt
-        self.nukes = [n for n in self.nukes if n[2] < 3.0]
+        self.nukes = [n for n in self.nukes if n[2] < 5.2]
+        fireballs = getattr(self, "fireballs", None)
+        if fireballs:
+            for fb in fireballs:
+                fb[2] += dt
+            self.fireballs = [fb for fb in fireballs if fb[2] < fb[3]]
         for b in self.bow_bursts:
             b[1] += dt
         self.bow_bursts = [b for b in self.bow_bursts if b[1] < b[2]]
@@ -538,14 +655,41 @@ class VFXSystem:
         for pr_ in self.projectiles:
             if pr_.done:
                 continue
+            pr_.age += dt
             pr_.trail.appendleft(pr_.pos)
+            if pr_.kind == "shell" and pr_.is_rpg and pr_.age < 0.22:
+                # RPG rocket motor ignition acceleration along the exact aim line
+                u_acc = min(1.0, pr_.age / 0.15)
+                want_spd = pr_.base_speed * (0.74 + 0.44 * (1.0 - (1.0 - u_acc) ** 2))
+                pr_.vel = mul(norm(pr_.vel), want_spd)
             pr_.vel = (pr_.vel[0], pr_.vel[1] - pr_.gravity * dt, pr_.vel[2])
             pr_.pos = add(pr_.pos, mul(pr_.vel, dt))
             pr_.life -= dt
             if pr_.kind == "shell":
-                if random.random() < 0.6:
-                    self.particles.append(Particle(pr_.pos, (0, 0.3, 0), 0.5, 0.5, 0.08 * pr_.big, (90, 90, 95),
-                                                   "smoke", grow=0.4))
+                d_s = norm(pr_.vel)
+                tail_p = sub(pr_.pos, mul(d_s, 0.52 * pr_.big))
+                # Sleek glowing emissive rocket exhaust wisps + delicate warm heat-haze trail
+                for _ in range(2):
+                    drift = (random.uniform(-0.45, 0.45), random.uniform(0.15, 0.60), random.uniform(-0.45, 0.45))
+                    off_t = sub(tail_p, mul(d_s, random.uniform(0.0, 0.38) * pr_.big))
+                    wcol = (255, 215, 115) if random.random() < 0.4 else (255, random.randint(105, 168), 32)
+                    self.particles.append(Particle(off_t, add(mul(d_s, -2.8), drift),
+                                                   0.36, 0.36, random.uniform(0.08, 0.15) * pr_.big,
+                                                   wcol, "wisp", grow=0.28 * pr_.big))
+                if random.random() < 0.50:
+                    drift = (random.uniform(-0.35, 0.35), random.uniform(0.25, 0.65), random.uniform(-0.35, 0.35))
+                    self.particles.append(Particle(tail_p, add(mul(d_s, -1.6), drift),
+                                                   0.52, 0.52, random.uniform(0.09, 0.14) * pr_.big,
+                                                   (190, 138, 96), "smoke", grow=0.35 * pr_.big))
+                for _ in range(2):
+                    ev = add(mul(d_s, -random.uniform(4.8, 9.5)), mul(rand_unit(), 1.1 * pr_.big))
+                    ecol = (255, 244, 180) if random.random() < 0.4 else (255, random.randint(115, 185), 32)
+                    self.particles.append(Particle(tail_p, ev, 0.20, 0.20,
+                                                   random.uniform(0.04, 0.075) * pr_.big, ecol, "ember"))
+                if random.random() < 0.65:
+                    sv = add(mul(d_s, -random.uniform(6.5, 12.0)), mul(rand_unit(), 1.6 * pr_.big))
+                    self.particles.append(Particle(tail_p, sv, 0.17, 0.17, 0.032 * pr_.big,
+                                                   (255, 225, 125), "spark", gravity=2.6))
                 floor_y = terrain.surface_y(pr_.pos[0], pr_.pos[2]) if terrain is not None else 0.0
                 wy = terrain.water_level(pr_.pos[0], pr_.pos[2]) if terrain is not None else None
                 hit_y = max(floor_y, wy) if wy is not None else floor_y
@@ -580,9 +724,16 @@ class VFXSystem:
 
         self._draw_burns()
         self._draw_shockwaves()
-        self._draw_nukes(right, up)
         self._draw_cones()
+        # Alpha-blended pyroclastic smoke/fireballs & towering atomic mushroom clouds first
+        C.BeginBlendMode(C.BLEND_ALPHA)
+        self._draw_particles(right, up, additive=False)
+        self._draw_fireballs(right, up)
+        self._draw_nukes_alpha(right, up)
+        C.EndBlendMode()
+        # Additive incandescent cores, Wilson pressure domes, weapon trails, rocket flames & sparks
         C.BeginBlendMode(C.BLEND_ADDITIVE)
+        self._draw_nukes_glow(right, up)
         self._draw_trails()
         self._draw_slashes()
         self._draw_stabs(up)
@@ -592,7 +743,6 @@ class VFXSystem:
         self._draw_sparks(right, up)
         self._draw_bow_sigils_and_bursts(right, up)
         C.EndBlendMode()
-        self._draw_particles(right, up, additive=False)
         C.rlEnableDepthMask()
         C.rlEnableBackfaceCulling()
 
@@ -748,7 +898,10 @@ class VFXSystem:
         rlTexCoord2f = C.rlTexCoord2f
         rlVertex3f = C.rlVertex3f
 
+        self.soft_sh.set_float("u_time", self.time)
+        self.soft_sh.set_int("u_wispy", 1)
         C.BeginShaderMode(self.soft_sh.shader)
+        C.rlSetTexture(self.noise_tex.id)
         C.rlBegin(rl.RL_QUADS)
         if additive:
             for p in particles:
@@ -756,6 +909,10 @@ class VFXSystem:
                 if kind == "ember":
                     s = p.size
                     a = int(max(0.0, min(255.0, 255.0 * (p.life / p.max_life))))
+                elif kind == "wisp":
+                    t = p.life / p.max_life
+                    s = p.size * 1.15
+                    a = int(max(0.0, min(255.0, 185.0 * (t ** 0.85))))
                 elif kind == "blood":
                     s = p.size * 2.2
                     a = int(max(0.0, min(255.0, 70.0 * (p.life / p.max_life))))
@@ -776,7 +933,8 @@ class VFXSystem:
             for p in particles:
                 kind = p.kind
                 if kind == "smoke":
-                    a = int(max(0.0, min(255.0, 150.0 * (p.life / p.max_life))))
+                    t = p.life / p.max_life
+                    a = int(max(0.0, min(255.0, 82.0 * (t ** 1.15))))
                 elif kind == "droplet":
                     t = p.life / p.max_life
                     a = int(max(0.0, min(255.0, 210.0 * (1.0 if t * 1.5 > 1.0 else t * 1.5))))
@@ -798,6 +956,7 @@ class VFXSystem:
                 rlTexCoord2f(0.0, 1.0)
                 rlVertex3f(px - rmu_x * s, py - rmu_y * s, pz - rmu_z * s)
         C.rlEnd()
+        C.rlSetTexture(0)
         C.EndShaderMode()
 
         if additive:
@@ -1039,9 +1198,23 @@ class VFXSystem:
                     self._crescent(add(p.pos, (0.0, h * p.big, 0.0)), f, 2.0 * p.big * k, 0.7 * p.big, fade)
                 self.arc_sh.set_vec("u_arcColor", (0.0, 0.0, 0.0))
             elif not p.done:
-                C.DrawSphere(p.pos, 0.095 * p.big, _c((255, 210, 95), 220))
-                C.DrawSphere(p.pos, 0.21 * p.big, _c(p.color, 125))
-                C.DrawSphere(p.pos, 0.33 * p.big, _c(p.color, 55))
+                # RPG rocket motor flickering incandescent exhaust plume + nozzle glow
+                d = norm(p.vel)
+                s = p.big
+                nozzle = sub(p.pos, mul(d, 0.50 * s))
+                flicker = 0.84 + 0.30 * math.sin(self.time * 58.0 + p.pos[0] * 7.0)
+                outer_end = sub(nozzle, mul(d, 1.35 * s * flicker))
+                mid_end = sub(nozzle, mul(d, 0.82 * s * flicker))
+                core_end = sub(nozzle, mul(d, 0.44 * s * flicker))
+                # Outer fiery orange-red jet plume
+                C.DrawCylinderEx(nozzle, outer_end, 0.13 * s, 0.015 * s, 10, (255, 95, 20, 165))
+                # Mid bright amber-gold Mach exhaust cone
+                C.DrawCylinderEx(nozzle, mid_end, 0.095 * s, 0.012 * s, 8, (255, 195, 65, 215))
+                # Blinding white-yellow inner rocket core
+                C.DrawCylinderEx(nozzle, core_end, 0.055 * s, 0.008 * s, 8, (255, 250, 215, 245))
+                # Radiant nozzle glow halo
+                C.DrawSphere(nozzle, 0.16 * s * flicker, (255, 175, 55, 145))
+                C.DrawSphere(nozzle, 0.28 * s * flicker, (255, 95, 20, 58))
 
     # ── Gale refraction post pass (screen space) ────────────────────────────
     def has_gale(self) -> bool:
@@ -1089,25 +1262,71 @@ class VFXSystem:
             self.ghosts[0][0].assets.gel.set_float("u_ghost", 0.0)
             self.ghosts[0][0].assets.gel.set_vec("u_ghostTint", (0.0, 0.0, 0.0))
 
-    def _draw_nukes(self, right, up) -> None:
-        C.BeginBlendMode(C.BLEND_ADDITIVE)
-        for pos, radius, age in self.nukes:
-            t = min(1.0, age / 0.8)
-            fade = max(0.0, 1.0 - age / 3.0)
-            fire = radius * (0.25 + 0.75 * t)
-            for k, a in ((1.0, 0.35), (0.65, 0.65)):
-                C.DrawSphere(add(pos, (0, fire * 0.5 * k, 0)), fire * k * 0.65,
-                             _c((255, int(140 + 100 * k), int(60 * k)), 110 * a * fade))
-            stem_h = 2.0 + 7.0 * t
-            # Ray-marched 3D volumetric mushroom cloud & fireball billboard
-            self.fireball_sh.set_float("u_time", self.time)
-            self.fireball_sh.set_float("u_progress", t)
-            self.fireball_sh.set_float("u_fade", fade)
-            C.BeginShaderMode(self.fireball_sh.shader)
+    def _draw_fireballs(self, right, up) -> None:
+        """Alpha-blended volumetric pyroclastic blast clouds for RPG & shell detonations."""
+        fireballs = getattr(self, "fireballs", None)
+        if not fireballs:
+            return
+        sh = self.fireball_sh
+        sh.set_float("u_time", self.time)
+        sh.set_int("u_mode", 1)
+        for pos, radius, age, max_life in fireballs:
+            prog = min(1.0, age / max(max_life * 0.65, 0.15))
+            fade = max(0.0, 1.0 - max(0.0, (age - max_life * 0.30)) / max(max_life * 0.70, 0.15))
+            sh.set_float("u_progress", prog)
+            sh.set_float("u_fade", fade)
+            C.BeginShaderMode(sh.shader)
             C.rlBegin(rl.RL_QUADS)
-            center = add(pos, (0.0, stem_h * 0.55, 0.0))
-            size = max(radius * (0.85 + 0.35 * t), stem_h * 0.68)
+            lift = radius * (0.30 + 0.40 * prog)
+            size = radius * (0.85 + 0.72 * (1.0 - (1.0 - prog) ** 2))
+            self._billboard(add(pos, (0.0, lift, 0.0)), right, up, size)
+            C.rlEnd()
+            C.EndShaderMode()
+
+    def _draw_nukes_alpha(self, right, up) -> None:
+        """Alpha-blended towering volumetric atomic mushroom cloud (dark ash folds + incandescent fissures + Wilson collar)."""
+        if not self.nukes:
+            return
+        sh = self.fireball_sh
+        sh.set_float("u_time", self.time)
+        sh.set_int("u_mode", 0)
+        for pos, radius, age in self.nukes:
+            t_rise = min(1.0, age / 1.55)
+            fade = max(0.0, 1.0 - max(0.0, age - 2.8) / 2.4)
+            sh.set_float("u_progress", t_rise)
+            sh.set_float("u_fade", fade)
+            C.BeginShaderMode(sh.shader)
+            C.rlBegin(rl.RL_QUADS)
+            cloud_h = max(radius * 1.95, 11.2) * (0.50 + 0.56 * (1.0 - (1.0 - t_rise) ** 2.1))
+            center = add(pos, (0.0, cloud_h * 0.50, 0.0))
+            size = max(radius * (1.28 + 0.50 * t_rise), cloud_h * 0.64)
             self._billboard(center, right, up, size)
             C.rlEnd()
             C.EndShaderMode()
-        C.EndBlendMode()
+
+    def _draw_nukes_glow(self, right, up) -> None:
+        """Additive atomic detonation layers: fast blinding flash, delicate Wilson pressure dome & ground RPG flash."""
+        for pos, radius, age in self.nukes:
+            # 1. Blinding initial white-gold hemispherical nuclear flash (clears by 0.42s so mushroom shines cleanly)
+            if age < 0.42:
+                pf = max(0.0, 1.0 - age / 0.42)
+                pr = radius * (0.16 + 0.72 * (1.0 - (1.0 - min(1.0, age / 0.22)) ** 2))
+                C.DrawSphere(add(pos, (0.0, pr * 0.25, 0.0)), pr, _c((255, 244, 200), 155 * pf * pf))
+                C.DrawSphere(add(pos, (0.0, pr * 0.28, 0.0)), pr * 0.55, _c((255, 255, 250), 210 * pf * pf))
+            # 2. Delicate expanding hemispherical Wilson pressure shockwave dome (0.04 -> 0.95 s)
+            if 0.04 < age < 0.95:
+                wu = (age - 0.04) / 0.91
+                wf = math.sin(wu * math.pi) * (1.0 - wu)
+                wr = radius * (0.55 + 2.25 * wu)
+                C.DrawSphere(add(pos, (0.0, 0.2, 0.0)), wr, _c((210, 232, 255), 34 * wf))
+            # 3. Warm ground-zero molten crater glow beneath the rising suction stem
+            if age < 3.6:
+                gf = max(0.0, 1.0 - age / 3.6)
+                C.DrawSphere(add(pos, (0.0, 0.4, 0.0)), radius * 0.48, _c((255, 130, 35), 48 * gf))
+        # Blinding ground flash core for RPG fireballs (instant crisp detonation flare)
+        for pos, radius, age, max_life in getattr(self, "fireballs", ()):
+            if age < 0.22:
+                ff = max(0.0, 1.0 - age / 0.22)
+                fr = radius * (0.28 + 0.50 * (1.0 - ff))
+                C.DrawSphere(add(pos, (0.0, 0.25, 0.0)), fr, _c((255, 238, 165), 165 * ff * ff))
+                C.DrawSphere(add(pos, (0.0, 0.25, 0.0)), fr * 0.55, _c((255, 255, 235), 215 * ff))

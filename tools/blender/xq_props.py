@@ -30,8 +30,13 @@ PROP_MATS = {
     "can_blue":     dict(color=(0.10, 0.45, 1.00), metallic=0.8, roughness=0.25),
     "can_silver":   dict(color=(0.80, 0.82, 0.86), metallic=1.0, roughness=0.20),
     "meteor_rock":  dict(color=(0.16, 0.13, 0.12), metallic=0.0, roughness=0.90),
-    "bomb_olive":   dict(color=(0.30, 0.34, 0.18), metallic=0.6, roughness=0.45),
-    "bomb_yellow":  dict(color=(0.95, 0.80, 0.10), metallic=0.3, roughness=0.40),
+    "bomb_olive":   dict(color=(0.28, 0.33, 0.20), metallic=0.55, roughness=0.42),
+    "bomb_yellow":  dict(color=(0.98, 0.80, 0.08), metallic=0.25, roughness=0.35),
+    "bomb_steel":   dict(color=(0.14, 0.15, 0.17), metallic=0.82, roughness=0.32),
+    "bomb_red":     dict(color=(0.86, 0.10, 0.08), metallic=0.35, roughness=0.32),
+    "rpg_olive":    dict(color=(0.24, 0.30, 0.17), metallic=0.45, roughness=0.45),
+    "rpg_copper":   dict(color=(0.82, 0.44, 0.18), metallic=0.88, roughness=0.26),
+    "rpg_steel":    dict(color=(0.18, 0.19, 0.21), metallic=0.85, roughness=0.30),
     "chariot_wood": dict(color=(0.36, 0.12, 0.05), metallic=0.0, roughness=0.55),
     "horse_coat":   dict(color=(0.30, 0.17, 0.09), metallic=0.0, roughness=0.60),
     "horse_mane":   dict(color=(0.05, 0.04, 0.04), metallic=0.0, roughness=0.70),
@@ -95,15 +100,52 @@ def meteor():
 
 
 def atomic_bomb():
+    """Cannon ult: iconic Fat Man / Mk-4 tactical atomic bomb, nose pointing down (-Z)."""
     b = Builder()
-    b.sphere("bomb_olive", (0, 0, 0.0), 0.75, (1.0, 1.0, 1.25))
-    b.torus("bomb_yellow", (0, 0, 0.15), 0.74, 0.04, axis="Z", seg=32)
-    _cylz(b, "bomb_olive", 0.85, 1.55, 0.35, 0.28)
+    # Heavy bulbous steel casing (Fat Man egg silhouette, nose at -Z, tail at +Z)
+    b.sphere("bomb_olive", (0, 0, 0.0), 0.82, (1.0, 1.0, 1.32))
+    # Armored equatorial bolted steel seam & hazard stripes
+    b.torus("bomb_steel", (0, 0, 0.0), 0.825, 0.036, axis="Z", seg=32)
+    b.torus("bomb_yellow", (0, 0, -0.34), 0.77, 0.055, axis="Z", seg=32)
+    b.torus("nuke_black", (0, 0, -0.45), 0.725, 0.032, axis="Z", seg=32)
+    b.torus("bomb_yellow", (0, 0, 0.38), 0.76, 0.048, axis="Z", seg=32)
+    # 12 equatorial rivets + 4 radar/altimeter antenna nubs around upper belly
+    for k in range(12):
+        a = k * (2.0 * math.pi / 12.0)
+        b.sphere("bomb_steel", (math.cos(a) * 0.84, math.sin(a) * 0.84, 0.0), 0.034)
     for k in range(4):
-        a = k * math.pi / 2
-        b.box("bomb_olive", (math.cos(a) * 0.38, math.sin(a) * 0.38, 1.40), (0.04, 0.60, 0.5),
-              rot=(0, 0, a + math.pi / 2))
-    b.box("bomb_olive", (0, 0, 1.62), (0.82, 0.82, 0.05))
+        a = k * (math.pi / 2.0) + math.pi / 4.0
+        b.box("bomb_steel", (math.cos(a) * 0.78, math.sin(a) * 0.78, -0.18), (0.07, 0.16, 0.05),
+              rot=(0, 0, a))
+    # Armored nose fuse cap + crimson arming tip + 4 impact fuse prongs (pointing down -Z)
+    _cylz(b, "bomb_steel", -1.16, -0.96, 0.24, 0.40, seg=24)
+    _cylz(b, "bomb_red", -1.28, -1.16, 0.09, 0.24, seg=20)
+    b.sphere("bomb_red", (0, 0, -1.29), 0.095)
+    for k in range(4):
+        a = k * (math.pi / 2.0)
+        b.box("bomb_steel", (math.cos(a) * 0.19, math.sin(a) * 0.19, -1.19), (0.025, 0.08, 0.18),
+              rot=(math.sin(a) * 0.35, -math.cos(a) * 0.35, a))
+    # Tapered tail neck
+    _cylz(b, "bomb_steel", 0.90, 1.38, 0.48, 0.30, seg=24)
+    _cylz(b, "bomb_olive", 1.38, 1.72, 0.30, 0.18, seg=24)
+    # Cruciform inner tail fins
+    for k in range(4):
+        a = k * (math.pi / 2.0)
+        b.box("bomb_olive", (math.cos(a) * 0.40, math.sin(a) * 0.40, 1.54), (0.045, 0.72, 0.68),
+              rot=(0, 0, a + math.pi / 2.0))
+    # Iconic Fat Man California-parachute / square box-shroud stabilizer assembly
+    shroud_r = 0.74
+    shroud_z = 1.62
+    shroud_h = 0.56
+    for s in (-1, 1):
+        b.box("bomb_olive", (0, s * shroud_r, shroud_z), (shroud_r * 2.04, 0.045, shroud_h))
+        b.box("bomb_olive", (s * shroud_r, 0, shroud_z), (0.045, shroud_r * 2.04, shroud_h))
+        b.box("bomb_yellow", (0, s * (shroud_r + 0.01), shroud_z + 0.19), (shroud_r * 2.06, 0.055, 0.075))
+        b.box("bomb_yellow", (s * (shroud_r + 0.01), 0, shroud_z + 0.19), (0.055, shroud_r * 2.06, 0.075))
+    # Rear cross-strut & steel corner ribs on the box shroud
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            b.box("bomb_steel", (sx * shroud_r, sy * shroud_r, shroud_z), (0.08, 0.08, shroud_h + 0.04))
     return b
 
 
@@ -231,7 +273,33 @@ def mini_nuke():
     return b
 
 
-PROPS.update({"horse": horse, "horse_leg": horse_leg, "siege_missile": siege_missile, "mini_nuke": mini_nuke})
+def rpg_rocket():
+    """Cannon basic/special RPG-7 style rocket warhead. Nose along -Y (Blender) = +Z runtime."""
+    b = Builder()
+    # Piezoelectric nose standoff fuse probe & tip cap
+    _cyly(b, "rpg_steel", -0.44, -0.56, 0.022, 0.010, seg=14)
+    _cyly(b, "rpg_copper", -0.56, -0.60, 0.014, 0.008, seg=12)
+    # Iconic bulbous PG-7V shaped-charge warhead
+    _cyly(b, "rpg_olive", -0.22, -0.44, 0.105, 0.022, seg=24)             # forward nose cone
+    _cyly(b, "rpg_olive", -0.10, -0.22, 0.105, 0.105, seg=24)             # warhead collar
+    _cyly(b, "hazard_yellow", -0.13, -0.19, 0.108, 0.108, seg=24)         # stenciled yellow band
+    _cyly(b, "bomb_red", -0.22, -0.25, 0.104, 0.095, seg=24)              # red arming stripe
+    _cyly(b, "rpg_olive", 0.04, -0.10, 0.044, 0.105, seg=24)              # tapered aft cone
+    # Rocket motor tube + booster collar + nozzle throat
+    _cyly(b, "rpg_steel", 0.38, 0.04, 0.038, 0.042, seg=20)               # booster shaft
+    _cyly(b, "rpg_copper", 0.12, 0.06, 0.046, 0.046, seg=20)              # copper booster collar
+    _cyly(b, "rpg_steel", 0.48, 0.38, 0.056, 0.038, seg=20)               # flared exhaust bell
+    _cyly(b, "emissive_lava", 0.49, 0.41, 0.036, 0.026, seg=16)           # white-hot exhaust throat
+    # 4 deployed rear stabilizer fins
+    for k in range(4):
+        a = k * (math.pi / 2.0) + math.pi / 4.0
+        b.box("rpg_steel", (math.cos(a) * 0.095, 0.36, math.sin(a) * 0.095), (0.012, 0.19, 0.12),
+              rot=(0, math.pi / 2.0 - a, 0))
+    return b
+
+
+PROPS.update({"horse": horse, "horse_leg": horse_leg, "siege_missile": siege_missile,
+              "mini_nuke": mini_nuke, "rpg_rocket": rpg_rocket})
 
 
 def build_all():
