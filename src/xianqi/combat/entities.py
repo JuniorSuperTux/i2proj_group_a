@@ -386,9 +386,13 @@ class Bomb(Ent):
         super().__init__(owner, args)
         self.x, self.z = args
         self.done = False
+        self.whistled = False
 
     def update(self, dt, eng):
         super().update(dt, eng)
+        if not self.whistled:                  # falling-bomb whistle, 1.2 s = BOMB_DELAY
+            self.whistled = True
+            eng.sfx_at("nuke_drop", (self.x, 0.0, self.z), 1.0)
         if not self.done and self.age >= BOMB_DELAY:
             self.done = True
             by = eng.terrain.floor_y(self.x, self.z) if eng.terrain is not None else 0.0

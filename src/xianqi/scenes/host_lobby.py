@@ -20,6 +20,14 @@ ENV_ACCENT = {Env.SEA: config.CYAN_ACCENT, Env.SKY: (190, 225, 255, 255), Env.LA
 log = logging.getLogger("xianqi.lobby")
 
 
+def _boom(fn):
+    def run(*a, **k):
+        from ..combat.audio import sfx
+        sfx("menu_boom")
+        return fn(*a, **k)
+    return run
+
+
 class HostLobbyScene(BackdropScene):
     def __init__(self, app) -> None:
         super().__init__(app)
@@ -31,7 +39,7 @@ class HostLobbyScene(BackdropScene):
         self.ips = local_ipv4_addresses()
         self.name_input = TextInput("Lobby / player name", app.profile.name, max_len=20)
         self.name_input.on_submit = self._rename
-        self.begin_btn = TextButton("BEGIN MATCH", self.begin, size=44, enabled=False)
+        self.begin_btn = TextButton("BEGIN MATCH", _boom(self.begin), size=44, enabled=False)
         self.back_btn = TextButton("BACK", self.back, size=38)
         app.reset_env_to_default()          # new lobbies start from the default battlefield
         self.unrestricted = app.unrestricted_movement
