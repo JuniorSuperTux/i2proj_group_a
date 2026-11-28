@@ -245,6 +245,8 @@ class DuelScene(Scene):
         self._rt_size = (0, 0)
         self._use_rt = False
         self._clashes_seen = 0
+        self._ult_was_full = False
+        self._ult_ready_t = 0.0
         self._returned = False
         self._nuke_aim = None
         self.overlay: str | None = None
@@ -325,6 +327,8 @@ class DuelScene(Scene):
         self.vfx.clear()
         self.water = ArenaWater()
         self._clashes_seen = 0
+        self._ult_was_full = False
+        self._ult_ready_t = 0.0
         self._intro_skip = False
         self._emblem_whoosh_played = False
         self._emblem_flash_played = False
@@ -402,10 +406,14 @@ class DuelScene(Scene):
                 b.layout(w / 2, h * 0.58 + i * 70 * sc)
 
     def handle_escape(self) -> bool:
+        from ..ui.widgets import _ui_sfx
+
         if self.overlay == "menu":
+            _ui_sfx("menu_boom")
             self._close_overlay()
             return True
         elif self.overlay is None:
+            _ui_sfx("menu_boom")
             self.open_menu()
             return True
         return False
@@ -574,6 +582,21 @@ class DuelScene(Scene):
         if self.sim.engine.clash_count != self._clashes_seen:
             self._clashes_seen = self.sim.engine.clash_count
             self.hud.toast("CLASH", "", config.GOLD, life=1.2)
+        ult = self.sim.state.ult
+        ult_ready = bool(ult.full and ult.active <= 0.0)
+        if d.phase == "fight":
+            if ult_ready and not self._ult_was_full:
+                self._ult_ready_t = 0.0
+                if self.sound and hasattr(self.sound, "play"):
+                    self.sound.play("ult_ready")
+            if ult_ready:
+                self._ult_ready_t += dt
+            else:
+                self._ult_ready_t = 0.0
+            self._ult_was_full = ult_ready
+        else:
+            self._ult_was_full = False
+            self._ult_ready_t = 0.0
 
         fl = self.vfx.active_light()
         if fl:
@@ -1140,10 +1163,13 @@ class DuelScene(Scene):
         foe = self.sim.remote
         on_tgt = (d.phase == "fight" and foe.state != State.DEATH
                   and crosshair_hits_target(self.camera, foe.rig.hurt_spheres()))
+        ult = self.sim.state.ult
+        ult_ready = bool(ult.full and ult.active <= 0.0)
         overlay.update(charge=min(1.0, me.charge / max(1e-3, cmax)) if me.state == State.AIM else 0.0,
                        aiming=me.state == State.AIM, on_target=on_tgt,
                        targeting=me.state == State.ULT_TARGET, target_left=me.timer,
-                       stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t)
+                       stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t,
+                       ult_ready=ult_ready, ult_ready_t=self._ult_ready_t)
         self.hud.draw(self.sim.state, self.app.time, overlay)
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()

@@ -10,8 +10,8 @@ import pyray as rl
 from .. import config
 from ..core.quality import PRESETS, QUALITY_ORDER, get_quality_preset
 from ..core.tween import damp
-from ..ui.widgets import (C, Selector, TextButton, glow_line, glow_text, measure, page_columns, text, ui_scale,
-                          wrap_text)
+from ..ui.widgets import (C, Selector, TextButton, _ui_sfx, glow_line, glow_text, measure, page_columns, text,
+                          ui_scale, wrap_text)
 from .backdrop import BackdropScene
 
 ENV_ORDER = ["sea", "sky", "lava", "last"]
@@ -40,6 +40,7 @@ class SettingsScene(BackdropScene):
         self.dim = 0.42
         self.tab = 0
         self.tab_hover = [0.0] * len(self.TABS)
+        self.tab_hot = [False] * len(self.TABS)
         self.tab_rects = [rl.Rectangle(0, 0, 0, 0) for _ in self.TABS]
         self.scroll = [0.0] * len(self.TABS)
         self.scroll_goal = [0.0] * len(self.TABS)
@@ -74,6 +75,7 @@ class SettingsScene(BackdropScene):
                 self._row("FPS COUNTER", ["ON", "OFF"], lambda d: self._toggle_fps(),
                           self._fps_value, "Show a real-time framerate & quality tier counter in the corner (F3)."),
             ],
+            self._audio_rows(),
             [
                 self._row("DEFAULT BATTLEFIELD", list(ENV_LABELS.values()), self._step_env, self._env_value,
                           "Battlefield used when creating a lobby and for the menu backdrop at startup. FOLLOW LAST "
@@ -86,38 +88,28 @@ class SettingsScene(BackdropScene):
                           "Side you take when creating a lobby: Red moves first, Black moves second."),
             ],
         ]
-        self.rows.insert(2, self._audio_rows())
 
     def _audio_rows(self):
         from .. import volume
-        from ..music import bgm
         from ..ui.slider import Slider
 
         def pct(v):
             return f"{round(v * 100)}%"
 
-        def set_music(v):
-            volume.state.music = v
-            bgm.master = v
-
-        def set_sfx(v):
-            volume.state.sfx = v
-
-        def done_sfx():
+        def done_sample():
             volume.save()
-            try:
-                from ..combat.audio import sfx
-                sfx("ui_click")                 # sample sound so you hear the new level
-            except Exception:
-                pass
+            _ui_sfx("ui_click")                 # sample sound so you hear the new level
 
-        music = Slider(lambda: volume.state.music, set_music, volume.save)
-        effects = Slider(lambda: volume.state.sfx, set_sfx, done_sfx)
+        global_sl = Slider(lambda: volume.state.master, volume.set_master, done_sample)
+        music_sl = Slider(lambda: volume.state.music, volume.set_music, done_sample)
+        effects_sl = Slider(lambda: volume.state.sfx, volume.set_sfx, done_sample)
         return [
-            Row("MUSIC VOLUME", "Menu and combat music loudness. Saved automatically.", music,
-                lambda: (pct(volume.state.music), config.CYAN_ACCENT)),
-            Row("EFFECTS VOLUME", "Loudness of all sound effects: hits, clashes, footsteps, menu clicks.", effects,
-                lambda: (pct(volume.state.sfx), config.GOLD)),
+            Row("GLOBAL VOLUME", "Master loudness scaling both background music and all sound effects. Saved automatically.",
+                global_sl, lambda: (pct(volume.state.master), config.RED_ACCENT)),
+            Row("MUSIC VOLUME", "Menu and battle background music loudness. Saved automatically.",
+                music_sl, lambda: (pct(volume.state.music), config.CYAN_ACCENT)),
+            Row("EFFECTS VOLUME", "Loudness of all sound effects: hits, clashes, footsteps, menu clicks.",
+                effects_sl, lambda: (pct(volume.state.sfx), config.GOLD)),
         ]
 
 
@@ -232,11 +224,10 @@ class SettingsScene(BackdropScene):
         rl.toggle_borderless_windowed()
 
     def back(self) -> None:
-        from ..combat.audio import sfx
-        sfx("menu_boom")
         self.app.go_menu()
 
     def handle_escape(self) -> bool:
+        _ui_sfx("menu_boom")
         self.back()
         return True
 
@@ -298,11 +289,13 @@ class SettingsScene(BackdropScene):
         mouse, clicked = self.mouse()
         for i, r in enumerate(self.tab_rects):
             hot = rl.check_collision_point_rec(mouse, r)
+            if hot and not self.tab_hot[i]:
+                _ui_sfx("ui_hover")
+            self.tab_hot[i] = hot
             self.tab_hover[i] = damp(self.tab_hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
                 if self.tab != i:
-                    from ..combat.audio import sfx
-                    sfx("ui_click")
+                    _ui_sfx("ui_click")
                 self.tab = i
                 self._sb_dragging = False
                 self._layout_rows()
@@ -340,13 +333,9 @@ class SettingsScene(BackdropScene):
         in_view = rl.check_collision_point_rec(mouse, rl.Rectangle(ox - 12, top - 6, ow + 24, view_h + 12))
         hint_row = None
         for row in self.rows[self.tab]:
-            if in_view and not self._sb_dragging:
-                _before = row.value()[0]
+            if (in_view or getattr(row.selector, "dragging", False)) and not self._sb_dragging:
                 row.selector.update(dt, mouse, clicked)
-                if row.value()[0] != _before and type(row.selector).__name__ != "Slider":
-                    from ..combat.audio import sfx
-                    sfx("ui_click")
-                hot = row.selector.hovered or rl.check_collision_point_rec(mouse, row.rect)
+                hot = row.selector.hovered or (in_view and rl.check_collision_point_rec(mouse, row.rect))
             else:
                 row.selector.update(dt, rl.Vector2(-9999, -9999), False)
                 hot = False

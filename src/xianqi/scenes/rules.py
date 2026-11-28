@@ -15,7 +15,7 @@ from ..game.pieces import GLYPHS, NAMES
 from ..render.characters import CombatAssets
 from ..ui.miniboard import board_height, draw_mini_board
 from ..ui.skill_showcase import SHOWCASE_META, WAIT_AFTER_ROUND, ShowcaseManager
-from ..ui.widgets import C, TextButton, button_scale, fit_size, glow_text, measure, text, ui_scale
+from ..ui.widgets import C, TextButton, _ui_sfx, button_scale, fit_size, glow_text, measure, text, ui_scale
 from .backdrop import BackdropScene
 
 EMPTY = "9/9/9/9/9/9/9/9/9/9 r"
@@ -175,21 +175,13 @@ CONTENT_TOP = 76         # px (x ui_scale) below the title baseline
 # RulesScene Main Controller
 # -----------------------------------------------------------------------------
 
-def _boom(fn):
-    def run(*a, **k):
-        from ..combat.audio import sfx
-        sfx("menu_boom")
-        return fn(*a, **k)
-    return run
-
-
 class RulesScene(BackdropScene):
     def __init__(self, app, page: int = 0) -> None:
         super().__init__(app)
         self.dim = 0.58
         self.page = page % len(PAGES)
         self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=34)
-        self.next_btn = TextButton("NEXT ›", _boom(lambda: self.turn(1)), size=34)
+        self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=34)
         self.back_btn = TextButton("BACK", self.back, size=34)
         self.fade = 1.0
         self.scroll = 0.0
@@ -236,6 +228,7 @@ class RulesScene(BackdropScene):
         self.app.go_menu()
 
     def handle_escape(self) -> bool:
+        _ui_sfx("menu_boom")
         self.back()
         return True
 
@@ -263,8 +256,10 @@ class RulesScene(BackdropScene):
         for b in (self.prev_btn, self.next_btn, self.back_btn):
             b.update(self.app.font, dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_RIGHT):
+            _ui_sfx("menu_boom")
             self.turn(1)
         if rl.is_key_pressed(rl.KEY_LEFT):
+            _ui_sfx("menu_boom")
             self.turn(-1)
 
         # Scroll long text on info pages

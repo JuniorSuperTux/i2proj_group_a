@@ -9,8 +9,8 @@ import pyray as rl
 from .. import config
 from ..game import Side
 from ..net import HostLink, HostSession, LobbyBeacon, local_ipv4_addresses
-from ..ui.widgets import (ButtonColumn, C, Selector, TextButton, TextInput, glow_text, page_columns, text, ui_scale,
-                          wrap_text)
+from ..ui.widgets import (ButtonColumn, C, Selector, TextButton, TextInput, _ui_sfx, glow_text, page_columns, text,
+                          ui_scale, wrap_text)
 from ..render.environment import Env
 from ..render.environment import spec as env_spec
 from .backdrop import BackdropScene
@@ -18,14 +18,6 @@ from .backdrop import BackdropScene
 ENV_ACCENT = {Env.SEA: config.CYAN_ACCENT, Env.SKY: (190, 225, 255, 255), Env.LAVA: (255, 110, 30, 255)}
 
 log = logging.getLogger("xianqi.lobby")
-
-
-def _boom(fn):
-    def run(*a, **k):
-        from ..combat.audio import sfx
-        sfx("menu_boom")
-        return fn(*a, **k)
-    return run
 
 
 class HostLobbyScene(BackdropScene):
@@ -39,7 +31,7 @@ class HostLobbyScene(BackdropScene):
         self.ips = local_ipv4_addresses()
         self.name_input = TextInput("Lobby / player name", app.profile.name, max_len=20)
         self.name_input.on_submit = self._rename
-        self.begin_btn = TextButton("BEGIN MATCH", _boom(self.begin), size=44, enabled=False)
+        self.begin_btn = TextButton("BEGIN MATCH", self.begin, size=44, enabled=False)
         self.back_btn = TextButton("BACK", self.back, size=38)
         app.reset_env_to_default()          # new lobbies start from the default battlefield
         self.unrestricted = app.unrestricted_movement
@@ -138,6 +130,7 @@ class HostLobbyScene(BackdropScene):
 
     def handle_escape(self) -> bool:
         if not self.name_input.active:
+            _ui_sfx("menu_boom")
             self.back()
             return True
         return False
@@ -174,8 +167,10 @@ class HostLobbyScene(BackdropScene):
         for sel in (self.env_sel, self.rules_sel, self.side_sel):
             sel.update(dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_M) and not self.name_input.active:
+            _ui_sfx("ui_click")
             self._toggle_rules()
         elif rl.is_key_pressed(rl.KEY_S) and not self.name_input.active:
+            _ui_sfx("ui_click")
             self._toggle_side()
 
     def _layout_pickers(self, left, right, lw, rw) -> None:

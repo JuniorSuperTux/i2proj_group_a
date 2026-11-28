@@ -351,7 +351,8 @@ def _ui_sfx(name: str, volume: float = 1.0) -> None:
 
 class TextButton:
     def __init__(self, label: str, on_click: Callable[[], None], size: float = 38, accent=config.RED_ACCENT,
-                 accent2=config.CYAN_ACCENT, enabled: bool = True, hint: str = "") -> None:
+                 accent2=config.CYAN_ACCENT, enabled: bool = True, hint: str = "",
+                 click_sfx: str = "menu_boom") -> None:
         self.label = label
         self.on_click = on_click
         self.size = size
@@ -359,6 +360,7 @@ class TextButton:
         self.accent2 = accent2
         self.enabled = enabled
         self.hint = hint
+        self.click_sfx = click_sfx
         self.scale = 1.0
         self.glow = 0.0
         self.focused = False
@@ -389,14 +391,16 @@ class TextButton:
         self.scale = damp(self.scale, 1.10 if active else 1.0, 16.0, dt)
         self.glow = damp(self.glow, 1.0 if active else 0.0, 12.0, dt)
         if self.hovered and clicked:
-            _ui_sfx("ui_click")
+            if self.click_sfx:
+                _ui_sfx(self.click_sfx)
             self.on_click()
             return True
         return False
 
     def activate(self) -> None:
         if self.enabled:
-            _ui_sfx("ui_click")
+            if self.click_sfx:
+                _ui_sfx(self.click_sfx)
             self.on_click()
 
     def draw(self, font, draw_hint: bool = True, alpha: float = 1.0) -> None:
@@ -719,6 +723,7 @@ class Selector:
         self.box = (bx, y, total, s)
 
     def update(self, dt: float, mouse, clicked: bool) -> None:
+        was = self.hovered
         self.hovered = False
         for i in range(3):
             hot = rl.check_collision_point_rec(mouse, self.rects[i])
@@ -728,8 +733,10 @@ class Selector:
                 continue
             self.hover[i] = damp(self.hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
-                _ui_sfx("ui_hover", 1.2)
+                _ui_sfx("ui_click")
                 self.on_step(-1 if i == 0 else 1)
+        if self.hovered and not was and not self.disabled:
+            _ui_sfx("ui_hover")
 
     def draw(self, font) -> None:
         bx, y, arrow, gap, val_w, total = self._geom

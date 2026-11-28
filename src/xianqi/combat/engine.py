@@ -19,7 +19,7 @@ from ..battle.state import BattleState
 from ..game.pieces import Kind, Side
 from ..render.combat_vfx import Particle, VFXSystem
 from . import entities as E
-from .fighter import ATTACK_STATES, Fighter, State
+from .fighter import ATTACK_STATES, CHARGE_MAX, Fighter, State
 from .mathx import add, length, mul, norm, rand_unit, sub, xform_point
 from .obb import contact_point, obb_intersect, obb_sphere
 
@@ -488,13 +488,11 @@ class CombatEngine:
                 self.add_mark(tgt.position[0] + ox, tgt.position[2] + oz, random.uniform(0.18, 0.34) * (1.4 if heavy else 1.0),
                               "stain", int(side))
         if not blocked and opp.kit.kit in ("pawn", "queen"):
-            # new sword hit for the Soldier
+            # sword hit for Soldier / Queen
             self._sfx("sword_hit", tgt, 1.0 if heavy else 0.85,
                       pitch=random.uniform(0.82, 0.9) if heavy else random.uniform(0.95, 1.08))
         else:
             self._sfx("hit_heavy" if heavy else "hit", tgt)
-        if not blocked and opp.kit.kit not in ("cannon", "crossbow") and opp.state in ATTACK_STATES:
-            self._sfx("swing", tgt, 0.0 if heavy else 0.0, pitch=1.45 if not heavy else 1.25)   # (32) blade bite
 
     # -- sounds (30) ----------------------------------------------------------------------------------
     def sfx_at(self, name: str, p, volume: float = 1.0, pitch: float | None = None) -> None:
@@ -536,8 +534,7 @@ class CombatEngine:
                     self.sound.stop("bow_charge")
                     self.sound.stop("bow_hold")
             if f.state == State.AIM and self.sound and hasattr(self.sound, "hold") and (self.listener is None or f is self.listener):
-                from . import fighter as _fm                      # full draw reached: keep the charged hum going
-                if f.charge >= (data.BOW_ULT_CHARGE if f.ult_left > 0.0 else _fm.CHARGE_MAX) - 1e-6:
+                if f.charge >= (data.BOW_ULT_CHARGE if f.ult_left > 0.0 else CHARGE_MAX) - 1e-6:
                     self.sound.hold("bow_hold", 1.0)
         if air and not was_air and f.velocity[1] > 5.0 and f.state != State.DEATH:
             self._sfx("jump", f)

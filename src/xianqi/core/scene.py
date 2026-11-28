@@ -98,13 +98,14 @@ class SceneManager:
 
     def _update_music(self, dt: float) -> None:
         from ..music import bgm
-        name = type(self.current).__name__ if self.current is not None else ""
+        cur = self.current
+        name = type(cur).__name__ if cur is not None else ""
         if name == "MainMenuScene":
-            bgm.play("menu")
+            bgm.play("menu", ducked=bool(getattr(cur, "confirm_quit", False)))
         elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "SettingsScene"):
             bgm.play("menu", ducked=True)
         elif name == "DuelScene":
-            bgm.play("combat")
+            bgm.play("combat", ducked=getattr(cur, "overlay", None) is not None)
         else:
             bgm.play(None)
         bgm.update(dt)

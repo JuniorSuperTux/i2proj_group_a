@@ -697,6 +697,8 @@ class BattleHUD:
         on_tgt = bool(ov.get("on_target"))
         charge = max(0.0, min(1.0, float(ov.get("charge", 0.0))))
         full = aiming and charge >= 0.999
+        ult_ready = bool(ov.get("ult_ready"))
+        ult_t = float(ov.get("ult_ready_t", t))
 
         # Dynamic spread: tightens cleanly as bow draws, and snaps slightly inward when locked on an enemy
         if aiming:
@@ -705,6 +707,35 @@ class BattleHUD:
         else:
             g = (5.8 if on_tgt else 7.2) * sc
             L = (11.0 if on_tgt else 10.2) * sc
+
+        # Throbbing expanding cross when Ultimate is charged (lub-DUB dual-beat pulse that expands & fades)
+        if ult_ready:
+            period = 1.15
+            phase = (ult_t % period) / period
+            _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+            for offset, dur, amp in ((0.0, 0.76, 1.0), (0.23, 0.60, 0.70)):
+                dt_p = (phase - offset) % 1.0
+                if dt_p >= dur:
+                    continue
+                p = dt_p / dur
+                ease = 1.0 - (1.0 - p) ** 2.3
+                fade_in = min(1.0, p / 0.12)
+                alpha = fade_in * ((1.0 - p) ** 1.65) * amp
+                if alpha <= 0.01:
+                    continue
+                r0 = g + (1.5 + 26.0 * ease) * sc
+                arm = (10.5 + 16.5 * ease) * sc
+                r1 = r0 + arm
+                th_halo = max(2.2, (6.2 - 2.4 * ease) * sc)
+                th_core = max(1.2, (2.6 - 0.9 * ease) * sc)
+                halo_col = _rgba(config.GOLD, 125 * alpha)
+                core_col = (255, 246, 195, max(0, min(255, int(235 * alpha))))
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    p0 = (cx + dx * r0, cy + dy * r0)
+                    p1 = (cx + dx * r1, cy + dy * r1)
+                    _C.DrawLineEx(p0, p1, th_halo, halo_col)
+                    _C.DrawLineEx(p0, p1, th_core, core_col)
+            _C.EndBlendMode()
 
         outline = (4, 6, 10, 225)
         if on_tgt:

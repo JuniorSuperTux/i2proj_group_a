@@ -1091,6 +1091,8 @@ class App:
         self.assets.unload()
         self.fonts.unload()
         from ..combat import audio
+        from ..music import bgm
+        bgm.unload()
         audio.shutdown()
         if rl.is_audio_device_ready():
             rl.close_audio_device()           # opened once at start (31)
