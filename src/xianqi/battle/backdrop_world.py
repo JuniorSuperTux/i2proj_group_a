@@ -149,7 +149,9 @@ def load_board_sanctuary_model(assets, env) -> dict | None:
     return part
 
 
-def draw_board_sanctuary_model(assets, part: dict | None, depth_only: bool = False, y_offset: float = 0.0) -> None:
+def draw_board_sanctuary_model(assets, part: dict | None, depth_only: bool = False,
+                               y_offset: float = 0.0, emissive_boost: float = 1.0,
+                               core_emissive: tuple[float, float, float] | None = None) -> None:
     """Draw the sculpted floating sanctuary pedestal & corner lanterns using arena_pbr."""
     if part is None:
         return
@@ -177,7 +179,14 @@ def draw_board_sanctuary_model(assets, part: dict | None, depth_only: bool = Fal
                 sh.set_int("u_hasEmissiveMap", 1 if (pr.get("has_emissive", 0) and mat_maps[C.MATERIAL_MAP_EMISSION].texture.id > 1) else 0)
                 sh.set_float("u_metallic", pr["metallic"])
                 sh.set_float("u_roughness", pr["roughness"])
-                sh.set_vec("u_emissiveFactor", pr["emissive"])
+                em = pr["emissive"]
+                is_core = "core" in pr.get("name", "").lower()
+                if core_emissive is not None and is_core:
+                    em = core_emissive
+                elif emissive_boost != 1.0 and (em[0] > 0.01 or em[1] > 0.01 or em[2] > 0.01):
+                    boost = emissive_boost if is_core else (1.0 + (emissive_boost - 1.0) * 0.35)
+                    em = (em[0] * boost, em[1] * boost, em[2] * boost)
+                sh.set_vec("u_emissiveFactor", em)
         C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
 
@@ -252,8 +261,11 @@ def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False,
         C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
 
-def draw_sky_pillar_beams(assets, t: float = 0.0) -> None:
+def draw_sky_pillar_beams(assets, t: float = 0.0, fade: float = 1.0) -> None:
     """Draw 6 volumetric additive light beams shooting from the Sky Palace obelisk tops up to the sky dome."""
+    fade = max(0.0, min(1.0, float(fade)))
+    if fade <= 0.005:
+        return
     sh = getattr(assets, "light_beam", None)
     mesh = getattr(assets, "sky_beam_mesh", None)
     mat = getattr(assets, "sky_beam_mat", None)
@@ -270,14 +282,14 @@ def draw_sky_pillar_beams(assets, t: float = 0.0) -> None:
     # Layer 1: Wide soft cyan-azure celestial light shaft
     sh.set_vec("u_beamColor", (0.24, 0.76, 1.00))
     sh.set_vec("u_coreColor", (0.86, 0.95, 1.00))
-    sh.set_float("u_beamIntensity", 0.56)
+    sh.set_float("u_beamIntensity", 0.56 * fade)
     for px, py, pz in SKY_PALACE_PILLAR_TOPS:
         xf = rl.matrix_multiply(rl.matrix_scale(0.92, 1.0, 0.92), rl.matrix_translate(px, py - 0.05, pz))
         mesh.draw(mat, xf)
     # Layer 2: Tight blazing white-gold-cyan inner laser core
     sh.set_vec("u_beamColor", (0.52, 0.90, 1.00))
     sh.set_vec("u_coreColor", (1.00, 0.94, 0.74))
-    sh.set_float("u_beamIntensity", 0.92)
+    sh.set_float("u_beamIntensity", 0.92 * fade)
     for px, py, pz in SKY_PALACE_PILLAR_TOPS:
         xf = rl.matrix_multiply(rl.matrix_scale(0.40, 1.0, 0.40), rl.matrix_translate(px, py - 0.05, pz))
         mesh.draw(mat, xf)
@@ -285,9 +297,66 @@ def draw_sky_pillar_beams(assets, t: float = 0.0) -> None:
     rl.end_blend_mode()
 
 
-def draw_arena_light_halos(cam, puff_tex, light_pos, light_col) -> None:
+def draw_sea_board_light_rays(assets, light_pos, light_col, t: float = 0.0, fade: float = 1.0) -> None:
+    """Cast luminous volumetric light rays inward across the Sea chessboard from the 8 corner shrine lanterns."""
+    fade = max(0.0, min(1.0, float(fade)))
+    if not light_pos or fade <= 0.005:
+        return
+    sh = getattr(assets, "board_ray", None)
+    mesh = getattr(assets, "board_ray_mesh", None)
+    mat = getattr(assets, "board_ray_mat", None)
+    if sh is None or not sh.valid or mesh is None or mat is None:
+        return
+
+    sh.set_vec("u_viewPos", assets.cam_view_pos)
+    sh.set_float("u_time", t)
+    sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    rl.rl_disable_backface_culling()
+    for idx, ((lx, ly, lz, _rad), (r, g, b, inten)) in enumerate(zip(light_pos, light_col)):
+        # Aim each corner lantern's volumetric ray inward across its plateau's squares & pieces
+        tgt_x = 4.0
+        tgt_z = -1.85 if idx < 4 else -8.15
+        tgt_y = 0.04
+        dx, dy, dz = tgt_x - lx, tgt_y - ly, tgt_z - lz
+        L_dir = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+        dx, dy, dz = dx / L_dir, dy / L_dir, dz / L_dir
+        # Orient +Y cone axis onto (dx, dy, dz): axis = (0,1,0) x D = (dz, 0, -dx)
+        ax_len = math.hypot(dz, dx)
+        if ax_len > 1e-5:
+            ang = math.acos(max(-1.0, min(1.0, dy)))
+            rot_m = rl.matrix_rotate(rl.Vector3(dz / ax_len, 0.0, -dx / ax_len), ang)
+        else:
+            rot_m = rl.matrix_identity()
+        trans_m = rl.matrix_translate(lx, ly, lz)
+        rt_m = rl.matrix_multiply(rot_m, trans_m)
+
+        # Warm yellowish lantern rays illuminating the Sea board corners without washing out the board
+        core_col = (1.00, 0.93, 0.68)
+        strength = fade * min(1.15, 0.42 + 0.38 * inten)
+        sh.set_vec("u_rayColor", (r, g, b))
+        sh.set_vec("u_coreColor", core_col)
+        sh.set_float("u_phase", idx * 1.37)
+
+        # Layer 1: Soft warm-yellowish haze cone skimming across the corner squares
+        sh.set_float("u_rayIntensity", 0.095 * strength)
+        xf_wide = rl.matrix_multiply(rl.matrix_scale(0.92, 3.65, 0.92), rt_m)
+        mesh.draw(mat, xf_wide)
+
+        # Layer 2: Delicate warm inner light shaft beaming from the lantern bulb
+        sh.set_float("u_rayIntensity", 0.155 * strength)
+        xf_core = rl.matrix_multiply(rl.matrix_scale(0.34, 2.80, 0.34), rt_m)
+        mesh.draw(mat, xf_core)
+
+    rl.rl_enable_backface_culling()
+    rl.end_blend_mode()
+
+
+def draw_arena_light_halos(cam, puff_tex, light_pos, light_col, fade: float = 1.0) -> None:
     """Soft additive volumetric halos around active lanterns, braziers, pillar orbs, jellyfish & planets."""
-    if not light_pos:
+    fade = max(0.0, min(1.0, float(fade)))
+    if not light_pos or fade <= 0.005:
         return
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     for (x, y, z, rad), (r, g, b, intensity) in zip(light_pos, light_col):
@@ -310,7 +379,10 @@ def draw_arena_light_halos(cam, puff_tex, light_pos, light_col) -> None:
         else:
             glow_sz = 1.45 + 0.24 * min(intensity, 4.5)
             alpha = 118
-        col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), alpha)
+        scaled_a = int(alpha * fade)
+        if scaled_a <= 0:
+            continue
+        col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), scaled_a)
         rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), glow_sz, col)
     rl.end_blend_mode()
 
@@ -368,9 +440,11 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = F
 
 
 def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, view_pos, t: float,
-                           center: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> None:
+                           center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+                           fade: float = 1.0) -> None:
     """Draw massive outer-world monuments & slowly orbiting celestial rings behind the arena or board."""
-    if bundle is None:
+    fade = max(0.0, min(1.0, float(fade)))
+    if bundle is None or fade <= 0.005:
         return
     sh = getattr(assets, "backdrop_sh", None)
     if sh is None or not sh.valid:
@@ -389,6 +463,7 @@ def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, 
     sh.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
     sh.set_float("u_time", t)
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+    sh.set_float("u_fade", fade)
 
     def _draw_part(part: dict | None, xform) -> None:
         if part is None:

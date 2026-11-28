@@ -626,6 +626,16 @@ class DuelScene(Scene):
             return 0.0
         return min(1.0, d.phase_t / 2.55)
 
+    def _intro_backdrop_fade(self) -> float:
+        """Smoothly materialize the arena backdrop & sky elements as Stage 1 descends from the sky handoff."""
+        d = self.driver
+        if self._intro_skip or d.phase not in ("connecting", "countdown"):
+            return 1.0
+        if d.phase == "connecting":
+            return 0.0
+        u = max(0.0, min(1.0, (d.phase_t - 0.08) / 0.80))
+        return u * u * (3.0 - 2.0 * u)
+
     def _apply_intro_camera(self) -> None:
         u = self._intro_cam_u()
         if u >= 1.0:
@@ -865,7 +875,9 @@ class DuelScene(Scene):
             return
         self._returned = True
         if self.return_scene is not None:
-            self.app.go(self.return_scene)
+            if getattr(self, "sound", None) is not None and hasattr(self.sound, "play"):
+                self.sound.play("dash", 0.20, pitch=0.45)
+            self.app.go(self.return_scene, transition="mist", mist_env=self.env)
         else:
             self.app.go_menu()
 
@@ -1084,6 +1096,7 @@ class DuelScene(Scene):
 
         # Pass 1: Colossal outer-world backdrop rendered with extended far clip plane (depth cleared
         # afterwards? No — keep depth test against real distance so near arena sits cleanly in front!)
+        backdrop_fade = self._intro_backdrop_fade()
         C.rlSetClipPlanes(0.20, 1600.0)
         rl.begin_mode_3d(self.camera.cam)
         a.capture_camera(view_pos)
@@ -1091,7 +1104,7 @@ class DuelScene(Scene):
         if pt_rig is not None and pt_rig.count > 0:
             pt_rig.bind()
         if mood is not None and getattr(self, "backdrop_bundle", None) is not None:
-            draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t)
+            draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t, fade=backdrop_fade)
         self.arena.draw_opaque(a)
         if getattr(self, "lights_model", None) is not None:
             draw_arena_lights_model(a, self.lights_model, depth_only=False, t=t)
@@ -1111,10 +1124,10 @@ class DuelScene(Scene):
         rl.rl_disable_depth_mask()
         self.arena.draw_transparent(a, self.sim.state, water=self.water, t=t)
         if self.env is Env.SKY and self.sim.state.arena is Arena.IMPERIAL_PALACE:
-            draw_sky_pillar_beams(a, t)
+            draw_sky_pillar_beams(a, t, fade=backdrop_fade)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
         if al_pos:
-            draw_arena_light_halos(self.camera.cam, a.puff_tex, al_pos, al_col)
+            draw_arena_light_halos(self.camera.cam, a.puff_tex, al_pos, al_col, fade=backdrop_fade)
         if getattr(self, "motes", None) is not None and mood is not None:
             self.motes.draw(self.camera.cam, a.puff_tex, mood, ratio=(q.mote_ratio if q is not None else 1.0))
         self.vfx.draw_ghosts()

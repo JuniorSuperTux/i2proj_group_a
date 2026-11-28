@@ -15,6 +15,7 @@ from ..battle.backdrop_world import (
     draw_board_sanctuary_model,
     draw_cinematic_sky,
     draw_colossal_backdrop,
+    draw_sea_board_light_rays,
     load_backdrop_bundle,
     load_board_backdrop_bundle,
     load_board_sanctuary_model,
@@ -83,6 +84,8 @@ class GameScene(Scene):
 
         self._suspended = False      # True while an arena duel runs on top of this scene (15.1)
         self._duel_intro: Optional[dict] = None
+        self._round_intro: Optional[dict] = None
+        self._saved_board_cam: Optional[dict] = None
         self._base_mood = get_board_atmosphere(self.env)
         self.mood = self._base_mood
         self._board_backdrop = None
@@ -125,6 +128,67 @@ class GameScene(Scene):
         )
         self.camera.add_shake(0.08 * strength)
 
+    def _start_round_intro(self) -> None:
+        """Circle panoramically around the board & surrounding backdrop while smoothly zooming in."""
+        end_yaw = self._yaw_for(self.view_side)
+        start_yaw = end_yaw + 2.35   # ~135 deg sweeping arc showcasing the surrounding backdrop monuments
+        start_pitch = 0.38           # low panoramic horizon angle so the backdrop fills the view
+        start_dist = 33.0
+        start_ty = 1.65
+        start_fovy = 48.0
+        self._round_intro = {
+            "t": 0.0,
+            "dur": 3.8,
+            "start_yaw": start_yaw,
+            "end_yaw": end_yaw,
+            "start_pitch": start_pitch,
+            "end_pitch": BOARD_CAM_PITCH,
+            "start_dist": start_dist,
+            "end_dist": BOARD_CAM_DIST,
+            "start_ty": start_ty,
+            "end_ty": BOARD_CAM_TARGET_Y,
+            "start_fovy": start_fovy,
+            "end_fovy": 40.0,
+        }
+        self.camera.target = [layout.CENTER_X, start_ty, layout.CENTER_Z]
+        self.camera.yaw = self.camera.goal_yaw = start_yaw
+        self.camera.pitch = self.camera.goal_pitch = start_pitch
+        self.camera.dist = self.camera.goal_dist = start_dist
+        self.camera.fovy = start_fovy
+        self.camera.update(0.0)
+
+    def _cancel_round_intro(self) -> None:
+        """Hand camera cleanly back to the player if they orbit/zoom/reset during the opening sweep."""
+        if self._round_intro is None:
+            return
+        self._round_intro = None
+        self.camera.target = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+        self.camera.fovy = 40.0
+        self.camera.goal_yaw = self.camera.yaw
+        self.camera.goal_pitch = min(1.45, max(0.35, self.camera.pitch))
+        self.camera.goal_dist = min(26.0, max(8.0, self.camera.dist))
+
+    def _save_board_camera(self) -> None:
+        """Remember the player's current board camera orientation so it restores accurately after combat."""
+        if self._round_intro is not None:
+            ri = self._round_intro
+            self._saved_board_cam = {
+                "yaw": ri["end_yaw"],
+                "pitch": ri["end_pitch"],
+                "dist": ri["end_dist"],
+                "target": [layout.CENTER_X, ri["end_ty"], layout.CENTER_Z],
+                "fovy": ri["end_fovy"],
+            }
+            self._round_intro = None
+        else:
+            self._saved_board_cam = {
+                "yaw": self.camera.goal_yaw,
+                "pitch": self.camera.goal_pitch,
+                "dist": self.camera.goal_dist,
+                "target": list(self.camera.target),
+                "fovy": 40.0,
+            }
+
     # -- lifecycle ------------------------------------------------------------
     def enter(self) -> None:
         self._ensure_cinematic_assets()
@@ -132,21 +196,39 @@ class GameScene(Scene):
         self.app.cinematic_mood = self.mood
         self.app.cinematic_letterbox = 0.0
         if self._suspended:
-            # Back from an arena duel: the verdict arrives as an ordinary "move" event.
+            # Back from an arena duel: emerge gracefully into the player's exact pre-battle camera angle.
             self._suspended = False
             self._duel_intro = None
+            self._round_intro = None
             self.view.duel_intro = None
-            self.camera.fovy = 40.0
-            self.camera.target = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
-            self.camera.yaw = self.camera.goal_yaw = self._yaw_for(self.view_side)
-            self.camera.pitch = self.camera.goal_pitch = BOARD_CAM_PITCH
-            self.camera.dist = self.camera.goal_dist = BOARD_CAM_DIST
+            saved = self._saved_board_cam
+            self._saved_board_cam = None
+            if saved is not None:
+                tgt = list(saved["target"])
+                yaw = saved["yaw"]
+                pitch = saved["pitch"]
+                dist = saved["dist"]
+                fovy = saved["fovy"]
+            else:
+                tgt = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+                yaw = self._yaw_for(self.view_side)
+                pitch = BOARD_CAM_PITCH
+                dist = BOARD_CAM_DIST
+                fovy = 40.0
+            self.camera.fovy = fovy
+            self.camera.target = tgt
+            self.camera.yaw = self.camera.goal_yaw = yaw
+            self.camera.goal_pitch = pitch
+            self.camera.goal_dist = dist
+            self.camera.pitch = max(0.35, pitch - 0.04)
+            self.camera.dist = max(8.0, dist - 1.2)
             self.camera.update(0.0)
             rl.enable_cursor()                 # the board never captures the mouse (16.6)
             if self.link.match.over and self.overlay is None:
                 self._build_overlay()
             return
         self.view.sync(self.link.match.board)
+        self._start_round_intro()
         self.toasts.push("BATTLE BEGINS", f"{self.link.names[Side.RED].upper()}  vs  {self.link.names[Side.BLACK].upper()}",
                          config.GOLD, 2.6)
 
@@ -163,6 +245,7 @@ class GameScene(Scene):
     def _begin_duel_intro(self, duel) -> None:
         if self._duel_intro is not None:
             return
+        self._save_board_camera()
         self._cancel_drag()
         self._clear_selection()
         self.overlay = None
@@ -218,6 +301,8 @@ class GameScene(Scene):
         """Every capture becomes a 3D arena duel (CLAUDE.md 15.1)."""
         from ..battle.scene import DuelScene
 
+        if self._saved_board_cam is None:
+            self._save_board_camera()
         self._cancel_drag()
         self._clear_selection()
         self._suspended = True
@@ -345,6 +430,7 @@ class GameScene(Scene):
                 self.over_timer = 0.0
                 if k == "new_game":
                     self.overlay = None
+                    self._start_round_intro()
                     self.toasts.push("NEW BATTLE", "the board is reset", config.GOLD)
             elif k == "hover":
                 self.peer_selected = ev.data.get("sel")
@@ -457,7 +543,26 @@ class GameScene(Scene):
             self.mood = self._base_mood
         self.app.cinematic_mood = self.mood
         self.motes.update(dt, self.mood)
-        self.camera.update(dt)
+        if self._round_intro is not None:
+            ri = self._round_intro
+            ri["t"] += dt
+            p = min(1.0, ri["t"] / ri["dur"])
+            # Graceful orbit & zoom ease-out; keep pitch low early so the surrounding backdrop shines,
+            # then smoothly lift into the playable board angle toward the end of the arc.
+            inv = 1.0 - p
+            e_orbit = 1.0 - inv ** 2.4
+            u_lift = max(0.0, min(1.0, (p - 0.14) / 0.86))
+            e_lift = u_lift * u_lift * (3.0 - 2.0 * u_lift)
+            self.camera.yaw = self.camera.goal_yaw = ri["start_yaw"] + (ri["end_yaw"] - ri["start_yaw"]) * e_orbit
+            self.camera.dist = self.camera.goal_dist = ri["start_dist"] + (ri["end_dist"] - ri["start_dist"]) * e_orbit
+            self.camera.pitch = self.camera.goal_pitch = ri["start_pitch"] + (ri["end_pitch"] - ri["start_pitch"]) * e_lift
+            self.camera.target[1] = ri["start_ty"] + (ri["end_ty"] - ri["start_ty"]) * e_lift
+            self.camera.fovy = ri["start_fovy"] + (ri["end_fovy"] - ri["start_fovy"]) * e_lift
+            self.camera.update(0.0)
+            if p >= 1.0:
+                self._round_intro = None
+        else:
+            self.camera.update(dt)
         self.toasts.update(dt)
         self.notice_t = max(0.0, self.notice_t - dt)
 
@@ -525,13 +630,17 @@ class GameScene(Scene):
             if rl.is_mouse_button_down(rl.MOUSE_BUTTON_RIGHT):
                 d = rl.get_mouse_delta()
                 if abs(d.x) + abs(d.y) > 0:
+                    self._cancel_round_intro()
                     self.camera.orbit(-d.x * 0.006, d.y * 0.004)
             wheel = rl.get_mouse_wheel_move()
             if wheel:
+                self._cancel_round_intro()
                 self.camera.zoom(wheel)
             if rl.is_key_pressed(rl.KEY_V):
+                self._cancel_round_intro()
                 self._face(self.view_side.opponent)
             if rl.is_key_pressed(rl.KEY_R):
+                self._cancel_round_intro()
                 self.camera.target = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
                 self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=BOARD_CAM_PITCH, dist=BOARD_CAM_DIST)
         self._update_markers()
@@ -721,6 +830,15 @@ class GameScene(Scene):
         q = getattr(self.app, "quality_preset", None)
         q_tier = q.tier if q is not None else 2
         bl_pos, bl_col = get_board_lights(self.env, t, scale=fade_alpha)
+        # Cast warm yellowish corner-lantern light pools ONLY on the Sea chessboard (keep Sky/Lava untouched)
+        if self.env is Env.SEA and bl_pos:
+            a.wood.set_int("u_boardLightCount", len(bl_pos))
+            a.wood.set_float("u_boardLightBoost", 1.05)
+            a.wood.set_vec4_array("u_boardLightPos", bl_pos, 8)
+            a.wood.set_vec4_array("u_boardLightCol", bl_col, 8)
+        else:
+            a.wood.set_int("u_boardLightCount", 0)
+            a.wood.set_float("u_boardLightBoost", 0.0)
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
             a.arena_pbr.set_vec("u_fogColor", mood.fog_color)
             a.arena_pbr.set_vec("u_fogSunColor", mood.fog_sun_color)
@@ -741,18 +859,29 @@ class GameScene(Scene):
         else:
             water_fade = base_fade
 
+        if self._duel_intro is not None:
+            p_intro = min(1.0, self._duel_intro["t"] / max(self._duel_intro["dur"], 1e-4))
+            bp = max(0.0, min(1.0, (p_intro - 0.10) / 0.78))
+            backdrop_fade = 1.0 - bp * bp * (3.0 - 2.0 * bp)
+        else:
+            backdrop_fade = 1.0
+
         RL_C.rlSetClipPlanes(0.20, 1600.0)
         rl.begin_mode_3d(self.camera.cam)
         a.capture_camera(view_pos)
         light.bind()
-        if self._board_backdrop is not None:
+        if self._board_backdrop is not None and backdrop_fade > 0.005:
             draw_colossal_backdrop(
                 a, self._board_backdrop, mood, view_pos, t,
                 center=(layout.CENTER_X, 0.0, layout.CENTER_Z),
+                fade=backdrop_fade,
             )
         if fade_alpha > 0.02 and self._board_sanctuary is not None:
             sanct_y = -(1.0 - fade_alpha) * 6.0
-            draw_board_sanctuary_model(a, self._board_sanctuary, depth_only=False, y_offset=sanct_y)
+            draw_board_sanctuary_model(
+                a, self._board_sanctuary, depth_only=False, y_offset=sanct_y,
+                core_emissive=((1.05, 0.84, 0.40) if self.env is Env.SEA else None),
+            )
         self.view.draw_opaque(a)
         if has_cinematic_sky:
             draw_cinematic_sky(a, mood, t, in_3d=True)
@@ -760,16 +889,27 @@ class GameScene(Scene):
             draw_water(a, t, fade=water_fade)
         rl.rl_disable_depth_mask()
         self.view.draw_transparent(a)
+        if bl_pos and fade_alpha > 0.05 and self.env is Env.SEA:
+            # Soft yellowish volumetric light shafts beaming inward across the Sea chessboard corners
+            draw_sea_board_light_rays(a, bl_pos, bl_col, t, fade=fade_alpha)
         if bl_pos and fade_alpha > 0.05 and getattr(a, "puff_tex", None) is not None:
             # Soft glowing halos on the 8 corner shrine lanterns
+            is_sea = self.env is Env.SEA
             rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-            for (lx, ly, lz, _rad), (r, g, b, inten) in zip(bl_pos, bl_col):
-                halo_a = int(min(200, 128 * fade_alpha))
-                halo_sz = 0.82 + 0.12 * min(inten, 2.5)
+            for idx, ((lx, ly, lz, _rad), (r, g, b, inten)) in enumerate(zip(bl_pos, bl_col)):
+                halo_a = int(min(200, (118 if is_sea else 128) * fade_alpha))
+                halo_sz = (0.88 if is_sea else 0.82) + (0.09 if is_sea else 0.12) * min(inten, 2.5)
                 rl.draw_billboard(
                     self.camera.cam, a.puff_tex, rl.Vector3(lx, ly, lz), halo_sz,
                     rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), halo_a),
                 )
+                if is_sea:
+                    # Warm yellow candle core on each Sea lantern
+                    core_a = int(min(165, 102 * fade_alpha))
+                    rl.draw_billboard(
+                        self.camera.cam, a.puff_tex, rl.Vector3(lx, ly, lz), 0.40,
+                        rl.Color(255, 234, 165, core_a),
+                    )
             rl.end_blend_mode()
         self.motes.draw(
             self.camera.cam, a.puff_tex, mood,
@@ -783,6 +923,8 @@ class GameScene(Scene):
         a.wood.set_float("u_causticStrength", 0.0)
         a.wood.set_float("u_boardRimStrength", 0.0)
         a.wood.set_float("u_boardFocusStrength", 0.0)
+        a.wood.set_int("u_boardLightCount", 0)
+        a.wood.set_float("u_boardLightBoost", 0.0)
 
     def draw_ui(self) -> None:
         ui_a = 1.0

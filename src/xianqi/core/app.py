@@ -645,16 +645,17 @@ class App:
             self.combat_assets.preload_all()
         return self.combat_assets
 
-    def go(self, scene: Scene, instant: Optional[bool] = None) -> None:
+    def go(self, scene: Scene, instant: Optional[bool] = None,
+           transition: str = "fade", mist_env=None) -> None:
         if instant is None:
             from ..scenes.backdrop import BackdropScene
 
             is_menu_trans = isinstance(self.scenes.current, BackdropScene) and isinstance(scene, BackdropScene)
-            if is_menu_trans:
+            if is_menu_trans and transition == "fade":
                 self.scenes.switch(scene, instant=False, ui_only=True)
                 return
             instant = False
-        self.scenes.switch(scene, instant)
+        self.scenes.switch(scene, instant, transition=transition, mist_env=mist_env)
 
     def go_menu(self) -> None:
         from ..scenes.main_menu import MainMenuScene
@@ -1027,7 +1028,7 @@ class App:
                                     rl.Color(255, 255, 255, int(255 * ui_alpha)))
             else:
                 scene.draw_ui()
-        self.scenes.draw_fade()
+        self.scenes.draw_fade(self.assets, self.time)
         if self.preloader is not None:
             self.preloader.draw_ui(self, dt)
         if self.show_fps:

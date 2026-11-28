@@ -526,7 +526,9 @@ def get_board_lights(env: Env, t: float = 0.0, scale: float = 1.0):
     elif env is Env.SKY:
         red_rgb, blk_rgb, base_i, rad = (1.00, 0.62, 0.44), (0.44, 0.90, 1.00), 1.45, 6.8
     else:
-        red_rgb, blk_rgb, base_i, rad = (1.00, 0.34, 0.26), (0.14, 0.90, 1.00), 1.70, 7.0
+        # Sea chessboard: warm yellowish corner lantern light that clearly lights the corners without washing out wood colors
+        red_rgb, blk_rgb, base_i, rad = (1.00, 0.84, 0.42), (1.00, 0.84, 0.42), 1.65, 5.4
+    y_lift = 0.05 if env is Env.SEA else 0.0
     pos_out, col_out = [], []
     for idx, (x, y, z) in enumerate(red_corners + blk_corners):
         rgb = red_rgb if idx < 4 else blk_rgb
@@ -534,7 +536,7 @@ def get_board_lights(env: Env, t: float = 0.0, scale: float = 1.0):
             mod = 0.90 + 0.10 * math.sin(t * (5.4 + idx * 0.7) + idx * 1.9) + 0.04 * math.sin(t * 11.7 + idx * 3.1)
         else:
             mod = 0.90 + 0.10 * math.sin(t * (2.3 + (idx % 3) * 0.45) + idx * 1.45)
-        pos_out.append((x, y, z, rad))
+        pos_out.append((x, y + y_lift, z, rad))
         col_out.append((rgb[0], rgb[1], rgb[2], base_i * mod * scale))
     return pos_out, col_out
 

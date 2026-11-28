@@ -67,6 +67,13 @@ uniform vec4 u_emitPos[32];
 uniform vec4 u_emitCol[32];
 uniform int u_emitCount;
 
+// Decorative corner shrine lanterns casting real light pools, lacquer reflections & soft shadows onto the board
+// u_boardLightPos[i] = (x, y, z, radius), u_boardLightCol[i] = (r, g, b, intensity)
+uniform vec4 u_boardLightPos[8];
+uniform vec4 u_boardLightCol[8];
+uniform int u_boardLightCount;
+uniform float u_boardLightBoost;
+
 const vec2 POISSON[8] = vec2[8](
     vec2(-0.326, -0.406), vec2(-0.840,  0.074), vec2(-0.203,  0.621), vec2( 0.962, -0.195),
     vec2( 0.473, -0.480), vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2(-0.792, -0.598)
@@ -373,6 +380,56 @@ void main() {
         float flSpec = pow(max(dot(N, normalize(flDir + V)), 0.0), 64.0);
         lighting += u_flashColor * u_flashIntensity * 0.065 * flAtt * flAtt
                   * (albedo * max(dot(N, flDir), 0.0) + vec3(0.8) * flSpec);
+    }
+
+    // Decorative corner shrine lanterns casting real pools of light, glossy wood streaks & soft shadows onto the board
+    if (u_boardLightCount > 0 && u_boardLightBoost > 0.005) {
+        bool onBoardTop = (fragPosition.y <= 0.03) && (Ng.y > 0.72);
+        for (int i = 0; i < 8; ++i) {
+            if (i >= u_boardLightCount) break;
+            vec3 lpos = u_boardLightPos[i].xyz;
+            float lrad = max(u_boardLightPos[i].w, 0.5);
+            // Slightly elevated effective bloom point above lantern cap so light washes cleanly across the flat plateau top
+            vec3 lEff = vec3(lpos.x, lpos.y + (onBoardTop ? 0.42 : 0.16), lpos.z);
+            vec3 toL = lEff - fragPosition;
+            float dist = length(toL);
+            if (dist >= lrad) continue;
+            vec3 Ll = toL / max(dist, 1e-4);
+            float att = clamp(1.0 - dist / lrad, 0.0, 1.0);
+            att = att * att * (0.55 + 0.45 * att);
+
+            // Fast analytic soft piece shadow cast inward across the board away from the corner lantern
+            float lOcc = 1.0;
+            if (onBoardTop && u_discCount > 0 && att > 0.03) {
+                vec2 seg = lpos.xz - fragPosition.xz;
+                float segLen = length(seg);
+                if (segLen > 0.35) {
+                    vec2 segDir = seg / segLen;
+                    for (int d = 0; d < 32; ++d) {
+                        if (d >= u_discCount) break;
+                        vec4 dc = u_discs[d];
+                        vec2 toD = dc.xz - fragPosition.xz;
+                        float proj = dot(toD, segDir);
+                        if (proj <= 0.18 || proj >= segLen - 0.15) continue;
+                        float perp = length(toD - segDir * proj);
+                        float dr = abs(dc.w);
+                        float penumbra = dr * (0.95 + proj * 0.12);
+                        float block = 1.0 - smoothstep(dr * 0.52, penumbra + 0.16, perp);
+                        lOcc *= (1.0 - block * 0.62);
+                    }
+                }
+            }
+
+            vec3 lcol = u_boardLightCol[i].rgb * (u_boardLightCol[i].a * u_boardLightBoost);
+            float wrapDiff = clamp((dot(N, Ll) + 0.28) / 1.28, 0.0, 1.0);
+            vec3 Hl = normalize(Ll + V);
+            float specL = pow(max(dot(N, Hl), 0.0), 34.0);
+            float coatL = pow(max(dot(Ng, Hl), 0.0), 100.0);
+            // Warm corner light pool (albedo-preserving with subtle golden lift so dark ebony corners also glow warm yellow)
+            vec3 diffPool = albedo * (wrapDiff * 0.82) + vec3(0.085, 0.068, 0.024) * (wrapDiff * (1.0 - oa));
+            vec3 specPool = vec3(0.24 * specL * (1.0 - oa * 0.65) + 0.30 * coatL);
+            lighting += lcol * (att * lOcc) * (diffPool + specPool) * (0.62 + 0.38 * sdfAO);
+        }
     }
 
     float fresnelW = 0.08 + 0.92 * pow(1.0 - max(dot(Ng, V), 0.0), 3.5);

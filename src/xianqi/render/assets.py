@@ -531,6 +531,9 @@ class RenderAssets:
             self.flame_sh = self._prog("flame.vs", "flame.fs")
             self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
             self.light_beam = self._prog("lit.vs", "light_beam.fs")
+            self.board_ray = self._prog("lit.vs", "board_ray.fs")
+            self.mist_transition = self._prog(None, "mist_transition.fs")
+            self.burning_wood = self._prog("lit.vs", "burning_wood.fs")
             self.cinematic_sky = self._prog("cinematic_sky.vs", "cinematic_sky.fs")
             self.cinematic_sky.set_int("u_skyTex", SKY_SLOT)
             self.bloom_extract = self._prog(None, "bloom_extract.fs")
@@ -585,6 +588,7 @@ class RenderAssets:
             self.quad = self._mesh(build_quad())
             self.box = self._mesh(build_unit_box())
             self.sky_beam_mesh = self._mesh(build_sky_beam_mesh())
+            self.board_ray_mesh = self._mesh(build_sky_beam_mesh(r_bot=0.08, r_top=1.0, height=1.0, segs=24))
             self.sphere = self._mesh(wrap_mesh(rl.gen_mesh_sphere(1.0, 10, 14)))
             self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=116.0, res=136))
             self.puff_tex = self._keep(render_to_texture(128, 128, _draw_puff))
@@ -615,6 +619,7 @@ class RenderAssets:
             self.droplet_mat = self._material(self.droplet)
             self.ripple_mat = self._material(self.ripple)
             self.sky_beam_mat = self._material(self.light_beam)
+            self.board_ray_mat = self._material(self.board_ray)
             qp = getattr(self, "quality_preset", None)
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z, map_size=qp.shadow_size if qp else None)
             self.pt_shadows = PointShadowRig(atlas_size=qp.pt_shadow_size if qp else None)
@@ -914,6 +919,9 @@ class RenderAssets:
         return tex
 
     def unload(self) -> None:
+        if getattr(self, "_lava_transition", None) is not None:
+            self._lava_transition.unload()
+            self._lava_transition = None
         if getattr(self, "_showcase_slab", None) is not None:
             self._showcase_slab.unload()
             self._showcase_slab = None
