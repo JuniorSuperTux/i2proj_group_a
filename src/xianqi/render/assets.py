@@ -482,6 +482,10 @@ class RenderAssets:
             self.wood.set_vec("u_tintColor", (1.0, 1.0, 1.0))
             self.wood.set_float("u_alpha", 1.0)
             self.wood.set_float("u_neon", 0.0)
+            self.wood.set_float("u_causticStrength", 0.0)
+            self.wood.set_float("u_boardRimStrength", 0.0)
+            self.wood.set_float("u_boardFocusStrength", 0.0)
+            self.wood.set_int("u_hdrMode", 0)
             self.depth = self._prog("depth.vs", "depth.fs")
             self.depth.set_float("u_shadowAlpha", 1.0)
 
@@ -582,7 +586,7 @@ class RenderAssets:
             self.box = self._mesh(build_unit_box())
             self.sky_beam_mesh = self._mesh(build_sky_beam_mesh())
             self.sphere = self._mesh(wrap_mesh(rl.gen_mesh_sphere(1.0, 10, 14)))
-            self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=76.0, res=120))
+            self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=116.0, res=136))
             self.puff_tex = self._keep(render_to_texture(128, 128, _draw_puff))
             self.river_quad = self._mesh(build_quad(-0.6, 8.6, layout.RIVER_Z0 + 0.05, layout.RIVER_Z1 - 0.05,
                                                     config.WATER_LEVEL + 0.10))
@@ -897,9 +901,12 @@ class RenderAssets:
         def draw(w, h):
             _blend_separate()
             size = h * 0.78
-            for text, cx in (("楚  河", w * 0.27), ("漢  界", w * 0.73)):
-                m = rl.measure_text_ex(font, text, size, 0)
-                rl.draw_text_ex(font, text, rl.Vector2(cx - m.x / 2, h / 2 - m.y / 2), size, 0, rl.WHITE)
+            # 楚河 faces Red (0 deg upright); 漢界 faces Black (180 deg rotated around its own center)
+            for label, cx, rot in (("楚  河", w * 0.27, 0.0), ("漢  界", w * 0.73, 180.0)):
+                m = rl.measure_text_ex(font, label, size, 0)
+                rl.draw_text_pro(
+                    font, label, rl.Vector2(cx, h / 2), rl.Vector2(m.x / 2, m.y / 2), rot, size, 0, rl.WHITE
+                )
             rl.end_blend_mode()
 
         tex = render_to_texture(W, H, draw)
@@ -940,6 +947,13 @@ class RenderAssets:
                 C.UnloadModel(part["model"])
         if hasattr(self, "_arena_light_models"):
             self._arena_light_models.clear()
+        for part in getattr(self, "_board_sanctuaries", {}).values():
+            if part is not None:
+                for idx, orig_sh in part.get("orig_shaders", ()):
+                    part["model"].materials[idx].shader = orig_sh
+                C.UnloadModel(part["model"])
+        if hasattr(self, "_board_sanctuaries"):
+            self._board_sanctuaries.clear()
         for tex in self._arena_textures.values():
             C.UnloadTexture(tex)
         self._arena_textures.clear()

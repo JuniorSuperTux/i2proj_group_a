@@ -49,6 +49,7 @@ from .backdrop_world import (AmbientMotes, draw_arena_light_halos, draw_arena_li
 from .back_emblem import (
     EMBLEM_TRANSITION_END_SEC,
     BackEmblemRenderer,
+    back_emblem_flash,
     back_emblem_progress,
     overhead_emblem_dissolve,
 )
@@ -310,12 +311,12 @@ class DuelScene(Scene):
         # Configure per-(Env, Arena) cinematic atmosphere, directional sun & colossal backdrop
         self.mood = get_atmosphere(self.env, st.arena)
         self.app.cinematic_mood = self.mood
-        self.app.cinematic_letterbox = 0.0
+        # Preserve widescreen letterbox bars already slid in during GameScene._duel_intro!
+        self._letterbox_t = float(getattr(self.app, "cinematic_letterbox", 0.0))
         self.app.assets.light.set_directional_sun(self.mood, 0.0, 0.0, ortho_half=28.0)
         self.backdrop_bundle = load_backdrop_bundle(self.app.assets, st.arena, env=self.env)
         self.lights_model = load_arena_lights_model(self.app.assets, self.env, st.arena)
         self.motes = AmbientMotes(count=90, seed=s.seed & 0xFFFF)
-        self._letterbox_t = 0.0
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
@@ -326,6 +327,7 @@ class DuelScene(Scene):
         self._clashes_seen = 0
         self._intro_skip = False
         self._emblem_whoosh_played = False
+        self._emblem_flash_played = False
         self._materialized = False
         self._intro_burst = False
         self._prev_phase = self.driver.phase
@@ -538,7 +540,11 @@ class DuelScene(Scene):
                 self._emblem_whoosh_played = True
                 if self.sound and hasattr(self.sound, "play"):
                     self.sound.play("dash", 0.52, pitch=0.72)
+            if (not self._intro_skip) and d.phase == "fight" and em_prog >= 0.995 and not self._emblem_flash_played:
+                self._emblem_flash_played = True
+                self.back_emblems.trigger_lock_flash(self.sim.vfx, self.sim.fighters, sound=self.sound)
             self.back_emblems.emit_sand_stream(self.sim.vfx, self.sim.fighters, em_prog, dt * d.slow)
+            self.back_emblems.emit_ambient_aura(self.sim.vfx, self.sim.fighters, em_prog, self.app.time, dt * d.slow)
         self.skill.update(dt * d.slow, self.sim.engine)
         self.sim.vfx.update(dt * d.slow, terrain=self.sim.terrain)
         if getattr(self, "motes", None) is not None and getattr(self, "mood", None) is not None:
@@ -711,30 +717,59 @@ class DuelScene(Scene):
         w = a.wood
         w.set_vec("u_uvScale", (1.0, 1.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))
+        w.set_float("u_time", self.app.time)
+        w.set_float("u_causticStrength", 0.0)
+        w.set_float("u_boardRimStrength", 0.0)
+        w.set_float("u_boardFocusStrength", 0.0)
+        w.set_int("u_hdrMode", 1 if getattr(a, "hdr_mode", False) else 0)
         if alpha < 0.999:
             w.set_float("u_alpha", alpha)
             rl.rl_disable_depth_mask()
             rl.begin_blend_mode(rl.BLEND_ALPHA)
+        ring_positions = []
         for side, p_start, spawn_pos in pairs:
             kind = self.sim.setup.kind_of(side)
             px = p_start[0] + (spawn_pos[0] - p_start[0]) * e
             py = p_start[1] + (1.0 - p_start[1]) * e
             pz = p_start[2] + (spawn_pos[2] - p_start[2]) * e
             col = (1.0, 0.16, 0.29) if side is Side.RED else (0.0, 0.9, 1.0)
-            glow_k = 0.95 * (dissolve_k * dissolve_k)
-            w.set_float("u_overlayEmissive", 0.55 + 1.45 * dissolve_k)
+            # Keep original carved wood material all the way down; gently illuminate glyph inlay & faint edge surge only at dissolve
+            glow_k = 0.28 * (dissolve_k * dissolve_k)
+            w.set_float("u_overlayEmissive", 1.10 + 0.65 * dissolve_k)
             w.set_vec("u_emissive", (col[0] * glow_k, col[1] * glow_k, col[2] * glow_k))
             tilt = layout.HANDOFF_TILT * (1.0 - 0.55 * e)
             m = rl.matrix_rotate_y(yaw + e * 1.2)
             m = rl.matrix_multiply(m, rl.matrix_rotate(rl.Vector3(rx, ry, rz), tilt))
             m = rl.matrix_multiply(m, rl.matrix_translate(px, py, pz))
             a.draw_piece(kind, side, m)
+            ring_positions.append((px, py, pz, side))
         if alpha < 0.999:
             rl.end_blend_mode()
             rl.rl_enable_depth_mask()
             w.set_float("u_alpha", 1.0)
         w.set_float("u_overlayEmissive", 0.55)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
+
+        # Clean thin outer energy ring around each descending wooden piece (leaves mannequin build-up 100% unobstructed!)
+        ring_fade = max(0.0, 1.0 - dissolve_k * 1.35)
+        if ring_positions and ring_fade > 0.01 and getattr(a, "ring", None) is not None:
+            rl.rl_disable_depth_mask()
+            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+            a.ring.set_float("u_time", self.app.time)
+            for px, py, pz, side in ring_positions:
+                col_f = (1.0, 0.16, 0.29) if side is Side.RED else (0.0, 0.9, 1.0)
+                a.ring.set_vec("u_ringColor", (col_f[0] * 0.72 * ring_fade, col_f[1] * 0.72 * ring_fade, col_f[2] * 0.72 * ring_fade))
+                r_scale = 1.30 - 0.15 * e
+                t_ring = rl.matrix_multiply(
+                    rl.matrix_scale(r_scale, 1.0, r_scale),
+                    rl.matrix_multiply(
+                        rl.matrix_rotate_y(self.app.time * (2.2 if side is Side.RED else -2.2)),
+                        rl.matrix_translate(px, py + 0.08, pz),
+                    ),
+                )
+                a.quad.draw(a.ring_mat, t_ring)
+            rl.end_blend_mode()
+            rl.rl_enable_depth_mask()
 
     def _overhead_emblems(self) -> list[dict]:
         d = self.driver
@@ -1068,7 +1103,10 @@ class DuelScene(Scene):
                 s: f for s, f in self.sim.fighters.items()
                 if not (f is self.sim.local and self.camera.first_person)
             }
-            self.back_emblems.draw(self.sim.state, visible_fighters, t, emblem_form, view_pos=view_pos)
+            emblem_flash = back_emblem_flash(self.driver.phase, self._fight_t, self._intro_skip)
+            self.back_emblems.draw(
+                self.sim.state, visible_fighters, t, emblem_form, view_pos=view_pos, flash=emblem_flash
+            )
         if self.show_hitboxes:
             self._draw_hitboxes()
         rl.rl_enable_depth_mask()

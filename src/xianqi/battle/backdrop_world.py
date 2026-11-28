@@ -34,6 +34,9 @@ def _parse_glb_materials(path: str) -> list[dict]:
             out.append({
                 "name": mat.get("name", ""),
                 "has_albedo": 1 if "baseColorTexture" in pbr else 0,
+                "has_mr": 1 if "metallicRoughnessTexture" in pbr else 0,
+                "has_normal": 1 if "normalTexture" in mat else 0,
+                "has_emissive": 1 if "emissiveTexture" in mat else 0,
                 "metallic": float(pbr.get("metallicFactor", 0.25)),
                 "roughness": float(pbr.get("roughnessFactor", 0.60)),
                 "emissive": (float(em[0]) * em_str, float(em[1]) * em_str, float(em[2]) * em_str),
@@ -96,6 +99,86 @@ def load_backdrop_bundle(assets, arena: Arena, env=None) -> dict | None:
     bundle = {"static": static_m, "rot": rot_m}
     cache[cache_key] = bundle
     return bundle
+
+
+def load_board_backdrop_bundle(assets, env) -> dict | None:
+    """Load & cache the bespoke colossal outer-world static + rotating GLBs for the chessboard."""
+    env_val = env.value if hasattr(env, "value") else str(env).lower()
+    cache = getattr(assets, "_backdrop_bundles", None)
+    if cache is None:
+        cache = {}
+        assets._backdrop_bundles = cache
+    cache_key = ("board", env_val)
+    if cache_key in cache:
+        return cache[cache_key]
+    bdir = os.path.join(config.ASSET_DIR, "models", "backdrops")
+    sh = getattr(assets, "backdrop_sh", None)
+    static_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_board_{env_val}.glb"), sh)
+    rot_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_board_{env_val}_rot.glb"), sh)
+    if static_m is None and rot_m is None:
+        return None
+    bundle = {"static": static_m, "rot": rot_m}
+    cache[cache_key] = bundle
+    return bundle
+
+
+def load_board_sanctuary_model(assets, env) -> dict | None:
+    """Load & cache the sculpted floating sanctuary undercarriage & corner lanterns for the board."""
+    env_val = env.value if hasattr(env, "value") else str(env).lower()
+    cache = getattr(assets, "_board_sanctuaries", None)
+    if cache is None:
+        cache = {}
+        assets._board_sanctuaries = cache
+    if env_val in cache:
+        return cache[env_val]
+    path = os.path.join(config.ASSET_DIR, "models", "board", f"board_sanctuary_{env_val}.glb")
+    part = _load_single_backdrop(path, getattr(assets, "arena_pbr", None))
+    if part is not None:
+        m = part["model"]
+        seen_tex: set[int] = set()
+        for mi in range(m.materialCount):
+            for slot in (C.MATERIAL_MAP_ALBEDO, C.MATERIAL_MAP_METALNESS, C.MATERIAL_MAP_NORMAL, C.MATERIAL_MAP_EMISSION):
+                tex = m.materials[mi].maps[slot].texture
+                if tex.id > 1 and tex.id not in seen_tex:
+                    seen_tex.add(tex.id)
+                    rl.gen_texture_mipmaps(tex)
+                    C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+                    C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
+                    C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
+    cache[env_val] = part
+    return part
+
+
+def draw_board_sanctuary_model(assets, part: dict | None, depth_only: bool = False, y_offset: float = 0.0) -> None:
+    """Draw the sculpted floating sanctuary pedestal & corner lanterns using arena_pbr."""
+    if part is None:
+        return
+    m = part["model"]
+    xform = rl.matrix_translate(0.0, y_offset, 0.0) if abs(y_offset) > 1e-4 else rl.matrix_identity()
+    if depth_only:
+        for i in range(m.meshCount):
+            C.DrawMesh(m.meshes[i], assets.depth_mat, xform)
+        return
+    sh = getattr(assets, "arena_pbr", None)
+    use_pbr = sh is not None and sh.valid
+    pmap = part["mat_props"]
+    order = part.get("mesh_order", range(m.meshCount))
+    last_m = -1
+    for i in order:
+        m_idx = m.meshMaterial[i]
+        if use_pbr and m_idx != last_m:
+            last_m = m_idx
+            pr = pmap.get(m_idx)
+            if pr is not None:
+                mat_maps = m.materials[m_idx].maps
+                sh.set_int("u_hasAlbedoMap", 1 if (pr["has_albedo"] and mat_maps[C.MATERIAL_MAP_ALBEDO].texture.id > 1) else 0)
+                sh.set_int("u_hasMRMap", 1 if (pr.get("has_mr", 0) and mat_maps[C.MATERIAL_MAP_METALNESS].texture.id > 1) else 0)
+                sh.set_int("u_hasNormalMap", 1 if (pr.get("has_normal", 0) and mat_maps[C.MATERIAL_MAP_NORMAL].texture.id > 1) else 0)
+                sh.set_int("u_hasEmissiveMap", 1 if (pr.get("has_emissive", 0) and mat_maps[C.MATERIAL_MAP_EMISSION].texture.id > 1) else 0)
+                sh.set_float("u_metallic", pr["metallic"])
+                sh.set_float("u_roughness", pr["roughness"])
+                sh.set_vec("u_emissiveFactor", pr["emissive"])
+        C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
 
 def load_arena_lights_model(assets, env, arena: Arena) -> dict | None:
@@ -258,6 +341,7 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = F
     sh.set_vec("u_cloudDark", mood.sky_cloud_dark)
     sh.set_float("u_skyExposure", mood.sky_exposure)
     sh.set_float("u_starStrength", mood.sky_star_strength)
+    sh.set_float("u_lightningFlash", float(getattr(mood, "lightning_flash", 0.0)))
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
     sh.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
     sh.set_int("u_hasSkyTex", 1 if pano is not None else 0)
@@ -283,8 +367,9 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = F
     rl.rl_enable_depth_mask()
 
 
-def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, view_pos, t: float) -> None:
-    """Draw massive outer-world monuments & slowly orbiting celestial rings behind the arena."""
+def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, view_pos, t: float,
+                           center: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> None:
+    """Draw massive outer-world monuments & slowly orbiting celestial rings behind the arena or board."""
     if bundle is None:
         return
     sh = getattr(assets, "backdrop_sh", None)
@@ -328,48 +413,58 @@ def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, 
                     sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
             C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
-    _draw_part(bundle.get("static"), rl.matrix_identity())
+    cx, cy, cz = center
+    t_center = rl.matrix_translate(cx, cy, cz) if (cx != 0.0 or cy != 0.0 or cz != 0.0) else rl.matrix_identity()
+    _draw_part(bundle.get("static"), t_center)
     rot_part = bundle.get("rot")
     if rot_part is not None:
         # Serene slow celestial rotation of giant horizon rings & orbiting monoliths
-        _draw_part(rot_part, rl.matrix_rotate_y(t * 0.045))
+        rot_xf = rl.matrix_multiply(rl.matrix_rotate_y(t * 0.045), t_center)
+        _draw_part(rot_part, rot_xf)
 
 
 class AmbientMotes:
     """Lightweight 3D drifting atmospheric motes (sunlit dust, misty sparkles, rising lava embers)."""
 
-    def __init__(self, count: int = 85, seed: int = 42) -> None:
+    def __init__(self, count: int = 85, seed: int = 42, center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+                 span: float = 17.0, y_range: tuple[float, float] = (0.3, 10.5)) -> None:
+        self.cx, self.cy, self.cz = center
+        self.span = float(span)
+        self.y_min, self.y_max = float(y_range[0]), float(y_range[1])
         rng = random.Random(seed)
         self.items = []
         for _ in range(count):
             self.items.append([
-                rng.uniform(-17.0, 17.0),   # x
-                rng.uniform(0.3, 10.5),     # y
-                rng.uniform(-17.0, 17.0),   # z
-                rng.uniform(0.035, 0.095),  # size
-                rng.uniform(0.0, 6.283),    # phase
-                rng.uniform(0.6, 1.45),     # speed scale
+                self.cx + rng.uniform(-self.span, self.span),   # x
+                self.cy + rng.uniform(self.y_min, self.y_max),  # y
+                self.cz + rng.uniform(-self.span, self.span),   # z
+                rng.uniform(0.035, 0.095),                      # size
+                rng.uniform(0.0, 6.283),                        # phase
+                rng.uniform(0.6, 1.45),                         # speed scale
             ])
 
     def update(self, dt: float, mood: AtmospherePreset) -> None:
         rise = mood.mote_rise
+        x_lo, x_hi = self.cx - self.span - 0.5, self.cx + self.span + 0.5
+        z_lo, z_hi = self.cz - self.span - 0.5, self.cz + self.span + 0.5
+        y_lo, y_hi = self.cy + self.y_min - 0.1, self.cy + self.y_max + 0.6
         for p in self.items:
             p[4] += dt * p[5]
             p[0] += math.sin(p[4] * 0.8) * 0.35 * dt
             p[2] += math.cos(p[4] * 0.65) * 0.35 * dt
             p[1] += (rise + math.sin(p[4] * 1.4) * 0.14) * dt
-            if p[1] > 11.5:
-                p[1] = 0.25
-            elif p[1] < 0.2:
-                p[1] = 11.0
-            if p[0] > 17.5:
-                p[0] = -17.5
-            elif p[0] < -17.5:
-                p[0] = 17.5
-            if p[2] > 17.5:
-                p[2] = -17.5
-            elif p[2] < -17.5:
-                p[2] = 17.5
+            if p[1] > y_hi:
+                p[1] = self.cy + self.y_min
+            elif p[1] < y_lo:
+                p[1] = self.cy + self.y_max
+            if p[0] > x_hi:
+                p[0] = x_lo
+            elif p[0] < x_lo:
+                p[0] = x_hi
+            if p[2] > z_hi:
+                p[2] = z_lo
+            elif p[2] < z_lo:
+                p[2] = z_hi
 
     def draw(self, cam, puff_tex, mood: AtmospherePreset, ratio: float = 1.0) -> None:
         n = max(0, min(len(self.items), int(round(len(self.items) * ratio))))

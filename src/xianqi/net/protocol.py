@@ -114,10 +114,12 @@ def hello(name: str, resume: str = "") -> dict:
     return msg
 
 
-def welcome(side: int, host_name: str, resumed: bool = False) -> dict:
+def welcome(side: int, host_name: str, resumed: bool = False, env: str | None = None) -> dict:
     msg = {"t": T.WELCOME, "side": side, "host_name": clean_name(host_name)}
     if resumed:
         msg["resumed"] = True
+    if env is not None:
+        msg["env"] = clean_env(env)
     return msg
 
 

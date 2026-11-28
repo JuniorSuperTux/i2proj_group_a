@@ -273,6 +273,15 @@ def prepare_arena_cpu(slug: str, env_val: str, existing_tex_keys: set[str] | fro
             pbr.pop("baseColorTexture", None)
             pbr.pop("metallicRoughnessTexture", None)
 
+        # Strip extra vertex color sets (COLOR_1, COLOR_2, ...) so Raylib's cgltf loader
+        # never emits "WARNING: MODEL: [...] Colors attribute data already loaded".
+        for mesh_d in j.get("meshes", []):
+            for prim in mesh_d.get("primitives", []):
+                attrs = prim.get("attributes")
+                if attrs:
+                    for extra_c in [k for k in list(attrs.keys()) if k.startswith("COLOR_") and k != "COLOR_0"]:
+                        attrs.pop(extra_c, None)
+
         used_bvs = sorted({acc["bufferView"] for acc in j.get("accessors", []) if "bufferView" in acc})
         used_set = set(used_bvs)
         chunks = []

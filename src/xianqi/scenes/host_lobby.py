@@ -58,7 +58,8 @@ class HostLobbyScene(BackdropScene):
         if self.session is not None:
             self.session.host_side = self.side.value
             if self.session.peer is not None and self.session.guest_name:
-                self.session.send(P.welcome(self.side.opponent.value, self.session.name))
+                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=self.app.env.value))
+                self.session.flush()
         if self.beacon is not None:
             self.beacon.host_side = self.side.value
             self.beacon.update(force=True)
@@ -73,6 +74,7 @@ class HostLobbyScene(BackdropScene):
         try:
             self.session = HostSession(self.app.profile.name)
             self.session.host_side = self.side.value
+            self.session.env = self.app.env.value
             self.beacon = LobbyBeacon(self.app.profile.name, self.session.port,
                                       unrestricted=self.unrestricted, host_side=self.side.value)
             self.beacon.env = self.app.env.value
@@ -104,8 +106,15 @@ class HostLobbyScene(BackdropScene):
             self.beacon.update(force=True)
 
     def _cycle_env(self, step: int) -> None:
+        from ..net import protocol as P
+
         env = self.app.env.next(step)
         self.app.set_env(env)
+        if self.session is not None:
+            self.session.env = env.value
+            if self.session.peer is not None and self.session.guest_name:
+                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=env.value))
+                self.session.flush()
         if self.beacon is not None:
             self.beacon.env = env.value
             self.beacon.update(force=True)

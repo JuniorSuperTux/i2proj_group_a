@@ -19,6 +19,18 @@ uniform float u_cosInner;        // cos(25 deg)
 uniform float u_cosOuter;        // cos(42 deg)
 uniform vec3 u_lightColor;       // warm sunlight
 uniform vec3 u_bounceColor;      // cool aquatic reflection
+uniform int u_isDirectional;     // 1 = cinematic directional key sun + hemisphere fill + rim
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
+uniform float u_rimStrength;
+uniform float u_sunIntensity;
+uniform float u_time;
+uniform vec3 u_causticColor;
+uniform float u_causticStrength;
+uniform float u_boardRimStrength; // >0: subtle Red crimson-gold / Black cyan-jade territory rim glow
+uniform float u_boardFocusStrength; // >0: overhead hero spotlight focus illuminating the chessboard plateaus & pieces
+uniform int u_hdrMode;
 uniform vec3 u_viewPos;
 uniform vec3 u_tintColor;        // red lacquer / dark walnut tint
 uniform vec2 u_uvScale;
@@ -274,20 +286,27 @@ void main() {
     vec3 N = normalize(T * nm.x * 0.55 + B * nm.y * 0.55 + Ng * max(nm.z, 0.2));
     N = normalize(mix(N, Ng, oa * 0.7));
 
-    vec3 L = normalize(u_spotlightPos - fragPosition);
     vec3 V = normalize(u_viewPos - fragPosition);
-
-    float theta = dot(-L, normalize(u_spotlightDir));
-    float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
-    spot = spot * spot * (3.0 - 2.0 * spot);
+    vec3 L;
+    float spot;
+    if (u_isDirectional != 0) {
+        L = normalize(u_sunDir);
+        spot = 1.0;
+    } else {
+        L = normalize(u_spotlightPos - fragPosition);
+        float theta = dot(-L, normalize(u_spotlightDir));
+        spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
+        spot = spot * spot * (3.0 - 2.0 * spot);
+    }
 
     float diff = max(dot(N, L), 0.0);
-    vec3 diffuse = diff * albedo * u_lightColor * 1.35;
+    float keyGain = (u_isDirectional != 0) ? (1.06 * max(u_sunIntensity, 0.5)) : 1.35;
+    vec3 diffuse = diff * albedo * u_lightColor * keyGain;
 
     vec3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0), 32.0);
     float coat = pow(max(dot(Ng, H), 0.0), 140.0);       // lacquer clear-coat
-    vec3 specular = u_lightColor * (0.18 * spec * (1.0 - oa) + 0.22 * coat);
+    vec3 specular = u_lightColor * (0.18 * spec * (1.0 - oa) + (u_isDirectional != 0 ? 0.28 : 0.22) * coat);
 
     vec3 R = reflect(-V, mix(N, Ng, 0.65));
     float pcssShadow = CalculateShadow(fragPosLightSpace, Ng, L);
@@ -296,13 +315,52 @@ void main() {
     evaluateRayMarchedEffects(fragPosition, Ng, R, L, sdfShadow, sdfAO, reflected, reflHitWeight);
     float shadow = max(pcssShadow, sdfShadow * 0.80);
 
-    // Ambient void + aquatic bounce that favours side faces near the water.
+    // Ambient void / cinematic hemisphere fill + aquatic/lava bounce that favours side faces near the surface.
     float side = 1.0 - clamp(Ng.y, 0.0, 1.0);
-    vec3 ambient = (albedo * vec3(0.08, 0.06, 0.12)
+    float fres3 = pow(1.0 - max(dot(Ng, V), 0.0), 3.0);
+    vec3 ambient;
+    if (u_isDirectional != 0) {
+        float upH = clamp(Ng.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 hemi = mix(u_bounceColor * (0.65 + 0.90 * side), u_skyAmbient * 1.45, upH);
+        ambient = (albedo * (vec3(0.05, 0.045, 0.07) + hemi)
+                 + u_rimColor * fres3 * (0.24 * u_rimStrength)
+                 + u_bounceColor * fres3 * (0.35 * side)) * sdfAO;
+        // Soft animated water/lava caustic bounce dancing across wood rims and undersides
+        if (u_causticStrength > 0.005) {
+            float rimMask = clamp(side * 1.15 + smoothstep(0.05, -0.45, fragPosition.y) * 0.55, 0.0, 1.0);
+            vec2 cp = fragPosition.xz * 1.45 + vec2(fragPosition.y * 1.8);
+            float c1 = sin(cp.x * 2.7 + u_time * 1.9 + sin(cp.y * 2.1 - u_time * 1.3));
+            float c2 = sin(cp.y * 3.1 - u_time * 1.6 + cos(cp.x * 2.4 + u_time * 1.4));
+            float caust = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 3.0);
+            ambient += u_causticColor * caust * rimMask * u_causticStrength * (0.55 + 0.45 * sdfAO);
+        }
+        // Subtle team territory lantern rim lighting (crimson-gold on Red plateau, cyan-jade on Black plateau)
+        if (u_boardRimStrength > 0.005) {
+            float redMask = smoothstep(-5.35, -4.65, fragPosition.z);
+            vec3 terrCol = mix(vec3(0.14, 0.86, 1.00), vec3(1.00, 0.36, 0.24), redMask);
+            float edgeGlow = pow(1.0 - max(dot(Ng, V), 0.0), 2.4) * (0.45 + 0.55 * side);
+            ambient += terrCol * edgeGlow * (0.28 * u_boardRimStrength) * sdfAO;
+        }
+    } else {
+        ambient = (albedo * vec3(0.08, 0.06, 0.12)
                  + albedo * u_bounceColor * (0.9 + 1.6 * side)
-                 + u_bounceColor * pow(1.0 - max(dot(Ng, V), 0.0), 3.0) * 0.9) * sdfAO;
+                 + u_bounceColor * fres3 * 0.9) * sdfAO;
+    }
 
     vec3 lighting = ambient + (1.0 - shadow) * spot * (diffuse + specular);
+    // Subtle self-luminous board presence (boosts rich wood saturation & inlaid gold glow without white washout)
+    if (u_isDirectional != 0 && u_boardFocusStrength > 0.005) {
+        vec2 bRel = (fragPosition.xz - vec2(4.0, -5.0)) / vec2(6.2, 7.2);
+        float boardMask = 1.0 - smoothstep(0.75, 1.35, length(bRel));
+        float fStr = u_boardFocusStrength * boardMask;
+        // Preserve deep rosewood / dark walnut richness using squared-chroma self-luminance (zero chalky wash)
+        float lum = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 0.001);
+        vec3 richWood = mix(albedo, albedo * (albedo / lum), 0.35);
+        float topGlow = 0.55 + 0.45 * clamp(Ng.y, 0.0, 1.0);
+        // Subtle glowing inlaid gold lines & glyphs + rich warm lacquer edge sheen
+        lighting += richWood * (0.26 * fStr * topGlow * (1.0 - oa) * (0.62 + 0.38 * sdfAO))
+                  + ov.rgb * oa * (0.46 * fStr);
+    }
     if (reflHitWeight > 0.001) {
         lighting = mix(lighting, reflected, reflHitWeight * 0.38) + reflected * reflHitWeight * 0.18;
     }

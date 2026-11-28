@@ -10,6 +10,7 @@ from ..game import Side
 from ..game.board import START_FEN
 from ..net import ClientLink, ClientSession, LobbyBrowser
 from ..net import protocol as P
+from ..render.environment import Env
 from ..ui.widgets import (C, TextButton, TextInput, _ui_sfx, ellipsize, fit_size, glow_line, glow_text, measure,
                           page_columns, text, ui_scale, wrap_text)
 from .backdrop import BackdropScene
@@ -68,6 +69,7 @@ class JoinLobbyScene(BackdropScene):
         self.selected_lobby_id = ""
         self.hovered_lobby_id = ""
         self.target_label = ""
+        self._prev_env = app.env
         self.t = 0.0
         self.name_input = TextInput("Your name", app.profile.name, max_len=20)
         self.addr_input = TextInput("Direct address (ip[:port])", app.profile.last_address, max_len=40,
@@ -77,6 +79,7 @@ class JoinLobbyScene(BackdropScene):
         self.back_btn = TextButton("BACK", self.back, size=44)
 
     def enter(self) -> None:
+        self._prev_env = self.app.env
         self.browser = LobbyBrowser()
         if self.browser.error:
             self._set_status(self.browser.error + " — direct connect still works", config.RED_ACCENT)
@@ -88,6 +91,9 @@ class JoinLobbyScene(BackdropScene):
             self.browser.close()
         if self.session is not None and not self.handed_off:
             self.session.close()
+        if not self.handed_off and getattr(self, "_prev_env", None) is not None:
+            if self.app.env is not self._prev_env:
+                self.app.set_env(self._prev_env)
 
     def _set_status(self, s: str, color) -> None:
         self.status = s
@@ -113,6 +119,8 @@ class JoinLobbyScene(BackdropScene):
             self.session = None
         self.selected_lobby_id = ""
         self.target_label = ""
+        if getattr(self, "_prev_env", None) is not None and self.app.env is not self._prev_env:
+            self.app.set_env(self._prev_env)
         msg = f"Left {name}'s lobby" if name else "Left lobby"
         self._set_status(msg, config.TEXT_DIM)
 
@@ -200,6 +208,11 @@ class JoinLobbyScene(BackdropScene):
                     guest_side = getattr(self.session, "side", 1)
                     s_label = "RED" if guest_side == 0 else "BLACK"
                     s_col = config.RED_ACCENT if guest_side == 0 else config.CYAN_ACCENT
+                    host_env = ev.msg.get("env") or getattr(self.session, "env", "")
+                    if host_env:
+                        target_env = Env.parse(host_env, self.app.env)
+                        if self.app.env is not target_env:
+                            self.app.set_env(target_env)
                     self._set_status(f"Joined {ev.msg.get('name')}'s lobby as {s_label} — waiting for host to begin…",
                                      s_col)
                 elif ev.kind == "disconnect":
@@ -207,10 +220,20 @@ class JoinLobbyScene(BackdropScene):
                     self.session.close()
                     self.session = None
                     self.selected_lobby_id = ""
+                    if getattr(self, "_prev_env", None) is not None and self.app.env is not self._prev_env:
+                        self.app.set_env(self._prev_env)
                     break
                 elif ev.kind == "message" and ev.msg.get("t") == P.T.START:
                     self._start_game(ev.msg, events[i + 1:])
                     return
+            # Also sync from LAN discovery beacon if the joined lobby updates its battlefield
+            if self.session is not None and self.session.state == "joined":
+                for lob in self.lobbies:
+                    if self._is_current_lobby(lob) and getattr(lob, "env", ""):
+                        target_env = Env.parse(lob.env, self.app.env)
+                        if self.app.env is not target_env:
+                            self.app.set_env(target_env)
+                        break
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
         left, _right, lw, _rw = page_columns(w, sc)

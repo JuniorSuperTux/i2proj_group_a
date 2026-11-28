@@ -309,7 +309,7 @@ class BackEmblemTests(unittest.TestCase):
     def test_emblem_transform_floats_behind_fighters_back(self):
         import math
         from xianqi.battle.back_emblem import BackEmblemRenderer
-        from xianqi.combat.mathx import compose, rot_y, scale, translate, xform_point
+        from xianqi.combat.mathx import compose, rot_y, scale as mat_scale, translate, xform_point
 
         class _DummyRig:
             def __init__(self, yaw: float):
@@ -317,7 +317,7 @@ class BackEmblemTests(unittest.TestCase):
                 self.yaw = yaw
                 self.position = (0.0, 0.0, 0.0)
                 self.bone_index = {}
-                self.world = compose(scale(self.scale), rot_y(self.yaw), translate(self.position))
+                self.world = compose(mat_scale(self.scale), rot_y(self.yaw), translate(self.position))
 
         # Facing +Z (yaw = 0) -> emblem sits behind back at -Z.
         m0 = BackEmblemRenderer.emblem_transform(_DummyRig(0.0), 0.0, 1.0, 1.0)
@@ -329,6 +329,74 @@ class BackEmblemTests(unittest.TestCase):
         m1 = BackEmblemRenderer.emblem_transform(_DummyRig(math.pi * 0.5), 0.0, 1.0, 1.0)
         p1 = xform_point(m1, (0.0, 0.0, 0.0))
         self.assertLess(p1[0], -0.25)
+
+    def test_back_emblem_flash_and_ambient_aura_particles(self):
+        from xianqi import config
+        from xianqi.battle.back_emblem import (
+            EMBLEM_FLASH_DUR_SEC,
+            EMBLEM_TRANSITION_END_SEC,
+            BackEmblemRenderer,
+            back_emblem_flash,
+        )
+        from xianqi.combat.mathx import compose, rot_y, scale as mat_scale, translate
+
+        # Flash peaks right at EMBLEM_TRANSITION_END_SEC and decays smoothly to 0.
+        self.assertEqual(back_emblem_flash("fight", 0.0, False), 0.0)
+        self.assertEqual(back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC, True), 0.0)
+        self.assertAlmostEqual(back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC, False), 1.0)
+        mid_flash = back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC + EMBLEM_FLASH_DUR_SEC * 0.5, False)
+        self.assertGreater(mid_flash, 0.0)
+        self.assertLess(mid_flash, 1.0)
+        self.assertEqual(back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC + EMBLEM_FLASH_DUR_SEC + 0.05, False), 0.0)
+
+        # Verify two-pass through-cloth and flash uniforms exist in back_emblem.fs.
+        shader_path = os.path.join(config.ASSET_DIR, "shaders", "back_emblem.fs")
+        with open(shader_path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("u_occludedPass", src)
+        self.assertIn("u_flash", src)
+
+        # Verify trigger_lock_flash and emit_ambient_aura spawn additive wisps, embers, flash light & hit_flash.
+        class _DummyRig:
+            scale = 1.0
+            visible = True
+            shatter = 0.0
+            bone_index = {}
+            world = compose(mat_scale(1.0), rot_y(0.0), translate((0.0, 0.0, 0.0)))
+
+            @staticmethod
+            def forward():
+                return (0.0, 0.0, 1.0)
+
+        class _DummyFighter:
+            def __init__(self):
+                self.rig = _DummyRig()
+                self.hit_flash = 0.0
+
+        class _DummyVfx:
+            def __init__(self):
+                self.particles = []
+                self.flashes = []
+
+            def flash(self, pos, color, intensity, duration):
+                self.flashes.append((pos, color, intensity, duration))
+
+        renderer = object.__new__(BackEmblemRenderer)
+        renderer._sand_accum = 0.0
+        renderer._orbit_accum = 0.0
+
+        vfx = _DummyVfx()
+        fighters = {Side.RED: _DummyFighter(), Side.BLACK: _DummyFighter()}
+        renderer.trigger_lock_flash(vfx, fighters)
+        self.assertEqual(len(vfx.flashes), 2)
+        self.assertGreater(fighters[Side.RED].hit_flash, 0.5)
+        self.assertTrue(any(p.kind == "ember" for p in vfx.particles))
+        self.assertFalse(any(p.kind == "wisp" for p in vfx.particles))
+
+        vfx.particles.clear()
+        renderer.emit_ambient_aura(vfx, fighters, 1.0, 2.0, 0.25)
+        self.assertTrue(any(p.kind == "ember" for p in vfx.particles))
+        self.assertFalse(any(p.kind == "wisp" for p in vfx.particles))
 
 
 class _NetRigStub:

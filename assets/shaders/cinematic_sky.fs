@@ -22,6 +22,7 @@ uniform vec3 u_cloudLit;
 uniform vec3 u_cloudDark;
 uniform float u_skyExposure;
 uniform float u_starStrength;
+uniform float u_lightningFlash;      // 0..1 optional distant storm sheet-lightning flash
 uniform int u_hdrMode;             // 1 = 16-bit float HDR, 0 = SDR-safe soft-shoulder output
 uniform int u_quality;             // 0=LOW, 1=MEDIUM, 2=HIGH, 3=ULTRA (original 20-octave clouds)
 
@@ -152,6 +153,12 @@ void main() {
         float rimBand = smoothstep(0.34, 0.58, c1) * (1.0 - smoothstep(0.56, 0.84, c1));
         vec3 cCol = mix(u_cloudDark, u_cloudLit * 0.95, clamp(0.18 + 0.55 * sunForward * rimBand + rimBand * 0.55, 0.0, 1.2));
         cCol += u_sunColor * rimBand * pow(max(mu, 0.0), 4.0) * 0.72;
+        if (u_lightningFlash > 0.005) {
+            // Distant storm cloud sheet-lightning bloom on the storm bank opposite the viewer
+            float azStorm = atan(rd.z, rd.x);
+            float bank = exp(-pow(sin(azStorm * 0.5 + 1.15), 2.0) * 6.0) * smoothstep(0.0, 0.16, elev) * (1.0 - smoothstep(0.30, 0.65, elev));
+            cCol += vec3(0.58, 0.84, 1.35) * u_lightningFlash * bank * (0.45 + 1.35 * rimBand);
+        }
         sky = mix(sky, cCol, cloudDens * 0.72);
     }
 

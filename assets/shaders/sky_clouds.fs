@@ -19,6 +19,8 @@ uniform int u_isDirectional;
 uniform vec3 u_sunDir;
 uniform vec3 u_skyAmbient;
 uniform vec3 u_rimColor;
+uniform vec3 u_fogColor;
+uniform vec3 u_fogSunColor;
 uniform vec2 u_fadeCenter;
 uniform vec2 u_fadeRange;
 uniform int u_rayTracing;
@@ -108,6 +110,13 @@ void main() {
     col *= 1.0 - 0.38 * shadow;
 
     float d = length(fragPosition.xz - u_fadeCenter);
+    if (u_isDirectional != 0) {
+        float fogAmt = smoothstep(u_fadeRange.x * 0.65, u_fadeRange.y * 0.96, d);
+        vec3 rdW = normalize(fragPosition - u_viewPos);
+        float sunSc = pow(max(dot(rdW, normalize(u_sunDir)), 0.0), 4.0);
+        vec3 horizFog = mix(u_fogColor, u_fogSunColor, clamp(sunSc * 0.72, 0.0, 1.0));
+        col = mix(col, horizFog, fogAmt * 0.82);
+    }
     float fade = 1.0 - smoothstep(u_fadeRange.x, u_fadeRange.y, d);
     finalColor = vec4(col, fade * clamp(0.76 + 0.24 * puff, 0.0, 1.0));
 }

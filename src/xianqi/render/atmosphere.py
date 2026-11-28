@@ -68,6 +68,8 @@ class AtmospherePreset:
     dream_blur: float = 0.0
     # Physical camera lens sunlight/moonlight flare artifacts (active across ALL battlefields!)
     lens_flare: float = 0.95
+    # Optional distant storm sheet-lightning intensity in cinematic_sky.fs (Sea board)
+    lightning_flash: float = 0.0
 
 
 _BASE_BY_ENV: dict[Env, dict] = {
@@ -334,6 +336,207 @@ def get_atmosphere(env: Env, arena: Arena | None = None) -> AtmospherePreset:
         mt = tw["monument_tint"]
         base["monument_glow"] = (mg[0] * mt[0], mg[1] * mt[1], mg[2] * mt[2])
     return AtmospherePreset(**base)
+
+
+# Curated cinematic atmosphere presets for the 3D chessboard phase (Sea / Sky / Lava)
+_BOARD_BY_ENV: dict[Env, dict] = {
+    Env.SEA: dict(
+        name="Abyssal Storm Board",
+        sun_dir=_norm3(-0.56, 0.36, -0.74),
+        sun_color=(0.76, 0.98, 1.34),
+        sun_intensity=1.28,
+        sky_ambient=(0.09, 0.20, 0.36),
+        ground_bounce=(0.08, 0.28, 0.40),
+        rim_color=(0.56, 1.04, 1.48),
+        rim_strength=1.15,
+        sky_tex_key="sea",
+        sky_zenith=(0.015, 0.042, 0.105),
+        sky_mid=(0.052, 0.125, 0.245),
+        sky_horizon=(0.24, 0.56, 0.78),
+        sky_cloud_lit=(0.44, 0.76, 1.05),
+        sky_cloud_dark=(0.022, 0.048, 0.105),
+        sky_exposure=0.95,
+        sky_star_strength=0.62,
+        fog_color=(0.09, 0.21, 0.33),
+        fog_sun_color=(0.48, 0.84, 1.18),
+        fog_density=0.0036,
+        fog_height_falloff=0.072,
+        fog_base_y=-0.5,
+        fog_max_opacity=0.78,
+        bloom_threshold=0.98,
+        bloom_intensity=0.40,
+        anamorphic_tint=(0.48, 0.88, 1.24),
+        anamorphic_strength=0.32,
+        godray_strength=0.22,
+        exposure=1.06,
+        vignette_strength=0.26,
+        monument_glow=(0.28, 1.28, 1.72),
+        mote_color=(148, 232, 255),
+        mote_rise=0.16,
+        dream_blur=0.20,
+        lens_flare=0.82,
+    ),
+    Env.SKY: dict(
+        name="Celestial Pastel Board",
+        sun_dir=_norm3(0.52, 0.38, -0.76),
+        sun_color=(1.28, 0.98, 0.86),
+        sun_intensity=1.24,
+        sky_ambient=(0.24, 0.36, 0.68),
+        ground_bounce=(0.46, 0.36, 0.58),
+        rim_color=(1.36, 0.96, 1.06),
+        rim_strength=1.15,
+        sky_tex_key="sky",
+        sky_zenith=(0.12, 0.25, 0.58),
+        sky_mid=(0.38, 0.38, 0.70),
+        sky_horizon=(1.02, 0.74, 0.80),
+        sky_cloud_lit=(1.20, 0.94, 0.94),
+        sky_cloud_dark=(0.24, 0.28, 0.54),
+        sky_exposure=0.94,
+        sky_star_strength=0.30,
+        fog_color=(0.48, 0.44, 0.68),
+        fog_sun_color=(1.12, 0.86, 0.88),
+        fog_density=0.0030,
+        fog_height_falloff=0.068,
+        fog_base_y=-3.8,
+        fog_max_opacity=0.74,
+        bloom_threshold=0.96,
+        bloom_intensity=0.42,
+        anamorphic_tint=(1.12, 0.86, 0.98),
+        anamorphic_strength=0.36,
+        godray_strength=0.32,
+        exposure=1.02,
+        vignette_strength=0.22,
+        monument_glow=(1.42, 1.12, 0.96),
+        mote_color=(255, 232, 214),
+        mote_rise=0.18,
+        dream_blur=0.52,
+        lens_flare=0.92,
+    ),
+    Env.LAVA: dict(
+        name="Volcanic Caldera Board",
+        sun_dir=_norm3(0.48, 0.35, -0.80),
+        sun_color=(1.40, 0.68, 0.32),
+        sun_intensity=1.30,
+        sky_ambient=(0.20, 0.11, 0.16),
+        ground_bounce=(0.76, 0.28, 0.08),
+        rim_color=(1.52, 0.56, 0.18),
+        rim_strength=1.22,
+        sky_tex_key="lava",
+        sky_zenith=(0.04, 0.018, 0.045),
+        sky_mid=(0.18, 0.06, 0.055),
+        sky_horizon=(1.06, 0.30, 0.09),
+        sky_cloud_lit=(1.24, 0.40, 0.14),
+        sky_cloud_dark=(0.05, 0.02, 0.028),
+        sky_exposure=0.93,
+        sky_star_strength=0.20,
+        fog_color=(0.32, 0.11, 0.07),
+        fog_sun_color=(1.32, 0.44, 0.14),
+        fog_density=0.0038,
+        fog_height_falloff=0.072,
+        fog_base_y=-0.8,
+        fog_max_opacity=0.78,
+        bloom_threshold=0.98,
+        bloom_intensity=0.44,
+        anamorphic_tint=(1.28, 0.44, 0.15),
+        anamorphic_strength=0.36,
+        godray_strength=0.26,
+        exposure=1.05,
+        vignette_strength=0.28,
+        monument_glow=(1.68, 0.46, 0.10),
+        mote_color=(255, 146, 58),
+        mote_rise=0.65,
+        dream_blur=0.24,
+        lens_flare=0.90,
+    ),
+}
+
+
+def get_board_atmosphere(env: Env) -> AtmospherePreset:
+    """Return the tailored cinematic AtmospherePreset for the 3D chessboard phase."""
+    return AtmospherePreset(**_BOARD_BY_ENV.get(env, _BOARD_BY_ENV[Env.SEA]))
+
+
+def lerp_atmosphere(a: AtmospherePreset, b: AtmospherePreset, t: float) -> AtmospherePreset:
+    """Smoothly interpolate every atmosphere, lighting, fog, bloom & exposure parameter."""
+    k = max(0.0, min(1.0, float(t)))
+    if k <= 1e-5:
+        return a
+    if k >= 1.0 - 1e-5:
+        return b
+
+    def lf(x: float, y: float) -> float:
+        return x + (y - x) * k
+
+    def l3(u: tuple[float, float, float], v: tuple[float, float, float]) -> tuple[float, float, float]:
+        return (u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k, u[2] + (v[2] - u[2]) * k)
+
+    sd = l3(a.sun_dir, b.sun_dir)
+    return AtmospherePreset(
+        name=b.name if k >= 0.5 else a.name,
+        sun_dir=_norm3(*sd),
+        sun_color=l3(a.sun_color, b.sun_color),
+        sun_intensity=lf(a.sun_intensity, b.sun_intensity),
+        sky_ambient=l3(a.sky_ambient, b.sky_ambient),
+        ground_bounce=l3(a.ground_bounce, b.ground_bounce),
+        rim_color=l3(a.rim_color, b.rim_color),
+        rim_strength=lf(a.rim_strength, b.rim_strength),
+        sky_tex_key=b.sky_tex_key if k >= 0.5 else a.sky_tex_key,
+        sky_zenith=l3(a.sky_zenith, b.sky_zenith),
+        sky_mid=l3(a.sky_mid, b.sky_mid),
+        sky_horizon=l3(a.sky_horizon, b.sky_horizon),
+        sky_cloud_lit=l3(a.sky_cloud_lit, b.sky_cloud_lit),
+        sky_cloud_dark=l3(a.sky_cloud_dark, b.sky_cloud_dark),
+        sky_exposure=lf(a.sky_exposure, b.sky_exposure),
+        sky_star_strength=lf(a.sky_star_strength, b.sky_star_strength),
+        fog_color=l3(a.fog_color, b.fog_color),
+        fog_sun_color=l3(a.fog_sun_color, b.fog_sun_color),
+        fog_density=lf(a.fog_density, b.fog_density),
+        fog_height_falloff=lf(a.fog_height_falloff, b.fog_height_falloff),
+        fog_base_y=lf(a.fog_base_y, b.fog_base_y),
+        fog_max_opacity=lf(a.fog_max_opacity, b.fog_max_opacity),
+        bloom_threshold=lf(a.bloom_threshold, b.bloom_threshold),
+        bloom_intensity=lf(a.bloom_intensity, b.bloom_intensity),
+        anamorphic_tint=l3(a.anamorphic_tint, b.anamorphic_tint),
+        anamorphic_strength=lf(a.anamorphic_strength, b.anamorphic_strength),
+        godray_strength=lf(a.godray_strength, b.godray_strength),
+        exposure=lf(a.exposure, b.exposure),
+        vignette_strength=lf(a.vignette_strength, b.vignette_strength),
+        monument_glow=l3(a.monument_glow, b.monument_glow),
+        mote_color=(
+            int(round(lf(a.mote_color[0], b.mote_color[0]))),
+            int(round(lf(a.mote_color[1], b.mote_color[1]))),
+            int(round(lf(a.mote_color[2], b.mote_color[2]))),
+        ),
+        mote_rise=lf(a.mote_rise, b.mote_rise),
+        dream_blur=lf(a.dream_blur, b.dream_blur),
+        lens_flare=lf(a.lens_flare, b.lens_flare),
+        lightning_flash=lf(a.lightning_flash, b.lightning_flash),
+    )
+
+
+def get_board_lights(env: Env, t: float = 0.0, scale: float = 1.0):
+    """Return `(pos_rad_vec4s, col_int_vec4s)` for the 8 corner shrine lanterns around the dual plateaus."""
+    if scale <= 0.005:
+        return [], []
+    # World positions match the Blender corner lantern cores (rx = bx, ry = bz, rz = -by)
+    red_corners = ((-1.02, 0.28, 0.96), (9.02, 0.28, 0.96), (-1.02, 0.28, -4.44), (9.02, 0.28, -4.44))
+    blk_corners = ((-1.02, 0.28, -5.56), (9.02, 0.28, -5.56), (-1.02, 0.28, -10.96), (9.02, 0.28, -10.96))
+    if env is Env.LAVA:
+        red_rgb, blk_rgb, base_i, rad = (1.00, 0.42, 0.12), (0.24, 0.84, 1.00), 1.95, 7.2
+    elif env is Env.SKY:
+        red_rgb, blk_rgb, base_i, rad = (1.00, 0.62, 0.44), (0.44, 0.90, 1.00), 1.45, 6.8
+    else:
+        red_rgb, blk_rgb, base_i, rad = (1.00, 0.34, 0.26), (0.14, 0.90, 1.00), 1.70, 7.0
+    pos_out, col_out = [], []
+    for idx, (x, y, z) in enumerate(red_corners + blk_corners):
+        rgb = red_rgb if idx < 4 else blk_rgb
+        if env is Env.LAVA:
+            mod = 0.90 + 0.10 * math.sin(t * (5.4 + idx * 0.7) + idx * 1.9) + 0.04 * math.sin(t * 11.7 + idx * 3.1)
+        else:
+            mod = 0.90 + 0.10 * math.sin(t * (2.3 + (idx % 3) * 0.45) + idx * 1.45)
+        pos_out.append((x, y, z, rad))
+        col_out.append((rgb[0], rgb[1], rgb[2], base_i * mod * scale))
+    return pos_out, col_out
 
 
 # ---------------------------------------------------------------------------
