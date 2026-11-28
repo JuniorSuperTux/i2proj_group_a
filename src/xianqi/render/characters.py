@@ -633,9 +633,15 @@ class CharacterRig:
                 steps = [scale(reach)] + steps
             local = compose(*steps, translate(add(tuple(head), tuple(meta["offset"]))))
             part = WeaponPart(key, meta, model, local, self.bone_index[meta["attach_bone"]], reach=reach)
+            w_glb = os.path.join(config.ASSET_DIR, "models", meta["file"])
+            glb_mats = self._parse_glb_materials(w_glb) if os.path.exists(w_glb) else []
             for i in range(model.materialCount):
-                c = model.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].color
-                part.emissive.append(c.r > 240 and 60 < c.g < 120 and c.b < 40)
+                if i < len(glb_mats) and "emissive" in glb_mats[i]:
+                    ef = glb_mats[i]["emissive"]
+                    part.emissive.append(max(ef) > 0.05)
+                else:
+                    c = model.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].color
+                    part.emissive.append(c.r > 240 and 60 < c.g < 120 and c.b < 40)
             self.weapons.append(part)
         self.body_chains: list[BodyChain] = []
         self._chains_ready = False
@@ -1615,20 +1621,26 @@ class CharacterRig:
                 continue
             prog.set_float("u_dissolve", 0.0 if part.dropped is not None else 1.0 - self.weapon_alpha)
             is_bow = part.meta.get("bow_tips") is not None
+            is_cannon = part.meta.get("piece") == "cannon"
+            prog.set_vec("u_emissiveColor", (1.0, 0.84, 0.28) if is_bow else (1.0, 0.42, 0.08))
             m = part.model
             for i in range(m.meshCount):
                 mi = m.meshMaterial[i]
                 mat = m.materials[mi]
                 mat.shader = prog.shader
                 raw_met = float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)
-                if is_bow and raw_met < 0.35:
+                raw_rgh = float(mat.maps[rl.MATERIAL_MAP_ROUGHNESS].value)
+                if (is_bow or is_cannon) and raw_met < 0.35:
                     prog.set_float("u_metallic", raw_met)
-                    prog.set_float("u_roughness", 0.34)
+                    prog.set_float("u_roughness", max(0.32, raw_rgh))
+                elif is_cannon:
+                    prog.set_float("u_metallic", max(0.70, raw_met))
+                    prog.set_float("u_roughness", max(0.26, raw_rgh * 0.72))
                 else:
                     prog.set_float("u_metallic", max(0.75, raw_met))
                     prog.set_float("u_roughness", 0.12)
                 emissive = mi < len(part.emissive) and part.emissive[mi]
-                prog.set_float("u_emissive", 2.5 if emissive else 0.0)
+                prog.set_float("u_emissive", (1.8 if (is_bow or is_cannon) else 2.5) if emissive else 0.0)
                 C.DrawMesh(m.meshes[i], mat, part.matrix)
         prog.set_float("u_roughness", 0.12)
         prog.set_float("u_dissolve", 0.0)

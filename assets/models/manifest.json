@@ -1712,7 +1712,8 @@
   "horse": "models/props/horse.glb",
   "horse_leg": "models/props/horse_leg.glb",
   "siege_missile": "models/props/siege_missile.glb",
-  "mini_nuke": "models/props/mini_nuke.glb"
+  "mini_nuke": "models/props/mini_nuke.glb",
+  "rpg_rocket": "models/props/rpg_rocket.glb"
  },
  "weapons": {
   "general/spear": {

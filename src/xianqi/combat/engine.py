@@ -137,7 +137,8 @@ class CombatEngine:
 
     # -- damage pipeline (19.3) -----------------------------------------------------------------
     def damage(self, atk: Fighter | None, tgt: Fighter, amount: float, *, point=None, knock=None,
-               controls: bool = True, stun: float = 0.0, burn=None, shake: float = 0.05) -> bool:
+               controls: bool = True, stun: float = 0.0, burn=None, shake: float = 0.05,
+               leave_mark: bool = True) -> bool:
         if not self.scoring or tgt.state == State.DEATH or tgt.invulnerable:
             return False
         if atk is not None and atk.buff_t > 0.0:
@@ -150,7 +151,7 @@ class CombatEngine:
         tgt.hit_flash = 1.0
         hit_pt = point or tgt.rig.bone_world("Chest")
         heavy = amount >= HEAVY_HIT
-        self.on_hit(tgt, hit_pt, False, heavy)
+        self.on_hit(tgt, hit_pt, False, heavy, leave_mark=leave_mark)
         self.shake.kick(shake)
         self.net_events.append({"e": "hit", "s": int(self.side_of[id(tgt)]), "p": [round(v, 3) for v in hit_pt],
                                 "b": False, "h": heavy})
@@ -266,7 +267,10 @@ class CombatEngine:
         if special:
             r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
             d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
-        self.vfx.muzzle(src, aim)
+        try:
+            self.vfx.muzzle(src, aim, backblast=is_cannon, scale=1.35 if special else 1.0)
+        except TypeError:
+            self.vfx.muzzle(src, aim)
         if is_cannon:
             self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)
         else:
@@ -285,7 +289,7 @@ class CombatEngine:
             self.shake.kick(0.08)
         elif kind == "nuke":
             v.nuke(p, r)
-            self.shake.kick(0.35)
+            self.shake.kick(0.42)
         elif kind == "bubble":
             for _ in range(26):
                 v.particles.append(Particle(p, mul(rand_unit(), random.uniform(1.5, 4.0)), 0.5, 0.5, 0.05, col,
@@ -328,9 +332,42 @@ class CombatEngine:
             v.shockwaves.append([(p[0], p[1] + 0.02, p[2]), 0.0, 1.2, (255, 140, 40)])
             v.flash(p, (1.0, 0.6, 0.2), 40.0, 0.25)
             self.shake.kick(0.3)
+        elif kind == "net_launch":
+            v.flash(p, (1.0, 0.86, 0.38), 18.0, 0.14)
+            glow_c = (255, 224, 102) if int(owner) == 0 else (120, 255, 195)
+            for _ in range(18):
+                v.particles.append(Particle(p, mul(rand_unit(), random.uniform(2.5, 7.0)), 0.30, 0.30, 0.04,
+                                            random.choice([(255, 245, 185), glow_c]), "spark", gravity=2.2))
+            for _ in range(12):
+                v.particles.append(Particle(p, add(mul(rand_unit(), random.uniform(1.0, 3.2)), (0.0, 0.4, 0.0)),
+                                            0.42, 0.42, random.uniform(0.035, 0.068),
+                                            random.choice([glow_c, (255, 248, 200)]), "glitter", gravity=0.4))
+            for _ in range(10):
+                v.particles.append(Particle(p, add(mul(rand_unit(), random.uniform(1.2, 3.6)), (0.0, 0.5, 0.0)),
+                                            0.34, 0.34, random.uniform(0.05, 0.095), glow_c, "ember", grow=0.12))
         elif kind == "net":
-            for _ in range(16):
-                v.particles.append(Particle(p, mul(rand_unit(), 2.5), 0.4, 0.4, 0.04, (230, 210, 150), "spark"))
+            by = self.terrain.floor_y(p[0], p[2]) if self.terrain is not None else max(0.0, p[1] - 0.9)
+            v.shockwaves.append([(p[0], by + 0.05, p[2]), 0.0, 0.62, (255, 205, 95)])
+            v.flash(p, (1.0, 0.80, 0.30), 22.0, 0.18)
+            self.shake.kick(0.08)
+            for _ in range(28):
+                vel = add(mul(rand_unit(), random.uniform(2.5, 6.5)), (0.0, random.uniform(0.5, 3.0), 0.0))
+                v.particles.append(Particle(p, vel, 0.48, 0.48, 0.05,
+                                            random.choice([(255, 225, 130), col, (255, 180, 60)]), "spark", gravity=5.0))
+            for _ in range(10):
+                ang = random.uniform(0.0, math.tau)
+                v.particles.append(Particle((p[0] + math.cos(ang) * 0.72, by + 0.08, p[2] + math.sin(ang) * 0.72),
+                                            (math.cos(ang) * 1.8, random.uniform(1.0, 2.8), math.sin(ang) * 1.8),
+                                            0.6, 0.6, 0.055, (140, 125, 100), "chunk", gravity=9.81))
+        elif kind == "net_break":
+            v.flash(p, (1.0, 0.85, 0.45), 14.0, 0.12)
+            for _ in range(20):
+                vel = add(mul(rand_unit(), random.uniform(2.5, 6.5)), (0.0, random.uniform(1.5, 4.5), 0.0))
+                v.particles.append(Particle(p, vel, 0.75, 0.75, random.uniform(0.04, 0.085),
+                                            random.choice([(70, 74, 84), (195, 155, 65), (235, 195, 95)]), "chunk", gravity=9.81))
+            for _ in range(18):
+                v.particles.append(Particle(p, mul(rand_unit(), random.uniform(3.0, 7.0)), 0.35, 0.35, 0.045,
+                                            (255, 220, 120), "spark", gravity=4.0))
         impact_strength = {
             "meteor": 1.6, "nuke": 2.2, "bubble": 0.65, "field_push": 1.3,
             "bolt_hit": 0.65, "riptide_wall": 1.2, "missile": 1.8, "net": 0.7,
@@ -404,6 +441,9 @@ class CombatEngine:
         "missile": [("explosion", 1.0, 0.85), ("cannon", 0.6, 0.8)],
         "bolt_hit": [("piece_pick", 0.7, 1.35)],
         "riptide_wall": [("clash", 0.6, 0.8)],
+        "net_launch": [("dash", 0.65, 1.35)],
+        "net": [("clash", 0.85, 0.92), ("clang", 0.55, 1.15)],
+        "net_break": [("clang", 0.5, 1.3)],
     }
 
     def _impact_sound(self, p, kind: str) -> None:
@@ -421,7 +461,7 @@ class CombatEngine:
         self.clash_count += 1
         self.log.append("WEAPON CLASH")
 
-    def on_hit(self, tgt: Fighter, point, blocked: bool, heavy: bool = False) -> None:
+    def on_hit(self, tgt: Fighter, point, blocked: bool, heavy: bool = False, leave_mark: bool = True) -> None:
         tgt.hit_flash = 1.0
         tgt.rig.flinch(1.4 if heavy else 1.0)               # (30) the body snaps back from the blow
         side = self.side_of[id(tgt)]
@@ -443,7 +483,7 @@ class CombatEngine:
                 life = random.uniform(0.45, 0.85)
                 self.vfx.particles.append(Particle(point, v, life, life, random.uniform(0.028, 0.065), team, "blood",
                                                    gravity=13.0))
-            if self.authoritative and (heavy or random.random() < 0.6):
+            if leave_mark and self.authoritative and (heavy or random.random() < 0.6):
                 ox, oz = d[0] * random.uniform(0.3, 0.9), d[2] * random.uniform(0.3, 0.9)
                 self.add_mark(tgt.position[0] + ox, tgt.position[2] + oz, random.uniform(0.18, 0.34) * (1.4 if heavy else 1.0),
                               "stain", int(side))
@@ -1118,18 +1158,20 @@ class CombatEngine:
                 p_i = add(src, add(mul(right_b, ox), mul(up_b, oy)))
                 d_i = norm(add(aim, add(mul(right_b, dx_a), mul(up_b, dy_a))))
                 self.spawn(E.Bolt(owner, [p_i[0], p_i[1], p_i[2], d_i[0], d_i[1], d_i[2], dmg, ult]))
-            self.vfx.muzzle(src, aim)
+            if hasattr(self.vfx, "bow_release"):
+                self.vfx.bow_release(src, aim, side=owner, ult=bool(ult), spread=True)
         elif not f.aimed_shot:
             dmg = (14.0 if f.combo_step == 1 else 12.0) * mult
             self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
-            self.vfx.muzzle(src, aim)
+            if hasattr(self.vfx, "bow_release"):
+                self.vfx.bow_release(src, aim, side=owner, ult=bool(ult), spread=False)
         else:
             dmg = (12.0 + 36.0 * f.shot_charge) * mult
             self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
             if hasattr(self.vfx, "bow_burst") and f.shot_charge >= 0.25:
                 self.vfx.bow_burst(src, aim, charge=f.shot_charge, side=owner, ult=bool(ult))
-            else:
-                self.vfx.muzzle(src, aim)
+            elif hasattr(self.vfx, "bow_release"):
+                self.vfx.bow_release(src, aim, side=owner, ult=bool(ult), spread=False)
             if f.shot_charge >= 0.5:
                 self.shake.kick(0.05 + 0.09 * f.shot_charge)
         self._sfx("bow_charged" if (f.aimed_shot and f.shot_charge >= 0.97) else "crossbow", f, 0.75 + 0.25 * f.shot_charge)          # (33) release thwack...
@@ -1415,8 +1457,12 @@ class CombatEngine:
         if special:
             r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
             d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
-        self.vfx.muzzle(src, aim)
-        if f.kit.kit == "cannon":
+        is_cannon = f.kit.kit == "cannon"
+        try:
+            self.vfx.muzzle(src, aim, backblast=is_cannon, scale=1.35 if special else 1.0)
+        except TypeError:
+            self.vfx.muzzle(src, aim)
+        if is_cannon:
             self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)   # (33) mortar boom
         else:
             self._sfx("laser", f, 0.7, pitch=0.8)                                          # Dragon's blade shot
@@ -1455,11 +1501,14 @@ class CombatEngine:
     def _detonate(self, proj, owner) -> None:
         r_in, r_out, d_in, d_out = proj.blast
         self.vfx.explosion(proj.pos, size=r_out / data.SHELL_OUTER_R * 1.4)
-        self.sfx_at("explosion", proj.pos, 0.55 * proj.big, pitch=1.15 if proj.big <= 1.0 else 0.95)   # (33)
-        self.shake.kick(0.06 * proj.big)
-        self.water_impacts.append((proj.pos[0], proj.pos[1], proj.pos[2], r_out, 1.25 * proj.big))
+        self.sfx_at("explosion", proj.pos, 0.65 * proj.big, pitch=1.10 if proj.big <= 1.0 else 0.88)   # (33)
+        self.shake.kick(0.08 * proj.big)
+        self.water_impacts.append((proj.pos[0], proj.pos[1], proj.pos[2], r_out, 1.35 * proj.big))
         if len(self.water_impacts) > 64:
             self.water_impacts = self.water_impacts[-64:]
+        is_cannon_normal = owner is not None and owner.kit.kit == "cannon" and proj.big <= 1.05
+        if self.authoritative and owner is not None and not is_cannon_normal:
+            self.add_mark(proj.pos[0], proj.pos[2], r_out * 0.62, "scorch", int(self.side_of[id(owner)]))
         if not self.scoring:
             return
         for f in self.fighters:
