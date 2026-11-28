@@ -101,12 +101,16 @@ vec3 perturbNormal(vec3 N, vec2 uv, float strength) {
     vec3 dp2 = dFdy(fragPosition);
     vec2 duv1 = dFdx(uv);
     vec2 duv2 = dFdy(uv);
-    vec3 dp2perp = cross(dp2, N);
-    vec3 dp1perp = cross(N, dp1);
-    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
-    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    // Scale derivatives by 2^10 before multiplying so dot(T,T) (which scales as dist^4)
+    // never underflows float32 at close camera distances or high resolutions.
+    vec3 dp2perp = cross(dp2, N) * 1024.0;
+    vec3 dp1perp = cross(N, dp1) * 1024.0;
+    vec2 duv1s = duv1 * 1024.0;
+    vec2 duv2s = duv2 * 1024.0;
+    vec3 T = dp2perp * duv1s.x + dp1perp * duv2s.x;
+    vec3 B = dp2perp * duv1s.y + dp1perp * duv2s.y;
     float maxL = max(dot(T, T), dot(B, B));
-    if (maxL < 1e-8) return N;
+    if (maxL < 1e-12) return N;
     float invmax = inversesqrt(maxL);
     return normalize(mat3(T * invmax, B * invmax, N) * mapN);
 }
@@ -242,8 +246,8 @@ void main() {
     vec3 V = toView / max(dist, 1e-4);
     vec3 Ng = normalize(fragNormal);
     float nrmFade = (u_quality >= 3) ? 1.0
-                  : ((u_quality == 2) ? (1.0 - smoothstep(28.0, 54.0, dist))
-                                      : (1.0 - smoothstep(18.0, 34.0, dist)));
+                  : ((u_quality == 2) ? (1.0 - smoothstep(42.0, 72.0, dist))
+                                      : (1.0 - smoothstep(30.0, 54.0, dist)));
     vec3 N = (u_hasNormalMap != 0 && u_quality > 0 && nrmFade > 0.002) ? perturbNormal(Ng, fragTexCoord, nrmFade) : Ng;
     float NdotV = max(dot(N, V), 0.0);
 

@@ -1071,17 +1071,51 @@ class CombatEngine:
                         shake=0.12)
 
     def _bolts(self, f: Fighter, owner: int) -> None:
-        """Bow arrows (20.3): leave from the bow grip toward the crosshair."""
+        """Bow arrows (20.3): leave from the bow grip toward the crosshair.
+        - Hip-fire combo step 3 (combo_step == 2, not aimed): 3 spread arrows simultaneously.
+        - Aimed charged shot: single high-damage arrow + explosive charge burst VFX."""
         part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
         src = xform_point(part.matrix, part.meta["muzzle"]) if part else add(f.position, (0, 1.4, 0))
         src = add(src, mul(f.rig.forward(), 0.25))
         aim = norm(sub(self.aim_target(f, src), src))
-        dmg = 12.0 + 36.0 * f.shot_charge
         ult = 1 if f.ult_left > 0.0 else 0
-        if ult:
-            dmg *= data.BOW_ULT_MULT                              # double damage, team trail (24)
-        self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
-        self.vfx.muzzle(src, aim)
+        mult = data.BOW_ULT_MULT if ult else 1.0
+
+        if not f.aimed_shot and f.combo_step == 2:
+            # 3-hit bow combo finisher: 3 arrows in a tight small triangle (top, bottom-left, bottom-right)
+            # No camera shake on normal combo attacks!
+            dmg = 11.0 * mult
+            ref = (0.0, 1.0, 0.0) if abs(aim[1]) < 0.92 else (1.0, 0.0, 0.0)
+            right_b = norm((aim[1] * ref[2] - aim[2] * ref[1],
+                            aim[2] * ref[0] - aim[0] * ref[2],
+                            aim[0] * ref[1] - aim[1] * ref[0]))
+            up_b = norm((right_b[1] * aim[2] - right_b[2] * aim[1],
+                         right_b[2] * aim[0] - right_b[0] * aim[2],
+                         right_b[0] * aim[1] - right_b[1] * aim[0]))
+            # Tiny equilateral triangle layout: (lateral_rad, vertical_rad, lateral_m, vertical_m)
+            tri = (
+                (0.0, 0.024, 0.0, 0.075),         # top vertex
+                (-0.022, -0.014, -0.068, -0.042), # bottom-left vertex
+                (0.022, -0.014, 0.068, -0.042),   # bottom-right vertex
+            )
+            for dx_a, dy_a, ox, oy in tri:
+                p_i = add(src, add(mul(right_b, ox), mul(up_b, oy)))
+                d_i = norm(add(aim, add(mul(right_b, dx_a), mul(up_b, dy_a))))
+                self.spawn(E.Bolt(owner, [p_i[0], p_i[1], p_i[2], d_i[0], d_i[1], d_i[2], dmg, ult]))
+            self.vfx.muzzle(src, aim)
+        elif not f.aimed_shot:
+            dmg = (14.0 if f.combo_step == 1 else 12.0) * mult
+            self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
+            self.vfx.muzzle(src, aim)
+        else:
+            dmg = (12.0 + 36.0 * f.shot_charge) * mult
+            self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
+            if hasattr(self.vfx, "bow_burst") and f.shot_charge >= 0.25:
+                self.vfx.bow_burst(src, aim, charge=f.shot_charge, side=owner, ult=bool(ult))
+            else:
+                self.vfx.muzzle(src, aim)
+            if f.shot_charge >= 0.5:
+                self.shake.kick(0.05 + 0.09 * f.shot_charge)
         self._sfx("crossbow", f, 0.75 + 0.25 * f.shot_charge)          # (33) release thwack...
         self._sfx("bolt_fly", f, 0.4 + 0.4 * f.shot_charge)            # ...and the bolt whistling off
 

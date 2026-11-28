@@ -103,14 +103,14 @@ SHOWCASE_META: dict[Kind, dict] = {
     },
     Kind.ELEPHANT: {
         "spawn_x": {"basic": 2.40, "special": 1.35, "ult": 2.30},
-        "act_dur": {"basic": 2.50, "special": 2.60, "ult": 3.20},
+        "act_dur": {"basic": 2.25, "special": 2.60, "ult": 3.20},
         "skills": [
             {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
-                "title": "Charged Arbalest",
-                "metrics": "12 - 48 DMG  |  60 m/s BOLT",
-                "desc": "Hold LMB to draw the heavy crossbow and release a high-velocity bolt.",
+                "title": "Triple Volley Bow",
+                "metrics": "12 / 14 / 3x11 DMG  |  HOLD: 48 DMG",
+                "desc": "Click LMB for a 3-shot combo ending in a 3-arrow triangle volley, or hold LMB to aim and charge.",
             },
             {
                 "key": "special",
@@ -474,6 +474,11 @@ class ShowcaseLane:
             f.gallop = 0.0
             f.charge = 0.0
             f.shot_charge = 0.0
+            f.bow_pending = False
+            f.bow_press_t = 0.0
+            f.bow_full_t = 0.0
+            f.aimed_shot = False
+            f.buffered_light = False
             f.timer = 0.0
             f.stun = 0.0
             f.stun_t = 0.0
@@ -519,11 +524,16 @@ class ShowcaseLane:
         # 1. NORMAL ATTACK [LMB]
         if self.mode == "basic":
             if self.kind is Kind.ELEPHANT:
-                # Crossbow: hold LMB to draw and charge, then release bolt
-                if t < 0.85:
-                    it.light_held = True
-                elif 1.25 <= t < 1.85:
-                    it.light_held = True
+                # 3-shot normal bow combo: quick snap shot -> follow-up -> 3-arrow triangle volley
+                if self.step_idx == 0 and t >= 0.05:
+                    it.light = True
+                    self.step_idx = 1
+                elif self.step_idx == 1 and me.combo_step == 0 and me.can_buffer():
+                    it.light = True
+                    self.step_idx = 2
+                elif self.step_idx == 2 and me.combo_step == 1 and me.can_buffer():
+                    it.light = True
+                    self.step_idx = 3
                 return it
             if self.kind is Kind.CANNON:
                 # Mortar shell shots
@@ -682,6 +692,7 @@ class ShowcaseLane:
         self.dmg_pops = [p for p in self.dmg_pops if p[4] > 0.02]
 
         self.skill_fx.update(dt, self.engine)
+        self.vfx.set_bow_sigils((self.attacker, self.dummy))
         self.vfx.update(dt)
         fl = self.vfx.active_light()
         if fl:

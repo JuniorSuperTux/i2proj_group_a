@@ -18,7 +18,7 @@ from ..core.tween import damp
 MOUSE_SENS = 0.0026          # rad per pixel
 PITCH_MIN, PITCH_MAX = -1.15, 1.25   # aim up at the sky / down at the floor (19.1)
 BASE_DIST = 2.1              # metres behind a 1.0-scale fighter (closer by default, 21.1)
-ZOOM_MIN, ZOOM_MAX = 1.3, 9.0
+ZOOM_MIN, ZOOM_MAX = 0.55, 9.0
 ZOOM_STEP = 0.4
 SHOULDER = 0.45              # over-the-shoulder offset to the right
 PIVOT_H = 1.55               # look pivot height (chest / head)
@@ -87,16 +87,18 @@ class ThirdPersonCamera:
             self.fp_t = 0.0
             return
         self._aer = None
-        shoulder = SHOULDER + 0.25 * a
-        pivot = (fx + r[0] * shoulder * fighter_scale, fy + (PIVOT_H + 0.08 * a) * fighter_scale,
+        shoulder = SHOULDER + 0.12 * a
+        pivot = (fx + r[0] * shoulder * fighter_scale, fy + (PIVOT_H + 0.09 * a) * fighter_scale,
                  fz + r[2] * shoulder * fighter_scale)
         if self._pivot is None:
             self._pivot = pivot
         # Light smoothing on the pivot keeps hit-stop / bobbing from jolting the view.
         self._pivot = tuple(damp(self._pivot[i], pivot[i], 18.0, dt) for i in range(3))
-        want = (self.zoom * (1.0 - a) + 1.4 * a) * fighter_scale
-        self._dist = damp(self._dist, want, 9.0, dt)
-        self.cam.fovy = 58.0 - 18.0 * a                   # zoom in on the arrow while aiming
+        aim_dist = min(self.zoom, 0.82)
+        want = (self.zoom * (1.0 - a) + aim_dist * a) * fighter_scale
+        self._dist = damp(self._dist, want, 12.0 if a > 0.05 else 9.0, dt)
+        want_fov = 58.0 - 18.0 * a                        # tight over-the-shoulder zoom on the bow & arrow
+        self.cam.fovy = damp(self.cam.fovy, want_fov, 12.0, dt)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         px, py, pz = self._pivot
         cam_pos = (px - f[0] * self._dist * cp, py + self._dist * sp, pz - f[2] * self._dist * cp)
@@ -128,11 +130,23 @@ class ThirdPersonCamera:
 def crosshair_target(cam: ThirdPersonCamera, spheres) -> tuple:
     """World point under the crosshair (CLAUDE.md 16.5): the first hit among the
     opponent's hurt spheres and the arena floor, else a point AIM_RANGE away."""
+    pt, _ = _crosshair_cast(cam, spheres)
+    return pt
+
+
+def crosshair_hits_target(cam: ThirdPersonCamera, spheres) -> bool:
+    """True when the crosshair ray hits an opponent hurt sphere before any wall/floor."""
+    _, hit_enemy = _crosshair_cast(cam, spheres)
+    return hit_enemy
+
+
+def _crosshair_cast(cam: ThirdPersonCamera, spheres) -> tuple[tuple, bool]:
     w, h = rl.get_screen_width(), rl.get_screen_height()
     ray = rl.get_screen_to_world_ray(rl.Vector2(w / 2, h * RETICLE_Y), cam.cam)
     o = (ray.position.x, ray.position.y, ray.position.z)
     d = (ray.direction.x, ray.direction.y, ray.direction.z)
     best = AIM_RANGE
+    hit_enemy = False
     for c, r in spheres:
         oc = (o[0] - c[0], o[1] - c[1], o[2] - c[2])
         b = oc[0] * d[0] + oc[1] * d[1] + oc[2] * d[2]
@@ -141,24 +155,29 @@ def crosshair_target(cam: ThirdPersonCamera, spheres) -> tuple:
             t = -b - math.sqrt(disc)
             if 0.5 < t < best:
                 best = t
+                hit_enemy = True
     if cam.terrain is not None:
         if cam.terrain.height_fn is not None and d[1] < -1e-4:
             t_floor = (-1.0 - o[1]) / d[1]
             if 0.5 < t_floor < best:
                 best = t_floor
+                hit_enemy = False
         end = (o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best)
         hit = cam.terrain.segment_hit(o, end)
         if hit < 1.0 and hit * best > 0.5:
             best = hit * best
+            hit_enemy = False
         elif cam.terrain.height_fn is None and d[1] < -1e-4:
             t = -o[1] / d[1]
             if 0.5 < t < best:
                 best = t
+                hit_enemy = False
     elif d[1] < -1e-4:
         t = -o[1] / d[1]
         if 0.5 < t < best:
             best = t
-    return (o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best)
+            hit_enemy = False
+    return (o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best), hit_enemy
 
 
 def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
@@ -167,7 +186,8 @@ def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
     Q = ultimate, SHIFT = dash, RMB = block (reserved)."""
     wheel = rl.get_mouse_wheel_move()
     if wheel:
-        cam.zoom = max(ZOOM_MIN, min(ZOOM_MAX, cam.zoom - wheel * ZOOM_STEP))
+        step = ZOOM_STEP * (0.55 if cam.zoom < 1.8 else 1.0)
+        cam.zoom = max(ZOOM_MIN, min(ZOOM_MAX, cam.zoom - wheel * step))
     if capture:
         d = rl.get_mouse_delta()
         if cam.settle > 0:

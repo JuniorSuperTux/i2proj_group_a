@@ -65,7 +65,9 @@ MAGNET_SPEED = 6.0           # m/s of that step
 PLUNGE_SEC, PLUNGE_SPEED = 0.6, 18.0
 WHIRL_SEC = 1.1              # two full turns
 HELI_SEC, HELI_SPIN = 1.3, 16.0
-CHARGE_MAX = 1.2             # bow full charge (s)
+CHARGE_MAX = 0.9             # bow full charge (s)
+BOW_HOLD_THRESHOLD = 0.16    # LMB hold >= this enters zoomed AIM; shorter click quick-fires
+BOW_COMBO_STEPS = 3          # 3-hit continuous hip-fire bow combo (3rd hit = 3-arrow triangle)
 CHARGE_MAX_FLYING = 0.5      # elephant ult: quick shots (20.4)
 ULT_TARGET_SEC = 5.0         # cannon nuke targeting window (20.5)
 FLIGHT_MAX_Y = 9.0
@@ -115,6 +117,7 @@ WINDOWS = {
     "Anim_Combo_4": ((13, 27),), "Anim_Air_Swing": ((8, 16),),
     "Anim_Special_Dual": ((12, 20), (32, 40)), "Anim_Special_Upswing": ((12, 22),),
     "Anim_Special_Plant": ((20, 23),), "Anim_Cannon_Fire": ((10, 12),), "Anim_Bow_Shoot": ((0, 2),),
+    "Anim_Bow_Combo_1": ((5, 7),), "Anim_Bow_Combo_2": ((6, 8),), "Anim_Bow_Combo_3": ((8, 10),),
     "Anim_Ult_Cast": ((10, 12),),
     "Anim_Special_Flurry": tuple((6 + 8 * i, 9 + 8 * i) for i in range(4)),     # spear combo 3rd: 4 stabs (24)
     "Anim_Special_Slam": ((14, 21),),                                            # Chariot special (23)
@@ -216,6 +219,10 @@ class Fighter:
     knock_t: float = 0.0
     charge: float = 0.0
     shot_charge: float = 0.0
+    bow_full_t: float = 0.0         # seconds held at 100% full bow charge (drives emblem transform flash)
+    bow_pending: bool = False       # LMB pressed on bow: waiting to distinguish quick click vs hold-to-aim
+    bow_press_t: float = 0.0        # seconds LMB has been held toward BOW_HOLD_THRESHOLD
+    aimed_shot: bool = False        # True when State.SHOOT came from a zoomed State.AIM hold (not quick click)
     timer: float = 0.0             # PLUNGE / WHIRL / HELI / ULT_TARGET countdown
     climb_n: tuple = (0.0, 0.0, 1.0)
     climb_box: object = None
@@ -296,9 +303,13 @@ class Fighter:
         return self.state in FREE_STATES and self.can_act()
 
     def can_buffer(self) -> bool:
-        """A basic press near the end of a combo swing queues the next step."""
+        """A basic press near the end of a combo swing (or hip-fire bow shot) queues the next step."""
         w = self.windows()
-        return self.state == State.ATTACK and bool(w) and self.frame >= w[-1][1] - 2
+        if self.state == State.ATTACK:
+            return bool(w) and self.frame >= w[-1][1] - 2
+        if self.state == State.SHOOT and self.kit.kit == "crossbow" and not self.aimed_shot:
+            return bool(w) and self.frame >= w[-1][1]
+        return False
 
     def dash_cancel(self) -> bool:
         """(27) A dash can be cancelled into an attack, a special or a jump."""
@@ -382,11 +393,21 @@ class Fighter:
             return SPECIAL_CLIP.get(k, "Anim_Combo_1")
         if st == State.SHOOT and k == "pawn":
             return "Anim_Throw"                          # Advisor blade throw (24)
+        if st == State.SHOOT and k == "crossbow" and not self.aimed_shot:
+            c = f"Anim_Bow_Combo_{max(0, self.combo_step) % BOW_COMBO_STEPS + 1}"
+            return c if c in self.rig.assets.clips[self.family] else "Anim_Bow_Shoot"
         if st == State.AIRBORNE:                     # rising jump / falling (22)
             want = "Anim_Jump" if self.velocity[1] > 0.5 else "Anim_Fall"
             return want if want in self.rig.assets.clips[self.family] else "Anim_Air_Idle"
         if st == State.CLIMB:
             return "Anim_Climb_Enter" if "Anim_Climb_Enter" in self.rig.assets.clips[self.family] else "Anim_Climb"
+        if st == State.AIM:
+            clips = self.rig.assets.clips[self.family]
+            if "Anim_Aim_Enter" in clips:
+                return "Anim_Aim_Enter"
+            if self.move_in and not self.airborne and "Anim_Aim_Walk" in clips:
+                return "Anim_Aim_Walk"
+            return "Anim_Aim_Hold"
         if st == State.RUN:
             return "Anim_Walk" if "Anim_Walk" in self.rig.assets.clips[self.family] else "Anim_Run"
         return BASE_CLIP[st]
@@ -453,7 +474,10 @@ class Fighter:
             and st in (State.IDLE, State.RUN)
             and "Anim_Climb_Exit" in self.rig.assets.clips[self.family]
         )
-        leaving_attack = self.state == State.ATTACK and st != State.ATTACK
+        leaving_attack = (
+            (self.state == State.ATTACK and st != State.ATTACK)
+            or (self.state == State.SHOOT and self.kit.kit == "crossbow" and not self.aimed_shot and st != State.SHOOT)
+        )
         if self.dash_left > 0.0 and st != State.DASH and not (self.state in (State.DASH, *DASH_CARRY)
                                                              and st in DASH_CARRY):
             self.dash_left = 0.0                      # (27) anything else stops the carried dash
@@ -466,6 +490,11 @@ class Fighter:
         self.state_time = 0.0
         self.hit_targets.clear()
         self.windows_seen.clear()
+        if st not in (State.IDLE, State.RUN, State.AIRBORNE):
+            self.bow_pending = False
+            self.bow_press_t = 0.0
+        if st != State.AIM:
+            self.bow_full_t = 0.0
         if st in (State.ATTACK, State.AIR_ATTACK):
             self.landed = False
             self.buffered_special = False
@@ -479,6 +508,10 @@ class Fighter:
             self.yaw = self.view_yaw
             self.rig.yaw = self.view_yaw
         speed = 1.0
+        if st == State.AIM and self.ult_left > 0.0 and self.kit.kit == "crossbow":
+            speed = 1.4                                # snappy draw-in during quick-charge Ult
+        elif st == State.SHOOT and self.kit.kit == "crossbow" and not self.aimed_shot:
+            speed = 1.25                               # crisp hip-fire release on quick click
         if self.kit.kit == "queen" and st in (State.ATTACK, State.AIR_ATTACK):
             speed = data.DRAGON_SWING_SPEED            # heavy, deliberate whip-swings (22)
         if st == State.SPECIAL and self.kit.kit == "guandao":
@@ -607,7 +640,7 @@ class Fighter:
         self.move_in = length((intent.move[0], 0.0, intent.move[1])) > 0.1
         if self.ult_left > 0.0 and self.state != State.ULT_TARGET:
             self.ult_left = max(0.0, self.ult_left - dt)
-        if self.combo_timer > 0.0 and self.state != State.ATTACK:
+        if self.combo_timer > 0.0 and self.state not in (State.ATTACK, State.SHOOT):
             self.combo_timer = max(0.0, self.combo_timer - dt)
             if self.combo_timer <= 0.0:
                 self.combo_step = -1                  # paused too long: the chain restarts (19.4)
@@ -742,7 +775,7 @@ class Fighter:
                 else:
                     self.enter(State.AIRBORNE if self.airborne else State.IDLE)
                 return
-            if not (it.light or it.special or it.jump):
+            if not (it.light or it.special or it.jump or self.bow_pending):
                 return
             # (27) attack / special / jump out of the dash: handled by the free-state code below
         if st == State.ULT_TARGET:
@@ -758,18 +791,32 @@ class Fighter:
         if st == State.AIM:
             cmax = data.BOW_ULT_CHARGE if self.ult_left > 0.0 else CHARGE_MAX     # ult: instant full draw (24)
             self.charge = min(cmax, self.charge + dt)
-            # walk slowly while drawing: swap between the standing and walking aim loops
-            walking = length((it.move[0], 0.0, it.move[1])) > 0.1 and not self.airborne
-            want = "Anim_Aim_Walk" if walking else "Anim_Aim_Hold"
-            if self.rig.clip != want and want in self.rig.assets.clips[self.family]:
-                t = self.rig.clip_time
-                self.rig.play(want, restart=False)
-                self.rig.clip_time = t
+            if self.charge >= cmax - 1e-4:
+                self.bow_full_t += dt
+            else:
+                self.bow_full_t = 0.0
+            # Let the raise-and-draw transition finish cleanly before handing off to hold/walk
+            # (and never clobber an active crossfade from a non-aim clip by swapping on frame 2).
+            aim_clips = ("Anim_Aim_Enter", "Anim_Aim_Hold", "Anim_Aim_Walk")
+            entering = self.rig.clip == "Anim_Aim_Enter" and not self.rig.clip_done()
+            fading_in = (getattr(self.rig, "fade", 1.0) < 0.99
+                         and getattr(self.rig, "prev_clip", None) not in (None, *aim_clips))
+            if not entering and not fading_in:
+                walking = length((it.move[0], 0.0, it.move[1])) > 0.1 and not self.airborne
+                want = "Anim_Aim_Walk" if walking else "Anim_Aim_Hold"
+                if self.rig.clip != want and want in self.rig.assets.clips[self.family]:
+                    if self.rig.clip == "Anim_Aim_Enter":
+                        self.rig.play(want, restart=True, speed=1.0)
+                    else:
+                        t = self.rig.clip_time
+                        self.rig.play(want, restart=False, speed=1.0)
+                        self.rig.clip_time = t
             if self.flying and it.jump:
                 self.fly_extra = min(FLIGHT_MAX_Y - FLIGHT_ALT, self.fly_extra + 1.5)
             if not it.light_held:
                 self.shot_charge = self.charge / cmax
                 self.charge = 0.0
+                self.aimed_shot = True
                 self.enter(State.SHOOT)
             return
         if st == State.PLUNGE:
@@ -820,10 +867,27 @@ class Fighter:
                 self.timer = HELI_SEC
                 self.enter(State.HELI)
                 return
+            # Early combo chain cancel (all characters): if the player already buffered the next
+            # attack, flow straight from follow-through into the next combo step BEFORE the clip
+            # relaxes back toward neutral idle — eliminating abrupt snap-to-idle between swings/shots!
+            chain_ready = bool(w) and self.frame >= w[-1][1] + 5
+            if self.buffered_light and chain_ready:
+                if st == State.ATTACK and k not in ("cannon", "crossbow"):
+                    self.buffered_light = False
+                    self._start_basic()
+                    return
+                if st == State.SHOOT and k == "crossbow" and not self.aimed_shot:
+                    self.buffered_light = False
+                    self._start_bow_combo()
+                    return
             if self.rig.clip_done() or (st == State.AIR_ATTACK and not self.airborne and self.state_time > 0.1):
                 if st == State.ATTACK and self.buffered_light and k not in ("cannon", "crossbow"):
                     self.buffered_light = False
                     self._start_basic()
+                    return
+                if st == State.SHOOT and self.buffered_light and k == "crossbow" and not self.aimed_shot:
+                    self.buffered_light = False
+                    self._start_bow_combo()
                     return
                 self.buffered_light = False
                 self.enter(State.AIRBORNE if self.airborne else State.IDLE)
@@ -866,11 +930,44 @@ class Fighter:
                 self.ult_left = 0.0
             self.enter(State.SHOOT)                     # left-hand throw (24)
             return
-        if it.light or (k == "crossbow" and it.light_held and st != State.DASH):
-            if k == "crossbow":
-                self.charge = 0.0
-                self.enter(State.AIM)
-            elif grounded:
+        if k == "crossbow":
+            # Differentiate quick click vs hold:
+            # - Click (press & release < BOW_HOLD_THRESHOLD): snap hip-fire shot, no aim zoom.
+            # - Hold (>= BOW_HOLD_THRESHOLD): enter zoomed State.AIM to charge & aim.
+            if self.bow_pending:
+                if not it.light_held:
+                    self.bow_pending = False
+                    self.bow_press_t = 0.0
+                    self._start_bow_combo()
+                    return
+                self.bow_press_t += dt
+                if self.bow_press_t >= BOW_HOLD_THRESHOLD:
+                    self.bow_pending = False
+                    self.bow_press_t = 0.0
+                    self.charge = 0.0
+                    self.aimed_shot = True
+                    self.enter(State.AIM)
+                    return
+            elif it.light:
+                if not it.light_held:
+                    # Single-frame tap / AI quick shot -> immediate hip-fire bow combo step
+                    self.bow_press_t = 0.0
+                    self._start_bow_combo()
+                    return
+                self.bow_pending = True
+                self.bow_press_t = 0.0
+            elif it.light_held and st != State.DASH:
+                self.bow_press_t += dt
+                if self.bow_press_t >= BOW_HOLD_THRESHOLD:
+                    self.bow_press_t = 0.0
+                    self.charge = 0.0
+                    self.aimed_shot = True
+                    self.enter(State.AIM)
+                    return
+            else:
+                self.bow_press_t = 0.0
+        elif it.light:
+            if grounded:
                 self._start_basic()
             else:
                 self.enter(State.AIR_ATTACK)
@@ -915,6 +1012,16 @@ class Fighter:
             self.enter(State.AIRBORNE)
             return True
         return False
+
+    def _start_bow_combo(self) -> None:
+        """Advance Elephant's 3-hit continuous hip-fire bow combo (3rd hit = 3-arrow spread)."""
+        if self.combo_timer > 0.0 or (self.state == State.SHOOT and not self.aimed_shot):
+            self.combo_step = (self.combo_step + 1) % BOW_COMBO_STEPS
+        else:
+            self.combo_step = 0
+        self.shot_charge = 0.0
+        self.aimed_shot = False
+        self.enter(State.SHOOT, restart=True)
 
     def _start_basic(self) -> None:
         n = len(self.kit.combo)
@@ -1332,7 +1439,21 @@ class Fighter:
         self.rig.visible = not (self.horse_buff and self.state == State.DASH) and not (
             self.state == State.MISSILE and self.state_time >= data.MISSILE_MORPH * 0.6)   # now a rocket (25)
         self.rig.special_pose = self.state == State.SPECIAL
+        cmax = data.BOW_ULT_CHARGE if self.ult_left > 0.0 else CHARGE_MAX
         self.rig.bow_drawn = self.state == State.AIM
+        if self.state == State.AIM and self.rig.clip == "Anim_Aim_Enter":
+            L = max(1e-3, self.rig.clip_length("Anim_Aim_Enter"))
+            self.rig.bow_draw_t = max(0.0, min(1.0, self.rig.clip_time / L))
+        else:
+            self.rig.bow_draw_t = 1.0 if self.state == State.AIM else 0.0
+        self.rig.bow_charge = min(1.0, self.charge / max(1e-3, cmax)) if self.state == State.AIM else 0.0
+        self.rig.bow_full_t = self.bow_full_t if self.state == State.AIM else 0.0
+        self.rig.bow_ult = self.ult_left > 0.0
+        self.rig.bow_aim_target = self.aim_point if self.state in (State.AIM, State.SHOOT) else None
+        combo_hip = self.state == State.SHOOT and self.kit.kit == "crossbow" and not self.aimed_shot
+        w = self.windows() if combo_hip else ()
+        self.rig.bow_combo_step = self.combo_step if combo_hip else -1
+        self.rig.bow_combo_nocked = bool(combo_hip and w and self.frame < w[0][0])
         self._locomotion_clip()
         self._leg_layer(dt)
         self._aim_tilt(dt)
@@ -1346,8 +1467,19 @@ class Fighter:
 
     def _aim_tilt(self, dt: float) -> None:
         """Swings follow the look direction (22): while attacking, the upper body pitches
-        toward the aim point, so looking down slashes down and looking up slashes up."""
+        toward the aim point; for the bow, the torso and bow pitch smoothly while aiming."""
         rig = self.rig
+        if self.kit.kit == "crossbow" or self.family == "bow":
+            aiming = self.state in (State.AIM, State.SHOOT) and self.aim_point is not None
+            if self.aim_point is not None:
+                chest_y = self.position[1] + 1.44 * rig.scale
+                dx, dz = self.aim_point[0] - self.position[0], self.aim_point[2] - self.position[2]
+                want = math.atan2(chest_y - self.aim_point[1], max(0.5, math.hypot(dx, dz)))
+                want = max(-0.95, min(0.95, want))
+                rig.aim_pitch += (want - rig.aim_pitch) * min(1.0, dt * 16.0)
+            k = min(1.0, dt * (14.0 if aiming else 10.0))
+            rig.pitch_w += ((1.0 if aiming else 0.0) - rig.pitch_w) * k
+            return
         swinging = (self.state in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST)
                     and self.family in TILT_FAMILIES and self.aim_point is not None)
         target = self.aim_point
@@ -1378,7 +1510,9 @@ class Fighter:
             rig.leg_clip, rig.leg_speed = "Anim_Air_Idle", 1.0
             rig.leg_w += (1.0 - rig.leg_w) * min(1.0, dt * 12.0)
             return
-        on = (self.state in (State.ATTACK, State.SPECIAL, State.SHOOT) and not self.airborne and s > 1.6
+        aim_entering = self.state == State.AIM and rig.clip == "Anim_Aim_Enter" and not self.airborne and s > 0.35
+        on = (((self.state in (State.ATTACK, State.SPECIAL, State.SHOOT) and not self.airborne and s > 1.6)
+               or aim_entering)
               and "Anim_Walk" in rig.assets.clips[self.family])
         if on:
             fw = rig.forward()
