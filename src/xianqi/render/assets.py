@@ -551,6 +551,8 @@ class RenderAssets:
             self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
             self.light_beam = self._prog("lit.vs", "light_beam.fs")
             self.board_ray = self._prog("lit.vs", "board_ray.fs")
+            self.rain_streak = self._prog("rain_streak.vs", "rain_streak.fs")
+            self.rain_splash = self._prog("rain_splash.vs", "rain_splash.fs")
             self.mist_transition = self._prog(None, "mist_transition.fs")
             self.burning_wood = self._prog("lit.vs", "burning_wood.fs")
             self.cinematic_sky = self._prog("cinematic_sky.vs", "cinematic_sky.fs")
@@ -608,6 +610,8 @@ class RenderAssets:
             self.river_text = self._keep(self._river_calligraphy())
 
         def meshes():
+            from .rain import build_board_splash_mesh, build_rain_volume_mesh
+
             self.piece_mesh = self._mesh(build_piece_mesh())
             self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
             self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
@@ -615,6 +619,9 @@ class RenderAssets:
             self.box = self._mesh(build_unit_box())
             self.sky_beam_mesh = self._mesh(build_sky_beam_mesh())
             self.board_ray_mesh = self._mesh(build_sky_beam_mesh(r_bot=0.08, r_top=1.0, height=1.0, segs=24))
+            self.rain_near_mesh = self._mesh(build_rain_volume_mesh(2800, seed=101))
+            self.rain_mid_mesh = self._mesh(build_rain_volume_mesh(3400, seed=202))
+            self.board_splash_mesh = self._mesh(build_board_splash_mesh(340, seed=404))
             self.sphere = self._mesh(wrap_mesh(rl.gen_mesh_sphere(1.0, 10, 14)))
             self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=116.0, res=136))
             self.puff_tex = self._keep(render_to_texture(128, 128, _draw_puff))
@@ -651,6 +658,11 @@ class RenderAssets:
             self.ripple_mat = self._material(self.ripple)
             self.sky_beam_mat = self._material(self.light_beam)
             self.board_ray_mat = self._material(self.board_ray)
+            self.rain_streak_mat = self._material(self.rain_streak)
+            self.rain_splash_mat = self._material(self.rain_splash)
+            for prog in (self.wood, self.water, self.arena_water, self.arena_pbr):
+                prog.set_float("u_rainStrength", 0.0)
+            self.arena_pbr.set_float("u_lightning", 0.0)
             qp = getattr(self, "quality_preset", None)
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z, map_size=qp.shadow_size if qp else None)
             self.pt_shadows = PointShadowRig(atlas_size=qp.pt_shadow_size if qp else None)

@@ -33,6 +33,9 @@ uniform int u_emitCount;
 uniform int u_waveCount;
 uniform vec4 u_waveA[MAX_WAVES];   // (x, z, start_time, amplitude)
 uniform vec4 u_waveB[MAX_WAVES];   // (speed, freq, duration, wake_width)
+uniform float u_rainStrength;
+uniform float u_rainTime;
+uniform float u_lightning;
 
 float shadowAt(vec4 ls) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
@@ -43,6 +46,48 @@ float shadowAt(vec4 ls) {
         for (int y = -1; y <= 1; ++y)
             s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(x, y) * texel * 1.5).r) ? 1.0 : 0.0;
     return s / 9.0;
+}
+
+vec3 _rainHash32(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+vec3 _arenaRainRippleLayer(vec2 p, float t, float rate, float seedOff) {
+    vec2 ps = p - 0.5;
+    vec2 i0 = floor(ps);
+    vec2 grad = vec2(0.0);
+    float energy = 0.0;
+    for (int oy = 0; oy <= 1; ++oy) {
+        for (int ox = 0; ox <= 1; ++ox) {
+            vec2 cell = i0 + vec2(float(ox), float(oy));
+            vec3 h = _rainHash32(cell + vec2(seedOff, seedOff * 1.63));
+            float cyc = fract(t * rate * (0.75 + 0.50 * h.z) + h.z);
+            float duty = 0.66;
+            if (cyc >= duty) continue;
+            float u = cyc / duty;
+            float cycId = floor(t * rate * (0.75 + 0.50 * h.z) + h.z);
+            vec3 hc = _rainHash32(cell + vec2(cycId * 15.7, cycId * 8.9 + seedOff));
+            vec2 center = cell + 0.5 + (hc.xy - 0.5) * 0.54;
+            vec2 d = p - center;
+            float dist = length(d);
+            if (dist > 0.48) continue;
+            float R = pow(u, 0.78) * 0.43;
+            float df = dist - R;
+            float ringW = 0.046 + 0.044 * u;
+            float env = exp(-(df * df) / (ringW * ringW));
+            float life = smoothstep(0.0, 0.045, u) * pow(1.0 - u, 1.65) * (1.0 - smoothstep(0.36, 0.47, dist));
+            float amp = env * life;
+            if (amp < 0.002) continue;
+            float ph = df * 54.0;
+            float c = cos(ph), s = sin(ph);
+            vec2 dir = (dist > 1e-4) ? (d / dist) : vec2(0.0);
+            grad += dir * amp * (c * 1.25 - (df / max(ringW, 0.01)) * s * 0.55);
+            energy += amp * (0.55 + 0.45 * abs(c));
+        }
+    }
+    return vec3(grad, energy);
 }
 
 void main() {
@@ -92,6 +137,23 @@ void main() {
         crestEnergy += amp * (0.55 + 0.45 * s);
     }
 
+    float rainRingEnergy = 0.0;
+    if (u_rainStrength > 0.005 && upMask > 0.5) {
+        float camDist = length(u_viewPos - fragPosition);
+        float ripFade = 1.0 - smoothstep(22.0, 46.0, camDist);
+        if (ripFade > 0.01) {
+            const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
+            const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
+            const mat2 R3 = mat2( 0.6428,  0.7660, -0.7660,  0.6428);
+            vec3 l1 = _arenaRainRippleLayer(R1 * xz * 0.72, u_rainTime, 0.95, 7.1);
+            vec3 l2 = _arenaRainRippleLayer(R2 * xz * 1.24, u_rainTime, 1.28, 31.4);
+            vec3 l3 = _arenaRainRippleLayer(R3 * xz * 1.92, u_rainTime, 1.55, 67.8);
+            vec2 rg = transpose(R1) * l1.xy * 1.0 + transpose(R2) * l2.xy * 0.80 + transpose(R3) * l3.xy * 0.55;
+            grad += rg * (0.48 * u_rainStrength * ripFade);
+            rainRingEnergy = (l1.z + l2.z * 0.8 + l3.z * 0.55) * u_rainStrength * ripFade;
+        }
+    }
+
     vec3 N = normalize(Ng + vec3(-grad.x, 0.0, -grad.y) * upMask);
     vec3 V = normalize(u_viewPos - fragPosition);
     float NdotV = max(dot(N, V), 0.0);
@@ -107,6 +169,9 @@ void main() {
 
     vec3 R = reflect(-V, N);
     vec3 sky = mix(skyLow, skyHigh, clamp(R.y * 1.4, 0.0, 1.0));
+    if (u_lightning > 0.005) {
+        sky += vec3(0.85, 1.25, 1.95) * u_lightning * (0.65 + 0.75 * fresnel);
+    }
     vec3 waterCol = mix(body, sky, clamp(fresnel * 0.82, 0.0, 0.85));
 
     if (u_rayTracing != 0 && u_emitCount > 0) {
@@ -141,6 +206,10 @@ void main() {
     float slope = length(grad);
     float foam = smoothstep(0.10, 0.42, crestEnergy * 3.2 + slope * 0.18) * upMask;
     lit = mix(lit, vec3(0.82, 0.94, 0.98), clamp(foam * 0.65, 0.0, 0.65));
+    if (rainRingEnergy > 0.01) {
+        float dirLit = clamp(dot(N.xz, normalize(L.xz + V.xz * 0.35 + vec2(1e-5))) * 1.9, 0.0, 1.0);
+        lit += (u_lightColor * 0.38 + u_rimColor * 0.24) * (rainRingEnergy * dirLit) * (0.30 + 0.70 * fresnel) * (1.0 - 0.5 * shadow);
+    }
 
     float distEdge = length(xz);
     float fade = 1.0 - smoothstep(u_fadeRange.x, u_fadeRange.y, distEdge);

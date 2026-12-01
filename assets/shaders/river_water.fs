@@ -34,6 +34,8 @@ uniform int u_discCount;
 uniform vec4 u_emitPos[32];
 uniform vec4 u_emitCol[32];
 uniform int u_emitCount;
+uniform float u_rainStrength;
+uniform float u_lightning;
 
 const vec2 POISSON[8] = vec2[8](
     vec2(-0.326, -0.406), vec2(-0.840,  0.074), vec2(-0.203,  0.621), vec2( 0.962, -0.195),
@@ -152,6 +154,57 @@ float causticsPattern(vec2 uv, float t) {
     return pow(clamp(1.0 - min(c1, c2) * 5.5, 0.0, 1.0), 3.0);
 }
 
+vec3 _rainHash32(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+vec3 _waterRippleLayer(vec2 p, float t, float rate, float seedOff) {
+    vec2 ps = p - 0.5;
+    vec2 i0 = floor(ps);
+    vec2 grad = vec2(0.0);
+    float ringEnergy = 0.0;
+    for (int oy = 0; oy <= 1; ++oy) {
+        for (int ox = 0; ox <= 1; ++ox) {
+            vec2 cell = i0 + vec2(float(ox), float(oy));
+            vec3 h = _rainHash32(cell + vec2(seedOff, seedOff * 1.61));
+            float cyc = fract(t * rate * (0.76 + 0.48 * h.z) + h.z);
+            float duty = 0.65;
+            if (cyc >= duty) continue;
+            float u = cyc / duty;
+            float cycId = floor(t * rate * (0.76 + 0.48 * h.z) + h.z);
+            vec3 hc = _rainHash32(cell + vec2(cycId * 17.3, cycId * 9.1 + seedOff));
+            vec2 center = cell + 0.5 + (hc.xy - 0.5) * 0.54;
+            vec2 d = p - center;
+            float dist = length(d);
+            if (dist > 0.48) continue;
+            float R = pow(u, 0.80) * 0.43;
+            float df = dist - R;
+            float ringW = 0.048 + 0.046 * u;
+            float env = exp(-(df * df) / (ringW * ringW));
+            float life = smoothstep(0.0, 0.05, u) * pow(1.0 - u, 1.65) * (1.0 - smoothstep(0.36, 0.47, dist));
+            float amp = env * life;
+            if (amp < 0.002) continue;
+            float ph = df * 52.0;
+            float c = cos(ph), s = sin(ph);
+            vec2 dir = (dist > 1e-4) ? (d / dist) : vec2(0.0);
+            grad += dir * amp * (c * 1.2 - (df / max(ringW, 0.01)) * s * 0.5);
+            ringEnergy += amp * (0.5 + 0.5 * abs(c));
+        }
+    }
+    return vec3(grad, ringEnergy);
+}
+
+vec3 evalWaterRainRipples(vec2 w, float t) {
+    const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
+    const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
+    vec3 l1 = _waterRippleLayer(R1 * w * 0.58, t, 0.90, 5.3);
+    vec3 l2 = _waterRippleLayer(R2 * w * 0.96, t, 1.22, 29.7);
+    vec2 g = transpose(R1) * l1.xy * 1.0 + transpose(R2) * l2.xy * 0.78;
+    return vec3(g, clamp(l1.z + l2.z * 0.8, 0.0, 1.6));
+}
+
 void main() {
     float t = u_time;
     vec2 w = fragPosition.xz;
@@ -164,6 +217,16 @@ void main() {
 
     vec3 Ng = normalize(fragNormal);
     vec3 N = normalize(Ng + vec3(Nt.x, 0.0, Nt.y) * (0.22 + 0.12 * fragChop));
+    float rainEnergy = 0.0;
+    if (u_rainStrength > 0.005) {
+        float camDistW = length(u_viewPos - fragPosition);
+        float ripDistFade = 1.0 - smoothstep(22.0, 48.0, camDistW);
+        if (ripDistFade > 0.01) {
+            vec3 rRip = evalWaterRainRipples(w, t);
+            N = normalize(N + vec3(-rRip.x, 0.0, -rRip.y) * (0.42 * u_rainStrength * ripDistFade));
+            rainEnergy = rRip.z * u_rainStrength * ripDistFade;
+        }
+    }
 
     vec3 V = normalize(u_viewPos - fragPosition);
     float NdotV = max(dot(N, V), 0.0);
@@ -197,6 +260,9 @@ void main() {
 
     vec3 R = reflect(-V, N);
     vec3 sky = mix(skyLow, skyHigh, clamp(R.y, 0.0, 1.0));
+    if (u_lightning > 0.005) {
+        sky += vec3(0.38, 0.62, 1.05) * u_lightning * 0.70;
+    }
     vec4 sceneRefl = marchWaterReflection(fragPosition, R);
     vec3 reflColor = mix(sky, sceneRefl.rgb, sceneRefl.a);
     vec3 waterColor = mix(body, reflColor, clamp(fresnel * 0.88 + sceneRefl.a * 0.22, 0.0, 0.80));
@@ -233,6 +299,11 @@ void main() {
     float lace = noise(rot(0.7) * w * 11.0 + vec2(t * 0.35, -t * 0.2)) * noise(w * 23.0 - t * 0.5);
     float foam = smoothstep(0.80, 1.05, crest) * smoothstep(0.18, 0.45, lace) * smoothstep(0.9, 1.4, fragChop);
     lit = mix(lit, vec3(0.78, 0.88, 0.93), clamp(foam, 0.0, 0.35));
+    if (rainEnergy > 0.01) {
+        // Directional silver-cyan moonlight crescent along the expanding raindrop ripple crests
+        float dirLit = clamp(dot(N.xz, normalize(L.xz + V.xz * 0.35 + vec2(1e-5))) * 1.8, 0.0, 1.0);
+        lit += (u_lightColor * 0.34 + u_rimColor * 0.22) * (rainEnergy * dirLit) * (0.28 + 0.72 * fresnel) * (1.0 - 0.5 * shadow);
+    }
 
     float d = length(w - u_fadeCenter);
     float fade = 1.0 - smoothstep(u_fadeRange.x, u_fadeRange.y, d);

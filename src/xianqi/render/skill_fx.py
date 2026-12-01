@@ -744,6 +744,10 @@ class SkillRenderer:
             for k in (-1, 1):
                 C.DrawCylinderEx(tail, (tail[0] + d[0] * 0.18, tail[1] + d[1] * 0.18 + 0.038 * k, tail[2] + d[2] * 0.18),
                                  0.005, 0.036, 4, _c(glow, 255))
+        # Restore transparent-pass depth mask OFF so subsequent light halos, motes, ghosts,
+        # combat VFX, and rain NEVER write invisible square quads to the depth buffer!
+        C.rlDrawRenderBatchActive()
+        C.rlDisableDepthMask()
 
     def _draw_net_solid(self, e, terrain=None) -> None:
         """Elephant special: solid 3D unfolding bola-snare in flight/on ground, snapping shut into

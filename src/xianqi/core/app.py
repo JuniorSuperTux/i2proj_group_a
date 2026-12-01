@@ -901,6 +901,8 @@ class App:
         cpost.set_vec("u_sunScreenUV", sun_uv)
         cpost.set_float("u_sunVisible", sun_vis)
         cpost.set_vec("u_sunColor", mood.sun_color)
+        cpost.set_float("u_rainLens", float(getattr(mood, "rain_lens", 0.0)))
+        cpost.set_float("u_time", self.time)
         if rt_half is not None:
             cpost.set_vec("u_halfRes", (float(rt_half.texture.width), float(rt_half.texture.height)))
             rl.rl_active_texture_slot(RT_HALF_SLOT)
@@ -966,6 +968,10 @@ class App:
                 scene.handle_escape()
         self.scenes.update(dt)
         scene = self.scenes.current
+        from ..render.rain_audio import rain_audio
+        if self.cinematic_mood is None:
+            rain_audio.set_target(0.0)
+        rain_audio.update(dt)
 
         rl.begin_drawing()
         rl.clear_background(rl.Color(*config.VOID_BG))
@@ -1107,6 +1113,8 @@ class App:
         self.fonts.unload()
         from ..combat import audio
         from ..music import bgm
+        from ..render.rain_audio import rain_audio
+        rain_audio.unload()
         bgm.unload()
         audio.shutdown()
         if rl.is_audio_device_ready():

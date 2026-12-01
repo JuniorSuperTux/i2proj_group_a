@@ -686,6 +686,8 @@ class ArenaView:
         else:
             ordered = self._trans_meshes
         xform = self.custom_model.transform
+        rl.rl_draw_render_batch_active()
+        rl.rl_disable_depth_mask()
         rl.begin_blend_mode(rl.BLEND_ALPHA)
         rl.rl_disable_backface_culling()
         for i, _center in ordered:

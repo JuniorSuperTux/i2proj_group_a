@@ -68,8 +68,12 @@ class AtmospherePreset:
     dream_blur: float = 0.0
     # Physical camera lens sunlight/moonlight flare artifacts (active across ALL battlefields!)
     lens_flare: float = 0.95
-    # Optional distant storm sheet-lightning intensity in cinematic_sky.fs (Sea board)
+    # Optional distant storm forked-lightning intensity, random seed & world azimuth (Sea board & arenas)
     lightning_flash: float = 0.0
+    lightning_seed: float = 0.25
+    lightning_az: float = -1.5708
+    # Subtle peripheral camera-lens rainwater droplets (Sea combat arenas only; 0 = off)
+    rain_lens: float = 0.0
 
 
 _BASE_BY_ENV: dict[Env, dict] = {
@@ -142,6 +146,7 @@ _BASE_BY_ENV: dict[Env, dict] = {
         mote_rise=0.14,
         dream_blur=0.28,
         lens_flare=0.92,
+        rain_lens=0.58,
     ),
     Env.LAVA: dict(
         name="Volcanic Cinder Dusk",
@@ -511,6 +516,47 @@ def lerp_atmosphere(a: AtmospherePreset, b: AtmospherePreset, t: float) -> Atmos
         dream_blur=lf(a.dream_blur, b.dream_blur),
         lens_flare=lf(a.lens_flare, b.lens_flare),
         lightning_flash=lf(a.lightning_flash, b.lightning_flash),
+        lightning_seed=b.lightning_seed if k >= 0.5 else a.lightning_seed,
+        lightning_az=b.lightning_az if k >= 0.5 else a.lightning_az,
+        rain_lens=lf(a.rain_lens, b.rain_lens),
+    )
+
+
+def apply_lightning_mood(
+    base: AtmospherePreset,
+    flash: float,
+    seed: float = 0.25,
+    az: float = -1.5708,
+) -> AtmospherePreset:
+    """Dramatically surge world lighting (sun key, sky ambient, rim, bounce & fog) during a thunderbolt."""
+    f = max(0.0, min(1.0, float(flash)))
+    if f <= 0.005:
+        return base
+    from dataclasses import replace
+
+    # Blazing electric storm-light surge dramatically lighting up the entire combat battlefield,
+    # fighters, wet board, ocean & monuments while keeping storm-cloud contrast so the bolt pops!
+    sc = base.sun_color
+    sa = base.sky_ambient
+    gb = base.ground_bounce
+    rc = base.rim_color
+    fc = base.fog_color
+    fsc = base.fog_sun_color
+    return replace(
+        base,
+        sun_color=(sc[0] + 1.18 * f, sc[1] + 1.48 * f, sc[2] + 2.15 * f),
+        sun_intensity=base.sun_intensity + 0.88 * f,
+        sky_ambient=(sa[0] + 0.28 * f, sa[1] + 0.42 * f, sa[2] + 0.68 * f),
+        ground_bounce=(gb[0] + 0.16 * f, gb[1] + 0.30 * f, gb[2] + 0.50 * f),
+        rim_color=(rc[0] + 1.05 * f, rc[1] + 1.42 * f, rc[2] + 2.10 * f),
+        rim_strength=base.rim_strength + 0.75 * f,
+        fog_color=(fc[0] + 0.12 * f, fc[1] + 0.20 * f, fc[2] + 0.34 * f),
+        fog_sun_color=(fsc[0] + 0.42 * f, fsc[1] + 0.62 * f, fsc[2] + 0.98 * f),
+        bloom_intensity=base.bloom_intensity + 0.16 * f,
+        exposure=base.exposure + 0.08 * f,
+        lightning_flash=f,
+        lightning_seed=seed,
+        lightning_az=az,
     )
 
 

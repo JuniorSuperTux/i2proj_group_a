@@ -277,6 +277,8 @@ def draw_sky_pillar_beams(assets, t: float = 0.0, fade: float = 1.0) -> None:
     sh.set_float("u_yMax", 195.60)
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
 
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     rl.rl_disable_backface_culling()
     # Layer 1: Wide soft cyan-azure celestial light shaft
@@ -312,6 +314,8 @@ def draw_sea_board_light_rays(assets, light_pos, light_col, t: float = 0.0, fade
     sh.set_float("u_time", t)
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
 
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     rl.rl_disable_backface_culling()
     for idx, ((lx, ly, lz, _rad), (r, g, b, inten)) in enumerate(zip(light_pos, light_col)):
@@ -358,6 +362,8 @@ def draw_arena_light_halos(cam, puff_tex, light_pos, light_col, fade: float = 1.
     fade = max(0.0, min(1.0, float(fade)))
     if not light_pos or fade <= 0.005:
         return
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     for (x, y, z, rad), (r, g, b, intensity) in zip(light_pos, light_col):
         if rad >= 55.0:
@@ -384,6 +390,7 @@ def draw_arena_light_halos(cam, puff_tex, light_pos, light_col, fade: float = 1.
             continue
         col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), scaled_a)
         rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), glow_sz, col)
+    rl.rl_draw_render_batch_active()
     rl.end_blend_mode()
 
 
@@ -414,6 +421,8 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = F
     sh.set_float("u_skyExposure", mood.sky_exposure)
     sh.set_float("u_starStrength", mood.sky_star_strength)
     sh.set_float("u_lightningFlash", float(getattr(mood, "lightning_flash", 0.0)))
+    sh.set_float("u_lightningSeed", float(getattr(mood, "lightning_seed", 0.25)))
+    sh.set_float("u_lightningAz", float(getattr(mood, "lightning_az", -1.5708)))
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
     sh.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
     sh.set_int("u_hasSkyTex", 1 if pano is not None else 0)
@@ -546,9 +555,12 @@ class AmbientMotes:
         if n <= 0:
             return
         r, g, b = mood.mote_color
+        rl.rl_draw_render_batch_active()
+        rl.rl_disable_depth_mask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         for x, y, z, sz, ph, _sp in self.items[:n]:
             tw = 0.45 + 0.55 * math.sin(ph * 2.1)
             alpha = int(max(18, min(215, 165 * tw)))
             rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), sz * (0.85 + 0.35 * tw), rl.Color(r, g, b, alpha))
+        rl.rl_draw_render_batch_active()
         rl.end_blend_mode()

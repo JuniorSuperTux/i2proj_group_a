@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pyray as rl
 from raylib import rl as C
@@ -33,11 +33,13 @@ from ..core.scene import Scene
 from ..game.arena import Arena
 from ..game.pieces import Kind, Side
 from ..render import layout
-from ..render.atmosphere import get_arena_lights, get_atmosphere
+from ..render.atmosphere import apply_lightning_mood, get_arena_lights, get_atmosphere
 from ..render.characters import CombatAssets, FlashLight
 from ..render.combat_vfx import VFXSystem
 from ..render.skill_fx import SkillRenderer
 from ..render.environment import Env
+from ..render.rain import build_arena_splash_mesh, draw_sea_combat_rain, sea_lightning_state
+from ..render.rain_audio import env_ambience
 from ..render.world import draw_void, draw_water, shadow_pass
 from ..ui.widgets import C as UIC
 from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
@@ -311,7 +313,8 @@ class DuelScene(Scene):
         if getattr(self.arena, "custom_model", None) is not None:
             self.app.assets.set_calm_rects([(-18.5, 18.5, -18.5, 18.5)])
         # Configure per-(Env, Arena) cinematic atmosphere, directional sun & colossal backdrop
-        self.mood = get_atmosphere(self.env, st.arena)
+        self._base_mood = get_atmosphere(self.env, st.arena)
+        self.mood = self._base_mood
         self.app.cinematic_mood = self.mood
         # Preserve widescreen letterbox bars already slid in during GameScene._duel_intro!
         self._letterbox_t = float(getattr(self.app, "cinematic_letterbox", 0.0))
@@ -319,6 +322,13 @@ class DuelScene(Scene):
         self.backdrop_bundle = load_backdrop_bundle(self.app.assets, st.arena, env=self.env)
         self.lights_model = load_arena_lights_model(self.app.assets, self.env, st.arena)
         self.motes = AmbientMotes(count=90, seed=s.seed & 0xFFFF)
+        if getattr(self, "_arena_rain_splashes", None) is not None:
+            self._arena_rain_splashes.unload()
+            self._arena_rain_splashes = None
+        if self.env is Env.SEA:
+            self._arena_rain_splashes = build_arena_splash_mesh(self.sim.terrain, count=1200, seed=(s.seed & 0xFFFF) + 71)
+        else:
+            self._arena_rain_splashes = None
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
@@ -349,6 +359,11 @@ class DuelScene(Scene):
         self.sim.unload()
         self.arena.unload()
         self.hud.unload()
+        if getattr(self, "_arena_rain_splashes", None) is not None:
+            self._arena_rain_splashes.unload()
+            self._arena_rain_splashes = None
+        if self.return_scene is None:
+            env_ambience.set_env(None, 0.0)
         if getattr(self, "back_emblems", None) is not None:
             self.back_emblems.unload()
             self.back_emblems = None
@@ -366,6 +381,12 @@ class DuelScene(Scene):
         a.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         a.set_calm_rects(a.board_calm_rects())
         a.set_sdf_scene()
+        for prog in (a.wood, a.water, a.arena_water, a.arena_pbr):
+            if prog is not None and prog.valid:
+                prog.set_float("u_rainStrength", 0.0)
+        for prog in (a.wood, a.water, a.arena_pbr):
+            if prog is not None and prog.valid:
+                prog.set_float("u_lightning", 0.0)
         a.set_env(self._prev_env)
 
     def restart(self) -> None:
@@ -557,6 +578,23 @@ class DuelScene(Scene):
         self.sim.vfx.update(dt * d.slow, terrain=self.sim.terrain)
         if getattr(self, "motes", None) is not None and getattr(self, "mood", None) is not None:
             self.motes.update(dt * d.slow, self.mood)
+        if self.env is Env.SEA and getattr(self, "_base_mood", None) is not None:
+            flash, l_seed, l_id = sea_lightning_state(self.app.time)
+            if flash > 0.005:
+                if getattr(self, "_last_strike_id", None) != l_id:
+                    self._last_strike_id = l_id
+                    cp, ct = self.camera.cam.position, self.camera.cam.target
+                    cam_az = math.atan2(ct.z - cp.z, ct.x - cp.x)
+                    self._strike_az = cam_az + (l_seed - 0.5) * 1.15
+                self.mood = apply_lightning_mood(self._base_mood, flash, l_seed, getattr(self, "_strike_az", -1.5708))
+            else:
+                self.mood = self._base_mood
+            self.app.cinematic_mood = self.mood
+            env_ambience.set_env(Env.SEA, 0.34, lightning=flash, strike_id=l_id)
+        elif self.env is Env.LAVA:
+            env_ambience.set_env(Env.LAVA, 0.34)
+        else:
+            env_ambience.set_env(Env.SKY, 0.32)
         # Smooth widescreen letterbox bars during the 3-stage cinematic intro & Ultimate casts
         intro_cin = (not self._intro_skip) and d.phase in ("connecting", "countdown") and self._intro_cam_u() < 0.88
         ult_cin = any(f.state is State.ULT_CAST for f in self.sim.fighters.values())
@@ -943,6 +981,8 @@ class DuelScene(Scene):
 
     def prepare_world(self) -> None:
         a = self.app.assets
+        if getattr(self, "mood", None) is not None:
+            a.light.set_directional_sun(self.mood, 0.0, 0.0, ortho_half=28.0)
         layers = self._layers()
         shadow_pass(a, layers)
         # Static-cached 2x2 depth shadow atlas for up to 4 hero arena point lights (0.0 ms/frame after bake!)
@@ -1014,14 +1054,26 @@ class DuelScene(Scene):
         progs = [a.wood, a.water, a.arena_water, a.sky_clouds, a.lava]
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
             progs.append(a.arena_pbr)
+        rain_str = 1.0 if self.env is Env.SEA else 0.0
+        lightning = float(getattr(mood, "lightning_flash", 0.0)) if mood is not None else 0.0
         for prog in progs:
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
+        a.water.set_float("u_rainStrength", rain_str)
+        a.water.set_float("u_lightning", lightning)
+        a.arena_water.set_float("u_rainStrength", rain_str)
+        a.arena_water.set_float("u_rainTime", t)
+        a.arena_water.set_float("u_lightning", lightning)
+        a.wood.set_float("u_rainStrength", rain_str * 0.55)
+        a.wood.set_float("u_lightning", lightning)
         if mood is not None and getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
             a.arena_pbr.set_vec("u_fogColor", mood.fog_color)
             a.arena_pbr.set_vec("u_fogSunColor", mood.fog_sun_color)
             a.arena_pbr.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
             a.arena_pbr.set_int("u_hdrMode", 1 if getattr(a, "hdr_mode", False) else 0)
+            a.arena_pbr.set_float("u_time", t)
+            a.arena_pbr.set_float("u_rainStrength", rain_str)
+            a.arena_pbr.set_float("u_lightning", lightning)
         boxes = [
             ((b.x0, 0.0, b.z0, 0.0), (b.x1, b.top, b.z1, 1.0 if (b.x0 + b.x1) < 0 else -1.0))
             for b in self.sim.terrain.boxes[:12]
@@ -1129,6 +1181,7 @@ class DuelScene(Scene):
         if self.env is Env.SKY and self.sim.state.arena is Arena.IMPERIAL_PALACE:
             draw_sky_pillar_beams(a, t, fade=backdrop_fade)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
+        rl.rl_disable_depth_mask()
         if al_pos:
             draw_arena_light_halos(self.camera.cam, a.puff_tex, al_pos, al_col, fade=backdrop_fade)
         if getattr(self, "motes", None) is not None and mood is not None:
@@ -1136,6 +1189,27 @@ class DuelScene(Scene):
         self.vfx.draw_ghosts()
         self.vfx.set_bow_sigils(fighter_list)
         self.vfx.draw_world(self.camera.cam)
+        rl.rl_disable_depth_mask()
+        if self.env is Env.SEA and mood is not None:
+            # Draw pure-optical additive rain AFTER smoke/fire/VFX and feed active explosion/fire flash
+            # into rain lighting so drops refract warm firelight over flames instead of cutting dark bars!
+            rain_lpos = list(ar_pos[:6])
+            rain_lcol = list(ar_col[:6])
+            if self.flash is not None and getattr(self.flash, "intensity", 0.0) > 0.05:
+                fpos, fcol, fint = self.flash.pos, self.flash.color, self.flash.intensity
+                rain_lpos.append((fpos[0], fpos[1], fpos[2], 9.0))
+                rain_lcol.append((fcol[0], fcol[1], fcol[2], min(2.2, fint * 0.14)))
+            for ep, ec in emitters[:2]:
+                if len(rain_lpos) < 8:
+                    rain_lpos.append((ep[0], ep[1], ep[2], 5.5))
+                    rain_lcol.append((ec[0], ec[1], ec[2], min(1.8, ec[3])))
+            rl.rl_disable_depth_mask()
+            draw_sea_combat_rain(
+                a, self.camera.cam, mood, t,
+                lights_pos=rain_lpos, lights_col=rain_lcol,
+                arena_splash_mesh=getattr(self, "_arena_rain_splashes", None),
+                quality_tier=q_tier, lightning=lightning, fade=1.0,
+            )
         emblem_form = self._back_emblem_progress()
         if emblem_form > 0.005 and getattr(self, "back_emblems", None) is not None:
             visible_fighters = {

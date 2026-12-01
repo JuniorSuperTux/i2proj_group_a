@@ -26,9 +26,11 @@ from ..game.arena import select_arena
 from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
 from ..combat.audio import sfx
-from ..render.atmosphere import get_atmosphere, get_board_atmosphere, get_board_lights, lerp_atmosphere
+from ..render.atmosphere import apply_lightning_mood, get_atmosphere, get_board_atmosphere, get_board_lights, lerp_atmosphere
 from ..render.board_view import BoardView
 from ..render.environment import Env, spec as env_spec
+from ..render.rain import draw_sea_board_rain, sea_lightning_state
+from ..render.rain_audio import env_ambience
 from ..render.world import OrbitCamera, draw_void, draw_water, render_world, shadow_pass
 from ..ui.widgets import C, TextButton, Toasts, get_cjk_font, glow_line, glow_text, text, ui_scale
 
@@ -236,6 +238,7 @@ class GameScene(Scene):
     def exit(self) -> None:
         if self._suspended:
             return            # the duel scene keeps the link alive and hands it back
+        env_ambience.set_env(None, 0.0)
         self.app.cinematic_mood = None
         self.app.cinematic_letterbox = 0.0
         if getattr(self.app, "assets", None) is not None and getattr(self.app.assets, "ready", False):
@@ -539,10 +542,23 @@ class GameScene(Scene):
                 self._start_duel(duel, instant=True)
             return
         if self.env is Env.SEA:
-            flash = self._sea_lightning_flash(self.app.time)
-            self.mood = replace(self._base_mood, lightning_flash=flash) if flash > 0.005 else self._base_mood
+            flash, l_seed, l_id = sea_lightning_state(self.app.time)
+            if flash > 0.005:
+                if getattr(self, "_last_strike_id", None) != l_id:
+                    self._last_strike_id = l_id
+                    cp, ct = self.camera.cam.position, self.camera.cam.target
+                    cam_az = math.atan2(ct.z - cp.z, ct.x - cp.x)
+                    self._strike_az = cam_az + (l_seed - 0.5) * 1.15
+                self.mood = apply_lightning_mood(self._base_mood, flash, l_seed, getattr(self, "_strike_az", -1.5708))
+            else:
+                self.mood = self._base_mood
+            env_ambience.set_env(Env.SEA, 0.24, lightning=flash, strike_id=l_id)
+        elif self.env is Env.LAVA:
+            self.mood = self._base_mood
+            env_ambience.set_env(Env.LAVA, 0.28)
         else:
             self.mood = self._base_mood
+            env_ambience.set_env(Env.SKY, 0.26)
         self.app.cinematic_mood = self.mood
         self.motes.update(dt, self.mood)
         if self._round_intro is not None:
@@ -827,6 +843,12 @@ class GameScene(Scene):
         a.wood.set_float("u_boardRimStrength", fade_alpha)
         a.wood.set_float("u_boardFocusStrength", fade_alpha)
         a.wood.set_int("u_hdrMode", hdr_flag)
+        sea_rain = fade_alpha if self.env is Env.SEA else 0.0
+        sea_lightning = float(getattr(mood, "lightning_flash", 0.0)) if self.env is Env.SEA else 0.0
+        a.wood.set_float("u_rainStrength", sea_rain)
+        a.wood.set_float("u_lightning", sea_lightning)
+        a.water.set_float("u_rainStrength", sea_rain)
+        a.water.set_float("u_lightning", sea_lightning)
 
         # Configure arena_pbr for the sculpted sanctuary undercarriage + 8 corner shrine lanterns
         q = getattr(self.app, "quality_preset", None)
@@ -847,6 +869,9 @@ class GameScene(Scene):
             a.arena_pbr.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
             a.arena_pbr.set_int("u_hdrMode", hdr_flag)
             a.arena_pbr.set_int("u_quality", q_tier)
+            a.arena_pbr.set_float("u_time", t)
+            a.arena_pbr.set_float("u_rainStrength", sea_rain)
+            a.arena_pbr.set_float("u_lightning", sea_lightning)
             a.arena_pbr.set_int("u_casterCount", 0)
             a.arena_pbr.set_int("u_ptShadowCount", 0)
             a.arena_pbr.set_int("u_arenaLightCount", len(bl_pos))
@@ -897,6 +922,8 @@ class GameScene(Scene):
         if bl_pos and fade_alpha > 0.05 and getattr(a, "puff_tex", None) is not None:
             # Soft glowing halos on the 8 corner shrine lanterns
             is_sea = self.env is Env.SEA
+            rl.rl_draw_render_batch_active()
+            rl.rl_disable_depth_mask()
             rl.begin_blend_mode(rl.BLEND_ADDITIVE)
             for idx, ((lx, ly, lz, _rad), (r, g, b, inten)) in enumerate(zip(bl_pos, bl_col)):
                 halo_a = int(min(200, (118 if is_sea else 128) * fade_alpha))
@@ -917,6 +944,13 @@ class GameScene(Scene):
             self.camera.cam, a.puff_tex, mood,
             ratio=(q.mote_ratio if q is not None else 1.0),
         )
+        if self.env is Env.SEA and fade_alpha > 0.02:
+            draw_sea_board_rain(
+                a, self.camera.cam, mood, t,
+                lights_pos=bl_pos, lights_col=bl_col,
+                fade=fade_alpha, quality_tier=q_tier,
+                lightning=sea_lightning,
+            )
         rl.rl_enable_depth_mask()
         rl.end_blend_mode()
         rl.end_mode_3d()
@@ -925,6 +959,13 @@ class GameScene(Scene):
         a.wood.set_float("u_causticStrength", 0.0)
         a.wood.set_float("u_boardRimStrength", 0.0)
         a.wood.set_float("u_boardFocusStrength", 0.0)
+        a.wood.set_float("u_rainStrength", 0.0)
+        a.wood.set_float("u_lightning", 0.0)
+        a.water.set_float("u_rainStrength", 0.0)
+        a.water.set_float("u_lightning", 0.0)
+        if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
+            a.arena_pbr.set_float("u_rainStrength", 0.0)
+            a.arena_pbr.set_float("u_lightning", 0.0)
         a.wood.set_int("u_boardLightCount", 0)
         a.wood.set_float("u_boardLightBoost", 0.0)
 
