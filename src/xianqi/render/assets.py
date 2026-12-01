@@ -548,6 +548,7 @@ class RenderAssets:
             self.backdrop_sh = self._prog("lit.vs", "backdrop.fs")
             self.backdrop_sh.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             self.flame_sh = self._prog("flame.vs", "flame.fs")
+            self.lava_pit = self._prog("lit.vs", "lava_pit.fs")
             self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
             self.light_beam = self._prog("lit.vs", "light_beam.fs")
             self.board_ray = self._prog("lit.vs", "board_ray.fs")

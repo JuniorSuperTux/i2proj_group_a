@@ -35,7 +35,7 @@ from ..game.pieces import Kind, Side
 from ..render import layout
 from ..render.atmosphere import apply_lightning_mood, get_arena_lights, get_atmosphere
 from ..render.characters import CombatAssets, FlashLight
-from ..render.combat_vfx import VFXSystem
+from ..render.combat_vfx import Particle, VFXSystem
 from ..render.skill_fx import SkillRenderer
 from ..render.environment import Env
 from ..render.rain import build_arena_splash_mesh, draw_sea_combat_rain, sea_lightning_state
@@ -45,9 +45,9 @@ from ..ui.widgets import C as UIC
 from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
-from .backdrop_world import (AmbientMotes, draw_arena_light_halos, draw_arena_lights_model, draw_cinematic_sky,
-                             draw_colossal_backdrop, draw_sky_pillar_beams, load_arena_lights_model,
-                             load_backdrop_bundle)
+from .backdrop_world import (AmbientMotes, draw_arena_light_halos, draw_arena_lights_flames,
+                             draw_arena_lights_model, draw_cinematic_sky, draw_colossal_backdrop,
+                             draw_sky_pillar_beams, load_arena_lights_model, load_backdrop_bundle)
 from .back_emblem import (
     EMBLEM_TRANSITION_END_SEC,
     BackEmblemRenderer,
@@ -593,6 +593,7 @@ class DuelScene(Scene):
             env_ambience.set_env(Env.SEA, 0.34, lightning=flash, strike_id=l_id)
         elif self.env is Env.LAVA:
             env_ambience.set_env(Env.LAVA, 0.34)
+            self._emit_lava_fire_particles(dt * d.slow)
         else:
             env_ambience.set_env(Env.SKY, 0.32)
         # Smooth widescreen letterbox bars during the 3-stage cinematic intro & Ultimate casts
@@ -905,8 +906,84 @@ class DuelScene(Scene):
                     "side": side,
                     "alpha": alpha,
                     "dissolve": dissolve,
+                    "wobble": 1.0,
                 })
+        # Steady (non-wobbling) floating hazard warning signs above molten lava pits/holes
+        # using the exact same appearance/dissolve schedule as the fighter overhead emblems.
+        terrain = getattr(self.sim, "terrain", None)
+        if terrain is not None:
+            warn_world_size = 1.18
+            for idx, (px, py, pz) in enumerate(terrain.lava_hazard_sites()):
+                wy_base = py + 1.15
+                to_pit = (px - cp.x, wy_base - cp.y, pz - cp.z)
+                depth = fwd[0] * to_pit[0] + fwd[1] * to_pit[1] + fwd[2] * to_pit[2]
+                if depth <= 0.3:
+                    continue
+                px_per_m = h / (2.0 * depth * tan_half_fov)
+                quad_sz = warn_world_size * h / (2.0 * max(depth, 1.5) * tan_half_fov)
+                quad_sz = max(28.0 * sc, min(280.0 * sc, quad_sz))
+                quad_world_h = quad_sz / max(px_per_m, 1e-3)
+                wy = wy_base + 0.25 * quad_world_h + extra_y
+                sp = rl.get_world_to_screen(rl.Vector3(px, wy, pz), self.camera.cam)
+                if -quad_sz <= sp.x <= w + quad_sz and -quad_sz <= sp.y <= h + quad_sz:
+                    out.append({
+                        "x": sp.x,
+                        "y": sp.y,
+                        "size": quad_sz,
+                        "kind_type": "lava_warning",
+                        "seed": float(10 + idx),
+                        "alpha": alpha,
+                        "dissolve": dissolve,
+                        "wobble": 0.0,
+                    })
         return out
+
+    def _emit_lava_fire_particles(self, dt: float) -> None:
+        """Spawn realistic rising fire embers, licking wisps, and heat smoke from lava braziers & pits."""
+        if dt <= 0.0 or len(self.sim.vfx.particles) >= 760:
+            return
+        from ..render.atmosphere import get_arena_lights
+        l_pos, _l_col = get_arena_lights(self.env, self.sim.state.arena, self.app.time)
+        vfx = self.sim.vfx
+        for lx, ly, lz, _rad in l_pos:
+            # Skip non-fire low glow markers if any, or emit warm rising embers from braziers/pyres/censers
+            if ly < 1.2:
+                continue
+            if random.random() < dt * 7.5:
+                pos = (lx + random.uniform(-0.24, 0.24), ly - random.uniform(0.05, 0.35), lz + random.uniform(-0.24, 0.24))
+                vel = (random.uniform(-0.35, 0.35), random.uniform(1.4, 2.8), random.uniform(-0.35, 0.35))
+                life = random.uniform(0.55, 1.15)
+                vfx.particles.append(
+                    Particle(pos, vel, life, life, random.uniform(0.022, 0.048),
+                             (255, random.randint(120, 215), 34), "ember", grow=-0.015, gravity=-0.25)
+                )
+            if random.random() < dt * 4.5:
+                pos = (lx + random.uniform(-0.18, 0.18), ly - 0.15, lz + random.uniform(-0.18, 0.18))
+                vel = (random.uniform(-0.22, 0.22), random.uniform(1.1, 2.1), random.uniform(-0.22, 0.22))
+                life = random.uniform(0.32, 0.58)
+                vfx.particles.append(
+                    Particle(pos, vel, life, life, random.uniform(0.11, 0.20),
+                             (255, random.randint(85, 145), 18), "wisp", grow=0.14, gravity=-0.55)
+                )
+            if random.random() < dt * 1.8:
+                pos = (lx + random.uniform(-0.20, 0.20), ly + 0.35, lz + random.uniform(-0.20, 0.20))
+                vel = (random.uniform(-0.25, 0.25), random.uniform(0.9, 1.6), random.uniform(-0.25, 0.25))
+                life = random.uniform(0.95, 1.65)
+                vfx.particles.append(
+                    Particle(pos, vel, life, life, random.uniform(0.22, 0.38),
+                             (52, 34, 28), "smoke", grow=0.28, gravity=-0.20)
+                )
+        terrain = getattr(self.sim, "terrain", None)
+        if terrain is not None:
+            for px, py, pz in terrain.lava_hazard_sites():
+                if random.random() < dt * 5.5:
+                    pos = (px + random.uniform(-1.35, 1.35), py + 0.08, pz + random.uniform(-1.35, 1.35))
+                    vel = (random.uniform(-0.25, 0.25), random.uniform(0.9, 2.0), random.uniform(-0.25, 0.25))
+                    life = random.uniform(0.70, 1.35)
+                    vfx.particles.append(
+                        Particle(pos, vel, life, life, random.uniform(0.024, 0.052),
+                                 (255, random.randint(105, 195), 25), "ember", grow=-0.014, gravity=-0.18)
+                    )
 
     def _back_emblem_progress(self) -> float:
         return back_emblem_progress(self.driver.phase, self._fight_t, self._intro_skip)
@@ -1160,7 +1237,7 @@ class DuelScene(Scene):
             pt_rig.bind()
         if mood is not None and getattr(self, "backdrop_bundle", None) is not None:
             draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t, fade=backdrop_fade)
-        self.arena.draw_opaque(a)
+        self.arena.draw_opaque(a, t=t)
         if getattr(self, "lights_model", None) is not None:
             draw_arena_lights_model(a, self.lights_model, depth_only=False, t=t)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
@@ -1178,6 +1255,8 @@ class DuelScene(Scene):
             draw_water(a, t, fade_center=(0.0, 0.0), fade=WATER_FADE)
         rl.rl_disable_depth_mask()
         self.arena.draw_transparent(a, self.sim.state, water=self.water, t=t)
+        if getattr(self, "lights_model", None) is not None:
+            draw_arena_lights_flames(a, self.lights_model, view_pos, t=t)
         if self.env is Env.SKY and self.sim.state.arena is Arena.IMPERIAL_PALACE:
             draw_sky_pillar_beams(a, t, fade=backdrop_fade)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)

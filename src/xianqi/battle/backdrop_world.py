@@ -218,7 +218,7 @@ def load_arena_lights_model(assets, env, arena: Arena) -> dict | None:
 
 
 def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False, t: float = 0.0) -> None:
-    """Draw themed 3D light fixtures using arena_pbr and wavering 3D flame_sh for fire tongues."""
+    """Draw opaque themed 3D light fixtures using arena_pbr (3D fire tongues render in transparent pass)."""
     if part is None:
         return
     m = part["model"]
@@ -232,20 +232,12 @@ def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False,
         return
     sh = getattr(assets, "arena_pbr", None)
     use_pbr = sh is not None and sh.valid
-    flame_sh = getattr(assets, "flame_sh", None)
-    if flame_sh is not None and flame_sh.valid and flame_mats:
-        flame_sh.set_float("u_time", t)
-        flame_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
     pmap = part["mat_props"]
     order = part.get("mesh_order", range(m.meshCount))
     last_m = -1
     for i in order:
         m_idx = m.meshMaterial[i]
         if m_idx in flame_mats:
-            rl.rl_disable_backface_culling()
-            C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
-            rl.rl_enable_backface_culling()
-            last_m = -1
             continue
         if use_pbr and m_idx != last_m:
             last_m = m_idx
@@ -259,6 +251,31 @@ def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False,
                 sh.set_float("u_roughness", pr["roughness"])
                 sh.set_vec("u_emissiveFactor", pr["emissive"])
         C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
+
+
+def draw_arena_lights_flames(assets, part: dict | None, view_pos, t: float = 0.0) -> None:
+    """Draw volumetric translucent 3D flames for arena braziers, censers & war-pyres in transparent pass."""
+    if part is None:
+        return
+    flame_mats = part.get("flame_mats", ())
+    flame_sh = getattr(assets, "flame_sh", None)
+    if not flame_mats or flame_sh is None or not flame_sh.valid:
+        return
+    m = part["model"]
+    xform = rl.matrix_identity()
+    flame_sh.set_float("u_time", t)
+    flame_sh.set_vec("u_viewPos", view_pos)
+    flame_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
+    rl.rl_disable_backface_culling()
+    rl.begin_blend_mode(rl.BLEND_ALPHA)
+    for i in part.get("mesh_order", range(m.meshCount)):
+        m_idx = m.meshMaterial[i]
+        if m_idx in flame_mats:
+            C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
+    rl.end_blend_mode()
+    rl.rl_enable_backface_culling()
 
 
 def draw_sky_pillar_beams(assets, t: float = 0.0, fade: float = 1.0) -> None:

@@ -9,6 +9,7 @@ uniform float u_time;
 uniform float u_seed;
 uniform float u_alpha;
 uniform float u_dissolve;
+uniform float u_wobble;        // 1.0 = candlelight flame waver (fighters), 0.0 = rock-steady (hazard warnings)
 uniform vec3 u_coreColor;
 uniform vec3 u_glowColor;
 uniform vec3 u_accentColor;
@@ -45,14 +46,15 @@ void main() {
     if (u_alpha <= 0.004 || u_dissolve >= 0.999) discard;
     float t = u_time + u_seed * 7.13;
 
-    // Candle-flame wavering warp: gentle horizontal/vertical shimmer rising upward.
+    // Candle-flame wavering warp (suppressed when u_wobble == 0 for steady hazard warning signs).
+    float wobble = clamp(u_wobble, 0.0, 1.0);
     float heightMask = smoothstep(0.15, 0.90, fragTexCoord.y);
     float n1 = fbm(vec2(fragTexCoord.x * 4.5, fragTexCoord.y * 5.2 - t * 2.0)) - 0.5;
     float n2 = fbm(vec2(fragTexCoord.x * 5.5 + 3.1, fragTexCoord.y * 4.2 - t * 2.5)) - 0.5;
     float swayX = (sin(fragTexCoord.y * 10.5 - t * 4.4) * 0.007
                  + sin(fragTexCoord.y * 19.0 - t * 7.6) * 0.0035
-                 + n1 * 0.018) * (0.35 + 0.85 * heightMask);
-    float swayY = cos(fragTexCoord.x * 11.0 - t * 3.6) * 0.004 + n2 * 0.012;
+                 + n1 * 0.018) * (0.35 + 0.85 * heightMask) * wobble;
+    float swayY = (cos(fragTexCoord.x * 11.0 - t * 3.6) * 0.004 + n2 * 0.012) * wobble;
     vec2 uv = fragTexCoord + vec2(swayX, swayY);
 
     float core = sampleGlyph(uv);

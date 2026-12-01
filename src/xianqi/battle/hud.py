@@ -79,6 +79,7 @@ class BattleHUD:
         self.emblem_sh = ShaderProgram(None, "emblem_charm.fs")
         self._glyph_rts: dict[str, object] = {}
         self._icon_texs: dict[object, object] = {}
+        self._warning_tex_obj = None
         self.reset(state)
 
     def reset(self, state: BattleState) -> None:
@@ -135,6 +136,9 @@ class BattleHUD:
         for tex in self._icon_texs.values():
             _C.UnloadTexture(tex)
         self._icon_texs.clear()
+        if self._warning_tex_obj is not None:
+            _C.UnloadTexture(self._warning_tex_obj)
+            self._warning_tex_obj = None
 
     def notify_pressed(self, key: str, accepted: bool) -> None:
         (self._press if accepted else self._deny)[key] = 1.0
@@ -362,6 +366,40 @@ class BattleHUD:
         self._icon_texs[kind] = tex
         return tex
 
+    def _warning_tex(self):
+        if self._warning_tex_obj is not None:
+            return self._warning_tex_obj
+        from PIL import Image, ImageDraw
+        from ..render.assets import _pil_to_texture
+
+        # Supersampled 512->256 crisp glowing hazard warning triangle with bold '!'.
+        sz = 512
+        img = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        p_top = (sz * 0.50, sz * 0.14)
+        p_bl = (sz * 0.14, sz * 0.80)
+        p_br = (sz * 0.86, sz * 0.80)
+        w_line = 30
+        r_corner = w_line * 0.5
+        d.line([p_top, p_br, p_bl, p_top], fill=(255, 255, 255, 255), width=w_line, joint="curve")
+        for px, py in (p_top, p_bl, p_br):
+            d.ellipse((px - r_corner, py - r_corner, px + r_corner, py + r_corner), fill=(255, 255, 255, 255))
+        # Bold exclamation stem (slightly tapered) + bottom dot
+        cx = sz * 0.50
+        d.polygon(
+            [(cx - 21, sz * 0.34), (cx + 21, sz * 0.34), (cx + 15, sz * 0.59), (cx - 15, sz * 0.59)],
+            fill=(255, 255, 255, 255),
+        )
+        d.ellipse((cx - 21, sz * 0.34 - 16, cx + 21, sz * 0.34 + 16), fill=(255, 255, 255, 255))
+        d.ellipse((cx - 15, sz * 0.59 - 12, cx + 15, sz * 0.59 + 12), fill=(255, 255, 255, 255))
+        dot_r = 21
+        dot_y = sz * 0.70
+        d.ellipse((cx - dot_r, dot_y - dot_r, cx + dot_r, dot_y + dot_r), fill=(255, 255, 255, 255))
+
+        out = img.resize((256, 256), Image.Resampling.LANCZOS).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        self._warning_tex_obj = _pil_to_texture(out, mipmaps=False)
+        return self._warning_tex_obj
+
     def _draw_overhead_emblems(self, sc: float, t: float, emblems) -> None:
         if not emblems:
             return
@@ -373,21 +411,32 @@ class BattleHUD:
                 continue
             quad_sz = em.get("size", 320.0 * sc)
             k_sz = quad_sz / 320.0
-            if em.get("piece_style") == "icon" and em.get("kind") is not None:
-                tex = self._icon_tex(em["kind"])
+            is_warning = em.get("kind_type") == "lava_warning"
+            if is_warning:
+                tex = self._warning_tex()
+                seed = float(em.get("seed", 10.0))
+                wobble = float(em.get("wobble", 0.0))
+                core_col = (1.0, 0.94, 0.72)
+                glow_col = (1.0, 0.28, 0.04)
+                accent_col = (1.0, 0.72, 0.14)
             else:
-                tex = self._glyph_rt(em["glyph"]).texture
-            seed = float(int(em["side"]) + 1)
-            sway_x = math.sin(t * 2.5 + seed * 2.1) * 4.0 * k_sz
-            sway_y = math.cos(t * 3.3 + seed * 1.7) * 3.5 * k_sz
-            rot = math.sin(t * 2.2 + seed * 1.9) * 3.5
-            is_red = em["side"] is Side.RED
-            core_col = (1.0, 0.72, 0.78) if is_red else (0.76, 0.98, 1.0)
-            glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
-            accent_col = (1.0, 0.76, 0.26) if is_red else (0.42, 0.58, 1.0)
+                if em.get("piece_style") == "icon" and em.get("kind") is not None:
+                    tex = self._icon_tex(em["kind"])
+                else:
+                    tex = self._glyph_rt(em["glyph"]).texture
+                seed = float(int(em["side"]) + 1)
+                wobble = float(em.get("wobble", 1.0))
+                is_red = em["side"] is Side.RED
+                core_col = (1.0, 0.72, 0.78) if is_red else (0.76, 0.98, 1.0)
+                glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
+                accent_col = (1.0, 0.76, 0.26) if is_red else (0.42, 0.58, 1.0)
+            sway_x = math.sin(t * 2.5 + seed * 2.1) * 4.0 * k_sz * wobble
+            sway_y = math.cos(t * 3.3 + seed * 1.7) * 3.5 * k_sz * wobble
+            rot = math.sin(t * 2.2 + seed * 1.9) * 3.5 * wobble
             sh.set_float("u_seed", seed)
             sh.set_float("u_alpha", a)
             sh.set_float("u_dissolve", float(em.get("dissolve", 0.0)))
+            sh.set_float("u_wobble", wobble)
             sh.set_vec("u_coreColor", core_col)
             sh.set_vec("u_glowColor", glow_col)
             sh.set_vec("u_accentColor", accent_col)

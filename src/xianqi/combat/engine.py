@@ -788,7 +788,7 @@ class CombatEngine:
                 self.add_mark(tip[0], tip[2], 0.8, "scorch", owner)
 
     def _floor_damage(self, dt: float) -> None:
-        """Burning ground + body burns. Overlapping sources don't stack (strongest wins)."""
+        """Burning ground, molten lava pits, and body burns. Overlapping sources don't stack (strongest wins)."""
         for f in self.fighters:
             if f.state == State.DEATH:
                 continue
@@ -801,6 +801,23 @@ class CombatEngine:
                 for b in self.vfx.burns:
                     if b.owner != id(f) and math.hypot(f.position[0] - b.pos[0], f.position[2] - b.pos[2]) < b.radius:
                         dps = max(dps, b.dps)
+            if self.terrain is not None:
+                lava_y = self.terrain.in_lava(f.position[0], f.position[1], f.position[2])
+                if lava_y is not None:
+                    dps = max(dps, 16.0)
+                    if not f.invulnerable:
+                        f.apply_burn(10.0, 1.5, owner=-1)
+                    if random.random() < dt * 36.0:
+                        p = (
+                            f.position[0] + random.uniform(-0.35, 0.35),
+                            lava_y + random.uniform(0.05, 0.25),
+                            f.position[2] + random.uniform(-0.35, 0.35),
+                        )
+                        v = (random.uniform(-0.7, 0.7), random.uniform(1.6, 3.4), random.uniform(-0.7, 0.7))
+                        self.vfx.particles.append(
+                            Particle(p, v, 0.45, 0.45, random.uniform(0.04, 0.09),
+                                     (255, random.randint(95, 190), 22), "ember", grow=-0.04, gravity=2.4)
+                        )
             if f.burn_t > 0.0:
                 dps = max(dps, f.burn_dps)
             if dps > 0.0 and not f.invulnerable:

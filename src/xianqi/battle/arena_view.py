@@ -30,6 +30,7 @@ from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD, _blend_separate, build_box
 from ..render.environment import Env
 from ..render.gl import MeshData, render_to_texture
+from .barrier_band import BarrierHoloBand, DEFAULT_BARRIER_COLOR, extract_barrier_profile
 from .state import BattleState
 
 ARENA_SIZE = 32.0
@@ -50,12 +51,14 @@ WATER_STYLES = {
 }
 
 
-def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None, glow_sh=None) -> dict:
-    """Separate opaque vs translucent meshes, attach Arena PBR / Glow-Trans shaders, and swap custom water shader."""
+def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None, glow_sh=None, lava_sh=None) -> dict:
+    """Separate opaque vs translucent meshes, attach Arena PBR / Glow-Trans / Lava-Pit shaders, and swap custom water shader."""
     blend_mats: set[int] = set()
     water_mats: dict[int, dict] = {}
     glow_mats: dict[int, dict] = {}
+    lava_mats: dict[int, int] = {}
     obelisk_beam_mats: set[int] = set()
+    barrier_mats: dict[int, tuple[float, float, float]] = {}
     exact_map = False
     try:
         if isinstance(gltf_mats_or_path, str):
@@ -99,6 +102,19 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             elif m_name == "Trans_Aurora_Violet":
                 # Luminous dreamy pastel-violet aurora ribbon in Sky Riverside
                 glow_mats[rl_idx] = {"emissive": (0.96, 0.58, 1.42), "pulse": 1.35, "rim": 1.5}
+            elif m_name == "Molten_Lava":
+                lava_mats[rl_idx] = 0
+            elif m_name == "Magma_Crack":
+                lava_mats[rl_idx] = 1
+            elif m_name == "Lava_Ember":
+                lava_mats[rl_idx] = 2
+            elif m_name in ("Brazier_Flame", "brass_diya_lantern_flame"):
+                glow_mats[rl_idx] = {"emissive": (2.65, 1.15, 0.18), "pulse": 5.4, "rim": 1.35}
+            elif "trans_arena_encasement" in m_name.lower():
+                em_fac = mat_def.get("emissiveFactor")
+                bc_fac = mat_def.get("pbrMetallicRoughness", {}).get("baseColorFactor", [0.18, 0.90, 1.0, 0.13])
+                src_col = em_fac if (em_fac and sum(em_fac) > 0.05) else bc_fac
+                barrier_mats[rl_idx] = (float(src_col[0]), float(src_col[1]), float(src_col[2]))
             elif "jelly" in m_name.lower():
                 is_tent = "tent" in m_name.lower()
                 em_fac = mat_def.get("emissiveFactor", [0.22, 0.88, 1.0])
@@ -117,6 +133,7 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
     water_mat_indices: list[int] = []
     pbr_mat_indices: list[int] = []
     glow_mat_indices: list[int] = []
+    lava_mat_indices: list[int] = []
     if exact_map and water_mats:
         for idx, style in water_mats.items():
             water_style = style
@@ -127,9 +144,17 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
                 orig_shaders.append((idx, m.materials[idx].shader))
                 m.materials[idx].shader = aw.shader
 
+    if exact_map and lava_mats and lava_sh is not None and lava_sh.valid:
+        for idx in lava_mats:
+            if idx in water_mats:
+                continue
+            orig_shaders.append((idx, m.materials[idx].shader))
+            m.materials[idx].shader = lava_sh.shader
+            lava_mat_indices.append(idx)
+
     if exact_map and glow_mats and glow_sh is not None and glow_sh.valid:
         for idx in glow_mats:
-            if idx in water_mats:
+            if idx in water_mats or idx in lava_mats:
                 continue
             orig_shaders.append((idx, m.materials[idx].shader))
             m.materials[idx].shader = glow_sh.shader
@@ -137,7 +162,7 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
 
     if pbr_sh is not None and pbr_sh.valid:
         for rl_idx in range(m.materialCount):
-            if rl_idx in water_mats or rl_idx in blend_mats:
+            if rl_idx in water_mats or rl_idx in blend_mats or rl_idx in lava_mats or rl_idx in glow_mats:
                 continue
             orig_shaders.append((rl_idx, m.materials[rl_idx].shader))
             m.materials[rl_idx].shader = pbr_sh.shader
@@ -151,9 +176,14 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
 
     opaque_meshes: list[int] = []
     trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
+    barrier_mesh_idx = -1
+    barrier_color = DEFAULT_BARRIER_COLOR
     for i in range(m.meshCount):
         m_idx = m.meshMaterial[i]
         mat = m.materials[m_idx]
+        if exact_map and m_idx in barrier_mats and barrier_mesh_idx < 0:
+            barrier_mesh_idx = i
+            barrier_color = barrier_mats[m_idx]
         is_trans = (mat.maps[0].color.a < 255) or (exact_map and m_idx in blend_mats)
         if is_trans:
             bb = C.GetMeshBoundingBox(m.meshes[i])
@@ -179,8 +209,12 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
         "pbr_mat_indices": pbr_mat_indices,
         "glow_mat_indices": glow_mat_indices,
         "glow_props": glow_mats,
+        "lava_mat_indices": lava_mat_indices,
+        "lava_modes": lava_mats,
         "mat_props": rl_mat_props,
         "orig_shaders": orig_shaders,
+        "barrier_mesh_idx": barrier_mesh_idx,
+        "barrier_color": barrier_color,
     }
 
 
@@ -407,6 +441,7 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
         pbr_sh=getattr(assets, "arena_pbr", None),
         mat_props=cpu_data.get("mat_props"),
         glow_sh=getattr(assets, "glow_trans", None),
+        lava_sh=getattr(assets, "lava_pit", None),
     )
     if bundle_cache is not None:
         bundle_cache[key] = bundle
@@ -432,6 +467,10 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
         if glow_sh is not None and glow_sh.valid:
             for idx in bundle.get("glow_mat_indices", ()):
                 m.materials[idx].shader = glow_sh.shader
+        lava_sh = getattr(assets, "lava_pit", None)
+        if lava_sh is not None and lava_sh.valid:
+            for idx in bundle.get("lava_mat_indices", ()):
+                m.materials[idx].shader = lava_sh.shader
         return bundle
 
     preloader = getattr(assets, "_preloader", None)
@@ -470,6 +509,8 @@ class ArenaView:
         self._water_style: dict | None = None
         self._swapped_shaders: list[tuple[int, object]] = []
         self.replaces_outer_water: bool = False
+        barrier_profile = None
+        barrier_color = DEFAULT_BARRIER_COLOR
 
         # Check for specialized 3D arena maps across all battlefields (sea, sky, lava)
         if e is not None and a is not None:
@@ -483,10 +524,17 @@ class ArenaView:
                 self._water_style = bundle["water_style"]
                 self._mat_props = bundle.get("mat_props", {})
                 self._glow_props = bundle.get("glow_props", {})
+                self._lava_modes = bundle.get("lava_modes", {})
                 self.replaces_outer_water = bundle["replaces_outer_water"]
+                barrier_color = bundle.get("barrier_color", DEFAULT_BARRIER_COLOR)
+                b_idx = bundle.get("barrier_mesh_idx", -1)
+                if b_idx >= 0:
+                    barrier_profile = extract_barrier_profile(self.custom_model, b_idx)
                 self._owns_custom_model = not had_cache
                 if self._owns_custom_model:
                     self._swapped_shaders = list(bundle["orig_shaders"])
+
+        self.barrier_band = BarrierHoloBand(fonts, profile=barrier_profile, color=barrier_color)
 
         self.meshes = []
         self.walls = []
@@ -609,34 +657,56 @@ class ArenaView:
         for mesh, _side in self.meshes + self.walls:
             mesh.draw(assets.depth_mat, rl.matrix_identity())
 
-    def draw_opaque(self, assets) -> None:
+    def draw_opaque(self, assets, t: float = 0.0) -> None:
         if self.custom_model is not None:
             xform = self.custom_model.transform
             pbr_sh = getattr(assets, "arena_pbr", None)
             use_pbr = pbr_sh is not None and pbr_sh.valid
+            lava_sh = getattr(assets, "lava_pit", None)
+            lava_modes = getattr(self, "_lava_modes", {})
+            use_lava = lava_sh is not None and lava_sh.valid and bool(lava_modes)
+            if use_lava:
+                lava_sh.set_float("u_time", t)
+                lava_sh.set_vec("u_viewPos", assets.cam_view_pos)
+                lava_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+            glow_sh = getattr(assets, "glow_trans", None)
+            glow_props = getattr(self, "_glow_props", {})
+            use_glow = glow_sh is not None and glow_sh.valid and bool(glow_props)
+            if use_glow:
+                glow_sh.set_vec("u_viewPos", assets.cam_view_pos)
+                glow_sh.set_float("u_time", t)
+                glow_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
             props_map = getattr(self, "_mat_props", {})
             last_m = -1
             for i in self._opaque_meshes:
                 m_idx = self.custom_model.meshMaterial[i]
-                if use_pbr and m_idx != last_m:
+                if m_idx != last_m:
                     last_m = m_idx
-                    pr = props_map.get(m_idx)
-                    if pr is not None:
-                        pbr_sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
-                        pbr_sh.set_int("u_hasMRMap", pr["has_mr"])
-                        pbr_sh.set_int("u_hasNormalMap", pr["has_normal"])
-                        pbr_sh.set_int("u_hasEmissiveMap", pr["has_emissive"])
-                        pbr_sh.set_float("u_metallic", pr["metallic"])
-                        pbr_sh.set_float("u_roughness", pr["roughness"])
-                        pbr_sh.set_vec("u_emissiveFactor", pr["emissive"])
-                    else:
-                        pbr_sh.set_int("u_hasAlbedoMap", 0)
-                        pbr_sh.set_int("u_hasMRMap", 0)
-                        pbr_sh.set_int("u_hasNormalMap", 0)
-                        pbr_sh.set_int("u_hasEmissiveMap", 0)
-                        pbr_sh.set_float("u_metallic", 0.15)
-                        pbr_sh.set_float("u_roughness", 0.68)
-                        pbr_sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
+                    if use_lava and m_idx in lava_modes:
+                        lava_sh.set_int("u_flowMode", lava_modes[m_idx])
+                    elif use_glow and m_idx in glow_props:
+                        gp = glow_props[m_idx]
+                        glow_sh.set_vec("u_emissiveFactor", gp["emissive"])
+                        glow_sh.set_float("u_pulseSpeed", gp["pulse"])
+                        glow_sh.set_float("u_rimPower", gp["rim"])
+                    elif use_pbr:
+                        pr = props_map.get(m_idx)
+                        if pr is not None:
+                            pbr_sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
+                            pbr_sh.set_int("u_hasMRMap", pr["has_mr"])
+                            pbr_sh.set_int("u_hasNormalMap", pr["has_normal"])
+                            pbr_sh.set_int("u_hasEmissiveMap", pr["has_emissive"])
+                            pbr_sh.set_float("u_metallic", pr["metallic"])
+                            pbr_sh.set_float("u_roughness", pr["roughness"])
+                            pbr_sh.set_vec("u_emissiveFactor", pr["emissive"])
+                        else:
+                            pbr_sh.set_int("u_hasAlbedoMap", 0)
+                            pbr_sh.set_int("u_hasMRMap", 0)
+                            pbr_sh.set_int("u_hasNormalMap", 0)
+                            pbr_sh.set_int("u_hasEmissiveMap", 0)
+                            pbr_sh.set_float("u_metallic", 0.15)
+                            pbr_sh.set_float("u_roughness", 0.68)
+                            pbr_sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
                 C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
             assets.wood.set_vec("u_uvScale", (1.0, 1.0))
             for mesh, side in self.walls:
@@ -651,57 +721,62 @@ class ArenaView:
 
     def draw_transparent(self, assets, state: BattleState | None = None, water=None, t: float = 0.0) -> None:
         """Draw translucent custom arena elements (water, jellyfish, orrery sun, rings, barrier)."""
-        if self.custom_model is None or not self._trans_meshes:
-            return
-        aw = getattr(assets, "arena_water", None)
-        if self._water_style is not None and aw is not None and aw.valid:
-            aw.set_vec("u_waterColor", self._water_style["color"])
-            aw.set_float("u_waterAlpha", self._water_style["alpha"])
-            aw.set_vec("u_fadeRange", self._water_style["fade"])
-            if water is not None:
-                wa, wb = water.shader_payload()
-                aw.set_float("u_time", water.time)
-                aw.set_int("u_waveCount", len(wa))
-                if wa:
-                    aw.set_vec4_array("u_waveA", wa, 24)
-                    aw.set_vec4_array("u_waveB", wb, 24)
+        if self.custom_model is not None and self._trans_meshes:
+            aw = getattr(assets, "arena_water", None)
+            if self._water_style is not None and aw is not None and aw.valid:
+                aw.set_vec("u_waterColor", self._water_style["color"])
+                aw.set_float("u_waterAlpha", self._water_style["alpha"])
+                aw.set_vec("u_fadeRange", self._water_style["fade"])
+                if water is not None:
+                    wa, wb = water.shader_payload()
+                    aw.set_float("u_time", water.time)
+                    aw.set_int("u_waveCount", len(wa))
+                    if wa:
+                        aw.set_vec4_array("u_waveA", wa, 24)
+                        aw.set_vec4_array("u_waveB", wb, 24)
+                else:
+                    aw.set_float("u_time", 0.0)
+                    aw.set_int("u_waveCount", 0)
+            glow_sh = getattr(assets, "glow_trans", None)
+            glow_props = getattr(self, "_glow_props", {})
+            use_glow = glow_sh is not None and glow_sh.valid and bool(glow_props)
+            if use_glow:
+                glow_sh.set_vec("u_viewPos", assets.cam_view_pos)
+                glow_sh.set_float("u_time", t)
+                glow_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+            cam = getattr(assets, "camera", None)
+            if cam is not None:
+                px, py, pz = cam.position.x, cam.position.y, cam.position.z
+                ordered = sorted(
+                    self._trans_meshes,
+                    key=lambda item: (item[1][0] - px) ** 2 + (item[1][1] - py) ** 2 + (item[1][2] - pz) ** 2,
+                    reverse=True,
+                )
             else:
-                aw.set_float("u_time", 0.0)
-                aw.set_int("u_waveCount", 0)
-        glow_sh = getattr(assets, "glow_trans", None)
-        glow_props = getattr(self, "_glow_props", {})
-        use_glow = glow_sh is not None and glow_sh.valid and bool(glow_props)
-        if use_glow:
-            glow_sh.set_vec("u_viewPos", assets.cam_view_pos)
-            glow_sh.set_float("u_time", t)
-            glow_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
-        cam = getattr(assets, "camera", None)
-        if cam is not None:
-            px, py, pz = cam.position.x, cam.position.y, cam.position.z
-            ordered = sorted(
-                self._trans_meshes,
-                key=lambda item: (item[1][0] - px) ** 2 + (item[1][1] - py) ** 2 + (item[1][2] - pz) ** 2,
-                reverse=True,
-            )
-        else:
-            ordered = self._trans_meshes
-        xform = self.custom_model.transform
-        rl.rl_draw_render_batch_active()
-        rl.rl_disable_depth_mask()
-        rl.begin_blend_mode(rl.BLEND_ALPHA)
-        rl.rl_disable_backface_culling()
-        for i, _center in ordered:
-            m_idx = self.custom_model.meshMaterial[i]
-            if use_glow and m_idx in glow_props:
-                gp = glow_props[m_idx]
-                glow_sh.set_vec("u_emissiveFactor", gp["emissive"])
-                glow_sh.set_float("u_pulseSpeed", gp["pulse"])
-                glow_sh.set_float("u_rimPower", gp["rim"])
-            C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
-        rl.rl_enable_backface_culling()
-        rl.end_blend_mode()
+                ordered = self._trans_meshes
+            xform = self.custom_model.transform
+            rl.rl_draw_render_batch_active()
+            rl.rl_disable_depth_mask()
+            rl.begin_blend_mode(rl.BLEND_ALPHA)
+            rl.rl_disable_backface_culling()
+            for i, _center in ordered:
+                m_idx = self.custom_model.meshMaterial[i]
+                if use_glow and m_idx in glow_props:
+                    gp = glow_props[m_idx]
+                    glow_sh.set_vec("u_emissiveFactor", gp["emissive"])
+                    glow_sh.set_float("u_pulseSpeed", gp["pulse"])
+                    glow_sh.set_float("u_rimPower", gp["rim"])
+                C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
+            rl.rl_enable_backface_culling()
+            rl.end_blend_mode()
+
+        if getattr(self, "barrier_band", None) is not None:
+            self.barrier_band.draw(t, hdr_mode=bool(getattr(assets, "hdr_mode", False)))
 
     def unload(self) -> None:
+        if getattr(self, "barrier_band", None) is not None:
+            self.barrier_band.unload()
+            self.barrier_band = None
         if self.custom_model is not None:
             if self._owns_custom_model:
                 for idx, orig_sh in self._swapped_shaders:
