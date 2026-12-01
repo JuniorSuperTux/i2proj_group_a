@@ -9,10 +9,11 @@ import pyray as rl
 from raylib import rl as C
 
 from ..combat.mathx import add, compose, cross, length, mul, norm, scale, sub, translate, xform_point
-from ..game.pieces import Side
-from ..render.assets import _blend_separate
+from ..game.pieces import Kind, Side
+from ..render.assets import _blend_separate, _pil_to_texture
 from ..render.combat_vfx import Particle
 from ..render.gl import GpuMesh, MeshData, ShaderProgram, render_to_texture
+from ..render.piece_icons import build_back_emblem_icon_image
 
 EMBLEM_SIZE = 0.58
 BACK_OFFSET = (0.0, 1.37, -0.35)
@@ -104,7 +105,7 @@ class BackEmblemRenderer:
         self.mesh = _build_emblem_quad()
         self.mat = rl.load_material_default()
         self.mat.shader = self.shader.shader
-        self._textures: dict[str, object] = {}
+        self._textures: dict[object, object] = {}
         self._sand_accum: float = 0.0
         self._orbit_accum: float = 0.0
 
@@ -137,6 +138,15 @@ class BackEmblemRenderer:
         tex = render_to_texture(TEX_SZ, TEX_SZ, draw, mipmaps=True, flip=True)
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
         self._textures[glyph] = tex
+        return tex
+
+    def _icon_emblem_texture(self, kind: Kind):
+        key = ("icon", kind)
+        tex = self._textures.get(key)
+        if tex is not None:
+            return tex
+        tex = _pil_to_texture(build_back_emblem_icon_image(kind, TEX_SZ), mipmaps=True)
+        self._textures[key] = tex
         return tex
 
     @staticmethod
@@ -434,7 +444,8 @@ class BackEmblemRenderer:
         C.rlEnd()
         C.EndBlendMode()
 
-    def draw(self, state, fighters: dict, t: float, form: float, view_pos=None, flash: float = 0.0) -> None:
+    def draw(self, state, fighters: dict, t: float, form: float, view_pos=None, flash: float = 0.0,
+             piece_style: str = "text") -> None:
         if form <= 0.005:
             return
         active = {
@@ -454,6 +465,7 @@ class BackEmblemRenderer:
         sh.set_float("u_flash", max(0.0, min(1.0, float(flash))))
         alpha = min(1.0, form * 2.4)
 
+        use_icon = str(piece_style).lower() == "icon"
         entries = []
         for side, fighter in active.items():
             fade = alpha * max(0.0, 1.0 - fighter.rig.shatter * 2.0)
@@ -464,7 +476,8 @@ class BackEmblemRenderer:
             core_col = (1.0, 0.86, 0.68) if is_red else (0.82, 0.99, 1.0)
             glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
             accent_col = (1.0, 0.72, 0.22) if is_red else (0.42, 0.62, 1.0)
-            tex = self._emblem_texture(state.fighters[side].stats.glyph(side))
+            stats = state.fighters[side].stats
+            tex = self._icon_emblem_texture(stats.kind) if use_icon else self._emblem_texture(stats.glyph(side))
             xform = self.emblem_transform(fighter.rig, t, seed, form)
             entries.append((side, fighter, xform, tex, seed, fade, core_col, glow_col, accent_col))
 

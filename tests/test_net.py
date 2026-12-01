@@ -264,16 +264,65 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(browser.poll(), [])
 
             # Test standard movement setting broadcast
-            beacon_std = LobbyBeacon("Classic Game", game_port=47801, discovery_port=port, unrestricted=False, host_side=1)
+            beacon_std = LobbyBeacon("Classic Game", game_port=47801, discovery_port=port, unrestricted=False,
+                                     host_side=1, piece_style="icon")
             beacon_std.update(force=True)
             time.sleep(0.05)
             found_std = browser.poll()
             self.assertTrue(found_std)
             self.assertFalse(found_std[0].unrestricted)
             self.assertEqual(found_std[0].host_side, 1)
+            self.assertEqual(found_std[0].piece_style, "icon")
             beacon_std.close()
         finally:
             browser.close()
+
+
+class PieceStyleTests(unittest.TestCase):
+    def test_protocol_piece_style_clean_and_payloads(self):
+        self.assertEqual(P.clean_piece_style("icon"), "icon")
+        self.assertEqual(P.clean_piece_style("ICON"), "icon")
+        self.assertEqual(P.clean_piece_style("text"), "text")
+        self.assertEqual(P.clean_piece_style("bogus"), "text")
+        self.assertEqual(P.welcome(1, "Host", piece_style="icon")["piece_style"], "icon")
+        self.assertEqual(P.start("x", [], piece_style="icon")["piece_style"], "icon")
+        self.assertEqual(P.start("x", [])["piece_style"], "text")
+
+    def test_profile_persists_default_piece_style(self):
+        import os
+        import tempfile
+        from xianqi.core.profile import Profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "profile.json")
+            p = Profile(name="Tester", default_piece_style="icon")
+            p.save(path)
+            loaded = Profile.load(path)
+            self.assertEqual(loaded.default_piece_style, "icon")
+
+    def test_all_piece_icons_render_non_empty_rgba(self):
+        from xianqi.game.pieces import Kind, Side
+        from xianqi.render.piece_icons import (
+            build_back_emblem_icon_image,
+            build_overhead_icon_image,
+            build_piece_icon_image,
+        )
+
+        for kind in Kind:
+            for side in Side:
+                img = build_piece_icon_image(kind, side, size=128)
+                self.assertEqual(img.mode, "RGBA")
+                self.assertEqual(img.size, (128, 128))
+                alpha_extrema = img.getchannel("A").getextrema()
+                self.assertGreater(alpha_extrema[1], 200)
+            ov = build_overhead_icon_image(kind, size=128)
+            self.assertEqual(ov.mode, "RGBA")
+            self.assertEqual(ov.size, (128, 128))
+            self.assertGreater(ov.getchannel("A").getextrema()[1], 200)
+            bk = build_back_emblem_icon_image(kind, size=128)
+            self.assertEqual(bk.mode, "RGBA")
+            self.assertEqual(bk.size, (128, 128))
+            self.assertGreater(bk.getchannel("A").getextrema()[1], 200)
 
 
 if __name__ == "__main__":

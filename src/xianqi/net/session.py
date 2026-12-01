@@ -145,6 +145,7 @@ class HostSession(_Endpoint):
         self.guest_name = ""
         self.host_side = 0  # 0 = Red, 1 = Black
         self.env = "sea"    # current battlefield selected by host
+        self.piece_style = "text"  # "text" | "icon"
         self.resume_token = ""  # set by HostLink once a match starts: allows token-authenticated reconnect
         self._peer_index = -1
         self._pending: dict[int, tuple[enet.Peer, float]] = {}  # incomingPeerID -> (peer, connected_at)
@@ -233,7 +234,8 @@ class HostSession(_Endpoint):
                         self._connect_at = now
                         self.guest_name = P.clean_name(msg.get("name"))
                         guest_side = 1 - int(self.host_side)
-                        self.send(P.welcome(guest_side, self.name, resumed=True, env=self.env))
+                        self.send(P.welcome(guest_side, self.name, resumed=True, env=self.env,
+                                            piece_style=self.piece_style))
                         self.flush()
                         out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume,
                                                         "side": guest_side, "replaced": True}, _peer_addr(ev.peer)))
@@ -257,7 +259,8 @@ class HostSession(_Endpoint):
                     self.guest_name = P.clean_name(msg.get("name"))
                     resume = msg.get("resume") if isinstance(msg.get("resume"), str) else ""
                     guest_side = 1 - int(self.host_side)
-                    self.send(P.welcome(guest_side, self.name, resumed=bool(resume), env=self.env))
+                    self.send(P.welcome(guest_side, self.name, resumed=bool(resume), env=self.env,
+                                        piece_style=self.piece_style))
                     self.flush()
                     out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume, "side": guest_side}, _peer_addr(ev.peer)))
                     continue
@@ -294,6 +297,7 @@ class ClientSession(_Endpoint):
         self.host_name = ""
         self.side = 1
         self.env = ""
+        self.piece_style = ""
         self._t0 = time.monotonic()
         self.host = enet.Host(None, 1, P.CHANNELS, 0, 0)
         self.peer = self.host.connect(enet.Address(address.encode(), port), P.CHANNELS, 0)
@@ -343,9 +347,13 @@ class ClientSession(_Endpoint):
                     self.side = int(msg.get("side", 1))
                     if "env" in msg:
                         self.env = P.clean_env(msg.get("env"))
+                    if "piece_style" in msg:
+                        self.piece_style = P.clean_piece_style(msg.get("piece_style"))
                     ev_data = {"name": self.host_name, "resumed": bool(msg.get("resumed")), "side": self.side}
                     if self.env:
                         ev_data["env"] = self.env
+                    if self.piece_style:
+                        ev_data["piece_style"] = self.piece_style
                     out.append(NetEvent("connect", ev_data))
                 elif t == P.T.REJECT:
                     self.error = str(msg.get("reason", "rejected"))[:80]

@@ -856,11 +856,14 @@ class DuelScene(Scene):
             wy = hy + 0.14 * scale + 0.25 * quad_world_h + extra_y + math.cos(self.app.time * 2.6 + phase) * 0.03
             sp = rl.get_world_to_screen(rl.Vector3(wx, wy, wz), self.camera.cam)
             if -quad_sz <= sp.x <= w + quad_sz and -quad_sz <= sp.y <= h + quad_sz:
+                st = self.sim.state.fighters[side].stats
                 out.append({
                     "x": sp.x,
                     "y": sp.y,
                     "size": quad_sz,
-                    "glyph": self.sim.state.fighters[side].stats.glyph(side),
+                    "glyph": st.glyph(side),
+                    "kind": st.kind,
+                    "piece_style": getattr(self.app.assets, "piece_style", "text"),
                     "side": side,
                     "alpha": alpha,
                     "dissolve": dissolve,
@@ -1141,7 +1144,8 @@ class DuelScene(Scene):
             }
             emblem_flash = back_emblem_flash(self.driver.phase, self._fight_t, self._intro_skip)
             self.back_emblems.draw(
-                self.sim.state, visible_fighters, t, emblem_form, view_pos=view_pos, flash=emblem_flash
+                self.sim.state, visible_fighters, t, emblem_form, view_pos=view_pos, flash=emblem_flash,
+                piece_style=getattr(self.app.assets, "piece_style", "text"),
             )
         if self.show_hitboxes:
             self._draw_hitboxes()

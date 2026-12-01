@@ -78,6 +78,7 @@ class BattleHUD:
             self._owns_shader = True
         self.emblem_sh = ShaderProgram(None, "emblem_charm.fs")
         self._glyph_rts: dict[str, object] = {}
+        self._icon_texs: dict[object, object] = {}
         self.reset(state)
 
     def reset(self, state: BattleState) -> None:
@@ -131,6 +132,9 @@ class BattleHUD:
         for rt in self._glyph_rts.values():
             _C.UnloadRenderTexture(rt)
         self._glyph_rts.clear()
+        for tex in self._icon_texs.values():
+            _C.UnloadTexture(tex)
+        self._icon_texs.clear()
 
     def notify_pressed(self, key: str, accepted: bool) -> None:
         (self._press if accepted else self._deny)[key] = 1.0
@@ -343,6 +347,21 @@ class BattleHUD:
         self._glyph_rts[glyph] = rt
         return rt
 
+    def _icon_tex(self, kind):
+        tex = self._icon_texs.get(kind)
+        if tex is not None:
+            return tex
+        from PIL import Image
+        from ..render.assets import _pil_to_texture
+        from ..render.piece_icons import build_overhead_icon_image
+
+        # Flip vertically so drawing with src height = -h matches _glyph_rt's FBO orientation
+        # (keeping fragTexCoord.y = 1.0 at the top for upward candlelight flame waver).
+        img = build_overhead_icon_image(kind, 256).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        tex = _pil_to_texture(img, mipmaps=False)
+        self._icon_texs[kind] = tex
+        return tex
+
     def _draw_overhead_emblems(self, sc: float, t: float, emblems) -> None:
         if not emblems:
             return
@@ -354,7 +373,10 @@ class BattleHUD:
                 continue
             quad_sz = em.get("size", 320.0 * sc)
             k_sz = quad_sz / 320.0
-            rt = self._glyph_rt(em["glyph"])
+            if em.get("piece_style") == "icon" and em.get("kind") is not None:
+                tex = self._icon_tex(em["kind"])
+            else:
+                tex = self._glyph_rt(em["glyph"]).texture
             seed = float(int(em["side"]) + 1)
             sway_x = math.sin(t * 2.5 + seed * 2.1) * 4.0 * k_sz
             sway_y = math.cos(t * 3.3 + seed * 1.7) * 3.5 * k_sz
@@ -369,7 +391,6 @@ class BattleHUD:
             sh.set_vec("u_coreColor", core_col)
             sh.set_vec("u_glowColor", glow_col)
             sh.set_vec("u_accentColor", accent_col)
-            tex = rt.texture
             src = (0.0, 0.0, float(tex.width), -float(tex.height))
             dst = (em["x"] + sway_x, em["y"] + sway_y, quad_sz, quad_sz)
             origin = (quad_sz * 0.5, quad_sz * 0.5)

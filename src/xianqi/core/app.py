@@ -430,6 +430,7 @@ class App:
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
         self.assets.ray_tracing = self.profile.ray_tracing
         self.assets.hdr_mode = self.profile.hdr
+        self.assets.piece_style = self.profile.default_piece_style
         self.combat_assets = None
         self.preloader: Optional[CombatPreloader] = None
         self.booted = False
@@ -618,6 +619,19 @@ class App:
 
     def set_preferred_side(self, side) -> None:
         self.set_default_side(side)
+
+    @property
+    def default_piece_style(self) -> str:
+        return "icon" if self.profile.default_piece_style == "icon" else "text"
+
+    def set_default_piece_style(self, style: str) -> None:
+        val = "icon" if str(style).lower() == "icon" else "text"
+        self.profile.default_piece_style = val
+        self.assets.set_piece_style(val)
+        self.profile.save()
+
+    def reset_piece_style_to_default(self) -> None:
+        self.assets.set_piece_style(self.default_piece_style)
 
     def start_background_preload(self) -> None:
         if self.preloader is None:

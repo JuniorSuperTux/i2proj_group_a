@@ -86,6 +86,10 @@ class SettingsScene(BackdropScene):
                           "Elephant and promotes Soldiers to Dragon; Standard follows classic Xiangqi rules."),
                 self._row("DEFAULT SIDE", ["RED", "BLACK"], lambda d: self._toggle_side(), self._side_value,
                           "Side you take when creating a lobby: Red moves first, Black moves second."),
+                self._row("DEFAULT PIECE STYLE", ["CHINESE TEXT", "ICONS"], lambda d: self._toggle_piece_style(),
+                          self._piece_style_value,
+                          "Piece face style used when creating a lobby and on the menu backdrop: Chinese Text shows "
+                          "traditional engraved characters; Icons shows minimalist emblem graphics for each piece."),
             ],
         ]
 
@@ -185,6 +189,10 @@ class SettingsScene(BackdropScene):
         red = self.app.default_side is Side.RED
         return ("RED" if red else "BLACK"), (config.RED_ACCENT if red else config.CYAN_ACCENT)
 
+    def _piece_style_value(self):
+        icon = self.app.default_piece_style == "icon"
+        return ("ICONS" if icon else "CHINESE TEXT"), (config.CYAN_ACCENT if icon else config.GOLD)
+
     # -- actions ------------------------------------------------------------
     def _step_quality(self, d: int) -> None:
         cur = getattr(self.app, "quality", "high")
@@ -216,6 +224,9 @@ class SettingsScene(BackdropScene):
         from ..game import Side
 
         self.app.set_default_side(Side.BLACK if self.app.default_side is Side.RED else Side.RED)
+
+    def _toggle_piece_style(self) -> None:
+        self.app.set_default_piece_style("text" if self.app.default_piece_style == "icon" else "icon")
 
     def _toggle_fps(self) -> None:
         self.app.show_fps = not self.app.show_fps

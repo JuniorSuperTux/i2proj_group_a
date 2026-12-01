@@ -192,6 +192,7 @@ class GameScene(Scene):
     # -- lifecycle ------------------------------------------------------------
     def enter(self) -> None:
         self._ensure_cinematic_assets()
+        self.app.assets.set_piece_style(getattr(self.link, "piece_style", "text"))
         self.mood = self._base_mood
         self.app.cinematic_mood = self.mood
         self.app.cinematic_letterbox = 0.0
@@ -240,6 +241,7 @@ class GameScene(Scene):
         if getattr(self.app, "assets", None) is not None and getattr(self.app.assets, "ready", False):
             self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         self.app.assets.set_calm_rects([])
+        self.app.reset_piece_style_to_default()
         self.link.close()
 
     def _begin_duel_intro(self, duel) -> None:

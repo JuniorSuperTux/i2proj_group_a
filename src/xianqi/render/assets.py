@@ -63,6 +63,24 @@ def _v3(x, y, z):
     return rl.Vector3(x, y, z)
 
 
+def _pil_to_texture(pil_img, mipmaps: bool = True):
+    """Upload a PIL RGBA image into a clamped, mipmapped Raylib Texture2D."""
+    rgba = pil_img.convert("RGBA")
+    w, h = rgba.size
+    raw = rgba.tobytes()
+    buf = ffi.new("unsigned char[]", raw)
+    img = rl.Image(ffi.cast("void *", buf), w, h, 1, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    tex = rl.load_texture_from_image(img)
+    if mipmaps:
+        rl.gen_texture_mipmaps(tex)
+        rl.set_texture_filter(tex, rl.TEXTURE_FILTER_TRILINEAR)
+        rl.set_texture_filter(tex, rl.TEXTURE_FILTER_ANISOTROPIC_16X)
+    else:
+        rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
+    rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
+    return tex
+
+
 # ---------------------------------------------------------------------------
 # Spotlight & shadow map (Section 1.2)
 # ---------------------------------------------------------------------------
@@ -442,6 +460,7 @@ class RenderAssets:
         self._showcase_slab = None
         self.ready = False
         self.env = Env.SEA
+        self.piece_style = "text"
         self.ray_tracing = True
         self.camera = None   # the camera of the frame being drawn (for billboards)
         self.cam_vp = rl.matrix_identity()
@@ -576,6 +595,13 @@ class RenderAssets:
             self.blank = self._keep(render_to_texture(4, 4, lambda w, h: None, mipmaps=False))
             self.glyph_tex = {(k, s): self._keep(self._glyph_overlay(k, s)) for k in Kind for s in Side}
 
+        def icons():
+            from .piece_icons import build_piece_icon_image
+            self.icon_tex = {
+                (k, s): self._keep(_pil_to_texture(build_piece_icon_image(k, s, 512)))
+                for k in Kind for s in Side
+            }
+
         def markings():
             self.red_markings = self._keep(self._board_markings(layout.RED_PLATEAU, range(0, 5)))
             self.black_markings = self._keep(self._board_markings(layout.BLACK_PLATEAU, range(5, 10)))
@@ -596,10 +622,15 @@ class RenderAssets:
                                                     config.WATER_LEVEL + 0.10))
 
         def materials():
-            self.piece_mat = {}
+            self.piece_mat_text = {}
+            self.piece_mat_icon = {}
             for (k, s), tex in self.glyph_tex.items():
                 wood = "rosewood" if s is Side.RED else "ebony"
-                self.piece_mat[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+                self.piece_mat_text[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+            for (k, s), tex in self.icon_tex.items():
+                wood = "rosewood" if s is Side.RED else "ebony"
+                self.piece_mat_icon[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+            self.piece_mat = self.piece_mat_icon if self.piece_style == "icon" else self.piece_mat_text
             self.debris_mat = {
                 Side.RED: self._material(self.wood, self.wood_tex["rosewood"], self.blank, self.wood_nrm["rosewood"]),
                 Side.BLACK: self._material(self.wood, self.wood_tex["ebony"], self.blank, self.wood_nrm["ebony"]),
@@ -631,6 +662,7 @@ class RenderAssets:
 
         out += [("Baking tileable sea normals", bake_water),
                 ("Engraving piece glyphs", glyphs),
+                ("Engraving piece icons", icons),
                 ("Inlaying board lines & river calligraphy", markings),
                 ("Building meshes (64-segment discs, plateaus, sea grid)", meshes),
                 ("Linking materials & spotlight shadow map", materials)]
@@ -659,12 +691,19 @@ class RenderAssets:
         """Board mesh for a piece kind: every piece, the Dragon included, is a disc (30)."""
         return self.piece_mesh
 
+    def set_piece_style(self, style: str) -> None:
+        """Switch board & floating pieces between 'text' (Chinese characters) and 'icon' (custom emblems)."""
+        self.piece_style = "icon" if str(style).lower() == "icon" else "text"
+        if self.ready and hasattr(self, "piece_mat_icon"):
+            self.piece_mat = self.piece_mat_icon if self.piece_style == "icon" else self.piece_mat_text
+
     def draw_piece(self, kind: Kind, side: Side, transform) -> None:
-        """Draw a board piece with the wood shader; the Dragon's glyph glows neon (30)."""
+        """Draw a board piece with the wood shader; the Dragon's glyph/icon glows neon (30)."""
         neon = kind is Kind.QUEEN
         if neon:
             self.wood.set_float("u_neon", 0.85 + 0.12 * math.sin(rl.get_time() * 2.6))   # (34) softer glow, still neon
-        self.piece_mesh.draw(self.piece_mat[(kind, side)], transform)
+        mats = self.piece_mat_icon if self.piece_style == "icon" else self.piece_mat_text
+        self.piece_mesh.draw(mats[(kind, side)], transform)
         if neon:
             self.wood.set_float("u_neon", 0.0)
 
