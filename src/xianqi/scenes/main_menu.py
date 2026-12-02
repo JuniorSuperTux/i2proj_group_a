@@ -6,16 +6,8 @@ import pyray as rl
 
 from .. import __version__, config
 from ..ui.title import draw_title
-from ..ui.widgets import ButtonColumn, C, TextButton, glow_line, glow_text, text, ui_scale
+from ..ui.widgets import ButtonColumn, C, TextButton, _ui_sfx, glow_line, glow_text, text, ui_scale
 from .backdrop import BackdropScene
-
-
-def _boom(fn):
-    def run(*a, **k):
-        from ..combat.audio import sfx
-        sfx("menu_boom")
-        return fn(*a, **k)
-    return run
 
 
 class MainMenuScene(BackdropScene):
@@ -31,7 +23,7 @@ class MainMenuScene(BackdropScene):
             TextButton("START LOBBY", self.start_lobby, hint="Host a LAN match on your network"),
             TextButton("JOIN LOBBY", self.join_lobby, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
                        hint="Find a lobby on your network"),
-            TextButton("RULES & TUTORIAL", _boom(self.rules), size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
+            TextButton("RULES & TUTORIAL", self.rules, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT),
             TextButton("SETTINGS", self.settings, size=28, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT,
                        hint="Graphics, Battlefield, Default Rules & Side"),
             TextButton("QUIT", self.ask_quit, size=24),
@@ -47,17 +39,13 @@ class MainMenuScene(BackdropScene):
         self.t = 0.0
 
     def start_lobby(self) -> None:
-        from ..combat.audio import sfx
         from .host_lobby import HostLobbyScene
 
-        sfx("menu_boom")
         self.app.go(HostLobbyScene(self.app))
 
     def join_lobby(self) -> None:
-        from ..combat.audio import sfx
         from .join_lobby import JoinLobbyScene
 
-        sfx("menu_boom")
         self.app.go(JoinLobbyScene(self.app))
 
     def rules(self) -> None:
@@ -66,10 +54,8 @@ class MainMenuScene(BackdropScene):
         self.app.go(RulesScene(self.app))
 
     def settings(self) -> None:
-        from ..combat.audio import sfx
         from .settings import SettingsScene
 
-        sfx("menu_boom")
         self.app.go(SettingsScene(self.app))
 
     def ask_quit(self) -> None:
@@ -95,8 +81,10 @@ class MainMenuScene(BackdropScene):
             self.intro = False
             return True
         if self.confirm_quit:
+            _ui_sfx("menu_boom")
             self._confirm_quit()
             return True
+        _ui_sfx("menu_boom")
         self.ask_quit()
         return True
 
@@ -149,6 +137,7 @@ class MainMenuScene(BackdropScene):
                 sc = ui_scale()
                 env_rect = rl.Rectangle(w / 2 - 160 * sc, h - 44 * sc, 320 * sc, 34 * sc)
                 if rl.is_key_pressed(rl.KEY_B) or (clicked and rl.check_collision_point_rec(mouse, env_rect)):
+                    _ui_sfx("ui_click")
                     self.app.set_env(self.app.env.next())   # also the default battlefield when hosting
 
     def draw_ui(self) -> None:

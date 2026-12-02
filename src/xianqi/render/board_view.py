@@ -356,11 +356,13 @@ class BoardView:
                 rl.begin_blend_mode(rl.BLEND_ALPHA)
             assets.red_plateau.draw(assets.plateau_mat[Side.RED], ident)
             assets.black_plateau.draw(assets.plateau_mat[Side.BLACK], ident)
+            # Board self-glow applies strictly to the chessboard plateaus, not the pieces themselves
+            w.set_float("u_boardFocusStrength", 0.0)
             for v in self.visuals:
                 if duel_sqs is not None and v.sq in duel_sqs:
                     continue
-                g = v.glow * (0.65 + 0.35 * math.sin(self.time * 5.0)) * 0.42 + v.flash * 0.95
-                w.set_float("u_overlayEmissive", 0.55 + v.glow * 0.85)
+                g = v.glow * (0.65 + 0.35 * math.sin(self.time * 5.0)) * 0.22 + v.flash * 0.85
+                w.set_float("u_overlayEmissive", 0.55 + v.glow * 0.42)
                 w.set_vec("u_emissive", (lc[0] * g, lc[1] * g * 0.82, lc[2] * g * 0.52))
                 w.set_vec("u_uvOffset", v.uv)
                 assets.draw_piece(v.piece.kind, v.piece.side, self._piece_transform(v))
@@ -370,10 +372,13 @@ class BoardView:
                 w.set_float("u_alpha", 1.0)
 
         if duel_sqs is not None:
+            p = float(self.duel_intro["progress"])
+            charge = p * p
             for v in self.visuals:
                 if v.sq not in duel_sqs:
                     continue
-                w.set_float("u_overlayEmissive", 0.55)
+                # Preserve authentic carved wood material in mid-air; only softly brighten the engraved glyph inlay
+                w.set_float("u_overlayEmissive", 0.55 + 0.55 * charge)
                 w.set_vec("u_emissive", (0.0, 0.0, 0.0))
                 w.set_vec("u_uvOffset", v.uv)
                 assets.draw_piece(v.piece.kind, v.piece.side, self._piece_transform(v))
@@ -398,8 +403,67 @@ class BoardView:
         t = rl.matrix_multiply(rl.matrix_scale(scale, 1.0, scale), rl.matrix_translate(x, y, z))
         assets.quad.draw(assets.marker_mat, t)
 
+    def _draw_piece_beam(self, assets, x: float, z: float, color, height: float, radius: float, intensity: float) -> None:
+        sh = getattr(assets, "light_beam", None)
+        mesh = getattr(assets, "sky_beam_mesh", None)
+        mat = getattr(assets, "sky_beam_mat", None)
+        if sh is None or not sh.valid or mesh is None or mat is None or intensity <= 0.005:
+            return
+        sh.set_vec("u_viewPos", assets.cam_view_pos)
+        sh.set_float("u_time", self.time)
+        sh.set_float("u_yMin", 0.0)
+        sh.set_float("u_yMax", max(height, 1.0))
+        sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+        sh.set_vec("u_beamColor", color)
+        sh.set_vec("u_coreColor", (1.0, 0.96, 0.86))
+        sh.set_float("u_beamIntensity", intensity)
+        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+        rl.rl_disable_backface_culling()
+        xf = rl.matrix_multiply(
+            rl.matrix_scale(radius / 0.54, height / 190.0, radius / 0.54),
+            rl.matrix_translate(x, MARK_Y, z),
+        )
+        mesh.draw(mat, xf)
+        rl.rl_enable_backface_culling()
+        rl.end_blend_mode()
+
+    def _draw_intro_charge_fx(self, assets) -> None:
+        """Draw crisp rotating outer team-energy rings around the two rising wooden pieces (no obscuring light balls)."""
+        intro = self.duel_intro
+        if intro is None:
+            return
+        p = float(intro["progress"])
+        charge = p * p
+        if charge <= 0.01:
+            return
+        e = ease_in_out(p)
+        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+        for v in self.visuals:
+            if v.sq not in intro["sqs"]:
+                continue
+            is_left = (v.sq == intro["left_sq"])
+            start = intro["left_start"] if is_left else intro["right_start"]
+            goal = intro["left_goal"] if is_left else intro["right_goal"]
+            px = start[0] + (goal[0] - start[0]) * e
+            py = start[1] + (goal[1] - start[1]) * e + math.sin(p * math.pi) * 0.55
+            pz = start[2] + (goal[2] - start[2]) * e
+            col_f = (1.0, 0.16, 0.29) if v.piece.side is Side.RED else (0.0, 0.9, 1.0)
+            ring = assets.ring
+            ring.set_vec("u_ringColor", (col_f[0] * 0.72 * charge, col_f[1] * 0.72 * charge, col_f[2] * 0.72 * charge))
+            r_scale = 0.95 + 0.35 * charge
+            t_ring = rl.matrix_multiply(
+                rl.matrix_scale(r_scale, 1.0, r_scale),
+                rl.matrix_multiply(
+                    rl.matrix_rotate_y(self.time * (2.2 if v.piece.side is Side.RED else -2.2)),
+                    rl.matrix_translate(px, py + 0.08, pz),
+                ),
+            )
+            assets.quad.draw(assets.ring_mat, t_ring)
+        rl.end_blend_mode()
+
     def draw_transparent(self, assets) -> None:
         if self.duel_intro is not None:
+            self._draw_intro_charge_fx(assets)
             return
         # River calligraphy floats just above the water (alpha blended).
         rl.begin_blend_mode(rl.BLEND_ALPHA)
@@ -421,7 +485,7 @@ class BoardView:
         if mk.hover:
             self._mark(assets, mk.hover, 4, (1.0, 0.95, 0.85), 0.6, 0.95)
         if mk.selected:
-            self._mark(assets, mk.selected, 2, lc, 1.2, 1.25)
+            self._mark(assets, mk.selected, 2, lc, 1.15, 1.38)
         if mk.landing is not None:
             if mk.landing_return:
                 self._mark(assets, mk.landing, 3, (0.85, 0.85, 0.9), 0.7, 1.05, y=MARK_Y * 3)
@@ -434,6 +498,16 @@ class BoardView:
         if mk.check:
             self._mark(assets, mk.check, 2, (1.0, 0.1, 0.18), 1.6, 1.45)
         rl.end_blend_mode()
+
+        # Gentle golden light beam when a piece is selected, plus triumphant beacon on promotion
+        if mk.selected and not self.drag:
+            sx, sz = layout.world_xz(*mk.selected)
+            sel_pulse = 0.16 + 0.05 * math.sin(self.time * 4.2)
+            self._draw_piece_beam(assets, sx, sz, lc, height=2.6, radius=0.25, intensity=sel_pulse)
+        for v in self.visuals:
+            if v.flash > 0.02:
+                col_p = (1.0, 0.68, 0.26) if v.piece.side is Side.RED else (0.28, 0.92, 1.0)
+                self._draw_piece_beam(assets, v.pos[0], v.pos[2], col_p, height=7.2, radius=0.46, intensity=v.flash * 1.15)
 
         if mk.duel_target:
             # Section 8.2 / 9.6: pulsing red target ring encircling the enemy General.

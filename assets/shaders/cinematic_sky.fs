@@ -22,6 +22,9 @@ uniform vec3 u_cloudLit;
 uniform vec3 u_cloudDark;
 uniform float u_skyExposure;
 uniform float u_starStrength;
+uniform float u_lightningFlash;      // 0..1 dramatic storm forked lightning & sheet flash
+uniform float u_lightningSeed;       // per-strike seed selecting random bolt shape & forks
+uniform float u_lightningAz;         // world azimuth (radians) where the active bolt strikes
 uniform int u_hdrMode;             // 1 = 16-bit float HDR, 0 = SDR-safe soft-shoulder output
 uniform int u_quality;             // 0=LOW, 1=MEDIUM, 2=HIGH, 3=ULTRA (original 20-octave clouds)
 
@@ -85,6 +88,117 @@ float starField(vec3 rd) {
     float tw = 0.55 + 0.45 * sin(u_time * (1.8 + 4.0 * h) + h * 60.0);
     float mask = smoothstep(0.08, 0.48, rd.y);
     return smoothstep(0.11, 0.0, d) * tw * mask * ((h - 0.965) / 0.035);
+}
+
+// Sharp piecewise-linear fractal jagged stepped-leader displacement for realistic forked lightning bolts
+float _boltZig(float y, float seed, float jagScale) {
+    float s1 = y * 11.0 + seed * 37.1;
+    float i1 = floor(s1), f1 = fract(s1);
+    float z1 = mix(hash21(vec2(i1, seed * 19.3)) - 0.5, hash21(vec2(i1 + 1.0, seed * 19.3)) - 0.5, f1);
+
+    float s2 = y * 31.0 + seed * 83.7;
+    float i2 = floor(s2), f2 = fract(s2);
+    float z2 = mix(hash21(vec2(i2, seed * 53.7)) - 0.5, hash21(vec2(i2 + 1.0, seed * 53.7)) - 0.5, f2);
+
+    float s3 = y * 82.0 + seed * 131.9;
+    float i3 = floor(s3), f3 = fract(s3);
+    float z3 = mix(hash21(vec2(i3, seed * 97.1)) - 0.5, hash21(vec2(i3 + 1.0, seed * 97.1)) - 0.5, f3);
+
+    float s4 = y * 190.0 + seed * 211.3;
+    float i4 = floor(s4), f4 = fract(s4);
+    float z4 = mix(hash21(vec2(i4, seed * 149.1)) - 0.5, hash21(vec2(i4 + 1.0, seed * 149.1)) - 0.5, f4);
+
+    return (z1 * 0.125 + z2 * 0.044 + z3 * 0.015 + z4 * 0.005) * jagScale;
+}
+
+float _wrapAngle(float a) {
+    return mod(a + PI, 2.0 * PI) - PI;
+}
+
+// Returns vec2(boltCoreGlow, cloudBurstFlash) for a truly randomized jagged multi-forked storm bolt
+vec2 evalForkedLightning(float az, float elev, float azBolt, float seed, float flash) {
+    float cloudBase = 0.29 + 0.15 * fract(seed * 7.13);
+    float jagScale = 0.85 + 0.65 * fract(seed * 23.17);
+    float tilt = (fract(seed * 13.73) - 0.5) * 0.46;
+    float dx = _wrapAngle(az - azBolt);
+    float absDx = abs(dx);
+
+    // 1. Focused storm-cloud burst right at the bolt's upper cloud origin (restrained so sky never clips white!)
+    float dCloud = length(vec2(dx * 1.15, (elev - cloudBase) * 2.4));
+    float cloudGlow = exp(-dCloud * 4.4) * 0.72 + exp(-dCloud * 1.65) * 0.22;
+    // Ocean-horizon glimmer directly beneath the strike point
+    float horizonGlimmer = exp(-absDx * 5.2) * exp(-abs(elev) * 20.0) * 0.55;
+
+    // Early out outside bolt bounding cone
+    if (absDx > 0.48 || elev < -0.02 || elev > cloudBase + 0.12) {
+        return vec2(0.0, (cloudGlow + horizonGlimmer) * flash);
+    }
+
+    // Main jagged stepped-leader trunk from cloudBase down to horizon (elev ~ 0.0)
+    float trunkMask = smoothstep(-0.01, 0.015, elev) * (1.0 - smoothstep(cloudBase - 0.035, cloudBase + 0.03, elev));
+    float mainX = _boltZig(elev, seed, jagScale) + (cloudBase - elev) * tilt;
+    float dMain = abs(dx - mainX);
+    float thickness = mix(0.0020, 0.0036, smoothstep(0.0, cloudBase, elev));
+    float core = exp(-dMain / thickness) * 10.5 * trunkMask;
+    float halo = exp(-dMain / (thickness * 6.5)) * 1.65 * trunkMask;
+
+    // Forked branch 1 (upper major split + sub-fork!)
+    float ySplit1 = cloudBase * (0.64 + 0.18 * fract(seed * 3.91));
+    float dir1 = (fract(seed * 11.3) > 0.5) ? 1.0 : -1.0;
+    float mainAt1 = _boltZig(ySplit1, seed, jagScale) + (cloudBase - ySplit1) * tilt;
+    float b1Len = ySplit1 - elev;
+    float b1Slope = 0.45 + 0.35 * fract(seed * 17.9);
+    if (b1Len > 0.0 && b1Len < ySplit1 * 0.82) {
+        float b1X = mainAt1 + dir1 * b1Len * b1Slope + _boltZig(elev * 1.3, seed + 0.37, jagScale * 0.65);
+        float dB1 = abs(dx - b1X);
+        float b1Fade = smoothstep(0.0, 0.012, b1Len) * (1.0 - smoothstep(ySplit1 * 0.44, ySplit1 * 0.82, b1Len));
+        core += exp(-dB1 / (thickness * 0.68)) * 6.2 * b1Fade;
+        halo += exp(-dB1 / (thickness * 4.8)) * 0.85 * b1Fade;
+
+        // Sub-fork off Branch 1 for authentic fractal tree look
+        float ySub = ySplit1 * 0.62;
+        float subLen = ySub - elev;
+        if (subLen > 0.0 && subLen < ySub * 0.62) {
+            float b1AtSub = mainAt1 + dir1 * (ySplit1 - ySub) * b1Slope + _boltZig(ySub * 1.3, seed + 0.37, jagScale * 0.65);
+            float subX = b1AtSub - dir1 * subLen * 0.38 + _boltZig(elev * 1.9, seed + 0.89, jagScale * 0.42);
+            float dSub = abs(dx - subX);
+            float subFade = smoothstep(0.0, 0.010, subLen) * (1.0 - smoothstep(ySub * 0.30, ySub * 0.62, subLen));
+            core += exp(-dSub / (thickness * 0.48)) * 3.6 * subFade;
+            halo += exp(-dSub / (thickness * 3.6)) * 0.48 * subFade;
+        }
+    }
+
+    // Forked branch 2 (mid-lower opposite split)
+    float ySplit2 = cloudBase * (0.42 + 0.16 * fract(seed * 5.71));
+    float dir2 = -dir1;
+    float mainAt2 = _boltZig(ySplit2, seed, jagScale) + (cloudBase - ySplit2) * tilt;
+    float b2Len = ySplit2 - elev;
+    float b2Slope = 0.38 + 0.34 * fract(seed * 29.3);
+    if (b2Len > 0.0 && b2Len < ySplit2 * 0.85) {
+        float b2X = mainAt2 + dir2 * b2Len * b2Slope + _boltZig(elev * 1.45, seed + 0.71, jagScale * 0.55);
+        float dB2 = abs(dx - b2X);
+        float b2Fade = smoothstep(0.0, 0.012, b2Len) * (1.0 - smoothstep(ySplit2 * 0.42, ySplit2 * 0.85, b2Len));
+        core += exp(-dB2 / (thickness * 0.62)) * 5.2 * b2Fade;
+        halo += exp(-dB2 / (thickness * 4.4)) * 0.72 * b2Fade;
+    }
+
+    // Forked branch 3 (random high twin-crown prong on ~60% of strikes!)
+    if (fract(seed * 41.7) > 0.38) {
+        float ySplit3 = cloudBase * (0.80 + 0.12 * fract(seed * 19.1));
+        float dir3 = -dir1;
+        float mainAt3 = _boltZig(ySplit3, seed, jagScale) + (cloudBase - ySplit3) * tilt;
+        float b3Len = ySplit3 - elev;
+        if (b3Len > 0.0 && b3Len < ySplit3 * 0.56) {
+            float b3X = mainAt3 + dir3 * b3Len * 0.62 + _boltZig(elev * 1.25, seed + 0.53, jagScale * 0.60);
+            float dB3 = abs(dx - b3X);
+            float b3Fade = smoothstep(0.0, 0.012, b3Len) * (1.0 - smoothstep(ySplit3 * 0.28, ySplit3 * 0.56, b3Len));
+            core += exp(-dB3 / (thickness * 0.58)) * 4.4 * b3Fade;
+            halo += exp(-dB3 / (thickness * 4.0)) * 0.62 * b3Fade;
+        }
+    }
+
+    float boltPower = pow(clamp(flash, 0.0, 1.0), 1.25);
+    return vec2((core + halo) * boltPower, (cloudGlow + horizonGlimmer) * flash);
 }
 
 void main() {
@@ -152,7 +266,24 @@ void main() {
         float rimBand = smoothstep(0.34, 0.58, c1) * (1.0 - smoothstep(0.56, 0.84, c1));
         vec3 cCol = mix(u_cloudDark, u_cloudLit * 0.95, clamp(0.18 + 0.55 * sunForward * rimBand + rimBand * 0.55, 0.0, 1.2));
         cCol += u_sunColor * rimBand * pow(max(mu, 0.0), 4.0) * 0.72;
+        if (u_lightningFlash > 0.005) {
+            // Storm clouds illuminated dramatically from within around the active forked lightning strike!
+            float azStorm = atan(rd.z, rd.x);
+            vec2 lg = evalForkedLightning(azStorm, elev, u_lightningAz, u_lightningSeed, u_lightningFlash);
+            cCol += vec3(0.85, 1.18, 1.95) * lg.y * (0.55 + 1.35 * rimBand);
+            cCol += vec3(0.18, 0.28, 0.50) * u_lightningFlash;
+        }
         sky = mix(sky, cCol, cloudDens * 0.72);
+    }
+
+    // 3b. Blazing Jagged Forked Lightning Bolt tearing down from the storm clouds toward the sea horizon!
+    if (u_lightningFlash > 0.005 && elev > -0.03 && elev < 0.60) {
+        float azBolt = atan(rd.z, rd.x);
+        vec2 lg = evalForkedLightning(azBolt, elev, u_lightningAz, u_lightningSeed, u_lightningFlash);
+        // Blazing HDR white-hot plasma core + electric cyan-violet ionized sheath!
+        vec3 boltCore = vec3(1.55, 1.72, 2.15) * lg.x;
+        vec3 boltSheet = vec3(0.42, 0.74, 1.38) * lg.y * 0.54;
+        sky += boltCore + boltSheet;
     }
 
     // 4. Focused Burning Horizon Slit + Tight Mie Glow + Crisp HDR Sun Disc (no upper-sky whiteout!)

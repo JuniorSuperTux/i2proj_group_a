@@ -1,87 +1,150 @@
-"""Menu / combat background music with smooth fades and volume ducking."""
+"""Menu and battle background music with smooth fades, LUFS-balanced gains, and ducking."""
 from __future__ import annotations
 
 import math
 import random
 from pathlib import Path
+from typing import Optional
 
 import pyray as pr
 
+from . import volume
+
 MUSIC_DIR = Path(__file__).resolve().parents[2] / "assets" / "music"
-TRACKS = {"menu": 0.4, "combat": 0.5, "combat2": 0.5}        # base volume of each track
-FADE_IN = {"menu": 2.0, "combat": 3.5, "combat2": 3.5}        # seconds to fade in
-FADE_OUT = {"menu": 1.0, "combat": 2.0, "combat2": 2.0}       # seconds to fade out
-DUCK_LEVEL = 0.45                             # volume while inside a sub-menu
-DUCK_SPEED = 3.0                              # higher = quicker easing
+# Per-track loudness-compensated base volumes (calibrated from EBU R128 LUFS measurements:
+# menu tracks target -18.0 LUFS; combat tracks target -17.5 LUFS to sit cleanly under SFX).
+TRACK_VOL: dict[str, float] = {
+    "menu": 0.33,      # original menu_bgm (-8.4 LUFS)
+    "menu2": 0.40,     # Thophia (-10.0 LUFS)
+    "combat": 0.44,    # Lady Ethereal (-10.4 LUFS)
+    "combat2": 0.76,   # original combat_bgm (-15.1 LUFS)
+    "combat3": 0.48,   # original combat2_bgm (-11.1 LUFS)
+}
+GROUP_VOL: dict[str, float] = {"menu": 0.40, "combat": 0.48}    # fallback for any unlisted track
+FADE_IN: dict[str, float] = {"menu": 1.8, "combat": 2.5}        # seconds to fade in
+FADE_OUT: dict[str, float] = {"menu": 1.0, "combat": 1.6}       # seconds to fade out
+DUCK_LEVEL = 0.45                                               # volume multiplier in sub-menus & pause/quit overlays
+DUCK_SPEED = 4.0                                                # exponential easing rate
 EXTS = (".ogg", ".mp3", ".wav", ".flac")
-COMBAT = ("combat", "combat2")             # fight tracks: one is picked at random per fight
+
+
+def _group_of(name: str) -> str:
+    return "combat" if name.startswith("combat") else "menu"
 
 
 class Bgm:
     def __init__(self) -> None:
-        self.streams = {}
-        self.level = {k: 0.0 for k in TRACKS}
-        self.playing = {k: False for k in TRACKS}
-        self.target = None      # "menu", "combat" or None (silence)
-        self.duck_goal = 1.0
-        self.duck = 1.0
-        from . import volume as _vol
-        self.master = _vol.state.music
-        self.ready = False
-        self._combat_pick = None
+        self.streams: dict[str, object] = {}
+        self.groups: dict[str, list[str]] = {"menu": [], "combat": []}
+        self.level: dict[str, float] = {}
+        self.playing: dict[str, bool] = {}
+        self.target: Optional[str] = None      # loaded track key (e.g. "menu", "combat2") or None
+        self.duck_goal: float = 1.0
+        self.duck: float = 1.0
+        self.ready: bool = False
+        self._active_group: Optional[str] = None
+        self._last_pick: dict[str, Optional[str]] = {"menu": None, "combat": None}
+
+    @property
+    def master(self) -> float:
+        return volume.state.music
+
+    @master.setter
+    def master(self, value: float) -> None:
+        volume.set_music(value)
 
     def _load(self) -> None:
         if not pr.is_audio_device_ready():
             return
         self.ready = True
-        for name in TRACKS:
-            for ext in EXTS:
-                p = MUSIC_DIR / f"{name}_bgm{ext}"
-                if p.exists():
-                    m = pr.load_music_stream(str(p))
-                    try:
-                        m.looping = True
-                    except Exception:
-                        pass
-                    self.streams[name] = m
-                    break
+        if not MUSIC_DIR.is_dir():
+            return
+        by_stem: dict[str, Path] = {}
+        for ext in EXTS:
+            for p in sorted(MUSIC_DIR.glob(f"*_bgm{ext}")):
+                stem = p.stem[:-4]  # strip "_bgm"
+                if stem not in by_stem:
+                    by_stem[stem] = p
+        for name, p in sorted(by_stem.items()):
+            grp = _group_of(name)
+            if grp not in self.groups:
+                continue
+            m = pr.load_music_stream(str(p))
+            if pr.is_music_valid(m):
+                try:
+                    m.looping = True
+                except Exception:
+                    pass
+                self.streams[name] = m
+                self.groups[grp].append(name)
+                self.level[name] = 0.0
+                self.playing[name] = False
 
-    def play(self, name, ducked: bool = False) -> None:
-        """Fade to this track (None = silence). ducked=True plays it quieter."""
-        if name == "combat":                      # pick one fight track once, keep it for the whole fight
-            if self._combat_pick is None:
-                have = [n for n in COMBAT if any((MUSIC_DIR / f"{n}_bgm{e}").exists() for e in EXTS)]
-                self._combat_pick = random.choice(have or ["combat"])
-            name = self._combat_pick
-        elif name != self._combat_pick:
-            self._combat_pick = None              # left the fight: roll again next time
-        self.target = name
+    def _pick(self, group: str) -> Optional[str]:
+        pool = self.groups.get(group, [])
+        if not pool:
+            return None
+        last = self._last_pick.get(group)
+        choices = [t for t in pool if t != last] if len(pool) > 1 else pool
+        pick = random.choice(choices)
+        self._last_pick[group] = pick
+        return pick
+
+    def play(self, name: Optional[str], ducked: bool = False) -> None:
+        """Fade smoothly to a track group ('menu', 'combat'), specific track key, or None (silence)."""
+        if not self.ready:
+            self._load()
+        if name in self.groups:
+            if self._active_group != name or self.target not in self.groups[name]:
+                self._active_group = name
+                self.target = self._pick(name)
+        else:
+            self._active_group = None
+            self.target = name if name in self.streams else None
         self.duck_goal = DUCK_LEVEL if ducked else 1.0
 
-    def update(self, dt=None) -> None:
+    def update(self, dt: Optional[float] = None) -> None:
         if not self.ready:
             self._load()
             if not self.ready:
                 return
-        dt = pr.get_frame_time() if dt is None else dt
-        self.duck += (self.duck_goal - self.duck) * (1.0 - math.exp(-dt * DUCK_SPEED))
+        raw_dt = pr.get_frame_time() if dt is None else dt
+        step = max(0.0, min(float(raw_dt), 0.1))
+        self.duck += (self.duck_goal - self.duck) * (1.0 - math.exp(-step * DUCK_SPEED))
+        master = volume.effective_music()
         for name, m in self.streams.items():
+            grp = _group_of(name)
             goal = 1.0 if self.target == name else 0.0
             cur = self.level[name]
             if cur < goal:
-                cur = min(goal, cur + dt / FADE_IN[name])
+                cur = min(goal, cur + step / max(0.05, FADE_IN.get(grp, 1.5)))
             elif cur > goal:
-                cur = max(goal, cur - dt / FADE_OUT[name])
+                cur = max(goal, cur - step / max(0.05, FADE_OUT.get(grp, 1.0)))
             self.level[name] = cur
             if cur > 0.0:
                 if not self.playing[name]:
                     pr.play_music_stream(m)
                     self.playing[name] = True
-                pr.set_music_volume(m, cur * TRACKS[name] * self.duck * self.master)
+                base_vol = TRACK_VOL.get(name, GROUP_VOL[grp])
+                pr.set_music_volume(m, cur * base_vol * self.duck * master)
                 pr.update_music_stream(m)
             elif self.playing[name]:
                 pr.stop_music_stream(m)
                 self.playing[name] = False
+
+    def unload(self) -> None:
+        for name, m in list(self.streams.items()):
+            if self.playing.get(name):
+                pr.stop_music_stream(m)
+            pr.unload_music_stream(m)
+        self.streams.clear()
+        self.groups = {"menu": [], "combat": []}
+        self.level.clear()
+        self.playing.clear()
+        self.target = None
+        self._active_group = None
+        self._last_pick = {"menu": None, "combat": None}
+        self.ready = False
 
 
 bgm = Bgm()

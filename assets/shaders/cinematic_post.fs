@@ -29,6 +29,8 @@ uniform float u_lensFlare;         // 0..1 physical camera lens sunlight artifac
 uniform vec2 u_sunScreenUV;        // Sun position in screen UV [0,1]
 uniform float u_sunVisible;        // 0..1 visibility when sun is in front of camera
 uniform vec3 u_sunColor;           // Sunlight tint for physical lens veiling glare
+uniform float u_rainLens;          // 0..1 subtle peripheral camera-lens rainwater droplets (Sea combat)
+uniform float u_time;
 
 const vec2 BOKEH8[8] = vec2[8](
     vec2( 1.000,  0.000), vec2( 0.707,  0.707),
@@ -110,6 +112,43 @@ float hexBokeh(vec2 p, float rad, float soft) {
     return 1.0 - smoothstep(rad - soft, rad + soft, d);
 }
 
+// Peripheral camera-lens sliding rainwater droplets (returns xy = refractive normal offset, z = droplet rim glint)
+float _lensHash(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+vec3 _lensDropLayer(vec2 uv, float t, vec2 grid) {
+    vec2 st = uv * grid;
+    vec2 id = floor(st);
+    float n = _lensHash(id);
+    // Keep droplets sparse, tiny, and organic (only ~22% of outer peripheral cells)
+    if (n < 0.78) return vec3(0.0);
+    float tt = t * (0.16 + 0.15 * fract(n * 17.3)) + n * 6.28318;
+    float cyc = fract(tt * 0.20);
+    vec2 gv = fract(st) - 0.5;
+
+    // Gentle organic wiggle as the bead slides slowly downward on the lens
+    float xOff = (fract(n * 31.7) - 0.5) * 0.44 + sin(uv.y * 16.0 + n * 19.0) * 0.04;
+    float yOff = 0.36 - cyc * 0.72;
+    vec2 d = (gv - vec2(xOff, yOff)) * vec2(1.0, 1.28);
+    float r = length(d);
+    float dropR = mix(0.055, 0.095, fract(n * 53.1));
+    float life = smoothstep(0.0, 0.14, cyc) * (1.0 - smoothstep(0.76, 1.0, cyc));
+    // Soft out-of-focus convex lens bead (no artificial hollow bubble outline!)
+    float mask = smoothstep(dropR, dropR * 0.15, r) * life;
+
+    // Subtle drying trail behind the sliding bead
+    float above = smoothstep(yOff, yOff + 0.20, gv.y) * (1.0 - smoothstep(yOff + 0.20, yOff + 0.40, gv.y));
+    float trail = exp(-pow((gv.x - xOff) / (dropR * 0.30), 2.0)) * above * life * 0.24;
+
+    vec2 nrm = (d / max(dropR, 1e-4)) * mask + vec2((gv.x - xOff) * 2.0, 0.0) * trail;
+    // Tiny directional upper-left pinpoint specular dot on the convex water meniscus (never a 360-deg bubble circle)
+    float specDot = exp(-dot(d - vec2(-dropR * 0.28, dropR * 0.30), d - vec2(-dropR * 0.28, dropR * 0.30)) / (dropR * dropR * 0.18)) * mask;
+    return vec3(nrm, specDot);
+}
+
 void main() {
     // Smooth cinematic letterbox bars during intro & ultimate activations
     if (u_letterbox > 0.002) {
@@ -141,6 +180,27 @@ void main() {
     }
     if (u_useRtHalf != 0) {
         hdr = applyRtHalf(hdr, fragTexCoord);
+    }
+
+    // Subtle peripheral camera-lens rainwater droplets in Sea combat (center combat area stays 100% clear!)
+    if (u_rainLens > 0.005) {
+        float aspectL = u_resolution.x / max(u_resolution.y, 1.0);
+        float edgeR = length(centered * vec2(aspectL, 1.0));
+        float edgeMask = smoothstep(0.42, 0.78, edgeR) * clamp(u_rainLens, 0.0, 1.0);
+        if (edgeMask > 0.005) {
+            vec2 luv = vec2(fragTexCoord.x * aspectL, fragTexCoord.y);
+            vec3 d1 = _lensDropLayer(luv, u_time, vec2(6.5, 4.2));
+            vec3 d2 = _lensDropLayer(luv + vec2(2.7, 1.4), u_time * 1.15, vec2(10.5, 6.8));
+            vec2 refractOff = (d1.xy * 0.015 + d2.xy * 0.009) * edgeMask;
+            float dropCov = clamp((length(d1.xy) + length(d2.xy) * 0.75) * edgeMask, 0.0, 1.0);
+            if (dropCov > 0.008) {
+                vec2 ruv = clamp(fragTexCoord - refractOff, vec2(0.002), vec2(0.998));
+                vec3 refrCol = texture(texture0, ruv).rgb;
+                hdr = mix(hdr, refrCol * 1.06, dropCov * 0.72);
+                float rimGlint = (d1.z + d2.z * 0.75) * edgeMask;
+                hdr += u_sunColor * (rimGlint * 0.14);
+            }
+        }
     }
 
     vec3 bloom = texture(u_bloomTex, fragTexCoord).rgb;

@@ -21,8 +21,9 @@ from ..game.pieces import ALL_GLYPHS
 
 log = logging.getLogger("xianqi.fonts")
 
-CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌龍"
+CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌龍禁止超越"
 UI_EXTRA = "·•—–←→↑↓★◆◇×…“”‘’°‹›"
+BARRIER_CJK = "禁止超越"
 
 _WIN = os.environ.get("WINDIR", "C:/Windows")
 _FONTS = os.path.join(_WIN, "Fonts")
@@ -42,6 +43,21 @@ CJK_CANDIDATES = [
     "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
     "/usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc",
     os.path.join(_FONTS, "NotoSerifCJK-Bold.ttc"),
+]
+
+# Google Noto Sans Mono CJK Bold (face 8 = Noto Sans Mono CJK TC Bold inside NotoSansCJK-Bold.ttc).
+MONO_CJK_CANDIDATES: list[tuple[str, int]] = [
+    (os.path.join(config.FONT_DIR, "NotoSansMonoCJKtc-Bold.otf"), 0),
+    (os.path.join(config.FONT_DIR, "NotoSansMonoCJK-Bold.otf"), 0),
+    (os.path.join(config.FONT_DIR, "NotoSansMonoCJK-Bold.ttf"), 0),
+    (os.path.join(config.FONT_DIR, "NotoSansCJK-Bold.ttc"), 8),
+    ("/usr/share/fonts/noto/NotoSansCJK-Bold.ttc", 8),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 8),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc", 8),
+    ("/usr/share/fonts/noto/NotoSansCJK-Regular.ttc", 8),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 8),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 8),
+    (os.path.join(_FONTS, "NotoSansCJK-Bold.ttc"), 8),
 ]
 
 GLYPH_CANDIDATES = CJK_CANDIDATES
@@ -80,27 +96,36 @@ class FontSet:
     cjk: object
     button: object
     _buffers: list
+    mono_cjk: object = None
 
     def unload(self) -> None:
-        for f in (self.title, self.ui, self.glyph, self.cjk, self.button):
-            if f is not None and f.texture.id != rl.get_font_default().texture.id:
+        default_id = rl.get_font_default().texture.id
+        seen: set[int] = {default_id}
+        for f in (self.title, self.ui, self.glyph, self.cjk, self.button, self.mono_cjk):
+            if f is not None and f.texture.id not in seen:
+                seen.add(f.texture.id)
                 rl.unload_font(f)
 
 
-def _load(paths: list[str], size: int, codepoints: list[int], keep: list, pixel: bool = False) -> Optional[object]:
+def _load(paths, size: int, codepoints: list[int], keep: list, pixel: bool = False) -> Optional[object]:
     cp_arr = ffi.new("int[]", codepoints)
-    for path in paths:
+    min_glyphs = min(10, max(1, len(codepoints)))
+    for entry in paths:
+        if isinstance(entry, tuple):
+            path, face_index = entry
+        else:
+            path, face_index = entry, 0
         if not os.path.isfile(path):
             continue
         try:
             with open(path, "rb") as fh:
-                data = _ttc_to_ttf(fh.read())
+                data = _ttc_to_ttf(fh.read(), index=face_index)
         except OSError:
             continue
         buf = ffi.new("unsigned char[]", data)
         font = rl.load_font_from_memory(".ttf", ffi.cast("unsigned char *", buf), len(data), size,
                                         ffi.cast("int *", cp_arr), len(codepoints))
-        if font.texture.id == 0 or font.texture.id == rl.get_font_default().texture.id or font.glyphCount < 10:
+        if font.texture.id == 0 or font.texture.id == rl.get_font_default().texture.id or font.glyphCount < min_glyphs:
             continue
         keep.append(buf)
         if pixel:
@@ -109,7 +134,7 @@ def _load(paths: list[str], size: int, codepoints: list[int], keep: list, pixel:
         else:
             rl.gen_texture_mipmaps(font.texture)
             rl.set_texture_filter(font.texture, rl.TEXTURE_FILTER_BILINEAR)
-        log.info("loaded font %s @%dpx", os.path.basename(path), size)
+        log.info("loaded font %s (face %d) @%dpx", os.path.basename(path), face_index, size)
         return font
     return None
 
@@ -133,7 +158,11 @@ def load_fonts(extra_ui_text: str = "") -> FontSet:
     glyph_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA, latin=False) + [32]
     glyph = _load(GLYPH_CANDIDATES, 256, glyph_cps, keep) or cjk
 
-    font_set = FontSet(title=title, ui=ui, glyph=glyph, cjk=cjk, button=button, _buffers=keep)
+    # Google Noto Sans Mono CJK Bold for holographic barrier warning bands ("禁止超越")
+    mono_cps = _codepoints(BARRIER_CJK, latin=True)
+    mono_cjk = _load(MONO_CJK_CANDIDATES, 112, mono_cps, keep) or cjk
+
+    font_set = FontSet(title=title, ui=ui, glyph=glyph, cjk=cjk, button=button, _buffers=keep, mono_cjk=mono_cjk)
     from .widgets import set_cjk_font, set_ui_font
     set_cjk_font(cjk)
     set_ui_font(ui if ui is not default else None)

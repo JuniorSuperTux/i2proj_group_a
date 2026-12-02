@@ -9,10 +9,11 @@ import pyray as rl
 from raylib import rl as C
 
 from ..combat.mathx import add, compose, cross, length, mul, norm, scale, sub, translate, xform_point
-from ..game.pieces import Side
-from ..render.assets import _blend_separate
+from ..game.pieces import Kind, Side
+from ..render.assets import _blend_separate, _pil_to_texture
 from ..render.combat_vfx import Particle
 from ..render.gl import GpuMesh, MeshData, ShaderProgram, render_to_texture
+from ..render.piece_icons import build_back_emblem_icon_image
 
 EMBLEM_SIZE = 0.58
 BACK_OFFSET = (0.0, 1.37, -0.35)
@@ -21,6 +22,9 @@ TEX_SZ = 512
 EMBLEM_TRANSITION_START_SEC = 6.50
 EMBLEM_TRANSITION_DUR_SEC = 0.65
 EMBLEM_TRANSITION_END_SEC = EMBLEM_TRANSITION_START_SEC + EMBLEM_TRANSITION_DUR_SEC
+EMBLEM_FLASH_RAMP_SEC = 0.08
+EMBLEM_FLASH_DUR_SEC = 0.48
+ORBIT_SPARK_COUNT = 16
 
 
 def overhead_emblem_dissolve(fight_t: float) -> float:
@@ -42,6 +46,20 @@ def back_emblem_progress(phase: str, fight_t: float, intro_skip: bool) -> float:
         return 0.0
     u = (fight_t - EMBLEM_TRANSITION_START_SEC) / EMBLEM_TRANSITION_DUR_SEC
     return u * u * (3.0 - 2.0 * u)
+
+
+def back_emblem_flash(phase: str, fight_t: float, intro_skip: bool) -> float:
+    """Lock-in flash intensity [0, 1] peaking right as overhead text finishes transforming into the back emblem."""
+    if intro_skip or phase not in ("fight", "result", "done"):
+        return 0.0
+    dt_end = fight_t - EMBLEM_TRANSITION_END_SEC
+    if -EMBLEM_FLASH_RAMP_SEC <= dt_end < 0.0:
+        u = (dt_end + EMBLEM_FLASH_RAMP_SEC) / EMBLEM_FLASH_RAMP_SEC
+        return u * u
+    if 0.0 <= dt_end < EMBLEM_FLASH_DUR_SEC:
+        u = dt_end / EMBLEM_FLASH_DUR_SEC
+        return (1.0 - u) ** 1.6
+    return 0.0
 
 
 def _build_emblem_quad() -> GpuMesh:
@@ -87,8 +105,9 @@ class BackEmblemRenderer:
         self.mesh = _build_emblem_quad()
         self.mat = rl.load_material_default()
         self.mat.shader = self.shader.shader
-        self._textures: dict[str, object] = {}
+        self._textures: dict[object, object] = {}
         self._sand_accum: float = 0.0
+        self._orbit_accum: float = 0.0
 
     def unload(self) -> None:
         self.mesh.unload()
@@ -119,6 +138,15 @@ class BackEmblemRenderer:
         tex = render_to_texture(TEX_SZ, TEX_SZ, draw, mipmaps=True, flip=True)
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
         self._textures[glyph] = tex
+        return tex
+
+    def _icon_emblem_texture(self, kind: Kind):
+        key = ("icon", kind)
+        tex = self._textures.get(key)
+        if tex is not None:
+            return tex
+        tex = _pil_to_texture(build_back_emblem_icon_image(kind, TEX_SZ), mipmaps=True)
+        self._textures[key] = tex
         return tex
 
     @staticmethod
@@ -286,7 +314,138 @@ class BackEmblemRenderer:
             C.EndShaderMode()
         C.EndBlendMode()
 
-    def draw(self, state, fighters: dict, t: float, form: float, view_pos=None) -> None:
+    def trigger_lock_flash(self, vfx, fighters: dict, sound=None) -> None:
+        """Fire a kinetic lock-in flash burst (light, gel body surge, radial sand-sparks) on completion."""
+        triggered = False
+        for side, fighter in fighters.items():
+            rig = fighter.rig
+            if not rig.visible or rig.shatter > 0.5:
+                continue
+            triggered = True
+            sc = rig.scale
+            center = self.emblem_center(rig)
+            fwd = rig.forward()
+            right = norm((-fwd[2], 0.0, fwd[0]))
+            up = (0.0, 1.0, 0.0)
+            is_red = side is Side.RED
+            flash_col = (1.0, 0.55, 0.36) if is_red else (0.45, 0.94, 1.0)
+            spark_pal = ((255, 232, 165), (255, 86, 108)) if is_red else ((225, 254, 255), (42, 232, 255))
+
+            if hasattr(vfx, "flash"):
+                vfx.flash(center, flash_col, 26.0, 0.28)
+            if hasattr(fighter, "hit_flash"):
+                fighter.hit_flash = max(float(fighter.hit_flash), 0.72)
+
+            # Radial sand-spark burst in the emblem plane
+            for i in range(24):
+                ang = (2.0 * math.pi * i / 24.0) + random.uniform(-0.14, 0.14)
+                ca, sa = math.cos(ang), math.sin(ang)
+                rad_dir = add(mul(right, ca), mul(up, sa))
+                r0 = random.uniform(0.10, 0.24) * sc
+                pos = add(center, mul(rad_dir, r0))
+                spd = random.uniform(1.8, 4.2) * sc
+                vel = add(mul(rad_dir, spd), mul(fwd, -random.uniform(0.15, 0.65) * sc))
+                life = random.uniform(0.24, 0.44)
+                vfx.particles.append(
+                    Particle(pos, vel, life, life, random.uniform(0.022, 0.044) * sc,
+                             spark_pal[i & 1], "ember", grow=-0.035, gravity=0.35)
+                )
+
+        if triggered and sound is not None and hasattr(sound, "play"):
+            sound.play("clash", 0.34, pitch=1.42)
+
+    def emit_ambient_aura(self, vfx, fighters: dict, form: float, t: float, dt: float) -> None:
+        """Emit continuous orbiting sand-spark embers shedding along active back emblems."""
+        if form <= 0.25 or dt <= 0.0:
+            self._orbit_accum = 0.0
+            return
+        if len(vfx.particles) >= 880:
+            return
+        strength = min(1.0, (form - 0.25) / 0.75)
+        self._orbit_accum += dt * 20.0 * strength
+        orbit_n = int(self._orbit_accum)
+        self._orbit_accum -= orbit_n
+        if orbit_n <= 0:
+            return
+
+        for side, fighter in fighters.items():
+            rig = fighter.rig
+            if not rig.visible or rig.shatter > 0.5:
+                continue
+            sc = rig.scale
+            center = self.emblem_center(rig)
+            fwd = rig.forward()
+            right = norm((-fwd[2], 0.0, fwd[0]))
+            up = (0.0, 1.0, 0.0)
+            is_red = side is Side.RED
+            spark_pal = ((255, 224, 140), (255, 76, 98)) if is_red else ((212, 252, 255), (36, 228, 255))
+
+            # Tangential orbiting sand-spark embers shedding along the halo
+            for i in range(orbit_n):
+                ang = (t * 2.4 + random.uniform(0.0, 2.0 * math.pi))
+                ca, sa = math.cos(ang), math.sin(ang)
+                r = random.uniform(0.22, 0.31) * sc
+                rad_dir = add(mul(right, ca), mul(up, sa))
+                tang_dir = add(mul(right, -sa), mul(up, ca))
+                pos = add(add(center, mul(rad_dir, r)), mul(fwd, random.uniform(-0.05, 0.04) * sc))
+                vel = add(
+                    add(mul(tang_dir, random.uniform(0.75, 1.45) * sc), mul(rad_dir, random.uniform(-0.10, 0.20) * sc)),
+                    (0.0, random.uniform(0.08, 0.30) * sc, 0.0),
+                )
+                life = random.uniform(0.26, 0.48)
+                vfx.particles.append(
+                    Particle(pos, vel, life, life, random.uniform(0.015, 0.032) * sc,
+                             spark_pal[i & 1], "ember", grow=-0.025, gravity=-0.12)
+                )
+
+    def _draw_orbiting_sparks(self, entries: list[tuple], view_pos, t: float, form: float, flash: float) -> None:
+        """Draw crisp additive sand-spark glints smoothly orbiting around each fighter's back emblem."""
+        if view_pos is None or form <= 0.12 or not entries:
+            return
+        vis = min(1.0, (form - 0.12) / 0.55)
+        C.BeginBlendMode(C.BLEND_ADDITIVE)
+        C.rlSetTexture(0)
+        C.rlBegin(rl.RL_QUADS)
+        for side, fighter, xform, _tex, seed, fade, _core, _glow, _accent in entries:
+            if fade <= 0.01:
+                continue
+            sc = fighter.rig.scale
+            is_red = side is Side.RED
+            pal = ((255, 232, 160), (255, 92, 112)) if is_red else ((220, 254, 255), (40, 232, 255))
+            for k in range(ORBIT_SPARK_COUNT):
+                fk = float(k)
+                dir_sign = 1.0 if (k % 3 != 0) else -0.78
+                speed = (1.35 + 0.45 * math.sin(fk * 2.17 + seed)) * dir_sign
+                ang = t * speed + fk * (2.0 * math.pi / ORBIT_SPARK_COUNT) + seed * 1.9
+                r = 0.44 + 0.075 * math.sin(t * 2.2 + fk * 1.7) + flash * 0.14
+                lx = math.cos(ang) * r
+                ly = math.sin(ang) * r
+                lz = 0.055 * math.sin(t * 3.1 + fk * 2.4)
+                pos = xform_point(xform, (lx, ly, lz))
+                to_cam = norm(sub(view_pos, pos))
+                right = norm(cross((0.0, 1.0, 0.0), to_cam))
+                if length(right) < 1e-4:
+                    right = (1.0, 0.0, 0.0)
+                up = cross(to_cam, right)
+                twinkle = 0.48 + 0.52 * max(0.0, math.sin(t * 6.5 + fk * 3.1 + seed))
+                sz = (0.015 + 0.014 * twinkle + flash * 0.018) * sc
+                alpha = int(min(255.0, 255.0 * fade * vis * (0.45 + 0.55 * twinkle + flash * 0.5)))
+                cr, cg, cb = pal[k & 1]
+                # Diamond spark glint aligned to camera
+                p_top = add(pos, mul(up, sz * 1.35))
+                p_bot = sub(pos, mul(up, sz * 1.35))
+                p_r = add(pos, mul(right, sz))
+                p_l = sub(pos, mul(right, sz))
+                C.rlColor4ub(cr, cg, cb, alpha)
+                C.rlVertex3f(*p_top)
+                C.rlVertex3f(*p_r)
+                C.rlVertex3f(*p_bot)
+                C.rlVertex3f(*p_l)
+        C.rlEnd()
+        C.EndBlendMode()
+
+    def draw(self, state, fighters: dict, t: float, form: float, view_pos=None, flash: float = 0.0,
+             piece_style: str = "text") -> None:
         if form <= 0.005:
             return
         active = {
@@ -303,9 +462,11 @@ class BackEmblemRenderer:
         sh = self.shader
         sh.set_float("u_time", t)
         sh.set_float("u_form", form)
+        sh.set_float("u_flash", max(0.0, min(1.0, float(flash))))
         alpha = min(1.0, form * 2.4)
 
-        rl.begin_blend_mode(rl.BLEND_ALPHA)
+        use_icon = str(piece_style).lower() == "icon"
+        entries = []
         for side, fighter in active.items():
             fade = alpha * max(0.0, 1.0 - fighter.rig.shatter * 2.0)
             if fade <= 0.005:
@@ -315,14 +476,44 @@ class BackEmblemRenderer:
             core_col = (1.0, 0.86, 0.68) if is_red else (0.82, 0.99, 1.0)
             glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
             accent_col = (1.0, 0.72, 0.22) if is_red else (0.42, 0.62, 1.0)
-            tex = self._emblem_texture(state.fighters[side].stats.glyph(side))
-            self.mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = tex
-            sh.set_float("u_seed", seed)
-            sh.set_float("u_alpha", fade)
-            sh.set_vec("u_coreColor", core_col)
-            sh.set_vec("u_glowColor", glow_col)
-            sh.set_vec("u_accentColor", accent_col)
+            stats = state.fighters[side].stats
+            tex = self._icon_emblem_texture(stats.kind) if use_icon else self._emblem_texture(stats.glyph(side))
             xform = self.emblem_transform(fighter.rig, t, seed, form)
-            self.mesh.draw(self.mat, xform)
+            entries.append((side, fighter, xform, tex, seed, fade, core_col, glow_col, accent_col))
+
+        if not entries:
+            C.rlEnableBackfaceCulling()
+            return
+
+        def _draw_entries() -> None:
+            for _side, _fighter, xform, tex, seed, fade, core_col, glow_col, accent_col in entries:
+                self.mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = tex
+                sh.set_float("u_seed", seed)
+                sh.set_float("u_alpha", fade)
+                sh.set_vec("u_coreColor", core_col)
+                sh.set_vec("u_glowColor", glow_col)
+                sh.set_vec("u_accentColor", accent_col)
+                self.mesh.draw(self.mat, xform)
+
+        # Pass 1: Back-of-fighter view (gl_FrontFacing) with depth test disabled so capes/shields/packs
+        # never slice across the emblem.
+        C.rlDrawRenderBatchActive()
+        C.rlDisableDepthTest()
+        try:
+            sh.set_float("u_occludedPass", 1.0)
+            rl.begin_blend_mode(rl.BLEND_ALPHA)
+            _draw_entries()
+            rl.end_blend_mode()
+        finally:
+            C.rlDrawRenderBatchActive()
+            C.rlEnableDepthTest()
+
+        # Pass 2: Front-of-fighter view (!gl_FrontFacing) with normal depth testing so the torso occludes it.
+        sh.set_float("u_occludedPass", 0.0)
+        rl.begin_blend_mode(rl.BLEND_ALPHA)
+        _draw_entries()
         rl.end_blend_mode()
+
+        # Additive orbiting sand-spark glints circling the emblem halo.
+        self._draw_orbiting_sparks(entries, view_pos, t, form, max(0.0, min(1.0, float(flash))))
         C.rlEnableBackfaceCulling()

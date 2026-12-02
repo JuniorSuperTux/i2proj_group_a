@@ -34,6 +34,9 @@ def _parse_glb_materials(path: str) -> list[dict]:
             out.append({
                 "name": mat.get("name", ""),
                 "has_albedo": 1 if "baseColorTexture" in pbr else 0,
+                "has_mr": 1 if "metallicRoughnessTexture" in pbr else 0,
+                "has_normal": 1 if "normalTexture" in mat else 0,
+                "has_emissive": 1 if "emissiveTexture" in mat else 0,
                 "metallic": float(pbr.get("metallicFactor", 0.25)),
                 "roughness": float(pbr.get("roughnessFactor", 0.60)),
                 "emissive": (float(em[0]) * em_str, float(em[1]) * em_str, float(em[2]) * em_str),
@@ -98,6 +101,95 @@ def load_backdrop_bundle(assets, arena: Arena, env=None) -> dict | None:
     return bundle
 
 
+def load_board_backdrop_bundle(assets, env) -> dict | None:
+    """Load & cache the bespoke colossal outer-world static + rotating GLBs for the chessboard."""
+    env_val = env.value if hasattr(env, "value") else str(env).lower()
+    cache = getattr(assets, "_backdrop_bundles", None)
+    if cache is None:
+        cache = {}
+        assets._backdrop_bundles = cache
+    cache_key = ("board", env_val)
+    if cache_key in cache:
+        return cache[cache_key]
+    bdir = os.path.join(config.ASSET_DIR, "models", "backdrops")
+    sh = getattr(assets, "backdrop_sh", None)
+    static_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_board_{env_val}.glb"), sh)
+    rot_m = _load_single_backdrop(os.path.join(bdir, f"backdrop_board_{env_val}_rot.glb"), sh)
+    if static_m is None and rot_m is None:
+        return None
+    bundle = {"static": static_m, "rot": rot_m}
+    cache[cache_key] = bundle
+    return bundle
+
+
+def load_board_sanctuary_model(assets, env) -> dict | None:
+    """Load & cache the sculpted floating sanctuary undercarriage & corner lanterns for the board."""
+    env_val = env.value if hasattr(env, "value") else str(env).lower()
+    cache = getattr(assets, "_board_sanctuaries", None)
+    if cache is None:
+        cache = {}
+        assets._board_sanctuaries = cache
+    if env_val in cache:
+        return cache[env_val]
+    path = os.path.join(config.ASSET_DIR, "models", "board", f"board_sanctuary_{env_val}.glb")
+    part = _load_single_backdrop(path, getattr(assets, "arena_pbr", None))
+    if part is not None:
+        m = part["model"]
+        seen_tex: set[int] = set()
+        for mi in range(m.materialCount):
+            for slot in (C.MATERIAL_MAP_ALBEDO, C.MATERIAL_MAP_METALNESS, C.MATERIAL_MAP_NORMAL, C.MATERIAL_MAP_EMISSION):
+                tex = m.materials[mi].maps[slot].texture
+                if tex.id > 1 and tex.id not in seen_tex:
+                    seen_tex.add(tex.id)
+                    rl.gen_texture_mipmaps(tex)
+                    C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+                    C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
+                    C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
+    cache[env_val] = part
+    return part
+
+
+def draw_board_sanctuary_model(assets, part: dict | None, depth_only: bool = False,
+                               y_offset: float = 0.0, emissive_boost: float = 1.0,
+                               core_emissive: tuple[float, float, float] | None = None) -> None:
+    """Draw the sculpted floating sanctuary pedestal & corner lanterns using arena_pbr."""
+    if part is None:
+        return
+    m = part["model"]
+    xform = rl.matrix_translate(0.0, y_offset, 0.0) if abs(y_offset) > 1e-4 else rl.matrix_identity()
+    if depth_only:
+        for i in range(m.meshCount):
+            C.DrawMesh(m.meshes[i], assets.depth_mat, xform)
+        return
+    sh = getattr(assets, "arena_pbr", None)
+    use_pbr = sh is not None and sh.valid
+    pmap = part["mat_props"]
+    order = part.get("mesh_order", range(m.meshCount))
+    last_m = -1
+    for i in order:
+        m_idx = m.meshMaterial[i]
+        if use_pbr and m_idx != last_m:
+            last_m = m_idx
+            pr = pmap.get(m_idx)
+            if pr is not None:
+                mat_maps = m.materials[m_idx].maps
+                sh.set_int("u_hasAlbedoMap", 1 if (pr["has_albedo"] and mat_maps[C.MATERIAL_MAP_ALBEDO].texture.id > 1) else 0)
+                sh.set_int("u_hasMRMap", 1 if (pr.get("has_mr", 0) and mat_maps[C.MATERIAL_MAP_METALNESS].texture.id > 1) else 0)
+                sh.set_int("u_hasNormalMap", 1 if (pr.get("has_normal", 0) and mat_maps[C.MATERIAL_MAP_NORMAL].texture.id > 1) else 0)
+                sh.set_int("u_hasEmissiveMap", 1 if (pr.get("has_emissive", 0) and mat_maps[C.MATERIAL_MAP_EMISSION].texture.id > 1) else 0)
+                sh.set_float("u_metallic", pr["metallic"])
+                sh.set_float("u_roughness", pr["roughness"])
+                em = pr["emissive"]
+                is_core = "core" in pr.get("name", "").lower()
+                if core_emissive is not None and is_core:
+                    em = core_emissive
+                elif emissive_boost != 1.0 and (em[0] > 0.01 or em[1] > 0.01 or em[2] > 0.01):
+                    boost = emissive_boost if is_core else (1.0 + (emissive_boost - 1.0) * 0.35)
+                    em = (em[0] * boost, em[1] * boost, em[2] * boost)
+                sh.set_vec("u_emissiveFactor", em)
+        C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
+
+
 def load_arena_lights_model(assets, env, arena: Arena) -> dict | None:
     """Load & cache themed 3D arena light fixtures (`assets/models/lights/lights_{slug}_{env}.glb`)."""
     slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
@@ -126,7 +218,7 @@ def load_arena_lights_model(assets, env, arena: Arena) -> dict | None:
 
 
 def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False, t: float = 0.0) -> None:
-    """Draw themed 3D light fixtures using arena_pbr and wavering 3D flame_sh for fire tongues."""
+    """Draw opaque themed 3D light fixtures using arena_pbr (3D fire tongues render in transparent pass)."""
     if part is None:
         return
     m = part["model"]
@@ -140,20 +232,12 @@ def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False,
         return
     sh = getattr(assets, "arena_pbr", None)
     use_pbr = sh is not None and sh.valid
-    flame_sh = getattr(assets, "flame_sh", None)
-    if flame_sh is not None and flame_sh.valid and flame_mats:
-        flame_sh.set_float("u_time", t)
-        flame_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
     pmap = part["mat_props"]
     order = part.get("mesh_order", range(m.meshCount))
     last_m = -1
     for i in order:
         m_idx = m.meshMaterial[i]
         if m_idx in flame_mats:
-            rl.rl_disable_backface_culling()
-            C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
-            rl.rl_enable_backface_culling()
-            last_m = -1
             continue
         if use_pbr and m_idx != last_m:
             last_m = m_idx
@@ -169,8 +253,36 @@ def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False,
         C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
 
-def draw_sky_pillar_beams(assets, t: float = 0.0) -> None:
+def draw_arena_lights_flames(assets, part: dict | None, view_pos, t: float = 0.0) -> None:
+    """Draw volumetric translucent 3D flames for arena braziers, censers & war-pyres in transparent pass."""
+    if part is None:
+        return
+    flame_mats = part.get("flame_mats", ())
+    flame_sh = getattr(assets, "flame_sh", None)
+    if not flame_mats or flame_sh is None or not flame_sh.valid:
+        return
+    m = part["model"]
+    xform = rl.matrix_identity()
+    flame_sh.set_float("u_time", t)
+    flame_sh.set_vec("u_viewPos", view_pos)
+    flame_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
+    rl.rl_disable_backface_culling()
+    rl.begin_blend_mode(rl.BLEND_ALPHA)
+    for i in part.get("mesh_order", range(m.meshCount)):
+        m_idx = m.meshMaterial[i]
+        if m_idx in flame_mats:
+            C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
+    rl.end_blend_mode()
+    rl.rl_enable_backface_culling()
+
+
+def draw_sky_pillar_beams(assets, t: float = 0.0, fade: float = 1.0) -> None:
     """Draw 6 volumetric additive light beams shooting from the Sky Palace obelisk tops up to the sky dome."""
+    fade = max(0.0, min(1.0, float(fade)))
+    if fade <= 0.005:
+        return
     sh = getattr(assets, "light_beam", None)
     mesh = getattr(assets, "sky_beam_mesh", None)
     mat = getattr(assets, "sky_beam_mat", None)
@@ -182,19 +294,21 @@ def draw_sky_pillar_beams(assets, t: float = 0.0) -> None:
     sh.set_float("u_yMax", 195.60)
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
 
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     rl.rl_disable_backface_culling()
     # Layer 1: Wide soft cyan-azure celestial light shaft
     sh.set_vec("u_beamColor", (0.24, 0.76, 1.00))
     sh.set_vec("u_coreColor", (0.86, 0.95, 1.00))
-    sh.set_float("u_beamIntensity", 0.56)
+    sh.set_float("u_beamIntensity", 0.56 * fade)
     for px, py, pz in SKY_PALACE_PILLAR_TOPS:
         xf = rl.matrix_multiply(rl.matrix_scale(0.92, 1.0, 0.92), rl.matrix_translate(px, py - 0.05, pz))
         mesh.draw(mat, xf)
     # Layer 2: Tight blazing white-gold-cyan inner laser core
     sh.set_vec("u_beamColor", (0.52, 0.90, 1.00))
     sh.set_vec("u_coreColor", (1.00, 0.94, 0.74))
-    sh.set_float("u_beamIntensity", 0.92)
+    sh.set_float("u_beamIntensity", 0.92 * fade)
     for px, py, pz in SKY_PALACE_PILLAR_TOPS:
         xf = rl.matrix_multiply(rl.matrix_scale(0.40, 1.0, 0.40), rl.matrix_translate(px, py - 0.05, pz))
         mesh.draw(mat, xf)
@@ -202,10 +316,71 @@ def draw_sky_pillar_beams(assets, t: float = 0.0) -> None:
     rl.end_blend_mode()
 
 
-def draw_arena_light_halos(cam, puff_tex, light_pos, light_col) -> None:
-    """Soft additive volumetric halos around active lanterns, braziers, pillar orbs, jellyfish & planets."""
-    if not light_pos:
+def draw_sea_board_light_rays(assets, light_pos, light_col, t: float = 0.0, fade: float = 1.0) -> None:
+    """Cast luminous volumetric light rays inward across the Sea chessboard from the 8 corner shrine lanterns."""
+    fade = max(0.0, min(1.0, float(fade)))
+    if not light_pos or fade <= 0.005:
         return
+    sh = getattr(assets, "board_ray", None)
+    mesh = getattr(assets, "board_ray_mesh", None)
+    mat = getattr(assets, "board_ray_mat", None)
+    if sh is None or not sh.valid or mesh is None or mat is None:
+        return
+
+    sh.set_vec("u_viewPos", assets.cam_view_pos)
+    sh.set_float("u_time", t)
+    sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    rl.rl_disable_backface_culling()
+    for idx, ((lx, ly, lz, _rad), (r, g, b, inten)) in enumerate(zip(light_pos, light_col)):
+        # Aim each corner lantern's volumetric ray inward across its plateau's squares & pieces
+        tgt_x = 4.0
+        tgt_z = -1.85 if idx < 4 else -8.15
+        tgt_y = 0.04
+        dx, dy, dz = tgt_x - lx, tgt_y - ly, tgt_z - lz
+        L_dir = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+        dx, dy, dz = dx / L_dir, dy / L_dir, dz / L_dir
+        # Orient +Y cone axis onto (dx, dy, dz): axis = (0,1,0) x D = (dz, 0, -dx)
+        ax_len = math.hypot(dz, dx)
+        if ax_len > 1e-5:
+            ang = math.acos(max(-1.0, min(1.0, dy)))
+            rot_m = rl.matrix_rotate(rl.Vector3(dz / ax_len, 0.0, -dx / ax_len), ang)
+        else:
+            rot_m = rl.matrix_identity()
+        trans_m = rl.matrix_translate(lx, ly, lz)
+        rt_m = rl.matrix_multiply(rot_m, trans_m)
+
+        # Warm yellowish lantern rays illuminating the Sea board corners without washing out the board
+        core_col = (1.00, 0.93, 0.68)
+        strength = fade * min(1.15, 0.42 + 0.38 * inten)
+        sh.set_vec("u_rayColor", (r, g, b))
+        sh.set_vec("u_coreColor", core_col)
+        sh.set_float("u_phase", idx * 1.37)
+
+        # Layer 1: Soft warm-yellowish haze cone skimming across the corner squares
+        sh.set_float("u_rayIntensity", 0.095 * strength)
+        xf_wide = rl.matrix_multiply(rl.matrix_scale(0.92, 3.65, 0.92), rt_m)
+        mesh.draw(mat, xf_wide)
+
+        # Layer 2: Delicate warm inner light shaft beaming from the lantern bulb
+        sh.set_float("u_rayIntensity", 0.155 * strength)
+        xf_core = rl.matrix_multiply(rl.matrix_scale(0.34, 2.80, 0.34), rt_m)
+        mesh.draw(mat, xf_core)
+
+    rl.rl_enable_backface_culling()
+    rl.end_blend_mode()
+
+
+def draw_arena_light_halos(cam, puff_tex, light_pos, light_col, fade: float = 1.0) -> None:
+    """Soft additive volumetric halos around active lanterns, braziers, pillar orbs, jellyfish & planets."""
+    fade = max(0.0, min(1.0, float(fade)))
+    if not light_pos or fade <= 0.005:
+        return
+    rl.rl_draw_render_batch_active()
+    rl.rl_disable_depth_mask()
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     for (x, y, z, rad), (r, g, b, intensity) in zip(light_pos, light_col):
         if rad >= 55.0:
@@ -227,8 +402,12 @@ def draw_arena_light_halos(cam, puff_tex, light_pos, light_col) -> None:
         else:
             glow_sz = 1.45 + 0.24 * min(intensity, 4.5)
             alpha = 118
-        col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), alpha)
+        scaled_a = int(alpha * fade)
+        if scaled_a <= 0:
+            continue
+        col = rl.Color(int(min(255, r * 255)), int(min(255, g * 255)), int(min(255, b * 255)), scaled_a)
         rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), glow_sz, col)
+    rl.rl_draw_render_batch_active()
     rl.end_blend_mode()
 
 
@@ -258,6 +437,9 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = F
     sh.set_vec("u_cloudDark", mood.sky_cloud_dark)
     sh.set_float("u_skyExposure", mood.sky_exposure)
     sh.set_float("u_starStrength", mood.sky_star_strength)
+    sh.set_float("u_lightningFlash", float(getattr(mood, "lightning_flash", 0.0)))
+    sh.set_float("u_lightningSeed", float(getattr(mood, "lightning_seed", 0.25)))
+    sh.set_float("u_lightningAz", float(getattr(mood, "lightning_az", -1.5708)))
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
     sh.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
     sh.set_int("u_hasSkyTex", 1 if pano is not None else 0)
@@ -283,9 +465,12 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = F
     rl.rl_enable_depth_mask()
 
 
-def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, view_pos, t: float) -> None:
-    """Draw massive outer-world monuments & slowly orbiting celestial rings behind the arena."""
-    if bundle is None:
+def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, view_pos, t: float,
+                           center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+                           fade: float = 1.0) -> None:
+    """Draw massive outer-world monuments & slowly orbiting celestial rings behind the arena or board."""
+    fade = max(0.0, min(1.0, float(fade)))
+    if bundle is None or fade <= 0.005:
         return
     sh = getattr(assets, "backdrop_sh", None)
     if sh is None or not sh.valid:
@@ -304,6 +489,7 @@ def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, 
     sh.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
     sh.set_float("u_time", t)
     sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+    sh.set_float("u_fade", fade)
 
     def _draw_part(part: dict | None, xform) -> None:
         if part is None:
@@ -328,57 +514,70 @@ def draw_colossal_backdrop(assets, bundle: dict | None, mood: AtmospherePreset, 
                     sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
             C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
 
-    _draw_part(bundle.get("static"), rl.matrix_identity())
+    cx, cy, cz = center
+    t_center = rl.matrix_translate(cx, cy, cz) if (cx != 0.0 or cy != 0.0 or cz != 0.0) else rl.matrix_identity()
+    _draw_part(bundle.get("static"), t_center)
     rot_part = bundle.get("rot")
     if rot_part is not None:
         # Serene slow celestial rotation of giant horizon rings & orbiting monoliths
-        _draw_part(rot_part, rl.matrix_rotate_y(t * 0.045))
+        rot_xf = rl.matrix_multiply(rl.matrix_rotate_y(t * 0.045), t_center)
+        _draw_part(rot_part, rot_xf)
 
 
 class AmbientMotes:
     """Lightweight 3D drifting atmospheric motes (sunlit dust, misty sparkles, rising lava embers)."""
 
-    def __init__(self, count: int = 85, seed: int = 42) -> None:
+    def __init__(self, count: int = 85, seed: int = 42, center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+                 span: float = 17.0, y_range: tuple[float, float] = (0.3, 10.5)) -> None:
+        self.cx, self.cy, self.cz = center
+        self.span = float(span)
+        self.y_min, self.y_max = float(y_range[0]), float(y_range[1])
         rng = random.Random(seed)
         self.items = []
         for _ in range(count):
             self.items.append([
-                rng.uniform(-17.0, 17.0),   # x
-                rng.uniform(0.3, 10.5),     # y
-                rng.uniform(-17.0, 17.0),   # z
-                rng.uniform(0.035, 0.095),  # size
-                rng.uniform(0.0, 6.283),    # phase
-                rng.uniform(0.6, 1.45),     # speed scale
+                self.cx + rng.uniform(-self.span, self.span),   # x
+                self.cy + rng.uniform(self.y_min, self.y_max),  # y
+                self.cz + rng.uniform(-self.span, self.span),   # z
+                rng.uniform(0.035, 0.095),                      # size
+                rng.uniform(0.0, 6.283),                        # phase
+                rng.uniform(0.6, 1.45),                         # speed scale
             ])
 
     def update(self, dt: float, mood: AtmospherePreset) -> None:
         rise = mood.mote_rise
+        x_lo, x_hi = self.cx - self.span - 0.5, self.cx + self.span + 0.5
+        z_lo, z_hi = self.cz - self.span - 0.5, self.cz + self.span + 0.5
+        y_lo, y_hi = self.cy + self.y_min - 0.1, self.cy + self.y_max + 0.6
         for p in self.items:
             p[4] += dt * p[5]
             p[0] += math.sin(p[4] * 0.8) * 0.35 * dt
             p[2] += math.cos(p[4] * 0.65) * 0.35 * dt
             p[1] += (rise + math.sin(p[4] * 1.4) * 0.14) * dt
-            if p[1] > 11.5:
-                p[1] = 0.25
-            elif p[1] < 0.2:
-                p[1] = 11.0
-            if p[0] > 17.5:
-                p[0] = -17.5
-            elif p[0] < -17.5:
-                p[0] = 17.5
-            if p[2] > 17.5:
-                p[2] = -17.5
-            elif p[2] < -17.5:
-                p[2] = 17.5
+            if p[1] > y_hi:
+                p[1] = self.cy + self.y_min
+            elif p[1] < y_lo:
+                p[1] = self.cy + self.y_max
+            if p[0] > x_hi:
+                p[0] = x_lo
+            elif p[0] < x_lo:
+                p[0] = x_hi
+            if p[2] > z_hi:
+                p[2] = z_lo
+            elif p[2] < z_lo:
+                p[2] = z_hi
 
     def draw(self, cam, puff_tex, mood: AtmospherePreset, ratio: float = 1.0) -> None:
         n = max(0, min(len(self.items), int(round(len(self.items) * ratio))))
         if n <= 0:
             return
         r, g, b = mood.mote_color
+        rl.rl_draw_render_batch_active()
+        rl.rl_disable_depth_mask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         for x, y, z, sz, ph, _sp in self.items[:n]:
             tw = 0.45 + 0.55 * math.sin(ph * 2.1)
             alpha = int(max(18, min(215, 165 * tw)))
             rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), sz * (0.85 + 0.35 * tw), rl.Color(r, g, b, alpha))
+        rl.rl_draw_render_batch_active()
         rl.end_blend_mode()

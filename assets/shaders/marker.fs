@@ -14,13 +14,17 @@ void main() {
     float a = 0.0;
     float pulse = 0.5 + 0.5 * sin(u_time * 4.0);
     if (u_style == 0) {
-        a = smoothstep(0.13, 0.10, r) + exp(-r * 9.0) * 0.55 * (0.7 + 0.3 * pulse);
+        a = (smoothstep(0.13, 0.10, r) + exp(-r * 9.0) * 0.55 * (0.7 + 0.3 * pulse)) * smoothstep(0.50, 0.42, r);
     } else if (u_style == 1) {
-        float ring = smoothstep(0.36, 0.40, r) * (1.0 - smoothstep(0.44, 0.48, r));
+        float ring = smoothstep(0.34, 0.38, r) * (1.0 - smoothstep(0.42, 0.46, r));
         float dashes = 0.6 + 0.4 * sin(atan(uv.y, uv.x) * 8.0 - u_time * 3.0);
-        a = ring * dashes + exp(-abs(r - 0.42) * 20.0) * 0.35 * pulse;
+        a = (ring * dashes + exp(-abs(r - 0.40) * 20.0) * 0.35 * pulse) * smoothstep(0.50, 0.44, r);
     } else if (u_style == 2) {
-        a = exp(-abs(r - 0.42) * 14.0) * (0.75 + 0.25 * pulse) + smoothstep(0.5, 0.0, r) * 0.18;
+        // Pure circular selection glow: tapers smoothly to exact 0 before the quad border (never square!)
+        float edgeMask = smoothstep(0.50, 0.40, r);
+        float ring = exp(-abs(r - 0.34) * 18.0) * (0.78 + 0.22 * pulse);
+        float halo = exp(-r * r * 14.0) * 0.38;
+        a = (ring + halo) * edgeMask;
     } else if (u_style == 3) {
         vec2 q = abs(uv);
         float box = max(q.x, q.y);

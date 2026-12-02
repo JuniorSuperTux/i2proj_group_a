@@ -114,10 +114,15 @@ def hello(name: str, resume: str = "") -> dict:
     return msg
 
 
-def welcome(side: int, host_name: str, resumed: bool = False) -> dict:
+def welcome(side: int, host_name: str, resumed: bool = False, env: str | None = None,
+            piece_style: str | None = None) -> dict:
     msg = {"t": T.WELCOME, "side": side, "host_name": clean_name(host_name)}
     if resumed:
         msg["resumed"] = True
+    if env is not None:
+        msg["env"] = clean_env(env)
+    if piece_style is not None:
+        msg["piece_style"] = clean_piece_style(piece_style)
     return msg
 
 
@@ -126,6 +131,7 @@ def reject(reason: str) -> dict:
 
 
 BATTLEFIELDS = ("sea", "sky", "lava")
+PIECE_STYLES = ("text", "icon")
 
 
 def clean_env(v) -> str:
@@ -133,8 +139,13 @@ def clean_env(v) -> str:
     return v if v in BATTLEFIELDS else "sea"
 
 
+def clean_piece_style(v) -> str:
+    v = str(v).lower() if isinstance(v, str) else ""
+    return v if v in PIECE_STYLES else "text"
+
+
 def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "", unrestricted: bool = True,
-          guest_side: int = 1) -> dict:
+          guest_side: int = 1, piece_style: str = "text") -> dict:
     return {
         "t": T.START,
         "start_fen": start_fen,
@@ -143,6 +154,7 @@ def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "", u
         "token": token,
         "unrestricted": bool(unrestricted),
         "side": int(guest_side),
+        "piece_style": clean_piece_style(piece_style),
     }
 
 

@@ -9,8 +9,8 @@ import pyray as rl
 from .. import config
 from ..game import Side
 from ..net import HostLink, HostSession, LobbyBeacon, local_ipv4_addresses
-from ..ui.widgets import (ButtonColumn, C, Selector, TextButton, TextInput, glow_text, page_columns, text, ui_scale,
-                          wrap_text)
+from ..ui.widgets import (ButtonColumn, C, Selector, TextButton, TextInput, _ui_sfx, glow_text, page_columns, text,
+                          ui_scale, wrap_text)
 from ..render.environment import Env
 from ..render.environment import spec as env_spec
 from .backdrop import BackdropScene
@@ -18,14 +18,6 @@ from .backdrop import BackdropScene
 ENV_ACCENT = {Env.SEA: config.CYAN_ACCENT, Env.SKY: (190, 225, 255, 255), Env.LAVA: (255, 110, 30, 255)}
 
 log = logging.getLogger("xianqi.lobby")
-
-
-def _boom(fn):
-    def run(*a, **k):
-        from ..combat.audio import sfx
-        sfx("menu_boom")
-        return fn(*a, **k)
-    return run
 
 
 class HostLobbyScene(BackdropScene):
@@ -39,15 +31,18 @@ class HostLobbyScene(BackdropScene):
         self.ips = local_ipv4_addresses()
         self.name_input = TextInput("Lobby / player name", app.profile.name, max_len=20)
         self.name_input.on_submit = self._rename
-        self.begin_btn = TextButton("BEGIN MATCH", _boom(self.begin), size=44, enabled=False)
+        self.begin_btn = TextButton("BEGIN MATCH", self.begin, size=44, enabled=False)
         self.back_btn = TextButton("BACK", self.back, size=38)
         app.reset_env_to_default()          # new lobbies start from the default battlefield
+        app.reset_piece_style_to_default()  # and the default piece face style
         self.unrestricted = app.unrestricted_movement
         self.side = app.default_side
+        self.piece_style = app.default_piece_style
         self.env_sel = Selector(self._cycle_env, [e.title for e in Env])
         self.rules_sel = Selector(lambda d: self._toggle_rules(), ["UNRESTRICTED (CHAOS)", "STANDARD (XIANGQI)"])
         self.side_sel = Selector(lambda d: self._toggle_side(), ["RED", "BLACK"])
-        self.column = ButtonColumn([self.begin_btn, self.back_btn], spacing=72)
+        self.piece_sel = Selector(lambda d: self._toggle_piece_style(), ["CHINESE TEXT", "ICONS"])
+        self.column = ButtonColumn([self.begin_btn, self.back_btn], spacing=64)
         self.t = 0.0
         self.log: list[str] = []
 
@@ -58,7 +53,9 @@ class HostLobbyScene(BackdropScene):
         if self.session is not None:
             self.session.host_side = self.side.value
             if self.session.peer is not None and self.session.guest_name:
-                self.session.send(P.welcome(self.side.opponent.value, self.session.name))
+                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=self.app.env.value,
+                                            piece_style=self.piece_style))
+                self.session.flush()
         if self.beacon is not None:
             self.beacon.host_side = self.side.value
             self.beacon.update(force=True)
@@ -69,12 +66,31 @@ class HostLobbyScene(BackdropScene):
             self.beacon.unrestricted = self.unrestricted
             self.beacon.update(force=True)
 
+    def _toggle_piece_style(self) -> None:
+        from ..net import protocol as P
+
+        self.piece_style = "text" if self.piece_style == "icon" else "icon"
+        self.app.assets.set_piece_style(self.piece_style)
+        if self.session is not None:
+            self.session.piece_style = self.piece_style
+            if self.session.peer is not None and self.session.guest_name:
+                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=self.app.env.value,
+                                            piece_style=self.piece_style))
+                self.session.flush()
+        if self.beacon is not None:
+            self.beacon.piece_style = self.piece_style
+            self.beacon.update(force=True)
+
     def enter(self) -> None:
+        self.app.assets.set_piece_style(self.piece_style)
         try:
             self.session = HostSession(self.app.profile.name)
             self.session.host_side = self.side.value
+            self.session.env = self.app.env.value
+            self.session.piece_style = self.piece_style
             self.beacon = LobbyBeacon(self.app.profile.name, self.session.port,
-                                      unrestricted=self.unrestricted, host_side=self.side.value)
+                                      unrestricted=self.unrestricted, host_side=self.side.value,
+                                      piece_style=self.piece_style)
             self.beacon.env = self.app.env.value
             self.beacon.update(force=True)
             self.log.append(f"Lobby open on UDP port {self.session.port}")
@@ -85,6 +101,7 @@ class HostLobbyScene(BackdropScene):
     def exit(self) -> None:
         if self.handed_off:
             return
+        self.app.reset_piece_style_to_default()
         if self.beacon is not None:
             self.beacon.close()
         if self.session is not None:
@@ -104,8 +121,16 @@ class HostLobbyScene(BackdropScene):
             self.beacon.update(force=True)
 
     def _cycle_env(self, step: int) -> None:
+        from ..net import protocol as P
+
         env = self.app.env.next(step)
         self.app.set_env(env)
+        if self.session is not None:
+            self.session.env = env.value
+            if self.session.peer is not None and self.session.guest_name:
+                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=env.value,
+                                            piece_style=self.piece_style))
+                self.session.flush()
         if self.beacon is not None:
             self.beacon.env = env.value
             self.beacon.update(force=True)
@@ -118,7 +143,8 @@ class HostLobbyScene(BackdropScene):
         names = {self.side: self.session.name, self.side.opponent: self.session.guest_name}
         self.app.note_battle_env(self.app.env)
         link = HostLink(self.session, self.beacon, names, self.app.env.value,
-                        unrestricted=self.unrestricted, host_side=self.side)
+                        unrestricted=self.unrestricted, host_side=self.side,
+                        piece_style=self.piece_style)
         self.handed_off = True
         from .game import GameScene
 
@@ -129,6 +155,7 @@ class HostLobbyScene(BackdropScene):
 
     def handle_escape(self) -> bool:
         if not self.name_input.active:
+            _ui_sfx("menu_boom")
             self.back()
             return True
         return False
@@ -148,13 +175,14 @@ class HostLobbyScene(BackdropScene):
                 self.beacon.state = "full" if self.session.has_guest else "open"
                 self.beacon.unrestricted = self.unrestricted
                 self.beacon.host_side = self.side.value
+                self.beacon.piece_style = self.piece_style
                 self.beacon.update()
         self.begin_btn.enabled = self.session is not None and self.session.has_guest
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
         left, right, lw, rw = page_columns(w, sc)
         self._layout_pickers(left, right, lw, rw)
-        self.column.layout(right + rw / 2, h * 0.73)
+        self.column.layout(right + rw / 2, h * 0.77)
         if self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
@@ -162,27 +190,35 @@ class HostLobbyScene(BackdropScene):
         if not self.name_input.active and self.name_input.value != self.app.profile.name and clicked:
             self._rename(self.name_input.value)
         self.column.update(self.app.font, dt, mouse, clicked)
-        for sel in (self.env_sel, self.rules_sel, self.side_sel):
+        for sel in (self.env_sel, self.rules_sel, self.side_sel, self.piece_sel):
             sel.update(dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_M) and not self.name_input.active:
+            _ui_sfx("ui_click")
             self._toggle_rules()
         elif rl.is_key_pressed(rl.KEY_S) and not self.name_input.active:
+            _ui_sfx("ui_click")
             self._toggle_side()
+        elif rl.is_key_pressed(rl.KEY_P) and not self.name_input.active:
+            _ui_sfx("ui_click")
+            self._toggle_piece_style()
 
     def _layout_pickers(self, left, right, lw, rw) -> None:
         h = rl.get_screen_height()
         sc = ui_scale()
         f = self.app.font
-        top = h * 0.23
+        top = h * 0.195
         self.env_sel.value = self.app.env.title
         self.env_sel.color = ENV_ACCENT[self.app.env]
         self.rules_sel.value = "UNRESTRICTED (CHAOS)" if self.unrestricted else "STANDARD (XIANGQI)"
         self.rules_sel.color = config.CYAN_ACCENT if self.unrestricted else config.GOLD
         self.side_sel.value = "RED" if self.side is Side.RED else "BLACK"
         self.side_sel.color = config.RED_ACCENT if self.side is Side.RED else config.CYAN_ACCENT
-        step = 118 * sc
-        for i, sel in enumerate((self.env_sel, self.rules_sel, self.side_sel)):
-            sel.layout(f, right, top + i * step + 24 * sc, rw, 22 * sc, "left")
+        is_icon = self.piece_style == "icon"
+        self.piece_sel.value = "ICONS" if is_icon else "CHINESE TEXT"
+        self.piece_sel.color = config.CYAN_ACCENT if is_icon else config.GOLD
+        step = 100 * sc
+        for i, sel in enumerate((self.env_sel, self.rules_sel, self.side_sel, self.piece_sel)):
+            sel.layout(f, right, top + i * step + 22 * sc, rw, 20 * sc, "left")
 
     def draw_ui(self) -> None:
         f = self.app.font
@@ -227,7 +263,8 @@ class HostLobbyScene(BackdropScene):
                      spacing=1)
 
         # -- right column: pickers ---------------------------------------------
-        step = 118 * sc
+        r_top = h * 0.195
+        step = 100 * sc
         env = self.app.env
         blurbs = [
             env_spec(env).blurb,
@@ -235,13 +272,15 @@ class HostLobbyScene(BackdropScene):
              else "Palace-bound General & Advisor · River-bound Elephant · No promotion"),
             ("You command Red and move first · Guest commands Black" if self.side is Side.RED
              else "Guest commands Red and moves first · You command Black"),
+            ("Minimalist carved emblem icons on every wooden piece" if self.piece_style == "icon"
+             else "Traditional engraved Chinese characters on every wooden piece"),
         ]
         for i, (label, sel) in enumerate((("BATTLEFIELD", self.env_sel), ("RULESET", self.rules_sel),
-                                          ("YOUR SIDE", self.side_sel))):
-            by = top + i * step
+                                          ("YOUR SIDE", self.side_sel), ("PIECE STYLE", self.piece_sel))):
+            by = r_top + i * step
             text(f, label, right, by, 13 * sc, C(config.TEXT_DIM), spacing=2)
             sel.draw(f)
             for j, ln in enumerate(wrap_text(f, blurbs[i], 11 * sc, rw)):
-                text(f, ln, right, by + 62 * sc + j * 17 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1)
+                text(f, ln, right, by + 56 * sc + j * 16 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1)
 
         self.column.draw(self.app.font)

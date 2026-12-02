@@ -35,6 +35,7 @@ class Profile:
     last_env: str = "sea"     # battlefield of the most recent match
     unrestricted_movement: bool = True
     default_side: str = "red"  # "red" | "black"
+    default_piece_style: str = "text"  # "text" (Chinese characters) | "icon" (minimalist icons)
 
     @staticmethod
     def load(path: str = config.PROFILE_PATH) -> "Profile":
@@ -60,6 +61,9 @@ class Profile:
             side_val = data.get("default_side") or data.get("preferred_side")
             if isinstance(side_val, str) and side_val in ("red", "black"):
                 p.default_side = side_val
+            ps_val = data.get("default_piece_style")
+            if isinstance(ps_val, str) and ps_val.lower() in ("text", "icon"):
+                p.default_piece_style = ps_val.lower()
         except (OSError, ValueError):
             pass
         if p.default_env not in ("sea", "sky", "lava", "last"):

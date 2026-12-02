@@ -26,7 +26,7 @@ from ..core.tween import damp, ease_out_cubic
 from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD
 from ..render.gl import ShaderProgram, draw_fullscreen_quad
-from ..ui.widgets import C, Toasts, glow_line, glow_text, measure, text, ui_scale
+from ..ui.widgets import C, Toasts, draw_piece_icon, glow_line, glow_text, measure, text, ui_scale
 from .state import AbilitySlot, BattleResult, BattleState, FighterStatus, UltGauge
 
 # Gel colour sets per side: (deep, base, highlight, rim)
@@ -78,6 +78,9 @@ class BattleHUD:
             self._owns_shader = True
         self.emblem_sh = ShaderProgram(None, "emblem_charm.fs")
         self._glyph_rts: dict[str, object] = {}
+        self._icon_texs: dict[object, object] = {}
+        self._ui_icon_texs: dict[object, object] = {}
+        self._warning_tex_obj = None
         self.reset(state)
 
     def reset(self, state: BattleState) -> None:
@@ -131,6 +134,15 @@ class BattleHUD:
         for rt in self._glyph_rts.values():
             _C.UnloadRenderTexture(rt)
         self._glyph_rts.clear()
+        for tex in self._icon_texs.values():
+            _C.UnloadTexture(tex)
+        self._icon_texs.clear()
+        for tex in self._ui_icon_texs.values():
+            _C.UnloadTexture(tex)
+        self._ui_icon_texs.clear()
+        if self._warning_tex_obj is not None:
+            _C.UnloadTexture(self._warning_tex_obj)
+            self._warning_tex_obj = None
 
     def notify_pressed(self, key: str, accepted: bool) -> None:
         (self._press if accepted else self._deny)[key] = 1.0
@@ -193,7 +205,8 @@ class BattleHUD:
         )
         self._draw_vignette(w, h, t)
         self._draw_overhead_emblems(sc, t, ov.get("emblems"))
-        self._draw_top(state, w, sc, t, alpha=top_alpha, hp_u=hp_u, hp_surge=hp_surge)
+        piece_style = str(ov.get("piece_style", "text")).lower()
+        self._draw_top(state, w, sc, t, alpha=top_alpha, hp_u=hp_u, hp_surge=hp_surge, piece_style=piece_style)
         self._draw_bottom(state, w, h, sc, t, ult_u=ult_u, slot_us=slot_us)
         if phase == "fight" and ov.get("waiting") is None:
             self._reticle(w, h, sc, t, ov)
@@ -343,6 +356,68 @@ class BattleHUD:
         self._glyph_rts[glyph] = rt
         return rt
 
+    def _icon_tex(self, kind):
+        tex = self._icon_texs.get(kind)
+        if tex is not None:
+            return tex
+        from PIL import Image
+        from ..render.assets import _pil_to_texture
+        from ..render.piece_icons import build_overhead_icon_image
+
+        # Flip vertically so drawing with src height = -h matches _glyph_rt's FBO orientation
+        # (keeping fragTexCoord.y = 1.0 at the top for upward candlelight flame waver).
+        img = build_overhead_icon_image(kind, 256).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        tex = _pil_to_texture(img, mipmaps=False)
+        self._icon_texs[kind] = tex
+        return tex
+
+    def _ui_icon_tex(self, kind):
+        tex = self._ui_icon_texs.get(kind)
+        if tex is not None:
+            return tex
+        from PIL import Image
+        from ..render.assets import _pil_to_texture
+        from ..render.piece_icons import build_ui_icon_image
+
+        img = build_ui_icon_image(kind, 128).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        tex = _pil_to_texture(img, mipmaps=True)
+        self._ui_icon_texs[kind] = tex
+        return tex
+
+    def _warning_tex(self):
+        if self._warning_tex_obj is not None:
+            return self._warning_tex_obj
+        from PIL import Image, ImageDraw
+        from ..render.assets import _pil_to_texture
+
+        # Supersampled 512->256 crisp glowing hazard warning triangle with bold '!'.
+        sz = 512
+        img = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        p_top = (sz * 0.50, sz * 0.14)
+        p_bl = (sz * 0.14, sz * 0.80)
+        p_br = (sz * 0.86, sz * 0.80)
+        w_line = 30
+        r_corner = w_line * 0.5
+        d.line([p_top, p_br, p_bl, p_top], fill=(255, 255, 255, 255), width=w_line, joint="curve")
+        for px, py in (p_top, p_bl, p_br):
+            d.ellipse((px - r_corner, py - r_corner, px + r_corner, py + r_corner), fill=(255, 255, 255, 255))
+        # Bold exclamation stem (slightly tapered) + bottom dot
+        cx = sz * 0.50
+        d.polygon(
+            [(cx - 21, sz * 0.34), (cx + 21, sz * 0.34), (cx + 15, sz * 0.59), (cx - 15, sz * 0.59)],
+            fill=(255, 255, 255, 255),
+        )
+        d.ellipse((cx - 21, sz * 0.34 - 16, cx + 21, sz * 0.34 + 16), fill=(255, 255, 255, 255))
+        d.ellipse((cx - 15, sz * 0.59 - 12, cx + 15, sz * 0.59 + 12), fill=(255, 255, 255, 255))
+        dot_r = 21
+        dot_y = sz * 0.70
+        d.ellipse((cx - dot_r, dot_y - dot_r, cx + dot_r, dot_y + dot_r), fill=(255, 255, 255, 255))
+
+        out = img.resize((256, 256), Image.Resampling.LANCZOS).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        self._warning_tex_obj = _pil_to_texture(out, mipmaps=False)
+        return self._warning_tex_obj
+
     def _draw_overhead_emblems(self, sc: float, t: float, emblems) -> None:
         if not emblems:
             return
@@ -354,22 +429,35 @@ class BattleHUD:
                 continue
             quad_sz = em.get("size", 320.0 * sc)
             k_sz = quad_sz / 320.0
-            rt = self._glyph_rt(em["glyph"])
-            seed = float(int(em["side"]) + 1)
-            sway_x = math.sin(t * 2.5 + seed * 2.1) * 4.0 * k_sz
-            sway_y = math.cos(t * 3.3 + seed * 1.7) * 3.5 * k_sz
-            rot = math.sin(t * 2.2 + seed * 1.9) * 3.5
-            is_red = em["side"] is Side.RED
-            core_col = (1.0, 0.72, 0.78) if is_red else (0.76, 0.98, 1.0)
-            glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
-            accent_col = (1.0, 0.76, 0.26) if is_red else (0.42, 0.58, 1.0)
+            is_warning = em.get("kind_type") == "lava_warning"
+            if is_warning:
+                tex = self._warning_tex()
+                seed = float(em.get("seed", 10.0))
+                wobble = float(em.get("wobble", 0.0))
+                core_col = (1.0, 0.94, 0.72)
+                glow_col = (1.0, 0.28, 0.04)
+                accent_col = (1.0, 0.72, 0.14)
+            else:
+                if em.get("piece_style") == "icon" and em.get("kind") is not None:
+                    tex = self._icon_tex(em["kind"])
+                else:
+                    tex = self._glyph_rt(em["glyph"]).texture
+                seed = float(int(em["side"]) + 1)
+                wobble = float(em.get("wobble", 1.0))
+                is_red = em["side"] is Side.RED
+                core_col = (1.0, 0.72, 0.78) if is_red else (0.76, 0.98, 1.0)
+                glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
+                accent_col = (1.0, 0.76, 0.26) if is_red else (0.42, 0.58, 1.0)
+            sway_x = math.sin(t * 2.5 + seed * 2.1) * 4.0 * k_sz * wobble
+            sway_y = math.cos(t * 3.3 + seed * 1.7) * 3.5 * k_sz * wobble
+            rot = math.sin(t * 2.2 + seed * 1.9) * 3.5 * wobble
             sh.set_float("u_seed", seed)
             sh.set_float("u_alpha", a)
             sh.set_float("u_dissolve", float(em.get("dissolve", 0.0)))
+            sh.set_float("u_wobble", wobble)
             sh.set_vec("u_coreColor", core_col)
             sh.set_vec("u_glowColor", glow_col)
             sh.set_vec("u_accentColor", accent_col)
-            tex = rt.texture
             src = (0.0, 0.0, float(tex.width), -float(tex.height))
             dst = (em["x"] + sway_x, em["y"] + sway_y, quad_sz, quad_sz)
             origin = (quad_sz * 0.5, quad_sz * 0.5)
@@ -390,37 +478,46 @@ class BattleHUD:
 
     # top row ------------------------------------------------------------------------
     def _draw_top(self, state: BattleState, w: int, sc: float, t: float,
-                  alpha: float = 1.0, hp_u: float = 1.0, hp_surge: float = 0.0) -> None:
+                  alpha: float = 1.0, hp_u: float = 1.0, hp_surge: float = 0.0,
+                  piece_style: str = "text") -> None:
         if alpha <= 0.005:
             return
         margin = 32 * sc
         bar_w = min(480 * sc, w * 0.32)
         bar_h = 22 * sc
         y = 24 * sc
-        self._fighter_header(state.player, margin, y, bar_w, sc, mirrored=False, alpha=alpha)
+        self._fighter_header(state.player, margin, y, bar_w, sc, mirrored=False, alpha=alpha, piece_style=piece_style)
         self._gel_bar((margin, y + 46 * sc, bar_w, bar_h), state.player, self._bars["player"], t, False, sc,
                       alpha=alpha, hp_u=hp_u, hp_surge=hp_surge)
         ex = w - margin - bar_w
-        self._fighter_header(state.enemy, ex, y, bar_w, sc, mirrored=True, alpha=alpha)
+        self._fighter_header(state.enemy, ex, y, bar_w, sc, mirrored=True, alpha=alpha, piece_style=piece_style)
         self._gel_bar((ex, y + 46 * sc, bar_w, bar_h), state.enemy, self._bars["enemy"], t, True, sc,
                       alpha=alpha, hp_u=hp_u, hp_surge=hp_surge)
         self._timer(state, w / 2, 14 * sc, sc, t, alpha=alpha)
 
     def _fighter_header(self, f: FighterStatus, x: float, y: float, bw: float, sc: float, mirrored: bool,
-                        alpha: float = 1.0) -> None:
+                        alpha: float = 1.0, piece_style: str = "text") -> None:
         font = self.fonts.ui
         col = side_color(f.side)
         glyph = f.stats.glyph(f.side)
         name = f.stats.name
-        gx = x + 16 * sc if not mirrored else x + bw - 16 * sc
-        glow_text(font, glyph, gx, y - 6 * sc, 28 * sc, C(col, alpha), C(col, alpha), align="center",
-                  strength=0.8 * alpha)
-        if not mirrored:
-            nw, _ = text(font, name, x + 38 * sc, y, 14 * sc, C(config.TEXT, alpha), spacing=1)
-            text(font, f.role.value, x + 46 * sc + nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1)
+        is_icon = piece_style == "icon"
+        if is_icon:
+            gx = x + 22 * sc if not mirrored else x + bw - 22 * sc
+            tex = self._ui_icon_tex(f.stats.kind)
+            draw_piece_icon(tex, gx, y + 10 * sc, 48 * sc, col, alpha=alpha, glow=True, flip_y=True)
+            name_pad = 54 * sc
         else:
-            nw, _ = text(font, name, x + bw - 38 * sc, y, 14 * sc, C(config.TEXT, alpha), spacing=1, align="right")
-            text(font, f.role.value, x + bw - 46 * sc - nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1,
+            gx = x + 16 * sc if not mirrored else x + bw - 16 * sc
+            glow_text(font, glyph, gx, y - 6 * sc, 28 * sc, C(col, alpha), C(col, alpha), align="center",
+                      strength=0.8 * alpha)
+            name_pad = 38 * sc
+        if not mirrored:
+            nw, _ = text(font, name, x + name_pad, y, 14 * sc, C(config.TEXT, alpha), spacing=1)
+            text(font, f.role.value, x + name_pad + 8 * sc + nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1)
+        else:
+            nw, _ = text(font, name, x + bw - name_pad, y, 14 * sc, C(config.TEXT, alpha), spacing=1, align="right")
+            text(font, f.role.value, x + bw - name_pad - 8 * sc - nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1,
                  align="right")
 
     def _gel_bar(self, r, f: FighterStatus, anim: _BarAnim, t: float, mirrored: bool, sc: float,
@@ -697,6 +794,8 @@ class BattleHUD:
         on_tgt = bool(ov.get("on_target"))
         charge = max(0.0, min(1.0, float(ov.get("charge", 0.0))))
         full = aiming and charge >= 0.999
+        ult_ready = bool(ov.get("ult_ready"))
+        ult_t = float(ov.get("ult_ready_t", t))
 
         # Dynamic spread: tightens cleanly as bow draws, and snaps slightly inward when locked on an enemy
         if aiming:
@@ -705,6 +804,35 @@ class BattleHUD:
         else:
             g = (5.8 if on_tgt else 7.2) * sc
             L = (11.0 if on_tgt else 10.2) * sc
+
+        # Throbbing expanding cross when Ultimate is charged (lub-DUB dual-beat pulse that expands & fades)
+        if ult_ready:
+            period = 1.15
+            phase = (ult_t % period) / period
+            _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+            for offset, dur, amp in ((0.0, 0.76, 1.0), (0.23, 0.60, 0.70)):
+                dt_p = (phase - offset) % 1.0
+                if dt_p >= dur:
+                    continue
+                p = dt_p / dur
+                ease = 1.0 - (1.0 - p) ** 2.3
+                fade_in = min(1.0, p / 0.12)
+                alpha = fade_in * ((1.0 - p) ** 1.65) * amp
+                if alpha <= 0.01:
+                    continue
+                r0 = g + (1.5 + 26.0 * ease) * sc
+                arm = (10.5 + 16.5 * ease) * sc
+                r1 = r0 + arm
+                th_halo = max(2.2, (6.2 - 2.4 * ease) * sc)
+                th_core = max(1.2, (2.6 - 0.9 * ease) * sc)
+                halo_col = _rgba(config.GOLD, 125 * alpha)
+                core_col = (255, 246, 195, max(0, min(255, int(235 * alpha))))
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    p0 = (cx + dx * r0, cy + dy * r0)
+                    p1 = (cx + dx * r1, cy + dy * r1)
+                    _C.DrawLineEx(p0, p1, th_halo, halo_col)
+                    _C.DrawLineEx(p0, p1, th_core, core_col)
+            _C.EndBlendMode()
 
         outline = (4, 6, 10, 225)
         if on_tgt:

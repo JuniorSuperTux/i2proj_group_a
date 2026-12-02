@@ -10,6 +10,7 @@ from ..game import Side
 from ..game.board import START_FEN
 from ..net import ClientLink, ClientSession, LobbyBrowser
 from ..net import protocol as P
+from ..render.environment import Env
 from ..ui.widgets import (C, TextButton, TextInput, _ui_sfx, ellipsize, fit_size, glow_line, glow_text, measure,
                           page_columns, text, ui_scale, wrap_text)
 from .backdrop import BackdropScene
@@ -68,6 +69,8 @@ class JoinLobbyScene(BackdropScene):
         self.selected_lobby_id = ""
         self.hovered_lobby_id = ""
         self.target_label = ""
+        self._prev_env = app.env
+        self._prev_piece_style = app.default_piece_style
         self.t = 0.0
         self.name_input = TextInput("Your name", app.profile.name, max_len=20)
         self.addr_input = TextInput("Direct address (ip[:port])", app.profile.last_address, max_len=40,
@@ -77,6 +80,8 @@ class JoinLobbyScene(BackdropScene):
         self.back_btn = TextButton("BACK", self.back, size=44)
 
     def enter(self) -> None:
+        self._prev_env = self.app.env
+        self._prev_piece_style = self.app.default_piece_style
         self.browser = LobbyBrowser()
         if self.browser.error:
             self._set_status(self.browser.error + " — direct connect still works", config.RED_ACCENT)
@@ -88,6 +93,11 @@ class JoinLobbyScene(BackdropScene):
             self.browser.close()
         if self.session is not None and not self.handed_off:
             self.session.close()
+        if not self.handed_off and getattr(self, "_prev_env", None) is not None:
+            if self.app.env is not self._prev_env:
+                self.app.set_env(self._prev_env)
+        if not self.handed_off:
+            self.app.assets.set_piece_style(getattr(self, "_prev_piece_style", self.app.default_piece_style))
 
     def _set_status(self, s: str, color) -> None:
         self.status = s
@@ -113,6 +123,9 @@ class JoinLobbyScene(BackdropScene):
             self.session = None
         self.selected_lobby_id = ""
         self.target_label = ""
+        if getattr(self, "_prev_env", None) is not None and self.app.env is not self._prev_env:
+            self.app.set_env(self._prev_env)
+        self.app.assets.set_piece_style(getattr(self, "_prev_piece_style", self.app.default_piece_style))
         msg = f"Left {name}'s lobby" if name else "Left lobby"
         self._set_status(msg, config.TEXT_DIM)
 
@@ -133,12 +146,11 @@ class JoinLobbyScene(BackdropScene):
         self._set_status(f"Connecting to {label}…", config.CYAN_ACCENT)
 
     def connect_manual(self) -> None:
-        from ..combat.audio import sfx  # connect_boom
-        sfx("menu_boom")
         addr = parse_address(self.addr_input.value)
         if addr is None:
             self._set_status("Enter an address like 192.168.1.20 or 192.168.1.20:47800", config.RED_ACCENT)
             return
+        _ui_sfx("menu_boom")
         self.app.profile.last_address = self.addr_input.value.strip()
         self.app.profile.save()
         self.connect(addr[0], addr[1], f"{addr[0]}:{addr[1]}")
@@ -149,6 +161,7 @@ class JoinLobbyScene(BackdropScene):
     def handle_escape(self) -> bool:
         typing = self.name_input.active or self.addr_input.active
         if not typing:
+            _ui_sfx("menu_boom")
             self.back()
             return True
         return False
@@ -162,14 +175,14 @@ class JoinLobbyScene(BackdropScene):
                           P.clean_env(start_msg.get("env")),
                           token=start_msg.get("token") if isinstance(start_msg.get("token"), str) else "",
                           unrestricted=bool(start_msg.get("unrestricted", True)),
-                          local_side=guest_side)
+                          local_side=guest_side,
+                          piece_style=P.clean_piece_style(start_msg.get("piece_style")))
         link.feed(rest)
         self.app.note_battle_env(link.env)
         self.handed_off = True
         from .game import GameScene
 
-        from ..combat.audio import sfx
-        sfx("menu_boom")
+        _ui_sfx("menu_boom")
         self.app.go(GameScene(self.app, link))
 
     def _lobby_rows(self, font, left: float, top: float, lw: float, sc: float) -> list[tuple]:
@@ -180,7 +193,8 @@ class JoinLobbyScene(BackdropScene):
         for lobby in self.lobbies[:6]:
             you_side = "RED" if getattr(lobby, "host_side", 0) == 1 else "BLACK"
             mode_str = "CHAOS" if lobby.unrestricted else "STANDARD"
-            segs = [f"{lobby.address}:{lobby.port}", lobby.env.upper(), mode_str, f"YOU PLAY: {you_side}"]
+            ps_str = "ICONS" if getattr(lobby, "piece_style", "text") == "icon" else "TEXT"
+            segs = [f"{lobby.address}:{lobby.port}", lobby.env.upper(), mode_str, ps_str, f"YOU PLAY: {you_side}"]
             meta_lines, meta_sz = _pack_meta(font, segs, 11 * sc, max_meta_w)
             line_h = max(12.0, meta_sz * 1.45)
             row_h = max(74.0 * sc, meta_off + len(meta_lines) * line_h + 14.0 * sc)
@@ -200,6 +214,14 @@ class JoinLobbyScene(BackdropScene):
                     guest_side = getattr(self.session, "side", 1)
                     s_label = "RED" if guest_side == 0 else "BLACK"
                     s_col = config.RED_ACCENT if guest_side == 0 else config.CYAN_ACCENT
+                    host_env = ev.msg.get("env") or getattr(self.session, "env", "")
+                    if host_env:
+                        target_env = Env.parse(host_env, self.app.env)
+                        if self.app.env is not target_env:
+                            self.app.set_env(target_env)
+                    host_ps = ev.msg.get("piece_style") or getattr(self.session, "piece_style", "")
+                    if host_ps:
+                        self.app.assets.set_piece_style(host_ps)
                     self._set_status(f"Joined {ev.msg.get('name')}'s lobby as {s_label} — waiting for host to begin…",
                                      s_col)
                 elif ev.kind == "disconnect":
@@ -207,10 +229,24 @@ class JoinLobbyScene(BackdropScene):
                     self.session.close()
                     self.session = None
                     self.selected_lobby_id = ""
+                    if getattr(self, "_prev_env", None) is not None and self.app.env is not self._prev_env:
+                        self.app.set_env(self._prev_env)
+                    self.app.assets.set_piece_style(getattr(self, "_prev_piece_style", self.app.default_piece_style))
                     break
                 elif ev.kind == "message" and ev.msg.get("t") == P.T.START:
                     self._start_game(ev.msg, events[i + 1:])
                     return
+            # Also sync from LAN discovery beacon if the joined lobby updates its battlefield
+            if self.session is not None and self.session.state == "joined":
+                for lob in self.lobbies:
+                    if self._is_current_lobby(lob):
+                        if getattr(lob, "env", ""):
+                            target_env = Env.parse(lob.env, self.app.env)
+                            if self.app.env is not target_env:
+                                self.app.set_env(target_env)
+                        if getattr(lob, "piece_style", ""):
+                            self.app.assets.set_piece_style(lob.piece_style)
+                        break
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
         left, _right, lw, _rw = page_columns(w, sc)

@@ -430,6 +430,7 @@ class App:
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
         self.assets.ray_tracing = self.profile.ray_tracing
         self.assets.hdr_mode = self.profile.hdr
+        self.assets.piece_style = self.profile.default_piece_style
         self.combat_assets = None
         self.preloader: Optional[CombatPreloader] = None
         self.booted = False
@@ -619,6 +620,19 @@ class App:
     def set_preferred_side(self, side) -> None:
         self.set_default_side(side)
 
+    @property
+    def default_piece_style(self) -> str:
+        return "icon" if self.profile.default_piece_style == "icon" else "text"
+
+    def set_default_piece_style(self, style: str) -> None:
+        val = "icon" if str(style).lower() == "icon" else "text"
+        self.profile.default_piece_style = val
+        self.assets.set_piece_style(val)
+        self.profile.save()
+
+    def reset_piece_style_to_default(self) -> None:
+        self.assets.set_piece_style(self.default_piece_style)
+
     def start_background_preload(self) -> None:
         if self.preloader is None:
             self.preloader = CombatPreloader(self)
@@ -645,16 +659,17 @@ class App:
             self.combat_assets.preload_all()
         return self.combat_assets
 
-    def go(self, scene: Scene, instant: Optional[bool] = None) -> None:
+    def go(self, scene: Scene, instant: Optional[bool] = None,
+           transition: str = "fade", mist_env=None) -> None:
         if instant is None:
             from ..scenes.backdrop import BackdropScene
 
             is_menu_trans = isinstance(self.scenes.current, BackdropScene) and isinstance(scene, BackdropScene)
-            if is_menu_trans:
+            if is_menu_trans and transition == "fade":
                 self.scenes.switch(scene, instant=False, ui_only=True)
                 return
             instant = False
-        self.scenes.switch(scene, instant)
+        self.scenes.switch(scene, instant, transition=transition, mist_env=mist_env)
 
     def go_menu(self) -> None:
         from ..scenes.main_menu import MainMenuScene
@@ -886,6 +901,8 @@ class App:
         cpost.set_vec("u_sunScreenUV", sun_uv)
         cpost.set_float("u_sunVisible", sun_vis)
         cpost.set_vec("u_sunColor", mood.sun_color)
+        cpost.set_float("u_rainLens", float(getattr(mood, "rain_lens", 0.0)))
+        cpost.set_float("u_time", self.time)
         if rt_half is not None:
             cpost.set_vec("u_halfRes", (float(rt_half.texture.width), float(rt_half.texture.height)))
             rl.rl_active_texture_slot(RT_HALF_SLOT)
@@ -951,6 +968,10 @@ class App:
                 scene.handle_escape()
         self.scenes.update(dt)
         scene = self.scenes.current
+        from ..render.rain_audio import rain_audio
+        if self.cinematic_mood is None:
+            rain_audio.set_target(0.0)
+        rain_audio.update(dt)
 
         rl.begin_drawing()
         rl.clear_background(rl.Color(*config.VOID_BG))
@@ -1027,7 +1048,7 @@ class App:
                                     rl.Color(255, 255, 255, int(255 * ui_alpha)))
             else:
                 scene.draw_ui()
-        self.scenes.draw_fade()
+        self.scenes.draw_fade(self.assets, self.time)
         if self.preloader is not None:
             self.preloader.draw_ui(self, dt)
         if self.show_fps:
@@ -1091,6 +1112,10 @@ class App:
         self.assets.unload()
         self.fonts.unload()
         from ..combat import audio
+        from ..music import bgm
+        from ..render.rain_audio import rain_audio
+        rain_audio.unload()
+        bgm.unload()
         audio.shutdown()
         if rl.is_audio_device_ready():
             rl.close_audio_device()           # opened once at start (31)

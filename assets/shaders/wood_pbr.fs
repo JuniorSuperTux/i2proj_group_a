@@ -19,6 +19,18 @@ uniform float u_cosInner;        // cos(25 deg)
 uniform float u_cosOuter;        // cos(42 deg)
 uniform vec3 u_lightColor;       // warm sunlight
 uniform vec3 u_bounceColor;      // cool aquatic reflection
+uniform int u_isDirectional;     // 1 = cinematic directional key sun + hemisphere fill + rim
+uniform vec3 u_sunDir;
+uniform vec3 u_skyAmbient;
+uniform vec3 u_rimColor;
+uniform float u_rimStrength;
+uniform float u_sunIntensity;
+uniform float u_time;
+uniform vec3 u_causticColor;
+uniform float u_causticStrength;
+uniform float u_boardRimStrength; // >0: subtle Red crimson-gold / Black cyan-jade territory rim glow
+uniform float u_boardFocusStrength; // >0: overhead hero spotlight focus illuminating the chessboard plateaus & pieces
+uniform int u_hdrMode;
 uniform vec3 u_viewPos;
 uniform vec3 u_tintColor;        // red lacquer / dark walnut tint
 uniform vec2 u_uvScale;
@@ -54,6 +66,17 @@ uniform int u_gelCount;
 uniform vec4 u_emitPos[32];
 uniform vec4 u_emitCol[32];
 uniform int u_emitCount;
+
+// Decorative corner shrine lanterns casting real light pools, lacquer reflections & soft shadows onto the board
+// u_boardLightPos[i] = (x, y, z, radius), u_boardLightCol[i] = (r, g, b, intensity)
+uniform vec4 u_boardLightPos[8];
+uniform vec4 u_boardLightCol[8];
+uniform int u_boardLightCount;
+uniform float u_boardLightBoost;
+
+// Sea rainfall shallow-puddle water film & expanding concentric raindrop ripples (0 = dry, 1 = Sea rain)
+uniform float u_rainStrength;
+uniform float u_lightning;
 
 const vec2 POISSON[8] = vec2[8](
     vec2(-0.326, -0.406), vec2(-0.840,  0.074), vec2(-0.203,  0.621), vec2( 0.962, -0.195),
@@ -255,11 +278,106 @@ void evaluateRayMarchedEffects(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Super-Shallow Puddle Raindrop Capillary Ripples (Sébastien Lagarde style
+// 2x2 jittered Voronoi rings — zero cell-edge clipping, crystal-clear optics!)
+// ---------------------------------------------------------------------------
+vec3 _hash32(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+float _wetNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = _hash32(i).x;
+    float b = _hash32(i + vec2(1.0, 0.0)).x;
+    float c = _hash32(i + vec2(0.0, 1.0)).x;
+    float d = _hash32(i + vec2(1.0, 1.0)).x;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Returns vec3(gradX, gradZ, ringEnergy) for one rotated layer of shallow-puddle concentric rings
+vec3 _shallowRippleLayer(vec2 p, float t, float rate, float seedOff) {
+    vec2 ps = p - 0.5;
+    vec2 i0 = floor(ps);
+    vec2 grad = vec2(0.0);
+    float energy = 0.0;
+
+    for (int oy = 0; oy <= 1; ++oy) {
+        for (int ox = 0; ox <= 1; ++ox) {
+            vec2 cell = i0 + vec2(float(ox), float(oy));
+            vec3 h = _hash32(cell + vec2(seedOff, seedOff * 1.73));
+            float cyc = fract(t * rate * (0.78 + 0.44 * h.z) + h.z);
+            float duty = 0.62;
+            if (cyc >= duty) continue;
+            float u = cyc / duty;   // 0..1 normalized ripple lifetime
+
+            // Change drop center each cycle so impacts scatter organically across the board
+            float cycId = floor(t * rate * (0.78 + 0.44 * h.z) + h.z);
+            vec3 hc = _hash32(cell + vec2(cycId * 19.19, cycId * 7.31 + seedOff));
+            vec2 center = cell + 0.5 + (hc.xy - 0.5) * 0.54;
+            vec2 d = p - center;
+            float dist = length(d);
+            if (dist > 0.48) continue;
+
+            // Capillary wave deceleration: tight, crisp shallow-puddle rings (real 1-2mm water film)
+            float R = pow(u, 0.76) * 0.40;
+            float df = dist - R;
+            float ringW = 0.036 + 0.032 * u;
+            float env = exp(-(df * df) / (ringW * ringW));
+            float life = smoothstep(0.0, 0.04, u) * pow(1.0 - u, 1.85);
+            // Smooth radial bound fade so zero clipping ever occurs
+            float boundFade = 1.0 - smoothstep(0.34, 0.46, dist);
+            float amp = env * life * boundFade;
+            if (amp < 0.002) continue;
+
+            float freq = 72.0;
+            float ph = df * freq;
+            float s = sin(ph);
+            float c = cos(ph);
+            // Exact physical radial slope dh/dr -> creates bright lit crescent + dark shadow trough!
+            float dhdr = amp * (c * 1.35 - (df / max(ringW, 0.01)) * s * 0.48);
+            vec2 dir = (dist > 1e-4) ? (d / dist) : vec2(0.0);
+            grad += dir * dhdr;
+            energy += amp * clamp(c, 0.0, 1.0);
+
+            // Tiny crisp central impact dimple during the first 10% of impact
+            if (u < 0.11 && dist < 0.075) {
+                float imp = (1.0 - u / 0.11) * exp(-(dist * dist) / 0.0008);
+                grad -= dir * imp * 1.6;
+                energy += imp * 0.85;
+            }
+        }
+    }
+    return vec3(grad, energy);
+}
+
+vec3 evaluateBoardPuddleRipples(vec2 worldXZ, float t) {
+    // 3 irrationally rotated fine layers -> natural super-shallow puddle capillary rings proportional to board squares
+    const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
+    const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
+    const mat2 R3 = mat2( 0.6428,  0.7660, -0.7660,  0.6428);
+
+    vec3 l1 = _shallowRippleLayer(R1 * worldXZ * 1.48, t, 1.05, 11.7);
+    vec3 l2 = _shallowRippleLayer(R2 * worldXZ * 2.28, t, 1.32, 37.3);
+    vec3 l3 = _shallowRippleLayer(R3 * worldXZ * 3.35, t, 1.62, 73.9);
+
+    vec2 g1 = transpose(R1) * l1.xy * 1.00;
+    vec2 g2 = transpose(R2) * l2.xy * 0.82;
+    vec2 g3 = transpose(R3) * l3.xy * 0.58;
+    float en = l1.z * 0.95 + l2.z * 0.75 + l3.z * 0.50;
+    return vec3(g1 + g2 + g3, clamp(en, 0.0, 1.6));
+}
+
 void main() {
     vec2 uv = fragTexCoord * u_uvScale + u_uvOffset;
     vec3 albedo = texture(u_albedoMap, uv).rgb * u_tintColor;
 
     vec3 Ng = normalize(fragNormal);
+    bool isPieceSurface = (fragPosition.y > 0.005) || (Ng.y < 0.985);
 
     // Inlay overlay only on up-facing surfaces (plateau tops, piece caps).
     vec4 ov = texture(u_overlayMap, fragTexCoord);
@@ -267,44 +385,184 @@ void main() {
     float oa = ov.a * topMask;
     albedo = mix(albedo, ov.rgb, oa);
 
+    // Sea rainfall super-shallow water film: crystal-clear optics, subtle wet-wood pore darkening,
+    // and concentric capillary raindrop ripples (suppressed cleanly underneath chess pieces!)
+    float rainStr = clamp(u_rainStrength, 0.0, 1.0);
+    float rainBoard = rainStr * topMask * (isPieceSurface ? 0.0 : 1.0);
+    float rainPiece = rainStr * (isPieceSurface ? 1.0 : 0.0);
+    float shelterMask = 1.0;
+    float pieceMeniscus = 0.0;
+    vec3 puddleRip = vec3(0.0);
+    float puddleFilm = 0.0;
+    if (rainBoard > 0.005) {
+        // Broad, clean, super-shallow rainwater sheet coating the whole wooden board (no muddy blotches)
+        float n1 = _wetNoise(fragPosition.xz * 0.34 + vec2(3.1, 7.4));
+        float n2 = _wetNoise(fragPosition.xz * 0.85 - vec2(1.7, 5.2));
+        puddleFilm = mix(0.68, 1.0, smoothstep(0.18, 0.82, n1 * 0.68 + n2 * 0.32));
+
+        // Rain cannot strike the wood directly underneath standing chess pieces; add crisp wet base meniscus
+        for (int i = 0; i < 32; ++i) {
+            if (i >= u_discCount) break;
+            vec4 dc = u_discs[i];
+            if (dc.y > 0.18) continue;   // lifted/dragged piece does not shelter the board
+            float dr = abs(dc.w);
+            float dXZ = length(fragPosition.xz - dc.xz);
+            shelterMask *= smoothstep(dr * 0.86, dr * 1.18, dXZ);
+            pieceMeniscus = max(pieceMeniscus, exp(-pow((dXZ - dr * 1.04) / 0.075, 2.0)));
+        }
+
+        puddleRip = evaluateBoardPuddleRipples(fragPosition.xz, u_time);
+        // Subtle physical wet-wood porosity darkening (keeps gold inlaid grid lines 100% crisp & luminous!)
+        albedo = mix(albedo, albedo * vec3(0.84, 0.87, 0.91), rainBoard * (0.62 + 0.25 * puddleFilm) * (1.0 - oa));
+    } else if (rainPiece > 0.005) {
+        // Wet pieces: subtle rich damp rosewood/ebony darkening while preserving engraved glyphs 100%
+        albedo = mix(albedo, albedo * vec3(0.89, 0.91, 0.94), rainPiece * 0.45 * (1.0 - oa));
+    }
+
     // Wood grain normal perturbation (world-space TBN).
     vec3 nm = texture(u_normalMap, uv).xyz * 2.0 - 1.0;
     vec3 T = abs(Ng.y) < 0.95 ? normalize(cross(vec3(0.0, 1.0, 0.0), Ng)) : normalize(cross(Ng, vec3(0.0, 0.0, 1.0)));
     vec3 B = cross(Ng, T);
     vec3 N = normalize(T * nm.x * 0.55 + B * nm.y * 0.55 + Ng * max(nm.z, 0.2));
     N = normalize(mix(N, Ng, oa * 0.7));
+    // Smooth water film normal (Nw): flat thin water sheet perturbed solely by crisp capillary raindrop ripples!
+    vec3 Nw = Ng;
+    if (rainBoard > 0.005) {
+        float ripAmp = (0.48 * rainBoard * puddleFilm) * shelterMask;
+        Nw = normalize(Ng + vec3(-puddleRip.x, 0.0, -puddleRip.y) * ripAmp);
+        // Subtle dampening of raw wood bump underneath the smooth water film
+        N = normalize(mix(N, Nw, 0.24 * rainBoard * puddleFilm * (1.0 - oa)));
+    } else if (rainPiece > 0.005 && topMask > 0.5) {
+        // Delicate micro-ripple / wet clear-coat bead shimmer on wet piece tops
+        vec3 pRip = _shallowRippleLayer(fragPosition.xz * 3.4, u_time, 1.25, 91.2);
+        Nw = normalize(Ng + vec3(-pRip.x, 0.0, -pRip.y) * (0.16 * rainPiece * topMask));
+    }
 
-    vec3 L = normalize(u_spotlightPos - fragPosition);
     vec3 V = normalize(u_viewPos - fragPosition);
-
-    float theta = dot(-L, normalize(u_spotlightDir));
-    float spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
-    spot = spot * spot * (3.0 - 2.0 * spot);
+    vec3 L;
+    float spot;
+    if (u_isDirectional != 0) {
+        L = normalize(u_sunDir);
+        spot = 1.0;
+    } else {
+        L = normalize(u_spotlightPos - fragPosition);
+        float theta = dot(-L, normalize(u_spotlightDir));
+        spot = clamp((theta - u_cosOuter) / max(u_cosInner - u_cosOuter, 1e-4), 0.0, 1.0);
+        spot = spot * spot * (3.0 - 2.0 * spot);
+    }
 
     float diff = max(dot(N, L), 0.0);
-    vec3 diffuse = diff * albedo * u_lightColor * 1.35;
+    float keyGain = (u_isDirectional != 0) ? (1.06 * max(u_sunIntensity, 0.5)) : 1.35;
+    vec3 diffuse = diff * albedo * u_lightColor * keyGain;
 
     vec3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0), 32.0);
     float coat = pow(max(dot(Ng, H), 0.0), 140.0);       // lacquer clear-coat
-    vec3 specular = u_lightColor * (0.18 * spec * (1.0 - oa) + 0.22 * coat);
+    vec3 specular = u_lightColor * (0.18 * spec * (1.0 - oa) + (u_isDirectional != 0 ? 0.28 : 0.22) * coat);
+    if (rainBoard > 0.005) {
+        // Crystal-clear shallow puddle water film specular + razor-sharp moonlight glint on ripple rings!
+        float waterCoat = pow(max(dot(Nw, H), 0.0), 210.0);
+        float ripGlint = pow(max(dot(Nw, H), 0.0), 520.0);
+        specular += u_lightColor * (waterCoat * 0.42 + ripGlint * 1.05) * rainBoard * puddleFilm;
+    } else if (rainPiece > 0.005) {
+        float pieceWetCoat = pow(max(dot(Nw, H), 0.0), 220.0);
+        specular += u_lightColor * (pieceWetCoat * 0.32) * rainPiece;
+    }
 
-    vec3 R = reflect(-V, mix(N, Ng, 0.65));
+    vec3 reflN = (rainBoard > 0.005) ? mix(N, Nw, 0.84) : mix(N, Ng, 0.65);
+    vec3 R = reflect(-V, reflN);
     float pcssShadow = CalculateShadow(fragPosLightSpace, Ng, L);
     float sdfShadow = 0.0, sdfAO = 1.0, reflHitWeight = 0.0;
     vec3 reflected = vec3(0.0);
     evaluateRayMarchedEffects(fragPosition, Ng, R, L, sdfShadow, sdfAO, reflected, reflHitWeight);
     float shadow = max(pcssShadow, sdfShadow * 0.80);
 
-    // Ambient void + aquatic bounce that favours side faces near the water.
+    // Ambient void / cinematic hemisphere fill + aquatic/lava bounce that favours side faces near the surface.
     float side = 1.0 - clamp(Ng.y, 0.0, 1.0);
-    vec3 ambient = (albedo * vec3(0.08, 0.06, 0.12)
+    float fres3 = pow(1.0 - max(dot(Ng, V), 0.0), 3.0);
+    vec3 ambient;
+    if (u_isDirectional != 0) {
+        float upH = clamp(Ng.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 hemi = mix(u_bounceColor * (0.65 + 0.90 * side), u_skyAmbient * 1.45, upH);
+        ambient = (albedo * (vec3(0.05, 0.045, 0.07) + hemi)
+                 + u_rimColor * fres3 * (0.24 * u_rimStrength)
+                 + u_bounceColor * fres3 * (0.35 * side)) * sdfAO;
+        // Soft animated water/lava caustic bounce dancing across wood rims and undersides
+        if (u_causticStrength > 0.005) {
+            float rimMask = clamp(side * 1.15 + smoothstep(0.05, -0.45, fragPosition.y) * 0.55, 0.0, 1.0);
+            vec2 cp = fragPosition.xz * 1.45 + vec2(fragPosition.y * 1.8);
+            float c1 = sin(cp.x * 2.7 + u_time * 1.9 + sin(cp.y * 2.1 - u_time * 1.3));
+            float c2 = sin(cp.y * 3.1 - u_time * 1.6 + cos(cp.x * 2.4 + u_time * 1.4));
+            float caust = pow(clamp(0.5 + 0.5 * (c1 * c2), 0.0, 1.0), 3.0);
+            ambient += u_causticColor * caust * rimMask * u_causticStrength * (0.55 + 0.45 * sdfAO);
+        }
+        // Subtle team territory lantern rim lighting (crimson-gold on Red plateau, cyan-jade on Black plateau)
+        if (u_boardRimStrength > 0.005) {
+            float redMask = smoothstep(-5.35, -4.65, fragPosition.z);
+            vec3 terrCol = mix(vec3(0.14, 0.86, 1.00), vec3(1.00, 0.36, 0.24), redMask);
+            float edgeGlow = pow(1.0 - max(dot(Ng, V), 0.0), 2.4) * (0.45 + 0.55 * side);
+            ambient += terrCol * edgeGlow * (0.28 * u_boardRimStrength) * sdfAO;
+        }
+    } else {
+        ambient = (albedo * vec3(0.08, 0.06, 0.12)
                  + albedo * u_bounceColor * (0.9 + 1.6 * side)
-                 + u_bounceColor * pow(1.0 - max(dot(Ng, V), 0.0), 3.0) * 0.9) * sdfAO;
+                 + u_bounceColor * fres3 * 0.9) * sdfAO;
+    }
 
     vec3 lighting = ambient + (1.0 - shadow) * spot * (diffuse + specular);
+    // Subtle self-luminous board presence (boosts rich wood saturation & inlaid gold glow without white washout)
+    if (u_isDirectional != 0 && u_boardFocusStrength > 0.005) {
+        vec2 bRel = (fragPosition.xz - vec2(4.0, -5.0)) / vec2(6.2, 7.2);
+        float boardMask = 1.0 - smoothstep(0.75, 1.35, length(bRel));
+        float fStr = u_boardFocusStrength * boardMask;
+        // Preserve deep rosewood / dark walnut richness using squared-chroma self-luminance (zero chalky wash)
+        float lum = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 0.001);
+        vec3 richWood = mix(albedo, albedo * (albedo / lum), 0.35);
+        float topGlow = 0.55 + 0.45 * clamp(Ng.y, 0.0, 1.0);
+        // Subtle glowing inlaid gold lines & glyphs + rich warm lacquer edge sheen
+        lighting += richWood * (0.26 * fStr * topGlow * (1.0 - oa) * (0.62 + 0.38 * sdfAO))
+                  + ov.rgb * oa * (0.46 * fStr);
+    }
+
+    // Super-shallow puddle water film sky reflection & physically directional capillary ripple crescents!
+    // (No painted 360-deg white circles: lit side of each ripple glints sharply, far side dips subtly dark!)
+    if (rainBoard > 0.005) {
+        float NwdV = max(dot(Nw, V), 0.0);
+        float waterFres = 0.03 + 0.97 * pow(1.0 - NwdV, 3.8);
+        vec3 Rw = reflect(-V, Nw);
+        vec3 skyRefl = mix(u_rimColor * 0.54, u_skyAmbient * 2.15, clamp(Rw.y * 1.35, 0.0, 1.0));
+        skyRefl += u_lightColor * pow(max(dot(Rw, L), 0.0), 42.0) * (0.72 * (1.0 - shadow * 0.78));
+        if (u_lightning > 0.005) {
+            skyRefl += vec3(0.45, 0.68, 1.15) * u_lightning * 0.72;
+        }
+
+        // Pure directional slope contrast across the capillary ripple: bright specular crescent facing L/V,
+        // subtle cool shadow trough facing away — exactly how real water behaves in a 1-2mm shallow puddle!
+        vec2 slopeXZ = Nw.xz;
+        float dirLightSlope = dot(slopeXZ, normalize(L.xz + V.xz * 0.45 + vec2(1e-5)));
+        float litCrescent = pow(clamp(dirLightSlope * 2.4, 0.0, 1.0), 1.45);
+        float darkTrough = clamp(-dirLightSlope * 1.9, 0.0, 0.34);
+
+        float filmMask = rainBoard * puddleFilm * (1.0 - oa * 0.65);
+        // Subtle dark trough dip on shadow side of each wave crest
+        lighting *= (1.0 - darkTrough * 0.42 * filmMask * shelterMask);
+        // Smooth liquid sky mirror reflection (perturbed naturally by Nw)
+        lighting = mix(lighting, skyRefl, clamp(waterFres * 0.36 * filmMask * sdfAO, 0.0, 0.38));
+        // Razor-crisp directional silver/moonlight glint along the sun/sky-facing arc of each ripple!
+        vec3 glintTint = mix(skyRefl, u_lightColor * 1.25, 0.55);
+        lighting += glintTint * (litCrescent * 0.52 * rainBoard * shelterMask * (1.0 - oa * 0.55) * (0.55 + 0.45 * sdfAO));
+        // Subtle wet meniscus hugging each standing piece's base
+        lighting += (u_rimColor * 0.20 + u_lightColor * 0.12) * pieceMeniscus * rainBoard * 0.24 * (1.0 - oa * 0.5);
+    } else if (rainPiece > 0.005) {
+        float pFres = pow(1.0 - max(dot(Nw, V), 0.0), 3.6);
+        vec3 pSky = mix(u_rimColor * 0.45, u_skyAmbient * 1.9, clamp(Ng.y, 0.0, 1.0));
+        lighting += pSky * pFres * (0.28 * rainPiece * (1.0 - oa * 0.5));
+    }
+
     if (reflHitWeight > 0.001) {
-        lighting = mix(lighting, reflected, reflHitWeight * 0.38) + reflected * reflHitWeight * 0.18;
+        float wetReflBoost = 1.0 + 0.55 * rainBoard * puddleFilm;
+        lighting = mix(lighting, reflected, clamp(reflHitWeight * 0.38 * wetReflBoost, 0.0, 0.62))
+                 + reflected * (reflHitWeight * 0.18 * wetReflBoost);
     }
 
     if (u_flashIntensity > 0.0) {
@@ -315,6 +573,60 @@ void main() {
         float flSpec = pow(max(dot(N, normalize(flDir + V)), 0.0), 64.0);
         lighting += u_flashColor * u_flashIntensity * 0.065 * flAtt * flAtt
                   * (albedo * max(dot(N, flDir), 0.0) + vec3(0.8) * flSpec);
+    }
+
+    // Decorative corner shrine lanterns casting real pools of light, glossy wood streaks & soft shadows onto the board
+    if (u_boardLightCount > 0 && u_boardLightBoost > 0.005) {
+        bool onBoardTop = (fragPosition.y <= 0.03) && (Ng.y > 0.72);
+        for (int i = 0; i < 8; ++i) {
+            if (i >= u_boardLightCount) break;
+            vec3 lpos = u_boardLightPos[i].xyz;
+            float lrad = max(u_boardLightPos[i].w, 0.5);
+            // Slightly elevated effective bloom point above lantern cap so light washes cleanly across the flat plateau top
+            vec3 lEff = vec3(lpos.x, lpos.y + (onBoardTop ? 0.42 : 0.16), lpos.z);
+            vec3 toL = lEff - fragPosition;
+            float dist = length(toL);
+            if (dist >= lrad) continue;
+            vec3 Ll = toL / max(dist, 1e-4);
+            float att = clamp(1.0 - dist / lrad, 0.0, 1.0);
+            att = att * att * (0.55 + 0.45 * att);
+
+            // Fast analytic soft piece shadow cast inward across the board away from the corner lantern
+            float lOcc = 1.0;
+            if (onBoardTop && u_discCount > 0 && att > 0.03) {
+                vec2 seg = lpos.xz - fragPosition.xz;
+                float segLen = length(seg);
+                if (segLen > 0.35) {
+                    vec2 segDir = seg / segLen;
+                    for (int d = 0; d < 32; ++d) {
+                        if (d >= u_discCount) break;
+                        vec4 dc = u_discs[d];
+                        vec2 toD = dc.xz - fragPosition.xz;
+                        float proj = dot(toD, segDir);
+                        if (proj <= 0.18 || proj >= segLen - 0.15) continue;
+                        float perp = length(toD - segDir * proj);
+                        float dr = abs(dc.w);
+                        float penumbra = dr * (0.95 + proj * 0.12);
+                        float block = 1.0 - smoothstep(dr * 0.52, penumbra + 0.16, perp);
+                        lOcc *= (1.0 - block * 0.62);
+                    }
+                }
+            }
+
+            vec3 lcol = u_boardLightCol[i].rgb * (u_boardLightCol[i].a * u_boardLightBoost);
+            float wrapDiff = clamp((dot(N, Ll) + 0.28) / 1.28, 0.0, 1.0);
+            vec3 Hl = normalize(Ll + V);
+            float specL = pow(max(dot(N, Hl), 0.0), 34.0);
+            float coatL = pow(max(dot(Ng, Hl), 0.0), 100.0);
+            // Warm golden lantern reflections dancing across the shallow water film & concentric ripples!
+            float wetL = (rainBoard > 0.005)
+                       ? (pow(max(dot(Nw, Hl), 0.0), 165.0) * 0.72 + pow(max(dot(Nw, Hl), 0.0), 420.0) * 1.10) * rainBoard * puddleFilm
+                       : 0.0;
+            // Warm corner light pool (albedo-preserving with subtle golden lift so dark ebony corners also glow warm yellow)
+            vec3 diffPool = albedo * (wrapDiff * 0.82) + vec3(0.085, 0.068, 0.024) * (wrapDiff * (1.0 - oa));
+            vec3 specPool = vec3(0.24 * specL * (1.0 - oa * 0.65) + 0.30 * coatL + wetL);
+            lighting += lcol * (att * lOcc) * (diffPool + specPool) * (0.62 + 0.38 * sdfAO);
+        }
     }
 
     float fresnelW = 0.08 + 0.92 * pow(1.0 - max(dot(Ng, V), 0.0), 3.5);

@@ -63,6 +63,24 @@ def _v3(x, y, z):
     return rl.Vector3(x, y, z)
 
 
+def _pil_to_texture(pil_img, mipmaps: bool = True):
+    """Upload a PIL RGBA image into a clamped, mipmapped Raylib Texture2D."""
+    rgba = pil_img.convert("RGBA")
+    w, h = rgba.size
+    raw = rgba.tobytes()
+    buf = ffi.new("unsigned char[]", raw)
+    img = rl.Image(ffi.cast("void *", buf), w, h, 1, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    tex = rl.load_texture_from_image(img)
+    if mipmaps:
+        rl.gen_texture_mipmaps(tex)
+        rl.set_texture_filter(tex, rl.TEXTURE_FILTER_TRILINEAR)
+        rl.set_texture_filter(tex, rl.TEXTURE_FILTER_ANISOTROPIC_16X)
+    else:
+        rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
+    rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
+    return tex
+
+
 # ---------------------------------------------------------------------------
 # Spotlight & shadow map (Section 1.2)
 # ---------------------------------------------------------------------------
@@ -442,6 +460,7 @@ class RenderAssets:
         self._showcase_slab = None
         self.ready = False
         self.env = Env.SEA
+        self.piece_style = "text"
         self.ray_tracing = True
         self.camera = None   # the camera of the frame being drawn (for billboards)
         self.cam_vp = rl.matrix_identity()
@@ -482,6 +501,10 @@ class RenderAssets:
             self.wood.set_vec("u_tintColor", (1.0, 1.0, 1.0))
             self.wood.set_float("u_alpha", 1.0)
             self.wood.set_float("u_neon", 0.0)
+            self.wood.set_float("u_causticStrength", 0.0)
+            self.wood.set_float("u_boardRimStrength", 0.0)
+            self.wood.set_float("u_boardFocusStrength", 0.0)
+            self.wood.set_int("u_hdrMode", 0)
             self.depth = self._prog("depth.vs", "depth.fs")
             self.depth.set_float("u_shadowAlpha", 1.0)
 
@@ -525,8 +548,14 @@ class RenderAssets:
             self.backdrop_sh = self._prog("lit.vs", "backdrop.fs")
             self.backdrop_sh.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             self.flame_sh = self._prog("flame.vs", "flame.fs")
+            self.lava_pit = self._prog("lava_pit.vs", "lava_pit.fs")
             self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
             self.light_beam = self._prog("lit.vs", "light_beam.fs")
+            self.board_ray = self._prog("lit.vs", "board_ray.fs")
+            self.rain_streak = self._prog("rain_streak.vs", "rain_streak.fs")
+            self.rain_splash = self._prog("rain_splash.vs", "rain_splash.fs")
+            self.mist_transition = self._prog(None, "mist_transition.fs")
+            self.burning_wood = self._prog("lit.vs", "burning_wood.fs")
             self.cinematic_sky = self._prog("cinematic_sky.vs", "cinematic_sky.fs")
             self.cinematic_sky.set_int("u_skyTex", SKY_SLOT)
             self.bloom_extract = self._prog(None, "bloom_extract.fs")
@@ -569,29 +598,51 @@ class RenderAssets:
             self.blank = self._keep(render_to_texture(4, 4, lambda w, h: None, mipmaps=False))
             self.glyph_tex = {(k, s): self._keep(self._glyph_overlay(k, s)) for k in Kind for s in Side}
 
+        def icons():
+            from .piece_icons import build_piece_icon_image, build_ui_icon_image
+            self.icon_tex = {
+                (k, s): self._keep(_pil_to_texture(build_piece_icon_image(k, s, 512)))
+                for k in Kind for s in Side
+            }
+            self.ui_icon_tex = {
+                k: self._keep(_pil_to_texture(build_ui_icon_image(k, 128), mipmaps=True))
+                for k in Kind
+            }
+
         def markings():
             self.red_markings = self._keep(self._board_markings(layout.RED_PLATEAU, range(0, 5)))
             self.black_markings = self._keep(self._board_markings(layout.BLACK_PLATEAU, range(5, 10)))
             self.river_text = self._keep(self._river_calligraphy())
 
         def meshes():
+            from .rain import build_board_splash_mesh, build_rain_volume_mesh
+
             self.piece_mesh = self._mesh(build_piece_mesh())
             self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
             self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
             self.quad = self._mesh(build_quad())
             self.box = self._mesh(build_unit_box())
             self.sky_beam_mesh = self._mesh(build_sky_beam_mesh())
+            self.board_ray_mesh = self._mesh(build_sky_beam_mesh(r_bot=0.08, r_top=1.0, height=1.0, segs=24))
+            self.rain_near_mesh = self._mesh(build_rain_volume_mesh(2800, seed=101))
+            self.rain_mid_mesh = self._mesh(build_rain_volume_mesh(3400, seed=202))
+            self.board_splash_mesh = self._mesh(build_board_splash_mesh(340, seed=404))
             self.sphere = self._mesh(wrap_mesh(rl.gen_mesh_sphere(1.0, 10, 14)))
-            self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=76.0, res=120))
+            self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=116.0, res=136))
             self.puff_tex = self._keep(render_to_texture(128, 128, _draw_puff))
             self.river_quad = self._mesh(build_quad(-0.6, 8.6, layout.RIVER_Z0 + 0.05, layout.RIVER_Z1 - 0.05,
                                                     config.WATER_LEVEL + 0.10))
 
         def materials():
-            self.piece_mat = {}
+            self.piece_mat_text = {}
+            self.piece_mat_icon = {}
             for (k, s), tex in self.glyph_tex.items():
                 wood = "rosewood" if s is Side.RED else "ebony"
-                self.piece_mat[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+                self.piece_mat_text[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+            for (k, s), tex in self.icon_tex.items():
+                wood = "rosewood" if s is Side.RED else "ebony"
+                self.piece_mat_icon[(k, s)] = self._material(self.wood, self.wood_tex[wood], tex, self.wood_nrm[wood])
+            self.piece_mat = self.piece_mat_icon if self.piece_style == "icon" else self.piece_mat_text
             self.debris_mat = {
                 Side.RED: self._material(self.wood, self.wood_tex["rosewood"], self.blank, self.wood_nrm["rosewood"]),
                 Side.BLACK: self._material(self.wood, self.wood_tex["ebony"], self.blank, self.wood_nrm["ebony"]),
@@ -611,6 +662,12 @@ class RenderAssets:
             self.droplet_mat = self._material(self.droplet)
             self.ripple_mat = self._material(self.ripple)
             self.sky_beam_mat = self._material(self.light_beam)
+            self.board_ray_mat = self._material(self.board_ray)
+            self.rain_streak_mat = self._material(self.rain_streak)
+            self.rain_splash_mat = self._material(self.rain_splash)
+            for prog in (self.wood, self.water, self.arena_water, self.arena_pbr):
+                prog.set_float("u_rainStrength", 0.0)
+            self.arena_pbr.set_float("u_lightning", 0.0)
             qp = getattr(self, "quality_preset", None)
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z, map_size=qp.shadow_size if qp else None)
             self.pt_shadows = PointShadowRig(atlas_size=qp.pt_shadow_size if qp else None)
@@ -622,6 +679,7 @@ class RenderAssets:
 
         out += [("Baking tileable sea normals", bake_water),
                 ("Engraving piece glyphs", glyphs),
+                ("Engraving piece icons", icons),
                 ("Inlaying board lines & river calligraphy", markings),
                 ("Building meshes (64-segment discs, plateaus, sea grid)", meshes),
                 ("Linking materials & spotlight shadow map", materials)]
@@ -650,12 +708,19 @@ class RenderAssets:
         """Board mesh for a piece kind: every piece, the Dragon included, is a disc (30)."""
         return self.piece_mesh
 
+    def set_piece_style(self, style: str) -> None:
+        """Switch board & floating pieces between 'text' (Chinese characters) and 'icon' (custom emblems)."""
+        self.piece_style = "icon" if str(style).lower() == "icon" else "text"
+        if self.ready and hasattr(self, "piece_mat_icon"):
+            self.piece_mat = self.piece_mat_icon if self.piece_style == "icon" else self.piece_mat_text
+
     def draw_piece(self, kind: Kind, side: Side, transform) -> None:
-        """Draw a board piece with the wood shader; the Dragon's glyph glows neon (30)."""
+        """Draw a board piece with the wood shader; the Dragon's glyph/icon glows neon (30)."""
         neon = kind is Kind.QUEEN
         if neon:
             self.wood.set_float("u_neon", 0.85 + 0.12 * math.sin(rl.get_time() * 2.6))   # (34) softer glow, still neon
-        self.piece_mesh.draw(self.piece_mat[(kind, side)], transform)
+        mats = self.piece_mat_icon if self.piece_style == "icon" else self.piece_mat_text
+        self.piece_mesh.draw(mats[(kind, side)], transform)
         if neon:
             self.wood.set_float("u_neon", 0.0)
 
@@ -897,9 +962,12 @@ class RenderAssets:
         def draw(w, h):
             _blend_separate()
             size = h * 0.78
-            for text, cx in (("楚  河", w * 0.27), ("漢  界", w * 0.73)):
-                m = rl.measure_text_ex(font, text, size, 0)
-                rl.draw_text_ex(font, text, rl.Vector2(cx - m.x / 2, h / 2 - m.y / 2), size, 0, rl.WHITE)
+            # 楚河 faces Red (0 deg upright); 漢界 faces Black (180 deg rotated around its own center)
+            for label, cx, rot in (("楚  河", w * 0.27, 0.0), ("漢  界", w * 0.73, 180.0)):
+                m = rl.measure_text_ex(font, label, size, 0)
+                rl.draw_text_pro(
+                    font, label, rl.Vector2(cx, h / 2), rl.Vector2(m.x / 2, m.y / 2), rot, size, 0, rl.WHITE
+                )
             rl.end_blend_mode()
 
         tex = render_to_texture(W, H, draw)
@@ -907,6 +975,9 @@ class RenderAssets:
         return tex
 
     def unload(self) -> None:
+        if getattr(self, "_lava_transition", None) is not None:
+            self._lava_transition.unload()
+            self._lava_transition = None
         if getattr(self, "_showcase_slab", None) is not None:
             self._showcase_slab.unload()
             self._showcase_slab = None
@@ -940,6 +1011,13 @@ class RenderAssets:
                 C.UnloadModel(part["model"])
         if hasattr(self, "_arena_light_models"):
             self._arena_light_models.clear()
+        for part in getattr(self, "_board_sanctuaries", {}).values():
+            if part is not None:
+                for idx, orig_sh in part.get("orig_shaders", ()):
+                    part["model"].materials[idx].shader = orig_sh
+                C.UnloadModel(part["model"])
+        if hasattr(self, "_board_sanctuaries"):
+            self._board_sanctuaries.clear()
         for tex in self._arena_textures.values():
             C.UnloadTexture(tex)
         self._arena_textures.clear()

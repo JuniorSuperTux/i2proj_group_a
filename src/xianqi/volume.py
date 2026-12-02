@@ -1,15 +1,17 @@
-"""Music / effects volume levels, saved to ~/.xianqi_audio.json."""
+"""Global, music, and sound-effect volume levels, persisted to ~/.xianqi_audio.json."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 PATH = Path.home() / ".xianqi_audio.json"
 
 
 class _State:
-    music = 1.0
-    sfx = 1.0
+    master: float = 1.0
+    music: float = 1.0
+    sfx: float = 1.0
 
 
 state = _State()
@@ -22,9 +24,33 @@ def _clamp(v) -> float:
         return 1.0
 
 
+def set_master(v: float) -> float:
+    state.master = _clamp(v)
+    return state.master
+
+
+def set_music(v: float) -> float:
+    state.music = _clamp(v)
+    return state.music
+
+
+def set_sfx(v: float) -> float:
+    state.sfx = _clamp(v)
+    return state.sfx
+
+
+def effective_music() -> float:
+    return state.master * state.music
+
+
+def effective_sfx() -> float:
+    return state.master * state.sfx
+
+
 def load() -> None:
     try:
         d = json.loads(PATH.read_text(encoding="utf-8"))
+        state.master = _clamp(d.get("master", 1.0))
         state.music = _clamp(d.get("music", 1.0))
         state.sfx = _clamp(d.get("sfx", 1.0))
     except Exception:
@@ -33,9 +59,20 @@ def load() -> None:
 
 def save() -> None:
     try:
-        PATH.write_text(json.dumps({"music": round(state.music, 3), "sfx": round(state.sfx, 3)}),
-                        encoding="utf-8")
-    except Exception:
+        tmp = PATH.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "master": round(state.master, 3),
+                    "music": round(state.music, 3),
+                    "sfx": round(state.sfx, 3),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        os.replace(tmp, PATH)
+    except OSError:
         pass
 
 

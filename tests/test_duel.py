@@ -309,7 +309,7 @@ class BackEmblemTests(unittest.TestCase):
     def test_emblem_transform_floats_behind_fighters_back(self):
         import math
         from xianqi.battle.back_emblem import BackEmblemRenderer
-        from xianqi.combat.mathx import compose, rot_y, scale, translate, xform_point
+        from xianqi.combat.mathx import compose, rot_y, scale as mat_scale, translate, xform_point
 
         class _DummyRig:
             def __init__(self, yaw: float):
@@ -317,7 +317,7 @@ class BackEmblemTests(unittest.TestCase):
                 self.yaw = yaw
                 self.position = (0.0, 0.0, 0.0)
                 self.bone_index = {}
-                self.world = compose(scale(self.scale), rot_y(self.yaw), translate(self.position))
+                self.world = compose(mat_scale(self.scale), rot_y(self.yaw), translate(self.position))
 
         # Facing +Z (yaw = 0) -> emblem sits behind back at -Z.
         m0 = BackEmblemRenderer.emblem_transform(_DummyRig(0.0), 0.0, 1.0, 1.0)
@@ -329,6 +329,242 @@ class BackEmblemTests(unittest.TestCase):
         m1 = BackEmblemRenderer.emblem_transform(_DummyRig(math.pi * 0.5), 0.0, 1.0, 1.0)
         p1 = xform_point(m1, (0.0, 0.0, 0.0))
         self.assertLess(p1[0], -0.25)
+
+    def test_back_emblem_flash_and_ambient_aura_particles(self):
+        from xianqi import config
+        from xianqi.battle.back_emblem import (
+            EMBLEM_FLASH_DUR_SEC,
+            EMBLEM_TRANSITION_END_SEC,
+            BackEmblemRenderer,
+            back_emblem_flash,
+        )
+        from xianqi.combat.mathx import compose, rot_y, scale as mat_scale, translate
+
+        # Flash peaks right at EMBLEM_TRANSITION_END_SEC and decays smoothly to 0.
+        self.assertEqual(back_emblem_flash("fight", 0.0, False), 0.0)
+        self.assertEqual(back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC, True), 0.0)
+        self.assertAlmostEqual(back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC, False), 1.0)
+        mid_flash = back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC + EMBLEM_FLASH_DUR_SEC * 0.5, False)
+        self.assertGreater(mid_flash, 0.0)
+        self.assertLess(mid_flash, 1.0)
+        self.assertEqual(back_emblem_flash("fight", EMBLEM_TRANSITION_END_SEC + EMBLEM_FLASH_DUR_SEC + 0.05, False), 0.0)
+
+        # Verify two-pass through-cloth and flash uniforms exist in back_emblem.fs.
+        shader_path = os.path.join(config.ASSET_DIR, "shaders", "back_emblem.fs")
+        with open(shader_path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("u_occludedPass", src)
+        self.assertIn("u_flash", src)
+
+        # Verify trigger_lock_flash and emit_ambient_aura spawn additive wisps, embers, flash light & hit_flash.
+        class _DummyRig:
+            scale = 1.0
+            visible = True
+            shatter = 0.0
+            bone_index = {}
+            world = compose(mat_scale(1.0), rot_y(0.0), translate((0.0, 0.0, 0.0)))
+
+            @staticmethod
+            def forward():
+                return (0.0, 0.0, 1.0)
+
+        class _DummyFighter:
+            def __init__(self):
+                self.rig = _DummyRig()
+                self.hit_flash = 0.0
+
+        class _DummyVfx:
+            def __init__(self):
+                self.particles = []
+                self.flashes = []
+
+            def flash(self, pos, color, intensity, duration):
+                self.flashes.append((pos, color, intensity, duration))
+
+        renderer = object.__new__(BackEmblemRenderer)
+        renderer._sand_accum = 0.0
+        renderer._orbit_accum = 0.0
+
+        vfx = _DummyVfx()
+        fighters = {Side.RED: _DummyFighter(), Side.BLACK: _DummyFighter()}
+        renderer.trigger_lock_flash(vfx, fighters)
+        self.assertEqual(len(vfx.flashes), 2)
+        self.assertGreater(fighters[Side.RED].hit_flash, 0.5)
+        self.assertTrue(any(p.kind == "ember" for p in vfx.particles))
+        self.assertFalse(any(p.kind == "wisp" for p in vfx.particles))
+
+        vfx.particles.clear()
+        renderer.emit_ambient_aura(vfx, fighters, 1.0, 2.0, 0.25)
+        self.assertTrue(any(p.kind == "ember" for p in vfx.particles))
+        self.assertFalse(any(p.kind == "wisp" for p in vfx.particles))
+
+
+class BarrierHoloBandTests(unittest.TestCase):
+    def test_perimeter_profile_is_clockwise_and_leaves_middle_blank(self):
+        from xianqi import config
+        from xianqi.battle.barrier_band import (
+            BOTTOM_BAND_HI,
+            BOTTOM_BAND_LO,
+            TOP_BAND_HI_FROM_TOP,
+            TOP_BAND_LO_FROM_TOP,
+            WARNING_CJK,
+            WARNING_EN,
+            _perimeter_arc_lengths,
+            default_barrier_profile,
+        )
+        from xianqi.ui.fonts import BARRIER_CJK, CJK_EXTRA
+
+        # Warning glyphs are present in CJK fallback & barrier set.
+        self.assertEqual(WARNING_EN, "DO NOT PASS")
+        self.assertEqual(WARNING_CJK, "禁止超越")
+        for ch in BARRIER_CJK:
+            self.assertIn(ch, CJK_EXTRA)
+
+        # Default perimeter starts at NW (-X, -Z) and advances clockwise (+X on North wall).
+        prof = default_barrier_profile(half=15.85, y_bot=-0.12, y_top=3.10, segs_per_side=8)
+        self.assertEqual(len(prof), 32)
+        self.assertAlmostEqual(prof[0][0], -15.85)
+        self.assertAlmostEqual(prof[0][3], -15.85)
+        self.assertGreater(prof[1][0], prof[0][0])
+        self.assertAlmostEqual(prof[1][3], -15.85)
+
+        # Total arc length matches 4 * 2 * half.
+        arc, total = _perimeter_arc_lengths(prof, 1.0)
+        self.assertEqual(len(arc), len(prof) + 1)
+        self.assertAlmostEqual(total, 4.0 * 2.0 * 15.85, places=1)
+
+        # Top and bottom strips leave a generous clear window across the middle of the 3.22 m barrier.
+        bot_hi = -0.12 + BOTTOM_BAND_HI
+        top_lo = 3.10 - TOP_BAND_LO_FROM_TOP
+        self.assertGreater(BOTTOM_BAND_HI, BOTTOM_BAND_LO)
+        self.assertGreater(TOP_BAND_LO_FROM_TOP, TOP_BAND_HI_FROM_TOP)
+        self.assertGreater(top_lo - bot_hi, 1.8)
+
+        # Verify barrier_holo.fs contains scrolling and top/bottom border lines.
+        shader_path = os.path.join(config.SHADER_DIR, "barrier_holo.fs")
+        with open(shader_path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("u_scrollSpeed", src)
+        self.assertIn("dTop", src)
+        self.assertIn("dBot", src)
+
+
+class LavaHazardAndFireTests(unittest.TestCase):
+    def test_riverside_and_scarred_lava_hazards_and_warning_sites(self):
+        from xianqi.battle.terrain import Terrain
+        from xianqi.game.arena import Arena
+        from xianqi.render.environment import Env
+
+        # Riverside Lava: 4 exposed river pits; bridges and spawns are safe, pit centers are hazardous.
+        t_riv = Terrain.for_arena(Arena.RIVERSIDE, Env.LAVA)
+        self.assertEqual(len(t_riv.lava_hazard_sites()), 4)
+        self.assertIsNone(t_riv.in_lava(0.0, 0.05, 0.0))       # center bridge is safe
+        self.assertIsNone(t_riv.in_lava(-2.2, 0.0, 0.0))       # red spawn is safe
+        for px, py, pz in t_riv.lava_hazard_sites():
+            self.assertAlmostEqual(t_riv.in_lava(px, py, pz), -0.22)
+            self.assertIsNone(t_riv.in_lava(px, py + 1.2, pz))  # hovering high above lava is safe
+
+        # Scarred Land Lava: 2 volcanic crater pools at (-9.5, -9) and (9.5, 9).
+        t_scar = Terrain.for_arena(Arena.BATTLE_SCARRED_LAND, Env.LAVA)
+        self.assertEqual(len(t_scar.lava_hazard_sites()), 2)
+        self.assertIsNone(t_scar.in_lava(0.0, 0.0, 0.0))
+        for px, py, pz in t_scar.lava_hazard_sites():
+            self.assertAlmostEqual(t_scar.in_lava(px, py, pz), -0.15)
+            self.assertIsNone(t_scar.in_lava(px, py + 1.0, pz))
+
+        # Non-lava arenas have no lava hazards.
+        t_sea = Terrain.for_arena(Arena.RIVERSIDE, Env.SEA)
+        self.assertEqual(len(t_sea.lava_hazard_sites()), 0)
+        self.assertIsNone(t_sea.in_lava(-6.32, -0.22, 1.31))
+
+    def test_standing_in_lava_pit_applies_burn_damage_and_ignites(self):
+        from xianqi.battle.terrain import Terrain
+        from xianqi.combat.engine import CombatEngine
+        from xianqi.combat.fighter import Fighter, State
+        from xianqi.game.arena import Arena
+        from xianqi.game.pieces import Kind, Side
+        from xianqi.render.environment import Env
+
+        class _StubStatus:
+            def __init__(self):
+                self.dmg = 0.0
+
+            def apply_damage(self, amount: float):
+                self.dmg += amount
+
+        class _StubVfx:
+            def __init__(self):
+                self.burns = []
+                self.particles = []
+
+        t_scar = Terrain.for_arena(Arena.BATTLE_SCARRED_LAND, Env.LAVA)
+        f = object.__new__(Fighter)
+        f.piece = Kind.SOLDIER
+        f.state = State.IDLE
+        f.position = (-9.5, -0.15, -9.0)
+        f.ground = -0.15
+        f.buff_t = 0.0
+        f.burn_t = 0.0
+        f.burn_dps = 0.0
+        f.burn_owner = 0
+
+        st = _StubStatus()
+        eng = object.__new__(CombatEngine)
+        eng.fighters = [f]
+        eng.side_of = {id(f): Side.RED}
+        eng.entities = []
+        eng.vfx = _StubVfx()
+        eng.terrain = t_scar
+        eng.status = {id(f): st}
+
+        eng._floor_damage(0.5)
+        self.assertGreater(st.dmg, 5.0)
+        self.assertGreater(f.burn_t, 1.0)
+        self.assertGreater(f.burn_dps, 0.0)
+
+    def test_burn_body_shader_uniforms_and_bubbling_lava_pit(self):
+        from xianqi import config
+
+        for fname in ("gel_character.fs", "cloth_velvet.fs", "metal_aniso.fs"):
+            with open(os.path.join(config.SHADER_DIR, fname), encoding="utf-8") as fh:
+                self.assertIn("u_burn", fh.read(), f"{fname} missing u_burn uniform")
+
+        with open(os.path.join(config.SHADER_DIR, "lava_pit.fs"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("lavaBubbles", src)
+        self.assertIn("cDeepRed", src)
+
+        # Verify 3D LavaBubbleSystem popping emits prominent arcing splatters and floating sparks.
+        from xianqi.battle.lava_bubbles import LavaBubbleSystem, _LavaBubble
+
+        class _StubVfx:
+            def __init__(self):
+                self.particles = []
+
+        vfx = _StubVfx()
+        b = _LavaBubble(0, -9.5, -0.15, -9.0, 0.42, 0.28, 1.4, 1.4, 0.0, 1.0)
+        LavaBubbleSystem._emit_pop_burst(vfx, b)
+        self.assertGreaterEqual(len(vfx.particles), 16)
+        self.assertTrue(any(p.kind == "ember" and p.gravity > 5.0 for p in vfx.particles))
+        self.assertTrue(any(p.kind == "ember" and p.gravity < 0.0 for p in vfx.particles))
+        self.assertTrue(any(p.kind == "wisp" for p in vfx.particles))
+
+    def test_ui_icon_crop_fills_canvas_without_clipping(self):
+        from xianqi.game.pieces import Kind
+        from xianqi.render.piece_icons import build_ui_icon_image
+
+        for k in Kind:
+            im = build_ui_icon_image(k, 128)
+            self.assertEqual(im.size, (128, 128))
+            bbox = im.getbbox()
+            self.assertIsNotNone(bbox)
+            bw, bh = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            # Tight crop fills ~80-90% along the dominant axis without touching texture edges.
+            self.assertGreaterEqual(max(bw, bh), 98)
+            self.assertGreater(bbox[0], 0)
+            self.assertGreater(bbox[1], 0)
+            self.assertLess(bbox[2], 128)
+            self.assertLess(bbox[3], 128)
 
 
 class _NetRigStub:

@@ -86,8 +86,9 @@ class MatchLink:
     online = False
 
     def __init__(self, local_sides: set[Side], names: dict[Side, str], start_fen: str = START_FEN,
-                 unrestricted: bool = True) -> None:
+                 unrestricted: bool = True, piece_style: str = "text") -> None:
         self.unrestricted = bool(unrestricted)
+        self.piece_style = P.clean_piece_style(piece_style)
         self.match = Match(start_fen=start_fen, unrestricted=self.unrestricted)
         self.local_sides = frozenset(local_sides)
         self.names = dict(names)
@@ -198,9 +199,9 @@ class MatchLink:
 
 class LocalLink(MatchLink):
     def __init__(self, names: Optional[dict[Side, str]] = None, env: str = "sea",
-                 unrestricted: bool = True) -> None:
+                 unrestricted: bool = True, piece_style: str = "text") -> None:
         super().__init__({Side.RED, Side.BLACK}, names or {Side.RED: "Red", Side.BLACK: "Black"},
-                         unrestricted=unrestricted)
+                         unrestricted=unrestricted, piece_style=piece_style)
         self.env = Env.parse(env)
 
     def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
@@ -219,8 +220,9 @@ class _NetLink(MatchLink):
     online = True
 
     def __init__(self, session, local_side: Side, names: dict[Side, str], start_fen: str, moves: list[str],
-                 unrestricted: bool = True) -> None:
-        super().__init__({local_side}, names, start_fen=start_fen, unrestricted=unrestricted)
+                 unrestricted: bool = True, piece_style: str = "text") -> None:
+        super().__init__({local_side}, names, start_fen=start_fen, unrestricted=unrestricted,
+                         piece_style=piece_style)
         self.session = session
         self.local_side = local_side
         self.peer_left_reason = ""
@@ -313,8 +315,10 @@ class HostLink(_NetLink):
     """Authoritative side. Owns the session and (optionally) the LAN beacon."""
 
     def __init__(self, session: HostSession, beacon: Optional[LobbyBeacon], names: dict[Side, str],
-                 env: str = "sea", unrestricted: bool = True, host_side: Side = Side.RED) -> None:
-        super().__init__(session, host_side, names, START_FEN, [], unrestricted=unrestricted)
+                 env: str = "sea", unrestricted: bool = True, host_side: Side = Side.RED,
+                 piece_style: str = "text") -> None:
+        super().__init__(session, host_side, names, START_FEN, [], unrestricted=unrestricted,
+                         piece_style=piece_style)
         self.env = Env.parse(env)
         self.beacon = beacon
         self.token = secrets.token_hex(8)
@@ -326,7 +330,8 @@ class HostLink(_NetLink):
             beacon.state = "in_game"
         guest_side = host_side.opponent
         session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
-                             unrestricted=self.unrestricted, guest_side=guest_side.value))
+                             unrestricted=self.unrestricted, guest_side=guest_side.value,
+                             piece_style=self.piece_style))
         session.flush()
 
     @property
@@ -389,7 +394,8 @@ class HostLink(_NetLink):
         self.rematch_offered_by_peer = self.rematch_requested = False
         guest_side = self.local_side.opponent
         self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
-                                  unrestricted=self.unrestricted, guest_side=guest_side.value))
+                                  unrestricted=self.unrestricted, guest_side=guest_side.value,
+                                  piece_style=self.piece_style))
         self._emit("new_game")
 
     def _sync_payload(self) -> tuple[str, list[str]]:
@@ -483,8 +489,9 @@ class ClientLink(_NetLink):
 
     def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str],
                  env: str = "sea", token: str = "", unrestricted: bool = True,
-                 local_side: Side = Side.BLACK) -> None:
-        super().__init__(session, local_side, names, start_fen, moves, unrestricted=unrestricted)
+                 local_side: Side = Side.BLACK, piece_style: str = "text") -> None:
+        super().__init__(session, local_side, names, start_fen, moves, unrestricted=unrestricted,
+                         piece_style=piece_style)
         self.env = Env.parse(env)
         self.token = token
         self._pending: dict[int, str] = {}  # ply -> move string awaiting host ack
@@ -620,6 +627,8 @@ class ClientLink(_NetLink):
             if "side" in msg:
                 self.local_side = Side(int(msg["side"]))
                 self.local_sides = frozenset({self.local_side})
+            if "piece_style" in msg:
+                self.piece_style = P.clean_piece_style(msg["piece_style"])
             self._reset(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])))
             self._emit("new_game")
         elif t == P.T.REMATCH_REQ:

@@ -29,6 +29,7 @@ uniform float u_sunIntensity;
 
 uniform float u_hpRatio;      // 1 = intact
 uniform float u_hitFlash;
+uniform float u_burn;         // 0..1 active burning status (throbbing molten heat & scorching veins)
 uniform float u_shatter;      // 0..1 death dissolve
 uniform float u_ghost;        // >0: shadow after-image
 uniform vec3 u_ghostTint;     // non-zero: dash after-image colour (19.1, Sandevistan style)
@@ -255,6 +256,34 @@ void main() {
         vec3 d = u_flashPos - fragPosition;
         float att = clamp(1.0 - length(d) / 4.0, 0.0, 1.0);
         color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, normalize(d)), 0.0);
+    }
+    if (u_burn > 0.004) {
+        float b = clamp(u_burn, 0.0, 1.0);
+        // Organic throbbing thermal heartbeat + rising convection wave up the mannequin
+        float throb = 0.56 + 0.44 * sin(u_time * 9.6 - fragLocalPos.y * 4.8);
+        float surge = 0.72 + 0.28 * sin(u_time * 4.2 + fragLocalPos.y * 2.1);
+
+        // Rising 3D gyroid scorching ember veins crawling upward through the gel body
+        vec3 bp = fragLocalPos * 10.5 - vec3(0.0, u_time * 3.4, 0.0);
+        float bg1 = abs(dot(sin(bp), cos(bp.yzx)));
+        float bg2 = abs(dot(sin(bp * 1.85 + vec3(1.7, -u_time * 2.1, 0.9)), cos(bp.zxy * 1.85)));
+        float emberVein = 1.0 - smoothstep(0.02, 0.36, min(bg1, bg2 * 1.12));
+        float charPatch = smoothstep(0.32, 0.78, bg1) * b;
+
+        // Intense throbbing thermal Fresnel rim wrapping the entire body silhouette
+        float heatRim = pow(1.0 - NdotV, 2.1) * (0.65 + 0.65 * throb);
+        vec3 moltenRed = vec3(1.55, 0.14, 0.015);
+        vec3 moltenOrg = vec3(2.85, 0.78, 0.075);
+        vec3 moltenHot = vec3(3.65, 2.25, 0.68);
+
+        // Darken cool pockets subtly for rich charred contrast, then ignite glowing molten veins & rim
+        color = mix(color, color * vec3(0.45, 0.26, 0.22), charPatch * 0.48);
+        vec3 veinCol = mix(moltenRed, moltenOrg, smoothstep(0.25, 0.75, emberVein * throb));
+        veinCol = mix(veinCol, moltenHot, smoothstep(0.75, 1.0, emberVein * throb));
+        color += veinCol * emberVein * b * (0.72 + 0.55 * throb) * surge;
+        color += mix(moltenRed, moltenOrg, 0.52 + 0.38 * throb) * heatRim * b * 1.65;
+        // Whole-body throbbing sub-surface thermal glow so burning is unmistakable from any angle
+        color = mix(color, color + moltenRed * (0.42 + 0.48 * throb), b * 0.78);
     }
     color = mix(color, vec3(1.6), u_hitFlash * 0.7);
 

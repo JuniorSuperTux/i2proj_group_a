@@ -351,7 +351,8 @@ def _ui_sfx(name: str, volume: float = 1.0) -> None:
 
 class TextButton:
     def __init__(self, label: str, on_click: Callable[[], None], size: float = 38, accent=config.RED_ACCENT,
-                 accent2=config.CYAN_ACCENT, enabled: bool = True, hint: str = "") -> None:
+                 accent2=config.CYAN_ACCENT, enabled: bool = True, hint: str = "",
+                 click_sfx: str = "menu_boom") -> None:
         self.label = label
         self.on_click = on_click
         self.size = size
@@ -359,6 +360,7 @@ class TextButton:
         self.accent2 = accent2
         self.enabled = enabled
         self.hint = hint
+        self.click_sfx = click_sfx
         self.scale = 1.0
         self.glow = 0.0
         self.focused = False
@@ -389,14 +391,16 @@ class TextButton:
         self.scale = damp(self.scale, 1.10 if active else 1.0, 16.0, dt)
         self.glow = damp(self.glow, 1.0 if active else 0.0, 12.0, dt)
         if self.hovered and clicked:
-            _ui_sfx("ui_click")
+            if self.click_sfx:
+                _ui_sfx(self.click_sfx)
             self.on_click()
             return True
         return False
 
     def activate(self) -> None:
         if self.enabled:
-            _ui_sfx("ui_click")
+            if self.click_sfx:
+                _ui_sfx(self.click_sfx)
             self.on_click()
 
     def draw(self, font, draw_hint: bool = True, alpha: float = 1.0) -> None:
@@ -563,14 +567,43 @@ class TextInput:
                   0.2 + 0.8 * self.glow)
 
 
+def draw_piece_icon(
+    tex,
+    cx: float,
+    cy: float,
+    size: float,
+    rgb,
+    *,
+    alpha: float = 1.0,
+    glow: bool = False,
+    outline: bool = True,
+    flip_y: bool = False,
+) -> None:
+    """Draw a white RGBA piece-icon mask tinted to `rgb` centered at `(cx, cy)`."""
+    if tex is None or alpha <= 0.004 or size <= 0.5:
+        return
+    src = rl.Rectangle(0.0, 0.0, float(tex.width), -float(tex.height) if flip_y else float(tex.height))
+    origin = rl.Vector2(size * 0.5, size * 0.5)
+    if glow:
+        g_sz = size * 1.24
+        g_orig = rl.Vector2(g_sz * 0.5, g_sz * 0.5)
+        for ox, oy in ((-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5)):
+            rl.draw_texture_pro(tex, src, rl.Rectangle(cx + ox, cy + oy, g_sz, g_sz), g_orig, 0.0, C(rgb, 0.24 * alpha))
+    if outline:
+        out_col = C(OUTLINE_RGB, alpha)
+        for ox, oy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
+            rl.draw_texture_pro(tex, src, rl.Rectangle(cx + ox, cy + oy, size, size), origin, 0.0, out_col)
+    rl.draw_texture_pro(tex, src, rl.Rectangle(cx, cy, size, size), origin, 0.0, C(rgb, alpha))
+
+
 class Toasts:
     """Centre-screen event banners (CHECK, BATTLE arena, promotions ...)."""
 
     def __init__(self) -> None:
-        self.items: list[list] = []  # [text, sub, color, age, life]
+        self.items: list[list] = []  # [text, sub, color, age, life, icon_tex]
 
-    def push(self, title: str, sub: str = "", color=config.GOLD, life: float = 2.2) -> None:
-        self.items.append([title, sub, color, 0.0, life])
+    def push(self, title: str, sub: str = "", color=config.GOLD, life: float = 2.2, icon_tex=None) -> None:
+        self.items.append([title, sub, color, 0.0, life, icon_tex])
         self.items = self.items[-3:]
 
     def update(self, dt: float) -> None:
@@ -582,14 +615,26 @@ class Toasts:
         if alpha <= 0.001:
             return
         sc = ui_scale()
-        for i, (title, sub, color, age, life) in enumerate(reversed(self.items)):
+        for i, item in enumerate(reversed(self.items)):
+            title, sub, color, age, life = item[:5]
+            icon_tex = item[5] if len(item) > 5 else None
             fade_in = min(1.0, age / 0.18)
             fade_out = min(1.0, (life - age) / 0.5)
             a = max(0.0, min(fade_in, fade_out)) * alpha
             rise = (1.0 - fade_in) * 20 * sc
             y = cy - i * 90 * sc + rise
             size = 52 * sc * (1.0 + 0.15 * (1.0 - fade_in))
-            glow_text(font, title, cx, y, size, C(color, a), C(color, a), spacing=4, strength=a)
+            if icon_tex is not None:
+                tw = measure(font, title, size, 4).x
+                ico_sz = size * 1.15
+                gap = 16 * sc
+                total_w = ico_sz + gap + tw
+                left_x = cx - total_w * 0.5
+                draw_piece_icon(icon_tex, left_x + ico_sz * 0.5, y + size * 0.5, ico_sz, color, alpha=a, glow=True)
+                glow_text(font, title, left_x + ico_sz + gap, y, size, C(color, a), C(color, a),
+                          spacing=4, align="left", strength=a)
+            else:
+                glow_text(font, title, cx, y, size, C(color, a), C(color, a), spacing=4, strength=a)
             if sub:
                 text(font, sub, cx, y + size + 4 * sc, 20 * sc, C(config.TEXT, a), spacing=3, align="center")
 
@@ -719,6 +764,7 @@ class Selector:
         self.box = (bx, y, total, s)
 
     def update(self, dt: float, mouse, clicked: bool) -> None:
+        was = self.hovered
         self.hovered = False
         for i in range(3):
             hot = rl.check_collision_point_rec(mouse, self.rects[i])
@@ -728,8 +774,10 @@ class Selector:
                 continue
             self.hover[i] = damp(self.hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
-                _ui_sfx("ui_hover", 1.2)
+                _ui_sfx("ui_click")
                 self.on_step(-1 if i == 0 else 1)
+        if self.hovered and not was and not self.disabled:
+            _ui_sfx("ui_hover")
 
     def draw(self, font) -> None:
         bx, y, arrow, gap, val_w, total = self._geom

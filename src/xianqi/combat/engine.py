@@ -19,7 +19,7 @@ from ..battle.state import BattleState
 from ..game.pieces import Kind, Side
 from ..render.combat_vfx import Particle, VFXSystem
 from . import entities as E
-from .fighter import ATTACK_STATES, Fighter, State
+from .fighter import ATTACK_STATES, CHARGE_MAX, Fighter, State
 from .mathx import add, length, mul, norm, rand_unit, sub, xform_point
 from .obb import contact_point, obb_intersect, obb_sphere
 
@@ -488,13 +488,11 @@ class CombatEngine:
                 self.add_mark(tgt.position[0] + ox, tgt.position[2] + oz, random.uniform(0.18, 0.34) * (1.4 if heavy else 1.0),
                               "stain", int(side))
         if not blocked and opp.kit.kit in ("pawn", "queen"):
-            # new sword hit for the Soldier
+            # sword hit for Soldier / Queen
             self._sfx("sword_hit", tgt, 1.0 if heavy else 0.85,
                       pitch=random.uniform(0.82, 0.9) if heavy else random.uniform(0.95, 1.08))
         else:
             self._sfx("hit_heavy" if heavy else "hit", tgt)
-        if not blocked and opp.kit.kit not in ("cannon", "crossbow") and opp.state in ATTACK_STATES:
-            self._sfx("swing", tgt, 0.0 if heavy else 0.0, pitch=1.45 if not heavy else 1.25)   # (32) blade bite
 
     # -- sounds (30) ----------------------------------------------------------------------------------
     def sfx_at(self, name: str, p, volume: float = 1.0, pitch: float | None = None) -> None:
@@ -536,8 +534,7 @@ class CombatEngine:
                     self.sound.stop("bow_charge")
                     self.sound.stop("bow_hold")
             if f.state == State.AIM and self.sound and hasattr(self.sound, "hold") and (self.listener is None or f is self.listener):
-                from . import fighter as _fm                      # full draw reached: keep the charged hum going
-                if f.charge >= (data.BOW_ULT_CHARGE if f.ult_left > 0.0 else _fm.CHARGE_MAX) - 1e-6:
+                if f.charge >= (data.BOW_ULT_CHARGE if f.ult_left > 0.0 else CHARGE_MAX) - 1e-6:
                     self.sound.hold("bow_hold", 1.0)
         if air and not was_air and f.velocity[1] > 5.0 and f.state != State.DEATH:
             self._sfx("jump", f)
@@ -791,7 +788,7 @@ class CombatEngine:
                 self.add_mark(tip[0], tip[2], 0.8, "scorch", owner)
 
     def _floor_damage(self, dt: float) -> None:
-        """Burning ground + body burns. Overlapping sources don't stack (strongest wins)."""
+        """Burning ground, molten lava pits, and body burns. Overlapping sources don't stack (strongest wins)."""
         for f in self.fighters:
             if f.state == State.DEATH:
                 continue
@@ -804,6 +801,23 @@ class CombatEngine:
                 for b in self.vfx.burns:
                     if b.owner != id(f) and math.hypot(f.position[0] - b.pos[0], f.position[2] - b.pos[2]) < b.radius:
                         dps = max(dps, b.dps)
+            if self.terrain is not None:
+                lava_y = self.terrain.in_lava(f.position[0], f.position[1], f.position[2])
+                if lava_y is not None:
+                    dps = max(dps, 16.0)
+                    if not f.invulnerable:
+                        f.apply_burn(10.0, 1.5, owner=-1)
+                    if random.random() < dt * 36.0:
+                        p = (
+                            f.position[0] + random.uniform(-0.35, 0.35),
+                            lava_y + random.uniform(0.05, 0.25),
+                            f.position[2] + random.uniform(-0.35, 0.35),
+                        )
+                        v = (random.uniform(-0.7, 0.7), random.uniform(1.6, 3.4), random.uniform(-0.7, 0.7))
+                        self.vfx.particles.append(
+                            Particle(p, v, 0.45, 0.45, random.uniform(0.04, 0.09),
+                                     (255, random.randint(95, 190), 22), "ember", grow=-0.04, gravity=2.4)
+                        )
             if f.burn_t > 0.0:
                 dps = max(dps, f.burn_dps)
             if dps > 0.0 and not f.invulnerable:
@@ -1245,10 +1259,20 @@ class CombatEngine:
             p = add(f.position, (random.uniform(-0.5, 0.5), random.uniform(0.3, 2.0) * f.rig.scale,
                                  random.uniform(-0.5, 0.5)))
             v.particles.append(Particle(p, (0, 0.4, 0), 0.6, 0.6, 0.05, (255, 240, 150), "glitter"))
-        if f.burn_t > 0.0 and random.random() < dt * 40:
-            p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.7) * f.rig.scale,
-                                 random.uniform(-0.3, 0.3)))
-            v.particles.append(Particle(p, (0, 1.6, 0), 0.5, 0.5, 0.09, (255, random.randint(90, 160), 20), "ember"))
+        if f.burn_t > 0.0:
+            # Refined rising sparks & subtle tight heat-ember wisps hugging the burning mannequin
+            if random.random() < dt * 34.0:
+                p = add(f.position, (random.uniform(-0.34, 0.34), random.uniform(0.15, 1.75) * f.rig.scale,
+                                     random.uniform(-0.34, 0.34)))
+                vel = (random.uniform(-0.35, 0.35), random.uniform(1.5, 2.8), random.uniform(-0.35, 0.35))
+                v.particles.append(Particle(p, vel, 0.55, 0.55, random.uniform(0.026, 0.055),
+                                            (255, random.randint(80, 175), 18), "ember", grow=-0.02, gravity=-0.35))
+            if random.random() < dt * 10.0:
+                p = add(f.position, (random.uniform(-0.26, 0.26), random.uniform(0.25, 1.55) * f.rig.scale,
+                                     random.uniform(-0.26, 0.26)))
+                vel = (random.uniform(-0.22, 0.22), random.uniform(1.2, 2.0), random.uniform(-0.22, 0.22))
+                v.particles.append(Particle(p, vel, 0.32, 0.32, random.uniform(0.075, 0.125),
+                                            (255, random.randint(58, 118), 14), "wisp", grow=0.08, gravity=-0.45))
         if f.buff_t > 0.0 and random.random() < dt * 14:
             p = add(f.position, (random.uniform(-0.5, 0.5), random.uniform(0.1, 1.4), random.uniform(-0.5, 0.5)))
             v.particles.append(Particle(p, (0, 0.9, 0), 0.9, 0.9, 0.09, (80, 170, 255), "plus"))

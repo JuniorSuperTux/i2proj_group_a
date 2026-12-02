@@ -16,5 +16,10 @@ OpenGameArt "Medieval sound effects - Weapon Textures" (Still North Media)
 
 Kenney "Impact Sounds" (kenney.nl)       peril_* - impactBell_heavy_000/001 pitched up, layered with a
                                           synthesised metallic shimmer and low thump (ultimate danger cue)
+OpenGameArt "Completion sound" (Brandon Morris, CC0)
+                                          ult_ready_01 - completetask_0 crystalline chime layered with a warm
+                                          resonant harmonic bell swell (ultimate charged cue)
+Wikimedia Commons (Public Domain)         thunder_01..05 - excerpts mastered from "Thunderstorm after hot summer
+                                          day 17 minutes (01 & 02 of 04)" and "Thunder and rain on a v"
 
 See LICENSE_kenney_*.txt for Kenney's license notes. CC0: https://creativecommons.org/publicdomain/zero/1.0/

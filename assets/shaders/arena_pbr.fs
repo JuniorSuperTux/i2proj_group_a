@@ -40,6 +40,9 @@ uniform float u_sunIntensity;
 uniform int u_rayTracing;
 uniform int u_hdrMode;
 uniform int u_quality;              // 0=LOW, 1=MEDIUM, 2=HIGH, 3=ULTRA (uncompromised original)
+uniform float u_time;
+uniform float u_rainStrength;       // 0=dry, 1=Sea storm rain (wet porosity, puddles, ripples, drips)
+uniform float u_lightning;          // 0..1 distant storm sheet-lightning reflection pulse
 
 // Atmospheric fog (matching post-process & sky dome)
 uniform vec3 u_fogColor;
@@ -92,6 +95,68 @@ const vec2 POISSON3[3] = vec2[3](
 
 float ign(vec2 p) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+vec3 _rainHash32(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+float _rainNoise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = _rainHash32(i).x;
+    float b = _rainHash32(i + vec2(1.0, 0.0)).x;
+    float c = _rainHash32(i + vec2(0.0, 1.0)).x;
+    float d = _rainHash32(i + vec2(1.0, 1.0)).x;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+vec3 _arenaPuddleRippleLayer(vec2 p, float t, float rate, float seedOff) {
+    vec2 ps = p - 0.5;
+    vec2 i0 = floor(ps);
+    vec2 grad = vec2(0.0);
+    float energy = 0.0;
+    for (int oy = 0; oy <= 1; ++oy) {
+        for (int ox = 0; ox <= 1; ++ox) {
+            vec2 cell = i0 + vec2(float(ox), float(oy));
+            vec3 h = _rainHash32(cell + vec2(seedOff, seedOff * 1.67));
+            float cyc = fract(t * rate * (0.76 + 0.48 * h.z) + h.z);
+            float duty = 0.64;
+            if (cyc >= duty) continue;
+            float u = cyc / duty;
+            float cycId = floor(t * rate * (0.76 + 0.48 * h.z) + h.z);
+            vec3 hc = _rainHash32(cell + vec2(cycId * 13.7, cycId * 9.3 + seedOff));
+            vec2 center = cell + 0.5 + (hc.xy - 0.5) * 0.54;
+            vec2 d = p - center;
+            float dist = length(d);
+            if (dist > 0.48) continue;
+            float R = pow(u, 0.76) * 0.40;
+            float df = dist - R;
+            float ringW = 0.038 + 0.034 * u;
+            float env = exp(-(df * df) / (ringW * ringW));
+            float life = smoothstep(0.0, 0.04, u) * pow(1.0 - u, 1.80) * (1.0 - smoothstep(0.34, 0.46, dist));
+            float amp = env * life;
+            if (amp < 0.002) continue;
+            float ph = df * 68.0;
+            float c = cos(ph), s = sin(ph);
+            vec2 dir = (dist > 1e-4) ? (d / dist) : vec2(0.0);
+            grad += dir * amp * (c * 1.35 - (df / max(ringW, 0.01)) * s * 0.48);
+            energy += amp * clamp(c, 0.0, 1.0);
+        }
+    }
+    return vec3(grad, energy);
+}
+
+vec3 evaluateArenaPuddleRipples(vec2 xz, float t) {
+    const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
+    const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
+    vec3 l1 = _arenaPuddleRippleLayer(R1 * xz * 1.38, t, 1.08, 13.1);
+    vec3 l2 = _arenaPuddleRippleLayer(R2 * xz * 2.18, t, 1.38, 41.7);
+    vec2 g = transpose(R1) * l1.xy * 1.0 + transpose(R2) * l2.xy * 0.78;
+    return vec3(g, clamp(l1.z + l2.z * 0.75, 0.0, 1.5));
 }
 
 vec3 perturbNormal(vec3 N, vec2 uv, float strength) {
@@ -259,6 +324,59 @@ void main() {
         metal = clamp(mr.b * metal, 0.0, 1.0);
     }
 
+    // Physically-based Sea rainfall wetness: porous stone darkening, glossy organic puddles,
+    // animated concentric raindrop ripples & glistening vertical water rivulets on walls/pillars!
+    float rainStr = clamp(u_rainStrength, 0.0, 1.0);
+    float puddleMask = 0.0;
+    float puddleRippleEnergy = 0.0;
+    if (rainStr > 0.005) {
+        float upSlope = smoothstep(0.64, 0.90, Ng.y);
+        float wallMask = 1.0 - smoothstep(0.24, 0.62, abs(Ng.y));
+        float wetFade = 1.0 - smoothstep(32.0, 62.0, dist);
+
+        // Plan B wet terrain: ~85% damp glistening hard stone/earth (receives upward micro-splashes)
+        // + ~15% rare low-lying rainwater puddles on truly flat depressions (subtle ripples).
+        float flatPool = smoothstep(0.88, 0.97, Ng.y);
+        float lowBias = 1.0 - smoothstep(1.2, 4.8, fragPosition.y) * 0.45;
+        float pn1 = _rainNoise2(fragPosition.xz * 0.17 + vec2(4.2, -2.8));
+        float pn2 = _rainNoise2(fragPosition.xz * 0.44 - vec2(1.9, 6.3));
+        float puddleField = pn1 * 0.68 + pn2 * 0.32;
+        puddleMask = smoothstep(0.60, 0.77, puddleField) * flatPool * lowBias * rainStr;
+        float wetMask = clamp(upSlope * 0.96 + (1.0 - upSlope) * 0.62, 0.0, 1.0) * rainStr;
+
+        // 1. Porosity darkening on damp dielectrics (wet stone/earth becomes deeply rich; metals untouched)
+        float porosity = clamp((rough - 0.16) / 0.70, 0.0, 1.0) * (1.0 - metal);
+        albedoLin *= mix(1.0, mix(0.56, 0.42, puddleMask), porosity * wetMask);
+
+        // 2. Wet specular smoothness: damp stones glisten, rare puddles turn into crisp liquid mirrors
+        float dampRough = max(0.15, rough * 0.38);
+        rough = mix(rough, dampRough, wetMask * (1.0 - puddleMask));
+        rough = mix(rough, 0.055, puddleMask);
+
+        // 3. Only the rare ~15% pooled puddles flatten stone crevices & carry subtle raindrop ripples
+        if (flatPool > 0.05 && wetFade > 0.01 && puddleMask > 0.18) {
+            N = normalize(mix(N, Ng, puddleMask * 0.88));
+            if (u_quality > 0) {
+                vec3 pRip = evaluateArenaPuddleRipples(fragPosition.xz, u_time);
+                float ripWeight = (0.34 * smoothstep(0.22, 0.68, puddleMask)) * flatPool * rainStr * wetFade;
+                N = normalize(N + vec3(-pRip.x, 0.0, -pRip.y) * ripWeight);
+                puddleRippleEnergy = pRip.z * 0.72 * smoothstep(0.28, 0.72, puddleMask) * flatPool * rainStr * wetFade;
+            }
+        }
+
+        // 4. Vertical surface rain rivulets trickling down pillars, cliffs & walls
+        if (wallMask > 0.05 && u_quality > 0 && wetFade > 0.01) {
+            float horizCoord = fragPosition.x * 1.15 + fragPosition.z * 0.85;
+            float streakCol = _rainNoise2(vec2(horizCoord * 3.8, floor(fragPosition.y * 0.35)));
+            float dripFlow = _rainNoise2(vec2(horizCoord * 4.5, fragPosition.y * 0.55 + u_time * 0.95));
+            float rivulet = smoothstep(0.56, 0.86, streakCol * 0.55 + dripFlow * 0.55) * wallMask * rainStr * wetFade;
+            rough = mix(rough, 0.09, rivulet * 0.85);
+            N = normalize(N + vec3(0.0, -0.14 * rivulet, 0.0));
+        }
+
+        NdotV = max(dot(N, V), 0.0);
+    }
+
     vec3 L;
     float spot = 1.0;
     if (u_isDirectional != 0) {
@@ -304,8 +422,16 @@ void main() {
     float envUp = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 envCol = mix(u_bounceColor * 1.15, mix(u_fogColor, u_skyAmbient * 1.6, envUp), smoothstep(-0.1, 0.4, R.y));
     envCol += u_lightColor * pow(max(dot(R, L), 0.0), mix(12.0, 96.0, 1.0 - rough)) * (0.42 * smoothPow) * (1.0 - shadow * 0.85);
+    if (u_lightning > 0.005) {
+        envCol += vec3(0.95, 1.35, 2.05) * u_lightning * (0.75 + 1.25 * puddleMask);
+    }
     vec3 fresV = F0 + (max(vec3(smoothPow), F0) - F0) * pow(1.0 - NdotV, 4.5);
-    vec3 ibl = envCol * fresV * (0.14 + 0.65 * smoothPow);
+    vec3 ibl = envCol * fresV * (0.14 + 0.65 * smoothPow + 0.44 * puddleMask);
+    if (puddleRippleEnergy > 0.01) {
+        // Pure directional specular crescent along the moonlit side of each puddle ripple (zero chalky 360-deg rings!)
+        float ripDirLit = clamp(dot(N.xz, normalize(L.xz + V.xz * 0.4 + vec2(1e-5))) * 2.2, 0.0, 1.0);
+        ibl += (u_lightColor * 0.32 + u_rimColor * 0.18) * (ripDirLit * puddleRippleEnergy) * (0.30 + 0.70 * fresV.r) * (1.0 - shadow * 0.60);
+    }
 
     // Dramatic backlit rim highlight carving vertical pillars, edges & cliffs without washing out flat rough ground!
     float backMask = pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 2.2);
@@ -315,6 +441,15 @@ void main() {
              * (0.28 + 0.72 * (1.0 - rough * 0.65)) * mix(0.16, 1.0, flatGroundMask);
 
     vec3 color = ambient + ibl + lit * direct + rim;
+
+    // Blazing overhead storm-sky flash directly illuminating every stone, pillar, cliff & wet puddle in combat!
+    if (u_lightning > 0.005) {
+        vec3 flashDir = normalize(vec3(u_sunDir.x * 0.45, 0.88, u_sunDir.z * 0.45));
+        float flashNdotL = clamp(dot(N, flashDir) * 0.72 + 0.28, 0.0, 1.0);
+        float flashSpec = pow(max(dot(N, normalize(flashDir + V)), 0.0), mix(16.0, 76.0, 1.0 - rough));
+        color += vec3(0.72, 0.94, 1.38) * u_lightning
+               * (albedoLin * flashNdotL * 0.68 + vec3(0.45 + 0.58 * puddleMask) * flashSpec * (1.0 - rough * 0.52));
+    }
 
     // Dynamic combat flash light
     if (u_flashIntensity > 0.0) {

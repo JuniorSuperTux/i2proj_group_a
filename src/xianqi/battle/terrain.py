@@ -86,6 +86,22 @@ def riverside_lava_height(rx: float, rz: float) -> float:
     return max(_riverside_raw_height(rx, rz), -0.22)
 
 
+def riverside_lava_hazard(rx: float, rz: float) -> float | None:
+    """Molten lava surface Y for Riverside Lava river pits, or None on solid rock/bridges."""
+    if max(abs(rx), abs(rz)) <= 15.85 and _riverside_raw_height(rx, rz) <= -0.215:
+        return -0.22
+    return None
+
+
+# Exact centers of the 4 exposed lava river pits (between the 3 bridges) in Riverside Lava.
+LAVA_RIVERSIDE_PITS: tuple[tuple[float, float, float], ...] = (
+    (-13.49, -0.22,  0.28),
+    ( -6.32, -0.22,  1.31),
+    (  6.32, -0.22, -1.31),
+    ( 13.51, -0.22, -0.25),
+)
+
+
 def _scarred_raw_height(rx: float, rz: float) -> float:
     """Exact height of the sculpted Scarred Land Lava mountain mesh at Raylib (rx, rz)."""
     x, y = rx, -rz
@@ -113,6 +129,20 @@ def _scarred_raw_height(rx: float, rz: float) -> float:
 def scarred_land_lava_height(rx: float, rz: float) -> float:
     """Walkable floor height for Scarred Land Lava (clamped at crater lava pools -0.15 m)."""
     return max(_scarred_raw_height(rx, rz), -0.15)
+
+
+def scarred_land_lava_hazard(rx: float, rz: float) -> float | None:
+    """Molten lava surface Y for Scarred Land Lava crater holes, or None on dry rock."""
+    if max(abs(rx), abs(rz)) <= 15.85 and _scarred_raw_height(rx, rz) <= -0.145:
+        return -0.15
+    return None
+
+
+# Exact centers of the 2 volcanic crater lava holes in Scarred Land Lava.
+LAVA_SCARRED_PITS: tuple[tuple[float, float, float], ...] = (
+    (-9.50, -0.15, -9.00),
+    ( 9.50, -0.15,  9.00),
+)
 
 
 def _riverside_sea_raw_height(rx: float, rz: float) -> float:
@@ -963,6 +993,8 @@ class Terrain:
     height_fn: Callable[[float, float], float] | None = None
     water_fn: Callable[[float, float], float | None] | None = None
     water_above_height: bool = True
+    lava_fn: Callable[[float, float], float | None] | None = None
+    lava_sites: tuple[tuple[float, float, float], ...] = ()
     _decal_grid: list[float | None] | None = field(default=None, init=False, repr=False)
     _decal_cell_max: list[float] | None = field(default=None, init=False, repr=False)
     _decal_cache_key: tuple[int, int] | None = field(default=None, init=False, repr=False)
@@ -975,24 +1007,25 @@ class Terrain:
         e = Env.parse(env) if env is not None else None
         a = Arena(arena) if isinstance(arena, str) else arena
         table = {
-            (Env.LAVA, Arena.RIVERSIDE): (lava_riverside_layout, riverside_lava_height, None),
-            (Env.LAVA, Arena.IMPERIAL_PALACE): (lava_imperial_palace_layout, None, None),
-            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (lava_battle_scarred_land_layout, scarred_land_lava_height, None),
-            (Env.SEA, Arena.IMPERIAL_PALACE): (sea_imperial_palace_layout, None, imperial_palace_sea_water),
-            (Env.SEA, Arena.RIVERSIDE): (sea_riverside_layout, riverside_sea_height, riverside_sea_water),
-            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (sea_battle_scarred_land_layout, scarred_land_sea_height, scarred_land_sea_water),
-            (Env.SKY, Arena.IMPERIAL_PALACE): (sky_imperial_palace_layout, None, None),
-            (Env.SKY, Arena.RIVERSIDE): (sky_riverside_layout, riverside_sky_height, None),
-            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (sky_battle_scarred_land_layout, scarred_land_sky_height, None),
+            (Env.LAVA, Arena.RIVERSIDE): (lava_riverside_layout, riverside_lava_height, None, riverside_lava_hazard, LAVA_RIVERSIDE_PITS),
+            (Env.LAVA, Arena.IMPERIAL_PALACE): (lava_imperial_palace_layout, None, None, None, ()),
+            (Env.LAVA, Arena.BATTLE_SCARRED_LAND): (lava_battle_scarred_land_layout, scarred_land_lava_height, None, scarred_land_lava_hazard, LAVA_SCARRED_PITS),
+            (Env.SEA, Arena.IMPERIAL_PALACE): (sea_imperial_palace_layout, None, imperial_palace_sea_water, None, ()),
+            (Env.SEA, Arena.RIVERSIDE): (sea_riverside_layout, riverside_sea_height, riverside_sea_water, None, ()),
+            (Env.SEA, Arena.BATTLE_SCARRED_LAND): (sea_battle_scarred_land_layout, scarred_land_sea_height, scarred_land_sea_water, None, ()),
+            (Env.SKY, Arena.IMPERIAL_PALACE): (sky_imperial_palace_layout, None, None, None, ()),
+            (Env.SKY, Arena.RIVERSIDE): (sky_riverside_layout, riverside_sky_height, None, None, ()),
+            (Env.SKY, Arena.BATTLE_SCARRED_LAND): (sky_battle_scarred_land_layout, scarred_land_sky_height, None, None, ()),
         }
         entry = table.get((e, a))
         if entry is not None:
-            layout_fn, hfn, wfn = entry
+            layout_fn, hfn, wfn, lfn, lsites = entry
             water_above = (e, a) not in (
                 (Env.SEA, Arena.RIVERSIDE),
                 (Env.SEA, Arena.BATTLE_SCARRED_LAND),
             )
-            t = cls(boxes=layout_fn(), height_fn=hfn, water_fn=wfn, water_above_height=water_above)
+            t = cls(boxes=layout_fn(), height_fn=hfn, water_fn=wfn, water_above_height=water_above,
+                    lava_fn=lfn, lava_sites=lsites)
         else:
             t = cls(boxes=default_layout())
         t._ensure_decal_cache()
@@ -1037,6 +1070,28 @@ class Terrain:
                 if top > wy + 0.05 and y >= top - 0.15:
                     return None
         return wy
+
+    def lava_level(self, x: float, z: float) -> float | None:
+        """Molten lava pit surface Y at (x, z), or None on safe rock/bridges."""
+        if self.lava_fn is None:
+            return None
+        return self.lava_fn(x, z)
+
+    def in_lava(self, x: float, y: float, z: float, depth_pad: float = 0.30) -> float | None:
+        """Return molten lava surface Y if a fighter at (x, y, z) is touching an exposed lava pit/crater."""
+        ly = self.lava_level(x, z)
+        if ly is None or y > ly + depth_pad:
+            return None
+        for b in self.boxes:
+            if b.contains_xz(x, z, FIGHTER_RADIUS * 0.5):
+                top = b.top_at(x, z)
+                if top > ly + 0.05 and y >= top - 0.15:
+                    return None
+        return ly
+
+    def lava_hazard_sites(self) -> tuple[tuple[float, float, float], ...]:
+        """World (x, y, z) centers of exposed molten lava pits/holes for warning markers."""
+        return self.lava_sites
 
     @staticmethod
     def _effective_box_top(b: Box, x: float | None = None, z: float | None = None) -> float:

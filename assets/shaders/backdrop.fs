@@ -29,8 +29,20 @@ uniform vec3 u_fogSunColor;
 uniform vec4 u_fogParams;          // (density, heightFalloff, baseY, maxOpacity)
 uniform float u_time;
 uniform int u_hdrMode;
+uniform float u_fade;              // 0..1 smooth mist-wash + dithered dissolve across scene handoff
+
+float interleavedGradientNoise(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
 
 void main() {
+    float fade = clamp(u_fade, 0.0, 1.0);
+    if (fade < 0.999) {
+        if (fade <= 0.001 || interleavedGradientNoise(gl_FragCoord.xy) > fade) {
+            discard;
+        }
+    }
+
     vec3 albedo = colDiffuse.rgb;
     if (u_hasAlbedoMap != 0) {
         albedo *= texture(texture0, fragTexCoord).rgb;
@@ -78,8 +90,13 @@ void main() {
 
     float sunScatter = pow(max(dot(rd, L), 0.0), 4.5);
     vec3 fogCol = mix(u_fogColor, u_fogSunColor, clamp(sunScatter * 0.85, 0.0, 1.0));
-    float corePunch = clamp(emLen * 0.65, 0.0, 0.58);
+    float corePunch = clamp(emLen * 0.65, 0.0, 0.58) * fade;
     color = mix(color, fogCol, fogAmt * (1.0 - corePunch));
+    if (fade < 0.999) {
+        // Wash fading silhouettes into the horizon mist so dithered pixels blend softly into the sky dome
+        float wash = (1.0 - fade) * (1.0 - fade);
+        color = mix(color, fogCol, wash * 0.85);
+    }
 
     if (u_hdrMode == 0) {
         color = color / (vec3(1.0) + color * 0.48);

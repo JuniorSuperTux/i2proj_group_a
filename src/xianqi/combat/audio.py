@@ -26,11 +26,13 @@ import glob
 import math
 import os
 import random
+import time
 
 from raylib import rl as C
 from raylib import ffi
 
 from .. import config
+from .. import volume as _vol
 
 SAMPLE_RATE = 22050
 ALIASES = 3
@@ -168,32 +170,34 @@ class DuelSound:
         "dash": (lambda rng, v: _dash(rng, 1.0 + 0.1 * v), 2),
     }
     BASE_VOLUME = {"clang": 0.9, "hit": 0.85, "hit_heavy": 1.0, "step": 0.30, "jump": 0.45, "land": 0.55, "dash": 0.55}
-    # (30) recorded samples (file glob in assets/sounds) and their mix volume
-    FILES = {"step": ("step_dry_0*.wav", 0.55), "hit": ("hit_body_0*.wav", 0.9),
-             "hit_heavy": ("hit_heavy_body_0*.wav", 1.0), "land": ("land_thud_0*.wav", 0.8), "jump": ("jump_air_0*.wav", 1.0),
+    # (30) recorded samples (file glob in assets/sounds) and their baseline-balanced mix volumes
+    FILES = {"step": ("step_dry_0*.wav", 0.45), "hit": ("hit_body_0*.wav", 0.94),
+             "hit_heavy": ("hit_heavy_body_0*.wav", 1.0), "land": ("land_thud_0*.wav", 0.95),
+             "jump": ("jump_air_0*.wav", 0.75),
              # (31) dash, menu and board sounds (assets/sounds/CREDITS.txt)
-             "dash": ("dash_mix_0*.wav", 0.75),
-             "bow_charge": ("bow_magic_charge_0*.wav", 0.8),
-             "bow_charged": ("bow_charged_0*.wav", 0.95),
-             "bow_hold": ("bow_power_01.wav", 0.5),
-             "swing": ("swing_mix_0*.wav", 0.55),       # (32) weapon slices through the air
+             "dash": ("dash_mix_0*.wav", 0.90),
+             "bow_charge": ("bow_magic_charge_0*.wav", 0.75),
+             "bow_charged": ("bow_charged_0*.wav", 0.85),
+             "bow_hold": ("bow_power_01.wav", 0.42),
+             "swing": ("swing_mix_0*.wav", 0.80),             # (32) weapon slices through the air
              # (33) weapon sounds (assets/sounds/CREDITS.txt)
-             "swing_sword": ("sword_whoosh_v2_*.wav", 0.8),   # sword blades cutting the air (new)
-"sword_hit": ("sword_swing_metal_0*.wav", 0.9),          # sword landing on a body (new)
-             "clash": ("sword_clash_0*.wav", 1.0),     # blade meets blade (new)
-             "cannon": ("cannon_boom_0*.wav", 0.85),         # hand mortar shot
-             "explosion": ("explosion_blast_0*.wav", 0.8),         # shells, meteors, missiles
-             "nuke_drop": ("nuke_drop_0*.wav", 0.9),
-             "nuke": ("nuke_big_0*.wav", 1.0),              # the big one
-             "crossbow": ("crossbow_shot_0*.wav", 0.9),     # crossbow release
-             "bolt_fly": ("bolt_flight_0*.wav", 0.45),       # the bolt whistling away
-             "kunai": ("kunai_dry_0*.wav", 1.0),           # thrown blades (dry)
-             "laser": ("laser_zap_0*.wav", 0.55),                # Chariot beams
-             "peril": ("peril_*.wav", 0.0),                 # (34) danger cue when an ultimate starts
-                          "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_soft_click_0*.wav", 0.6),
-             "menu_boom": ("menu_boom_*.ogg", 1.0),
-             "piece_pick": ("piece_pick_0*.wav", 0.45), "piece_place": ("piece_place_0*.wav", 0.7),
-             "piece_break": ("piece_break_0*.wav", 0.9), "piece_crack": ("piece_crack_0*.wav", 0.55),
+             "swing_sword": ("sword_whoosh_v2_*.wav", 0.95),  # sword blades cutting the air
+             "sword_hit": ("sword_swing_metal_0*.wav", 0.90), # sword landing on a body
+             "clash": ("sword_clash_0*.wav", 0.68),           # blade meets blade
+             "cannon": ("cannon_boom_0*.wav", 0.95),          # hand mortar shot
+             "explosion": ("explosion_blast_0*.wav", 0.90),   # shells, meteors, missiles
+             "nuke_drop": ("nuke_drop_0*.wav", 0.80),
+             "nuke": ("nuke_big_0*.wav", 1.0),                # the big one
+             "crossbow": ("crossbow_shot_0*.wav", 0.66),      # crossbow release
+             "bolt_fly": ("bolt_flight_0*.wav", 0.18),        # the bolt whistling away
+             "kunai": ("kunai_dry_0*.wav", 0.46),             # thrown blades (dry)
+             "laser": ("laser_zap_0*.wav", 0.62),             # Chariot beams
+             "peril": ("peril_*.wav", 0.0),                   # (34) danger cue when an ultimate starts
+             "ult_ready": ("ult_ready_*.ogg", 0.92),          # resonant chime when ultimate reaches 100%
+             "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_soft_click_0*.wav", 0.90),
+             "menu_boom": ("menu_boom_*.ogg", 0.58),
+             "piece_pick": ("piece_pick_0*.wav", 0.50), "piece_place": ("piece_place_0*.wav", 0.85),
+             "piece_break": ("piece_break_0*.wav", 0.40), "piece_crack": ("piece_crack_0*.wav", 0.95),
              # (34) soft, varied water: a splash, a small plop as the droplets fall back, then bubbles
              "splash": ("water_splash_*.wav", 0.42), "plop": ("water_plop_*.wav", 0.30),
              "bubbles": ("water_bubbles_*.wav", 0.28), "lava": ("lava_sizzle.wav", 0.6),
@@ -205,6 +209,7 @@ class DuelSound:
         self._sets: dict[str, list[list]] = {}
         self._keep: list = []
         self._next: dict[str, int] = {}
+        self._hold_last: dict[str, float] = {}
         if not self.ok:
             return
         rng = random.Random(30)
@@ -233,11 +238,13 @@ class DuelSound:
     def play(self, name: str, volume: float = 1.0, pan: float = 0.5, pitch: float | None = None) -> None:
         if not self.ok or name not in self._sets or volume <= 0.01:
             return
+        eff = min(1.0, volume * self.base.get(name, 1.0) * _vol.effective_sfx())
+        if eff <= 0.001:
+            return
         group = random.choice(self._sets[name])
         i = self._next[name] = (self._next[name] + 1) % len(group)
         snd = group[i]
-        from ..volume import state as _v
-        C.SetSoundVolume(snd, min(1.0, volume * self.base.get(name, 1.0) * _v.sfx))
+        C.SetSoundVolume(snd, eff)
         lo, hi = self.PITCH.get(name, (0.95, 1.05))
         C.SetSoundPitch(snd, pitch if pitch is not None else random.uniform(lo, hi))
         C.SetSoundPan(snd, max(0.0, min(1.0, pan)))
@@ -245,16 +252,14 @@ class DuelSound:
 
     def hold(self, name: str, volume: float = 1.0, period: float = 1.995) -> None:
         """Keep a looping sound going: restart it every `period` s (its file overlap-fades by 30 ms)."""
-        import time
-        last = self.__dict__.setdefault("_hold_last", {})
         now = time.monotonic()
-        if now - last.get(name, -1e9) >= period:
-            last[name] = now
+        if now - self._hold_last.get(name, -1e9) >= period:
+            self._hold_last[name] = now
             self.play(name, volume, pitch=1.0)
 
     def stop(self, name: str) -> None:
         """Cut a sound short (e.g. the bow charge-up when the shot is released)."""
-        self.__dict__.setdefault("_hold_last", {}).pop(name, None)
+        self._hold_last.pop(name, None)
         if not self.ok or name not in self._sets:
             return
         for group in self._sets[name]:
@@ -273,6 +278,7 @@ class DuelSound:
                 C.UnloadSound(snds[0])
         self._sets.clear()
         self._keep.clear()
+        self._hold_last.clear()
 
 
 ClashSound = DuelSound          # old name (scene.py)

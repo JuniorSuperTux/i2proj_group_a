@@ -743,6 +743,7 @@ class VFXSystem:
         self._draw_sparks(right, up)
         self._draw_bow_sigils_and_bursts(right, up)
         C.EndBlendMode()
+        C.rlDrawRenderBatchActive()
         C.rlEnableDepthMask()
         C.rlEnableBackfaceCulling()
 
@@ -1246,6 +1247,10 @@ class VFXSystem:
     def draw_ghosts(self) -> None:
         """After-images: redraw the rig at recent transforms. Tinted ghosts are the
         dash trail (neon cyan / magenta / yellow, 19.1); untinted ones the Advisor blur."""
+        if not self.ghosts:
+            return
+        C.rlDrawRenderBatchActive()
+        C.rlDisableDepthMask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         for rig, pos, yaw, tint, life, age in self.ghosts:
             cur_pos, cur_yaw = rig.position, rig.yaw

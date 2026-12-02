@@ -42,15 +42,21 @@ class Scene:
 class SceneManager:
     FADE = 0.28
     UI_FADE = 0.16
+    MIST_IN = 1.15
+    MIST_OUT = 1.25
 
     def __init__(self) -> None:
         self.current: Optional[Scene] = None
         self._next: Optional[Scene] = None
-        self._fade = 0.0       # 0 = fully visible, 1 = black / hidden
-        self._dir = 0          # +1 fading out, -1 fading in
-        self._ui_only = False  # when True, only UI fades; world/screen does not fade to black
+        self._fade = 0.0           # 0 = fully visible, 1 = covered / hidden
+        self._dir = 0              # +1 fading/surging in, -1 fading/parting out
+        self._ui_only = False      # when True, only UI fades; world/screen does not fade to black
+        self._transition = "fade"  # "fade" | "mist"
+        self._mist_env = None      # Env (or str) driving the elemental mist palette
+        self._just_swapped = False # clamps the 1st post-swap dt so heavy exit()/enter() never jumps u_sweep
 
-    def switch(self, scene: Scene, instant: bool = False, ui_only: bool = False) -> None:
+    def switch(self, scene: Scene, instant: bool = False, ui_only: bool = False,
+               transition: str = "fade", mist_env=None) -> None:
         if instant or self.current is None:
             if self.current is not None:
                 self.current.exit()
@@ -58,14 +64,20 @@ class SceneManager:
             scene.enter()
             self._fade, self._dir = (1.0, -1) if not instant else (0.0, 0)
             self._ui_only = ui_only if not instant else False
+            self._transition = transition if not instant else "fade"
+            self._mist_env = mist_env if not instant else None
             return
         if self._dir > 0:
             self._next = scene
             self._ui_only = ui_only
+            self._transition = transition
+            self._mist_env = mist_env
             return
         self._next = scene
         self._dir = 1
         self._ui_only = ui_only
+        self._transition = transition
+        self._mist_env = mist_env
 
     @property
     def transitioning(self) -> bool:
@@ -78,38 +90,103 @@ class SceneManager:
         return 1.0
 
     def update(self, dt: float) -> None:
-        fade_time = self.UI_FADE if self._ui_only else self.FADE
+        if self._ui_only:
+            fade_time = self.UI_FADE
+        elif self._transition == "mist":
+            fade_time = self.MIST_IN if self._dir > 0 else self.MIST_OUT
+        else:
+            fade_time = self.FADE
+        dt_step = min(dt, 1.0 / 30.0) if self._transition == "mist" else dt
         if self._dir > 0:
-            self._fade = min(1.0, self._fade + dt / fade_time)
+            self._fade = min(1.0, self._fade + dt_step / fade_time)
             if self._fade >= 1.0 and self._next is not None:
                 if self.current is not None:
                     self.current.exit()
                 self.current, self._next = self._next, None
                 self.current.enter()
                 self._dir = -1
+                self._just_swapped = True
         elif self._dir < 0:
-            self._fade = max(0.0, self._fade - dt / fade_time)
+            if self._just_swapped:
+                self._just_swapped = False
+                dt_step = min(dt_step, 1.0 / 60.0)
+            self._fade = max(0.0, self._fade - dt_step / fade_time)
             if self._fade <= 0.0:
                 self._dir = 0
                 self._ui_only = False
+                self._transition = "fade"
+                self._mist_env = None
+                self._just_swapped = False
         if self.current is not None:
             self.current.update(dt)
         self._update_music(dt)
 
     def _update_music(self, dt: float) -> None:
         from ..music import bgm
-        name = type(self.current).__name__ if self.current is not None else ""
+        cur = self.current
+        name = type(cur).__name__ if cur is not None else ""
         if name == "MainMenuScene":
-            bgm.play("menu")
+            bgm.play("menu", ducked=bool(getattr(cur, "confirm_quit", False)))
         elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "SettingsScene"):
             bgm.play("menu", ducked=True)
         elif name == "DuelScene":
-            bgm.play("combat")
+            bgm.play("combat", ducked=getattr(cur, "overlay", None) is not None)
         else:
             bgm.play(None)
         bgm.update(dt)
 
-    def draw_fade(self) -> None:
-        if not self._ui_only and self._fade > 0.001:
-            rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(),
-                              rl.Color(3, 3, 5, int(255 * self._fade)))
+    def draw_fade(self, assets=None, t: float = 0.0) -> None:
+        if self._ui_only or self._fade <= 0.001:
+            return
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        if self._transition == "mist":
+            env_val = self._mist_env.value if hasattr(self._mist_env, "value") else str(self._mist_env or "sea").lower()
+            # Monotonic 0 -> 0.5 (full cover / instant swap) -> 1.0 (exited off opposite side)
+            sweep = (0.5 * self._fade) if self._dir >= 0 else (1.0 - 0.5 * self._fade)
+            if env_val == "lava":
+                if assets is not None:
+                    lt = getattr(assets, "_lava_transition", None)
+                    if lt is None:
+                        from ..render.lava_transition import LavaWoodTransition
+
+                        lt = LavaWoodTransition(assets)
+                        assets._lava_transition = lt
+                    if lt.draw(sweep, t):
+                        return
+                fb_col = (42, 12, 6)
+                rl.draw_rectangle(0, 0, w, h, rl.Color(*fb_col, int(255 * min(1.0, self._fade))))
+                return
+            if env_val == "sky":
+                # Natural twilight sunlit cumulus clouds (cool lavender-slate belly, warm ivory crests)
+                dark, mid, bright, accent, mode = (
+                    (0.34, 0.34, 0.44), (0.78, 0.71, 0.68), (0.98, 0.93, 0.85), (1.00, 0.82, 0.52), 1.0,
+                )
+                fb_col = (210, 195, 180)
+            else:
+                # Authentic cool silver-white water vapor / sea mist (水氣 / 水霧)
+                dark, mid, bright, accent, mode = (
+                    (0.16, 0.24, 0.30), (0.50, 0.60, 0.66), (0.86, 0.92, 0.95), (0.74, 0.90, 0.96), 0.0,
+                )
+                fb_col = (128, 152, 168)
+            sh = getattr(assets, "mist_transition", None) if assets is not None else None
+            if sh is not None and sh.valid:
+                from ..render.gl import draw_fullscreen_quad
+
+                rw, rh = rl.get_render_width(), rl.get_render_height()
+                sh.set_vec("u_resolution", (float(rw), float(rh)))
+                sh.set_float("u_time", t)
+                sh.set_float("u_sweep", sweep)
+                sh.set_float("u_envMode", mode)
+                sh.set_vec("u_mistDark", dark)
+                sh.set_vec("u_mistMid", mid)
+                sh.set_vec("u_mistBright", bright)
+                sh.set_vec("u_accentGlow", accent)
+                rl.begin_blend_mode(rl.BLEND_ALPHA)
+                rl.begin_shader_mode(sh.shader)
+                draw_fullscreen_quad(float(w), float(h))
+                rl.end_shader_mode()
+                rl.end_blend_mode()
+                return
+            rl.draw_rectangle(0, 0, w, h, rl.Color(*fb_col, int(255 * min(1.0, self._fade))))
+            return
+        rl.draw_rectangle(0, 0, w, h, rl.Color(3, 3, 5, int(255 * self._fade)))
