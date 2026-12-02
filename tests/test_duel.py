@@ -409,6 +409,7 @@ class BarrierHoloBandTests(unittest.TestCase):
             TOP_BAND_LO_FROM_TOP,
             WARNING_CJK,
             WARNING_EN,
+            WARNING_SEP,
             _perimeter_arc_lengths,
             default_barrier_profile,
         )
@@ -416,7 +417,8 @@ class BarrierHoloBandTests(unittest.TestCase):
 
         # Warning glyphs are present in CJK fallback & barrier set.
         self.assertEqual(WARNING_EN, "DO NOT PASS")
-        self.assertEqual(WARNING_CJK, "禁止超越")
+        self.assertEqual(WARNING_CJK, "立入禁止")
+        self.assertEqual(WARNING_SEP, ">>>>")
         for ch in BARRIER_CJK:
             self.assertIn(ch, CJK_EXTRA)
 

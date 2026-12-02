@@ -21,9 +21,9 @@ from ..game.pieces import ALL_GLYPHS
 
 log = logging.getLogger("xianqi.fonts")
 
-CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌龍禁止超越"
+CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌龍立入禁止超越"
 UI_EXTRA = "·•—–←→↑↓★◆◇×…“”‘’°‹›"
-BARRIER_CJK = "禁止超越"
+BARRIER_CJK = "立入禁止"
 
 _WIN = os.environ.get("WINDIR", "C:/Windows")
 _FONTS = os.path.join(_WIN, "Fonts")

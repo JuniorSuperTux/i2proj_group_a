@@ -56,7 +56,7 @@ class _LavaBubble:
 class LavaBubbleSystem:
     """Manages real 3D inflating/bursting molten lava bubble domes and airborne lava splatters."""
 
-    def __init__(self, terrain, bubbles_per_site: int = 5) -> None:
+    def __init__(self, terrain, bubbles_per_site: int = 4) -> None:
         self.terrain = terrain
         self.sites = list(terrain.lava_hazard_sites()) if terrain is not None else []
         self.mesh = _build_bubble_dome_mesh() if self.sites else None
@@ -91,7 +91,7 @@ class LavaBubbleSystem:
             cooldown = 0.0
         else:
             age = 0.0
-            cooldown = random.uniform(0.12, 0.55)
+            cooldown = random.uniform(0.24, 0.78)
         return _LavaBubble(
             site_idx=site_idx,
             x=x,
@@ -108,18 +108,23 @@ class LavaBubbleSystem:
     @staticmethod
     def _emit_pop_burst(vfx, b: _LavaBubble) -> None:
         """Spawn prominent arcing molten splatters, rising buoyant lava sparks, and a hot pop flare."""
-        if vfx is None or len(vfx.particles) >= 920:
+        if vfx is None:
+            return
+        cur_n = len(vfx.particles)
+        if cur_n >= 460:
             return
         bx, by, bz = b.x, b.y + 0.06, b.z
         scale = max(0.75, b.max_r / 0.36)
+        # Keep dramatic full-size bursts when headroom is open; smoothly thin when combat VFX are dense
+        busy = cur_n >= 220
 
         # 1. Prominent ballistic molten lava splatters arching high into the air and falling back down
-        glob_n = random.randint(8, 13)
+        glob_n = random.randint(4, 6) if busy else random.randint(8, 11)
         for i in range(glob_n):
             ang = (2.0 * math.pi * i / glob_n) + random.uniform(-0.28, 0.28)
             horiz = random.uniform(0.45, 1.75) * scale
             vy = random.uniform(3.4, 6.2) * (0.82 + 0.25 * scale)
-            life = random.uniform(0.55, 1.05)
+            life = random.uniform(0.55, 1.00)
             col = (255, random.randint(48, 125), random.randint(10, 26)) if (i & 1) else (255, random.randint(135, 205), 32)
             vfx.particles.append(
                 Particle(
@@ -127,7 +132,7 @@ class LavaBubbleSystem:
                     (math.cos(ang) * horiz, vy, math.sin(ang) * horiz),
                     life,
                     life,
-                    random.uniform(0.055, 0.110) * (0.85 + 0.2 * scale),
+                    random.uniform(0.060, 0.115) * (0.85 + 0.2 * scale),
                     col,
                     "ember",
                     grow=-0.038,
@@ -136,12 +141,12 @@ class LavaBubbleSystem:
             )
 
         # 2. Prominent buoyant molten embers/sparks floating lazily high up into the air above the pit
-        float_n = random.randint(6, 9)
+        float_n = random.randint(3, 5) if busy else random.randint(6, 8)
         for _ in range(float_n):
             ang = random.uniform(0.0, 2.0 * math.pi)
             r0 = random.uniform(0.0, b.max_r * 0.8)
             vel = (random.uniform(-0.55, 0.55), random.uniform(1.35, 2.75), random.uniform(-0.55, 0.55))
-            life = random.uniform(1.35, 2.35)
+            life = random.uniform(1.20, 2.05)
             col = (255, random.randint(85, 195), random.randint(18, 42))
             vfx.particles.append(
                 Particle(
@@ -149,7 +154,7 @@ class LavaBubbleSystem:
                     vel,
                     life,
                     life,
-                    random.uniform(0.040, 0.078),
+                    random.uniform(0.042, 0.080),
                     col,
                     "ember",
                     grow=-0.015,
@@ -158,7 +163,7 @@ class LavaBubbleSystem:
             )
 
         # 3. Hot crimson-orange pop burst wisp right where the blister ruptures
-        for _ in range(3):
+        for _ in range(2 if busy else 3):
             ang = random.uniform(0.0, 2.0 * math.pi)
             vfx.particles.append(
                 Particle(
@@ -186,16 +191,23 @@ class LavaBubbleSystem:
                 self._emit_pop_burst(vfx, b)
                 self.bubbles[idx] = self._spawn_bubble(b.site_idx)
 
-    def draw(self, view_pos, t: float, hdr_mode: bool = False) -> None:
+    def draw(self, view_pos, t: float, hdr_mode: bool = False, cam_fwd=None) -> None:
         if self.mesh is None or self.shader is None or not self.shader.valid or not self.bubbles:
             return
         sh = self.shader
         sh.set_float("u_time", t)
         sh.set_vec("u_viewPos", view_pos)
         sh.set_int("u_hdrMode", 1 if hdr_mode else 0)
+        vx, vy, vz = view_pos
+        fx, fy, fz = cam_fwd if cam_fwd is not None else (0.0, 0.0, 0.0)
+        cull = cam_fwd is not None
         for b in self.bubbles:
             if b.cooldown > 0.0:
                 continue
+            if cull:
+                # Skip bubbles behind the camera plane
+                if (b.x - vx) * fx + (b.y - vy) * fy + (b.z - vz) * fz < -b.max_r - 0.5:
+                    continue
             u = max(0.0, min(1.0, b.age / max(b.life, 1e-3)))
             # Smooth elastic inflation with high-pressure tremor right before popping
             swell = math.sin(min(1.0, u / 0.88) * math.pi * 0.5)

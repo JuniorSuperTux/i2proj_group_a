@@ -1,6 +1,6 @@
 #version 330
 // Rotating Holographic Combat Barrier Band Shader.
-// Renders top & bottom warning strips ("DO NOT PASS 禁止超越") framed by crisp top/bottom
+// Renders top & bottom warning strips ("DO NOT PASS >>>> 立入禁止 >>>>") framed by crisp top/bottom
 // holographic lines, slowly rotating continuously around the entire arena encirclement.
 in vec3 fragPosition;
 in vec2 fragTexCoord;
@@ -21,12 +21,13 @@ float sampleText(vec2 uv) {
 
 void main() {
     float v = fragTexCoord.y;
-    float u = fragTexCoord.x + u_time * u_scrollSpeed;
+    // Scroll in the forward direction of the >>>> cyberpunk chevrons
+    float u = fragTexCoord.x - u_time * u_scrollSpeed;
 
     // Crisp glowing top and bottom border lines framing each strip:
-    // ------------------------ ...
-    // DO NOT PASS 禁止超越 ...
-    // ------------------------ ...
+    // ------------------------------- ...
+    // DO NOT PASS >>>> 立入禁止 >>>> ...
+    // ------------------------------- ...
     float dTop = abs(v - 0.085);
     float dBot = abs(v - 0.915);
     float dLine = min(dTop, dBot);

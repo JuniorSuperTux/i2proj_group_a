@@ -333,8 +333,13 @@ class DuelScene(Scene):
             self._arena_rain_splashes = build_arena_splash_mesh(self.sim.terrain, count=1200, seed=(s.seed & 0xFFFF) + 71)
         else:
             self._arena_rain_splashes = None
-        if self.env is Env.LAVA and self.sim.terrain is not None and self.sim.terrain.lava_hazard_sites():
-            self._lava_bubbles = LavaBubbleSystem(self.sim.terrain, bubbles_per_site=5)
+        self._lava_hazard_sites = (
+            tuple(self.sim.terrain.lava_hazard_sites())
+            if self.sim.terrain is not None
+            else ()
+        )
+        if self.env is Env.LAVA and self._lava_hazard_sites:
+            self._lava_bubbles = LavaBubbleSystem(self.sim.terrain, bubbles_per_site=4)
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
@@ -879,7 +884,8 @@ class DuelScene(Scene):
                 fighter_extra_y = 0.22 * fighter_dissolve
         else:
             return []
-        if fighter_alpha <= 0.005 and warn_alpha <= 0.005:
+        lava_sites = getattr(self, "_lava_hazard_sites", ())
+        if fighter_alpha <= 0.005 and (warn_alpha <= 0.005 or not lava_sites):
             return []
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
@@ -931,10 +937,9 @@ class DuelScene(Scene):
                     })
         # Steady (non-wobbling) floating hazard warning signs above molten lava pits/holes,
         # persistent throughout the whole match once faded in at countdown.
-        terrain = getattr(self.sim, "terrain", None)
-        if terrain is not None and warn_alpha > 0.005:
+        if lava_sites and warn_alpha > 0.005:
             warn_world_size = 1.18
-            for idx, (px, py, pz) in enumerate(terrain.lava_hazard_sites()):
+            for idx, (px, py, pz) in enumerate(lava_sites):
                 wy_base = py + 1.15
                 to_pit = (px - cp.x, wy_base - cp.y, pz - cp.z)
                 depth = fwd[0] * to_pit[0] + fwd[1] * to_pit[1] + fwd[2] * to_pit[2]
@@ -994,10 +999,11 @@ class DuelScene(Scene):
                     Particle(pos, vel, life, life, random.uniform(0.22, 0.38),
                              (52, 34, 28), "smoke", grow=0.28, gravity=-0.20)
                 )
-        terrain = getattr(self.sim, "terrain", None)
-        if terrain is not None:
-            for px, py, pz in terrain.lava_hazard_sites():
-                if random.random() < dt * 5.5:
+        lava_sites = getattr(self, "_lava_hazard_sites", ())
+        if lava_sites:
+            has_bubbles = getattr(self, "_lava_bubbles", None) is not None
+            for px, py, pz in lava_sites:
+                if random.random() < dt * 4.0:
                     pos = (px + random.uniform(-1.35, 1.35), py + 0.08, pz + random.uniform(-1.35, 1.35))
                     vel = (random.uniform(-0.25, 0.25), random.uniform(0.9, 2.0), random.uniform(-0.25, 0.25))
                     life = random.uniform(0.70, 1.35)
@@ -1005,14 +1011,13 @@ class DuelScene(Scene):
                         Particle(pos, vel, life, life, random.uniform(0.024, 0.052),
                                  (255, random.randint(85, 165), 18), "ember", grow=-0.014, gravity=-0.18)
                     )
-                # Occasional popping lava bubble splatter: small molten globules arc into the air & splash down
-                if random.random() < dt * 1.45:
+                # When 3D LavaBubbleSystem is active it owns popping splatters; avoid double-spawning!
+                if not has_bubbles and random.random() < dt * 1.45:
+                    terrain = getattr(self.sim, "terrain", None)
                     bx = px + random.uniform(-1.45, 1.45)
                     bz = pz + random.uniform(-1.45, 1.45)
-                    # Only pop splatters where the pit is actually exposed molten lava
-                    if terrain.lava_level(bx, bz) is not None:
-                        glob_n = random.randint(3, 6)
-                        for _ in range(glob_n):
+                    if terrain is not None and terrain.lava_level(bx, bz) is not None:
+                        for _ in range(random.randint(3, 6)):
                             ang = random.uniform(0.0, 2.0 * math.pi)
                             horiz = random.uniform(0.25, 1.15)
                             vy = random.uniform(2.5, 4.9)
@@ -1024,12 +1029,6 @@ class DuelScene(Scene):
                                          life, life, random.uniform(0.038, 0.075),
                                          col, "ember", grow=-0.032, gravity=11.5)
                             )
-                        # Tiny bright hot-red pop flash mist at the bubble surface
-                        vfx.particles.append(
-                            Particle((bx, py + 0.07, bz), (0.0, 0.55, 0.0),
-                                     0.24, 0.24, random.uniform(0.11, 0.17),
-                                     (255, 72, 16), "wisp", grow=0.18, gravity=-0.2)
-                        )
 
     def _back_emblem_progress(self) -> float:
         return back_emblem_progress(self.driver.phase, self._fight_t, self._intro_skip)
@@ -1285,7 +1284,9 @@ class DuelScene(Scene):
             draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t, fade=backdrop_fade)
         self.arena.draw_opaque(a, t=t)
         if getattr(self, "_lava_bubbles", None) is not None:
-            self._lava_bubbles.draw(view_pos, t=t, hdr_mode=bool(getattr(a, "hdr_mode", False)))
+            cp, ct = self.camera.cam.position, self.camera.cam.target
+            cam_fwd = norm((ct.x - cp.x, ct.y - cp.y, ct.z - cp.z))
+            self._lava_bubbles.draw(view_pos, t=t, hdr_mode=bool(getattr(a, "hdr_mode", False)), cam_fwd=cam_fwd)
         if getattr(self, "lights_model", None) is not None:
             draw_arena_lights_model(a, self.lights_model, depth_only=False, t=t)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
