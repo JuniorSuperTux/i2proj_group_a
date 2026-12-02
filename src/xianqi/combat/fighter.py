@@ -1434,6 +1434,10 @@ class Fighter:
             self.gallop += math.hypot(self.velocity[0], self.velocity[2]) * dt
         self.rig.set_transform((x, y, z), self.yaw)
         self.rig.hit_flash = self.hit_flash
+        cur_burn = float(getattr(self.rig, "burn_fx", 0.0))
+        burn_target = 1.0 if self.burn_t > 0.0 else 0.0
+        burn_rate = 14.0 if burn_target > cur_burn else 5.0
+        self.rig.burn_fx = cur_burn + (burn_target - cur_burn) * min(1.0, dt * burn_rate)
         self.rig.weapon_target = 0.0 if self.state == State.CLIMB else 1.0
         # Horse ult: vanishes into smoke while dashing (24)
         self.rig.visible = not (self.horse_buff and self.state == State.DASH) and not (

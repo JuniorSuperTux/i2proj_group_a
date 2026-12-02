@@ -1259,10 +1259,20 @@ class CombatEngine:
             p = add(f.position, (random.uniform(-0.5, 0.5), random.uniform(0.3, 2.0) * f.rig.scale,
                                  random.uniform(-0.5, 0.5)))
             v.particles.append(Particle(p, (0, 0.4, 0), 0.6, 0.6, 0.05, (255, 240, 150), "glitter"))
-        if f.burn_t > 0.0 and random.random() < dt * 40:
-            p = add(f.position, (random.uniform(-0.3, 0.3), random.uniform(0.2, 1.7) * f.rig.scale,
-                                 random.uniform(-0.3, 0.3)))
-            v.particles.append(Particle(p, (0, 1.6, 0), 0.5, 0.5, 0.09, (255, random.randint(90, 160), 20), "ember"))
+        if f.burn_t > 0.0:
+            # Refined rising sparks & subtle tight heat-ember wisps hugging the burning mannequin
+            if random.random() < dt * 34.0:
+                p = add(f.position, (random.uniform(-0.34, 0.34), random.uniform(0.15, 1.75) * f.rig.scale,
+                                     random.uniform(-0.34, 0.34)))
+                vel = (random.uniform(-0.35, 0.35), random.uniform(1.5, 2.8), random.uniform(-0.35, 0.35))
+                v.particles.append(Particle(p, vel, 0.55, 0.55, random.uniform(0.026, 0.055),
+                                            (255, random.randint(80, 175), 18), "ember", grow=-0.02, gravity=-0.35))
+            if random.random() < dt * 10.0:
+                p = add(f.position, (random.uniform(-0.26, 0.26), random.uniform(0.25, 1.55) * f.rig.scale,
+                                     random.uniform(-0.26, 0.26)))
+                vel = (random.uniform(-0.22, 0.22), random.uniform(1.2, 2.0), random.uniform(-0.22, 0.22))
+                v.particles.append(Particle(p, vel, 0.32, 0.32, random.uniform(0.075, 0.125),
+                                            (255, random.randint(58, 118), 14), "wisp", grow=0.08, gravity=-0.45))
         if f.buff_t > 0.0 and random.random() < dt * 14:
             p = add(f.position, (random.uniform(-0.5, 0.5), random.uniform(0.1, 1.4), random.uniform(-0.5, 0.5)))
             v.particles.append(Particle(p, (0, 0.9, 0), 0.9, 0.9, 0.09, (80, 170, 255), "plus"))

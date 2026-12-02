@@ -615,6 +615,7 @@ class CharacterRig:
 
         self.hp_ratio = 1.0
         self.hit_flash = 0.0
+        self.burn_fx = 0.0
         self.shatter = 0.0
         self.visible = True
 
@@ -1435,6 +1436,8 @@ class CharacterRig:
         for prog in (a.gel, a.armor, a.cloth, a.glow):
             prog.set_vec("u_teamColor", team_col)
             prog.set_float("u_hitFlash", self.hit_flash)
+        for prog in (a.gel, a.armor, a.cloth):
+            prog.set_float("u_burn", self.burn_fx)
         a.gel.set_float("u_hpRatio", self.hp_ratio)
         a.gel.set_float("u_shatter", self.shatter)
         for prog in (a.armor, a.cloth, a.glow):

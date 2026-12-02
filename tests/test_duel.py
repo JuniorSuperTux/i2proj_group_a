@@ -522,6 +522,50 @@ class LavaHazardAndFireTests(unittest.TestCase):
         self.assertGreater(f.burn_t, 1.0)
         self.assertGreater(f.burn_dps, 0.0)
 
+    def test_burn_body_shader_uniforms_and_bubbling_lava_pit(self):
+        from xianqi import config
+
+        for fname in ("gel_character.fs", "cloth_velvet.fs", "metal_aniso.fs"):
+            with open(os.path.join(config.SHADER_DIR, fname), encoding="utf-8") as fh:
+                self.assertIn("u_burn", fh.read(), f"{fname} missing u_burn uniform")
+
+        with open(os.path.join(config.SHADER_DIR, "lava_pit.fs"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("lavaBubbles", src)
+        self.assertIn("cDeepRed", src)
+
+        # Verify 3D LavaBubbleSystem popping emits prominent arcing splatters and floating sparks.
+        from xianqi.battle.lava_bubbles import LavaBubbleSystem, _LavaBubble
+
+        class _StubVfx:
+            def __init__(self):
+                self.particles = []
+
+        vfx = _StubVfx()
+        b = _LavaBubble(0, -9.5, -0.15, -9.0, 0.42, 0.28, 1.4, 1.4, 0.0, 1.0)
+        LavaBubbleSystem._emit_pop_burst(vfx, b)
+        self.assertGreaterEqual(len(vfx.particles), 16)
+        self.assertTrue(any(p.kind == "ember" and p.gravity > 5.0 for p in vfx.particles))
+        self.assertTrue(any(p.kind == "ember" and p.gravity < 0.0 for p in vfx.particles))
+        self.assertTrue(any(p.kind == "wisp" for p in vfx.particles))
+
+    def test_ui_icon_crop_fills_canvas_without_clipping(self):
+        from xianqi.game.pieces import Kind
+        from xianqi.render.piece_icons import build_ui_icon_image
+
+        for k in Kind:
+            im = build_ui_icon_image(k, 128)
+            self.assertEqual(im.size, (128, 128))
+            bbox = im.getbbox()
+            self.assertIsNotNone(bbox)
+            bw, bh = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            # Tight crop fills ~80-90% along the dominant axis without touching texture edges.
+            self.assertGreaterEqual(max(bw, bh), 98)
+            self.assertGreater(bbox[0], 0)
+            self.assertGreater(bbox[1], 0)
+            self.assertLess(bbox[2], 128)
+            self.assertLess(bbox[3], 128)
+
 
 class _NetRigStub:
     """Minimal headless CharacterRig stub for end-to-end HostDriver/ClientDriver netcode tests."""

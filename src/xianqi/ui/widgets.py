@@ -567,14 +567,43 @@ class TextInput:
                   0.2 + 0.8 * self.glow)
 
 
+def draw_piece_icon(
+    tex,
+    cx: float,
+    cy: float,
+    size: float,
+    rgb,
+    *,
+    alpha: float = 1.0,
+    glow: bool = False,
+    outline: bool = True,
+    flip_y: bool = False,
+) -> None:
+    """Draw a white RGBA piece-icon mask tinted to `rgb` centered at `(cx, cy)`."""
+    if tex is None or alpha <= 0.004 or size <= 0.5:
+        return
+    src = rl.Rectangle(0.0, 0.0, float(tex.width), -float(tex.height) if flip_y else float(tex.height))
+    origin = rl.Vector2(size * 0.5, size * 0.5)
+    if glow:
+        g_sz = size * 1.24
+        g_orig = rl.Vector2(g_sz * 0.5, g_sz * 0.5)
+        for ox, oy in ((-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5)):
+            rl.draw_texture_pro(tex, src, rl.Rectangle(cx + ox, cy + oy, g_sz, g_sz), g_orig, 0.0, C(rgb, 0.24 * alpha))
+    if outline:
+        out_col = C(OUTLINE_RGB, alpha)
+        for ox, oy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
+            rl.draw_texture_pro(tex, src, rl.Rectangle(cx + ox, cy + oy, size, size), origin, 0.0, out_col)
+    rl.draw_texture_pro(tex, src, rl.Rectangle(cx, cy, size, size), origin, 0.0, C(rgb, alpha))
+
+
 class Toasts:
     """Centre-screen event banners (CHECK, BATTLE arena, promotions ...)."""
 
     def __init__(self) -> None:
-        self.items: list[list] = []  # [text, sub, color, age, life]
+        self.items: list[list] = []  # [text, sub, color, age, life, icon_tex]
 
-    def push(self, title: str, sub: str = "", color=config.GOLD, life: float = 2.2) -> None:
-        self.items.append([title, sub, color, 0.0, life])
+    def push(self, title: str, sub: str = "", color=config.GOLD, life: float = 2.2, icon_tex=None) -> None:
+        self.items.append([title, sub, color, 0.0, life, icon_tex])
         self.items = self.items[-3:]
 
     def update(self, dt: float) -> None:
@@ -586,14 +615,26 @@ class Toasts:
         if alpha <= 0.001:
             return
         sc = ui_scale()
-        for i, (title, sub, color, age, life) in enumerate(reversed(self.items)):
+        for i, item in enumerate(reversed(self.items)):
+            title, sub, color, age, life = item[:5]
+            icon_tex = item[5] if len(item) > 5 else None
             fade_in = min(1.0, age / 0.18)
             fade_out = min(1.0, (life - age) / 0.5)
             a = max(0.0, min(fade_in, fade_out)) * alpha
             rise = (1.0 - fade_in) * 20 * sc
             y = cy - i * 90 * sc + rise
             size = 52 * sc * (1.0 + 0.15 * (1.0 - fade_in))
-            glow_text(font, title, cx, y, size, C(color, a), C(color, a), spacing=4, strength=a)
+            if icon_tex is not None:
+                tw = measure(font, title, size, 4).x
+                ico_sz = size * 1.15
+                gap = 16 * sc
+                total_w = ico_sz + gap + tw
+                left_x = cx - total_w * 0.5
+                draw_piece_icon(icon_tex, left_x + ico_sz * 0.5, y + size * 0.5, ico_sz, color, alpha=a, glow=True)
+                glow_text(font, title, left_x + ico_sz + gap, y, size, C(color, a), C(color, a),
+                          spacing=4, align="left", strength=a)
+            else:
+                glow_text(font, title, cx, y, size, C(color, a), C(color, a), spacing=4, strength=a)
             if sub:
                 text(font, sub, cx, y + size + 4 * sc, 20 * sc, C(config.TEXT, a), spacing=3, align="center")
 

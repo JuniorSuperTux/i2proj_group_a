@@ -39,6 +39,7 @@ uniform vec3 u_sheenColor;
 uniform float u_subsurface;       // thin-cloth backlit rim transmittance
 uniform float u_time;
 uniform float u_hitFlash;
+uniform float u_burn;
 uniform float u_dissolve;
 uniform vec3 u_dissolveColor;
 uniform int u_rayTracing;
@@ -262,6 +263,20 @@ void main() {
         vec3 d = u_flashPos - fragPosition;
         float att = clamp(1.0 - length(d) / 4.5, 0.0, 1.0);
         color += u_flashColor * u_flashIntensity * 0.08 * att * att * max(dot(N, normalize(d)), 0.0);
+    }
+
+    if (u_burn > 0.004) {
+        float b = clamp(u_burn, 0.0, 1.0);
+        float throb = 0.54 + 0.46 * sin(u_time * 9.6 - fragLocalPos.y * 4.8);
+        vec3 bp = fragLocalPos * 9.0 - vec3(0.0, u_time * 3.1, 0.0);
+        float g1 = abs(dot(sin(bp), cos(bp.yzx)));
+        float emberEdge = 1.0 - smoothstep(0.03, 0.34, g1);
+        float heatRim = pow(1.0 - max(dot(N, V), 0.0), 2.15) * (0.62 + 0.68 * throb);
+        vec3 scorchCol = mix(vec3(1.35, 0.14, 0.015), vec3(2.65, 0.76, 0.08), smoothstep(0.25, 0.90, emberEdge * throb));
+        // Subtle heat-char darken on fabric + blazing molten rim & crawling ember filaments
+        color = mix(color, color * vec3(0.52, 0.30, 0.24), b * 0.35);
+        color += scorchCol * (emberEdge * 0.58 * throb + heatRim * 1.45) * b;
+        color += vec3(0.55, 0.09, 0.01) * (0.35 + 0.55 * throb) * b;
     }
 
     color = mix(color, vec3(1.45), u_hitFlash * 0.65);

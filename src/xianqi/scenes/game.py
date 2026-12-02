@@ -32,7 +32,7 @@ from ..render.environment import Env, spec as env_spec
 from ..render.rain import draw_sea_board_rain, sea_lightning_state
 from ..render.rain_audio import env_ambience
 from ..render.world import OrbitCamera, draw_void, draw_water, render_world, shadow_pass
-from ..ui.widgets import C, TextButton, Toasts, get_cjk_font, glow_line, glow_text, text, ui_scale
+from ..ui.widgets import C, TextButton, Toasts, draw_piece_icon, get_cjk_font, glow_line, glow_text, text, ui_scale
 
 DRAG_THRESHOLD_PX = 6.0
 SNAP_RADIUS = layout.SNAP_RADIUS   # CLAUDE.md 12.3
@@ -463,7 +463,15 @@ class GameScene(Scene):
         if duel is not None and self._duel_intro is None:
             self._begin_duel_intro(duel)
 
+    def _is_icon_mode(self) -> bool:
+        return getattr(self.app.assets, "piece_style", "text") == "icon"
+
+    def _ui_icon(self, kind: Kind):
+        texs = getattr(self.app.assets, "ui_icon_tex", None)
+        return texs.get(kind) if texs else None
+
     def _on_view_events(self, events) -> None:
+        icon_mode = self._is_icon_mode()
         for kind, rec in events:
             if kind == "impact":
                 sfx("piece_break")                     # (31) a piece shatters
@@ -474,14 +482,20 @@ class GameScene(Scene):
                                      f"{rec.piece.side.label} {rec.piece.name.upper()} CLAIMS THE THRONE",
                                      config.RED_ACCENT)
                 elif rec.arena is not None and rec.captured is not None:
-                    self.toasts.push(f"{rec.piece.glyph}  CLAIMS THE SQUARE",
+                    ico = self._ui_icon(rec.piece.kind) if icon_mode else None
+                    title = "CLAIMS THE SQUARE" if ico is not None else f"{rec.piece.glyph}  CLAIMS THE SQUARE"
+                    self.toasts.push(title,
                                      f"{rec.captured.side.label} {rec.captured.name.upper()} SHATTERED",
-                                     side_color(rec.piece.side), 1.8)
+                                     side_color(rec.piece.side), 1.8, icon_tex=ico)
                 elif rec.duel_lost:
-                    self.toasts.push(f"{rec.piece.glyph}  REPELLED", "the defender holds its square",
-                                     side_color(rec.piece.side.opponent), 1.8)
+                    ico = self._ui_icon(rec.piece.kind) if icon_mode else None
+                    title = "REPELLED" if ico is not None else f"{rec.piece.glyph}  REPELLED"
+                    self.toasts.push(title, "the defender holds its square",
+                                     side_color(rec.piece.side.opponent), 1.8, icon_tex=ico)
             elif kind == "promoted":
-                self.toasts.push("PROMOTED TO DRAGON", "龍  ·  the Soldier awakens", config.GOLD)
+                ico = self._ui_icon(Kind.QUEEN) if icon_mode else None
+                sub = "the Soldier awakens" if ico is not None else "龍  ·  the Soldier awakens"
+                self.toasts.push("PROMOTED TO DRAGON", sub, config.GOLD, icon_tex=ico)
             elif kind == "landed":
                 sfx("piece_place")                     # (31) wood on wood
                 if rec.gives_check and not self.match.over:
@@ -491,12 +505,16 @@ class GameScene(Scene):
                 if self.env is Env.SKY:
                     sfx("dash", 0.9, pitch=0.55)       # (31) a long whoosh down past the plateau
                 self.camera.add_shake(0.10)
+                ico = self._ui_icon(rec.piece.kind) if icon_mode else None
                 if rec.piece.kind is Kind.GENERAL:
-                    self.toasts.push(f"GENERAL LOST TO THE {self._abyss}", f"{rec.piece.side.label} {rec.piece.glyph} {self._fate}",
-                                     config.RED_ACCENT, 2.6)
+                    sub = (f"{rec.piece.side.label} {rec.piece.name.upper()} {self._fate}"
+                           if ico is not None else f"{rec.piece.side.label} {rec.piece.glyph} {self._fate}")
+                    self.toasts.push(f"GENERAL LOST TO THE {self._abyss}", sub,
+                                     config.RED_ACCENT, 2.6, icon_tex=ico)
                 else:
-                    self.toasts.push(f"{rec.piece.glyph}  CAST INTO THE {self._abyss}", f"{rec.piece.side.label} {rec.piece.name.upper()} IS LOST",
-                                     config.CYAN_ACCENT, 1.8)
+                    title = f"CAST INTO THE {self._abyss}" if ico is not None else f"{rec.piece.glyph}  CAST INTO THE {self._abyss}"
+                    self.toasts.push(title, f"{rec.piece.side.label} {rec.piece.name.upper()} IS LOST",
+                                     config.CYAN_ACCENT, 1.8, icon_tex=ico)
 
     def _face(self, side: Side) -> None:
         self.view_side = side
@@ -982,22 +1000,29 @@ class GameScene(Scene):
         m = self.match
         rl.draw_rectangle_gradient_v(0, 0, w, int(150 * sc), rl.Color(3, 3, 5, int(150 * ui_a)), rl.Color(3, 3, 5, 0))
 
+        icon_mode = self._is_icon_mode()
+
         # Players (top-left)
         y = 20 * sc
+        gen_ico = self._ui_icon(Kind.GENERAL) if icon_mode else None
         for side in (Side.RED, Side.BLACK):
             active = m.turn is side and not m.over
             col = side_color(side)
-            glyph = "帥" if side is Side.RED else "將"
-            if active:
-                glow_text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, ui_a), C(col, ui_a), align="center",
-                          strength=0.8 * ui_a)
+            if gen_ico is not None:
+                draw_piece_icon(gen_ico, 40 * sc, y + 6 * sc, 35 * sc, col,
+                                alpha=(ui_a if active else 0.45 * ui_a), glow=active)
             else:
-                text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, 0.45 * ui_a), align="center")
+                glyph = "帥" if side is Side.RED else "將"
+                if active:
+                    glow_text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, ui_a), C(col, ui_a), align="center",
+                              strength=0.8 * ui_a)
+                else:
+                    text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, 0.45 * ui_a), align="center")
             name = self.link.names.get(side, side.label)
             tag = f" ({self._local_label(side).lower()})" if self.link.online else ""
-            text(f, f"{name.upper()}{tag}", 76 * sc, y, 13 * sc,
+            text(f, f"{name.upper()}{tag}", 74 * sc, y, 13 * sc,
                  C(config.TEXT, ui_a) if active else C(config.TEXT_DIM, ui_a), spacing=1)
-            y += 36 * sc
+            y += 38 * sc
 
         # Turn banner (top-centre)
         if not m.over:
@@ -1023,44 +1048,68 @@ class GameScene(Scene):
 
         # Move log (right)
         text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 12 * sc, C(config.TEXT_FAINT, ui_a), spacing=2, align="right")
-        # Fixed columns (21.3): move number | piece glyph (centred on the row) | notation,
-        # so CJK glyphs and Latin text line up row to row.
+        # Fixed columns: move number | piece glyph/icon (matched visual height) | notation
         hist = m.history[-16:]
         base = len(m.history) - len(hist)
         size = 12 * sc
-        row_h = 24 * sc
-        x_num = w - 250 * sc
-        x_glyph = x_num + 58 * sc
-        x_txt = x_glyph + 22 * sc
+        row_h = 28 * sc
+        x_num = w - 278 * sc
+        x_glyph = x_num + 54 * sc
+        x_txt = x_glyph + 26 * sc
         cjk = get_cjk_font() or f
         ly = 80 * sc
+        if hist:
+            scrim_x = int(x_num - 18 * sc)
+            scrim_w = int(w - scrim_x)
+            rl.draw_rectangle_gradient_h(
+                scrim_x, int(ly - 6 * sc), scrim_w, int(len(hist) * row_h + 12 * sc),
+                rl.Color(3, 3, 5, 0), rl.Color(3, 3, 5, int(125 * ui_a)),
+            )
         for i, rec in enumerate(hist):
             n = base + i
-            fade = (0.5 + 0.5 * (i + 1) / len(hist)) * ui_a
-            col = C(side_color(rec.piece.side), fade)
+            fade = (0.52 + 0.48 * (i + 1) / len(hist)) * ui_a
+            scol = side_color(rec.piece.side)
+            col = C(scol, fade)
             cy = ly + row_h / 2
+            if i == len(hist) - 1:
+                rl.draw_rectangle(int(x_num - 8 * sc), int(ly + 3 * sc), max(2, int(2.5 * sc)), int(row_h - 6 * sc),
+                                  C(scol, 0.85 * ui_a))
             if n % 2 == 0:
                 text(f, f"{n // 2 + 1}.", x_num, cy - size / 2, size, C(config.TEXT_DIM, fade))
-            gs = row_h * 1.45                         # Noto CJK has ~25% em padding
-            gm = rl.measure_text_ex(cjk, rec.piece.glyph, gs, 0)
-            gp = rl.Vector2(x_glyph - gm.x / 2, cy - gm.y / 2)
-            for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                rl.draw_text_ex(cjk, rec.piece.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs, 0, C((6, 5, 10), fade))
-            rl.draw_text_ex(cjk, rec.piece.glyph, gp, gs, 0, col)
+            ico = self._ui_icon(rec.piece.kind) if icon_mode else None
+            if ico is not None:
+                draw_piece_icon(ico, x_glyph, cy, 27 * sc, scol, alpha=fade)
+            else:
+                gs = 31 * sc                              # ~23 px visual height, matched 1:1 with tight icon
+                gm = rl.measure_text_ex(cjk, rec.piece.glyph, gs, 0)
+                gp = rl.Vector2(x_glyph - gm.x / 2, cy - gm.y / 2)
+                for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    rl.draw_text_ex(cjk, rec.piece.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs, 0, C((6, 5, 10), fade))
+                rl.draw_text_ex(cjk, rec.piece.glyph, gp, gs, 0, col)
             rest = rec.notation.split(" ", 1)[1] if " " in rec.notation else rec.notation
             text(f, rest.replace("↓", " v").replace("✗", "×"), x_txt, cy - size / 2, size, col)
             ly += row_h
 
         # Captured pieces (bottom-left): what each side has taken
-        by = h - 68 * sc
+        by = h - 72 * sc
         for side in (Side.RED, Side.BLACK):
             taken = [r.captured for r in m.history if r.captured is not None and r.piece.side is side]
             lw, _ = text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT, ui_a), spacing=1)
-            gx = 24 * sc + lw + 14 * sc
+            gx = 24 * sc + lw + 16 * sc
             for p in taken[-10:]:
-                text(f, p.glyph, gx, by - 4 * sc, 18 * sc, C(side_color(p.side), 0.9 * ui_a))
-                gx += 22 * sc
-            by += 28 * sc
+                pcol = side_color(p.side)
+                ico = self._ui_icon(p.kind) if icon_mode else None
+                if ico is not None:
+                    draw_piece_icon(ico, gx + 12 * sc, by + 5 * sc, 29 * sc, pcol, alpha=0.92 * ui_a)
+                else:
+                    gs_cap = 33 * sc
+                    gm = rl.measure_text_ex(cjk, p.glyph, gs_cap, 0)
+                    gp = rl.Vector2(gx + 12 * sc - gm.x / 2, by + 5 * sc - gm.y / 2)
+                    for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        rl.draw_text_ex(cjk, p.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs_cap, 0, C((6, 5, 10), 0.9 * ui_a))
+                    rl.draw_text_ex(cjk, p.glyph, gp, gs_cap, 0, C(pcol, 0.92 * ui_a))
+                gx += 28 * sc
+            by += 30 * sc
 
         # Controls hint + notice (bottom-centre)
         if self.notice_t > 0:
@@ -1083,8 +1132,15 @@ class GameScene(Scene):
                 verb = "RELEASE" if self.dragging else "CLICK"
                 warn = " - YOU LOSE THE BATTLE" if piece.kind is Kind.GENERAL else ""
                 pulse = 0.75 + 0.25 * math.sin(self.app.time * 8.0)
-                text(f, f"{verb} TO CAST {piece.glyph} INTO THE {self._abyss}{warn}", mp.x + 22 * sc, mp.y + 18 * sc, 17 * sc,
-                     C(config.RED_ACCENT if warn else config.CYAN_ACCENT, pulse), spacing=2)
+                accent = config.RED_ACCENT if warn else config.CYAN_ACCENT
+                ico = self._ui_icon(piece.kind) if icon_mode else None
+                if ico is not None:
+                    draw_piece_icon(ico, mp.x + 36 * sc, mp.y + 26 * sc, 30 * sc, accent, alpha=pulse, glow=True)
+                    text(f, f"{verb} TO CAST {piece.name.upper()} INTO THE {self._abyss}{warn}",
+                         mp.x + 56 * sc, mp.y + 18 * sc, 17 * sc, C(accent, pulse), spacing=2)
+                else:
+                    text(f, f"{verb} TO CAST {piece.glyph} INTO THE {self._abyss}{warn}", mp.x + 22 * sc, mp.y + 18 * sc, 17 * sc,
+                         C(accent, pulse), spacing=2)
 
         if self.overlay is not None:
             self._draw_overlay(f, w, h, sc)

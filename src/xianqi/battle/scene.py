@@ -58,6 +58,7 @@ from .back_emblem import (
 from .camera import ThirdPersonCamera, crosshair_hits_target, crosshair_target, sample_intent
 from .duel import RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
 from .hud import BattleHUD
+from .lava_bubbles import LavaBubbleSystem
 from .water import ArenaWater
 
 DEBUG_DAMAGE = 15.0
@@ -325,10 +326,15 @@ class DuelScene(Scene):
         if getattr(self, "_arena_rain_splashes", None) is not None:
             self._arena_rain_splashes.unload()
             self._arena_rain_splashes = None
+        if getattr(self, "_lava_bubbles", None) is not None:
+            self._lava_bubbles.unload()
+            self._lava_bubbles = None
         if self.env is Env.SEA:
             self._arena_rain_splashes = build_arena_splash_mesh(self.sim.terrain, count=1200, seed=(s.seed & 0xFFFF) + 71)
         else:
             self._arena_rain_splashes = None
+        if self.env is Env.LAVA and self.sim.terrain is not None and self.sim.terrain.lava_hazard_sites():
+            self._lava_bubbles = LavaBubbleSystem(self.sim.terrain, bubbles_per_site=5)
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
@@ -362,6 +368,9 @@ class DuelScene(Scene):
         if getattr(self, "_arena_rain_splashes", None) is not None:
             self._arena_rain_splashes.unload()
             self._arena_rain_splashes = None
+        if getattr(self, "_lava_bubbles", None) is not None:
+            self._lava_bubbles.unload()
+            self._lava_bubbles = None
         if self.return_scene is None:
             env_ambience.set_env(None, 0.0)
         if getattr(self, "back_emblems", None) is not None:
@@ -594,6 +603,8 @@ class DuelScene(Scene):
         elif self.env is Env.LAVA:
             env_ambience.set_env(Env.LAVA, 0.34)
             self._emit_lava_fire_particles(dt * d.slow)
+            if getattr(self, "_lava_bubbles", None) is not None:
+                self._lava_bubbles.update(dt * d.slow, self.sim.vfx)
         else:
             env_ambience.set_env(Env.SKY, 0.32)
         # Smooth widescreen letterbox bars during the 3-stage cinematic intro & Ultimate casts
@@ -845,21 +856,30 @@ class DuelScene(Scene):
 
     def _overhead_emblems(self) -> list[dict]:
         d = self.driver
-        if self._intro_skip or d.phase in ("connecting", "result", "done"):
+        if d.phase in ("connecting", "result", "done"):
             return []
+        show_fighters = not self._intro_skip
+        fighter_alpha = 0.0
+        fighter_dissolve = 0.0
+        fighter_extra_y = 0.0
+        warn_alpha = 0.0
         if d.phase == "countdown":
-            if d.phase_t < 0.85:
-                return []
-            alpha = min(1.0, (d.phase_t - 0.85) / 0.45)
-            dissolve = 0.0
-            extra_y = 0.0
+            if d.phase_t >= 0.85:
+                fade_in = min(1.0, (d.phase_t - 0.85) / 0.45)
+                fighter_alpha = fade_in if show_fighters else 0.0
+                warn_alpha = fade_in
+            elif self._intro_skip:
+                warn_alpha = 1.0
         elif d.phase == "fight":
-            if self._fight_t >= EMBLEM_TRANSITION_END_SEC:
-                return []
-            alpha = 1.0
-            dissolve = overhead_emblem_dissolve(self._fight_t)
-            extra_y = 0.22 * dissolve
+            # Lava pit warning signs persist throughout the whole duel.
+            warn_alpha = 1.0
+            if show_fighters and self._fight_t < EMBLEM_TRANSITION_END_SEC:
+                fighter_alpha = 1.0
+                fighter_dissolve = overhead_emblem_dissolve(self._fight_t)
+                fighter_extra_y = 0.22 * fighter_dissolve
         else:
+            return []
+        if fighter_alpha <= 0.005 and warn_alpha <= 0.005:
             return []
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
@@ -868,50 +888,51 @@ class DuelScene(Scene):
         tan_half_fov = math.tan(math.radians(max(10.0, float(self.camera.cam.fovy)) * 0.5))
         world_size = 1.50
         out = []
-        for side, f in self.sim.fighters.items():
-            if f is self.sim.local and self.camera.first_person:
-                continue
-            scale = f.rig.scale
-            if "Head" in f.rig.bone_index:
-                hx, hy, hz = f.rig.bone_world("Head")
-            else:
-                vx, vy, vz = f.visual_position
-                hx, hy, hz = vx, vy + 1.55 * scale, vz
-            phase = int(side) * 2.1
-            fwd_f = f.rig.forward()
-            side_x = -fwd_f[2]
-            side_z = fwd_f[0]
-            gust_amt = (dissolve * dissolve) * 0.34 * scale
-            wx = hx + math.sin(self.app.time * 2.1 + phase) * 0.04 + side_x * gust_amt
-            wz = hz + side_z * gust_amt
-            to_head = (wx - cp.x, hy - cp.y, wz - cp.z)
-            depth = fwd[0] * to_head[0] + fwd[1] * to_head[1] + fwd[2] * to_head[2]
-            if depth <= 0.3:
-                continue
-            px_per_m = h / (2.0 * depth * tan_half_fov)
-            quad_sz = world_size * h / (2.0 * max(depth, 1.2) * tan_half_fov)
-            quad_sz = max(32.0 * sc, min(680.0 * sc, quad_sz))
-            quad_world_h = quad_sz / max(px_per_m, 1e-3)
-            wy = hy + 0.14 * scale + 0.25 * quad_world_h + extra_y + math.cos(self.app.time * 2.6 + phase) * 0.03
-            sp = rl.get_world_to_screen(rl.Vector3(wx, wy, wz), self.camera.cam)
-            if -quad_sz <= sp.x <= w + quad_sz and -quad_sz <= sp.y <= h + quad_sz:
-                st = self.sim.state.fighters[side].stats
-                out.append({
-                    "x": sp.x,
-                    "y": sp.y,
-                    "size": quad_sz,
-                    "glyph": st.glyph(side),
-                    "kind": st.kind,
-                    "piece_style": getattr(self.app.assets, "piece_style", "text"),
-                    "side": side,
-                    "alpha": alpha,
-                    "dissolve": dissolve,
-                    "wobble": 1.0,
-                })
-        # Steady (non-wobbling) floating hazard warning signs above molten lava pits/holes
-        # using the exact same appearance/dissolve schedule as the fighter overhead emblems.
+        if fighter_alpha > 0.005:
+            for side, f in self.sim.fighters.items():
+                if f is self.sim.local and self.camera.first_person:
+                    continue
+                scale = f.rig.scale
+                if "Head" in f.rig.bone_index:
+                    hx, hy, hz = f.rig.bone_world("Head")
+                else:
+                    vx, vy, vz = f.visual_position
+                    hx, hy, hz = vx, vy + 1.55 * scale, vz
+                phase = int(side) * 2.1
+                fwd_f = f.rig.forward()
+                side_x = -fwd_f[2]
+                side_z = fwd_f[0]
+                gust_amt = (fighter_dissolve * fighter_dissolve) * 0.34 * scale
+                wx = hx + math.sin(self.app.time * 2.1 + phase) * 0.04 + side_x * gust_amt
+                wz = hz + side_z * gust_amt
+                to_head = (wx - cp.x, hy - cp.y, wz - cp.z)
+                depth = fwd[0] * to_head[0] + fwd[1] * to_head[1] + fwd[2] * to_head[2]
+                if depth <= 0.3:
+                    continue
+                px_per_m = h / (2.0 * depth * tan_half_fov)
+                quad_sz = world_size * h / (2.0 * max(depth, 1.2) * tan_half_fov)
+                quad_sz = max(32.0 * sc, min(680.0 * sc, quad_sz))
+                quad_world_h = quad_sz / max(px_per_m, 1e-3)
+                wy = hy + 0.14 * scale + 0.25 * quad_world_h + fighter_extra_y + math.cos(self.app.time * 2.6 + phase) * 0.03
+                sp = rl.get_world_to_screen(rl.Vector3(wx, wy, wz), self.camera.cam)
+                if -quad_sz <= sp.x <= w + quad_sz and -quad_sz <= sp.y <= h + quad_sz:
+                    st = self.sim.state.fighters[side].stats
+                    out.append({
+                        "x": sp.x,
+                        "y": sp.y,
+                        "size": quad_sz,
+                        "glyph": st.glyph(side),
+                        "kind": st.kind,
+                        "piece_style": getattr(self.app.assets, "piece_style", "text"),
+                        "side": side,
+                        "alpha": fighter_alpha,
+                        "dissolve": fighter_dissolve,
+                        "wobble": 1.0,
+                    })
+        # Steady (non-wobbling) floating hazard warning signs above molten lava pits/holes,
+        # persistent throughout the whole match once faded in at countdown.
         terrain = getattr(self.sim, "terrain", None)
-        if terrain is not None:
+        if terrain is not None and warn_alpha > 0.005:
             warn_world_size = 1.18
             for idx, (px, py, pz) in enumerate(terrain.lava_hazard_sites()):
                 wy_base = py + 1.15
@@ -923,7 +944,7 @@ class DuelScene(Scene):
                 quad_sz = warn_world_size * h / (2.0 * max(depth, 1.5) * tan_half_fov)
                 quad_sz = max(28.0 * sc, min(280.0 * sc, quad_sz))
                 quad_world_h = quad_sz / max(px_per_m, 1e-3)
-                wy = wy_base + 0.25 * quad_world_h + extra_y
+                wy = wy_base + 0.25 * quad_world_h
                 sp = rl.get_world_to_screen(rl.Vector3(px, wy, pz), self.camera.cam)
                 if -quad_sz <= sp.x <= w + quad_sz and -quad_sz <= sp.y <= h + quad_sz:
                     out.append({
@@ -932,8 +953,8 @@ class DuelScene(Scene):
                         "size": quad_sz,
                         "kind_type": "lava_warning",
                         "seed": float(10 + idx),
-                        "alpha": alpha,
-                        "dissolve": dissolve,
+                        "alpha": warn_alpha,
+                        "dissolve": 0.0,
                         "wobble": 0.0,
                     })
         return out
@@ -982,8 +1003,33 @@ class DuelScene(Scene):
                     life = random.uniform(0.70, 1.35)
                     vfx.particles.append(
                         Particle(pos, vel, life, life, random.uniform(0.024, 0.052),
-                                 (255, random.randint(105, 195), 25), "ember", grow=-0.014, gravity=-0.18)
+                                 (255, random.randint(85, 165), 18), "ember", grow=-0.014, gravity=-0.18)
                     )
+                # Occasional popping lava bubble splatter: small molten globules arc into the air & splash down
+                if random.random() < dt * 1.45:
+                    bx = px + random.uniform(-1.45, 1.45)
+                    bz = pz + random.uniform(-1.45, 1.45)
+                    # Only pop splatters where the pit is actually exposed molten lava
+                    if terrain.lava_level(bx, bz) is not None:
+                        glob_n = random.randint(3, 6)
+                        for _ in range(glob_n):
+                            ang = random.uniform(0.0, 2.0 * math.pi)
+                            horiz = random.uniform(0.25, 1.15)
+                            vy = random.uniform(2.5, 4.9)
+                            life = random.uniform(0.45, 0.85)
+                            col = (255, random.randint(52, 135), random.randint(10, 28))
+                            vfx.particles.append(
+                                Particle((bx, py + 0.05, bz),
+                                         (math.cos(ang) * horiz, vy, math.sin(ang) * horiz),
+                                         life, life, random.uniform(0.038, 0.075),
+                                         col, "ember", grow=-0.032, gravity=11.5)
+                            )
+                        # Tiny bright hot-red pop flash mist at the bubble surface
+                        vfx.particles.append(
+                            Particle((bx, py + 0.07, bz), (0.0, 0.55, 0.0),
+                                     0.24, 0.24, random.uniform(0.11, 0.17),
+                                     (255, 72, 16), "wisp", grow=0.18, gravity=-0.2)
+                        )
 
     def _back_emblem_progress(self) -> float:
         return back_emblem_progress(self.driver.phase, self._fight_t, self._intro_skip)
@@ -1238,6 +1284,8 @@ class DuelScene(Scene):
         if mood is not None and getattr(self, "backdrop_bundle", None) is not None:
             draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t, fade=backdrop_fade)
         self.arena.draw_opaque(a, t=t)
+        if getattr(self, "_lava_bubbles", None) is not None:
+            self._lava_bubbles.draw(view_pos, t=t, hdr_mode=bool(getattr(a, "hdr_mode", False)))
         if getattr(self, "lights_model", None) is not None:
             draw_arena_lights_model(a, self.lights_model, depth_only=False, t=t)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
@@ -1325,7 +1373,8 @@ class DuelScene(Scene):
                    "waiting": d.waiting, "waiting_text": d.waiting_text,
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
                    "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems(),
-                   "intro_skip": self._intro_skip}
+                   "intro_skip": self._intro_skip,
+                   "piece_style": getattr(self.app.assets, "piece_style", "text")}
         me = self.sim.local
         from ..combat.fighter import CHARGE_MAX
         from . import data as _bdata

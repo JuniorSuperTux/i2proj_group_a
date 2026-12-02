@@ -39,6 +39,7 @@ uniform float u_emissive;        // >0 for the Queen's lava blades & glowing pro
 uniform vec3 u_emissiveColor;
 uniform float u_time;
 uniform float u_hitFlash;
+uniform float u_burn;
 uniform float u_dissolve;        // 0 = solid, 1 = gone (weapon vanish / appear, 19.2)
 uniform vec3 u_dissolveColor;    // glowing edge colour (team)
 uniform int u_rayTracing;
@@ -335,6 +336,14 @@ void main() {
     }
     if (colDiffuse.a < 0.1) {          // glow-marked material (Dragon's hollow eyes, 25)
         color = u_teamColor * (1.25 + 0.25 * sin(u_time * 3.0));
+    }
+    if (u_burn > 0.004) {
+        float b = clamp(u_burn, 0.0, 1.0);
+        float throb = 0.54 + 0.46 * sin(u_time * 9.6 - fragPosition.y * 4.5);
+        float heatRim = pow(1.0 - max(dot(N, V), 0.0), 2.2) * (0.65 + 0.65 * throb);
+        float band = 0.5 + 0.5 * sin(fragPosition.y * 9.5 - u_time * 7.2 + fragPosition.x * 4.0);
+        vec3 redHot = mix(vec3(1.35, 0.14, 0.015), vec3(2.55, 0.72, 0.08), band * throb);
+        color += redHot * (heatRim * 1.40 + (0.22 + 0.38 * throb) * band) * b;
     }
     color = mix(color, vec3(1.5), u_hitFlash * 0.6);
     if (u_dissolve > 0.0) {

@@ -26,7 +26,7 @@ from ..core.tween import damp, ease_out_cubic
 from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD
 from ..render.gl import ShaderProgram, draw_fullscreen_quad
-from ..ui.widgets import C, Toasts, glow_line, glow_text, measure, text, ui_scale
+from ..ui.widgets import C, Toasts, draw_piece_icon, glow_line, glow_text, measure, text, ui_scale
 from .state import AbilitySlot, BattleResult, BattleState, FighterStatus, UltGauge
 
 # Gel colour sets per side: (deep, base, highlight, rim)
@@ -79,6 +79,7 @@ class BattleHUD:
         self.emblem_sh = ShaderProgram(None, "emblem_charm.fs")
         self._glyph_rts: dict[str, object] = {}
         self._icon_texs: dict[object, object] = {}
+        self._ui_icon_texs: dict[object, object] = {}
         self._warning_tex_obj = None
         self.reset(state)
 
@@ -136,6 +137,9 @@ class BattleHUD:
         for tex in self._icon_texs.values():
             _C.UnloadTexture(tex)
         self._icon_texs.clear()
+        for tex in self._ui_icon_texs.values():
+            _C.UnloadTexture(tex)
+        self._ui_icon_texs.clear()
         if self._warning_tex_obj is not None:
             _C.UnloadTexture(self._warning_tex_obj)
             self._warning_tex_obj = None
@@ -201,7 +205,8 @@ class BattleHUD:
         )
         self._draw_vignette(w, h, t)
         self._draw_overhead_emblems(sc, t, ov.get("emblems"))
-        self._draw_top(state, w, sc, t, alpha=top_alpha, hp_u=hp_u, hp_surge=hp_surge)
+        piece_style = str(ov.get("piece_style", "text")).lower()
+        self._draw_top(state, w, sc, t, alpha=top_alpha, hp_u=hp_u, hp_surge=hp_surge, piece_style=piece_style)
         self._draw_bottom(state, w, h, sc, t, ult_u=ult_u, slot_us=slot_us)
         if phase == "fight" and ov.get("waiting") is None:
             self._reticle(w, h, sc, t, ov)
@@ -366,6 +371,19 @@ class BattleHUD:
         self._icon_texs[kind] = tex
         return tex
 
+    def _ui_icon_tex(self, kind):
+        tex = self._ui_icon_texs.get(kind)
+        if tex is not None:
+            return tex
+        from PIL import Image
+        from ..render.assets import _pil_to_texture
+        from ..render.piece_icons import build_ui_icon_image
+
+        img = build_ui_icon_image(kind, 128).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        tex = _pil_to_texture(img, mipmaps=True)
+        self._ui_icon_texs[kind] = tex
+        return tex
+
     def _warning_tex(self):
         if self._warning_tex_obj is not None:
             return self._warning_tex_obj
@@ -460,37 +478,46 @@ class BattleHUD:
 
     # top row ------------------------------------------------------------------------
     def _draw_top(self, state: BattleState, w: int, sc: float, t: float,
-                  alpha: float = 1.0, hp_u: float = 1.0, hp_surge: float = 0.0) -> None:
+                  alpha: float = 1.0, hp_u: float = 1.0, hp_surge: float = 0.0,
+                  piece_style: str = "text") -> None:
         if alpha <= 0.005:
             return
         margin = 32 * sc
         bar_w = min(480 * sc, w * 0.32)
         bar_h = 22 * sc
         y = 24 * sc
-        self._fighter_header(state.player, margin, y, bar_w, sc, mirrored=False, alpha=alpha)
+        self._fighter_header(state.player, margin, y, bar_w, sc, mirrored=False, alpha=alpha, piece_style=piece_style)
         self._gel_bar((margin, y + 46 * sc, bar_w, bar_h), state.player, self._bars["player"], t, False, sc,
                       alpha=alpha, hp_u=hp_u, hp_surge=hp_surge)
         ex = w - margin - bar_w
-        self._fighter_header(state.enemy, ex, y, bar_w, sc, mirrored=True, alpha=alpha)
+        self._fighter_header(state.enemy, ex, y, bar_w, sc, mirrored=True, alpha=alpha, piece_style=piece_style)
         self._gel_bar((ex, y + 46 * sc, bar_w, bar_h), state.enemy, self._bars["enemy"], t, True, sc,
                       alpha=alpha, hp_u=hp_u, hp_surge=hp_surge)
         self._timer(state, w / 2, 14 * sc, sc, t, alpha=alpha)
 
     def _fighter_header(self, f: FighterStatus, x: float, y: float, bw: float, sc: float, mirrored: bool,
-                        alpha: float = 1.0) -> None:
+                        alpha: float = 1.0, piece_style: str = "text") -> None:
         font = self.fonts.ui
         col = side_color(f.side)
         glyph = f.stats.glyph(f.side)
         name = f.stats.name
-        gx = x + 16 * sc if not mirrored else x + bw - 16 * sc
-        glow_text(font, glyph, gx, y - 6 * sc, 28 * sc, C(col, alpha), C(col, alpha), align="center",
-                  strength=0.8 * alpha)
-        if not mirrored:
-            nw, _ = text(font, name, x + 38 * sc, y, 14 * sc, C(config.TEXT, alpha), spacing=1)
-            text(font, f.role.value, x + 46 * sc + nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1)
+        is_icon = piece_style == "icon"
+        if is_icon:
+            gx = x + 22 * sc if not mirrored else x + bw - 22 * sc
+            tex = self._ui_icon_tex(f.stats.kind)
+            draw_piece_icon(tex, gx, y + 10 * sc, 48 * sc, col, alpha=alpha, glow=True, flip_y=True)
+            name_pad = 54 * sc
         else:
-            nw, _ = text(font, name, x + bw - 38 * sc, y, 14 * sc, C(config.TEXT, alpha), spacing=1, align="right")
-            text(font, f.role.value, x + bw - 46 * sc - nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1,
+            gx = x + 16 * sc if not mirrored else x + bw - 16 * sc
+            glow_text(font, glyph, gx, y - 6 * sc, 28 * sc, C(col, alpha), C(col, alpha), align="center",
+                      strength=0.8 * alpha)
+            name_pad = 38 * sc
+        if not mirrored:
+            nw, _ = text(font, name, x + name_pad, y, 14 * sc, C(config.TEXT, alpha), spacing=1)
+            text(font, f.role.value, x + name_pad + 8 * sc + nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1)
+        else:
+            nw, _ = text(font, name, x + bw - name_pad, y, 14 * sc, C(config.TEXT, alpha), spacing=1, align="right")
+            text(font, f.role.value, x + bw - name_pad - 8 * sc - nw, y + 2 * sc, 10 * sc, C(config.TEXT_DIM, alpha), spacing=1,
                  align="right")
 
     def _gel_bar(self, r, f: FighterStatus, anim: _BarAnim, t: float, mirrored: bool, sc: float,

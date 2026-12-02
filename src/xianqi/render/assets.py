@@ -548,7 +548,7 @@ class RenderAssets:
             self.backdrop_sh = self._prog("lit.vs", "backdrop.fs")
             self.backdrop_sh.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             self.flame_sh = self._prog("flame.vs", "flame.fs")
-            self.lava_pit = self._prog("lit.vs", "lava_pit.fs")
+            self.lava_pit = self._prog("lava_pit.vs", "lava_pit.fs")
             self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
             self.light_beam = self._prog("lit.vs", "light_beam.fs")
             self.board_ray = self._prog("lit.vs", "board_ray.fs")
@@ -599,10 +599,14 @@ class RenderAssets:
             self.glyph_tex = {(k, s): self._keep(self._glyph_overlay(k, s)) for k in Kind for s in Side}
 
         def icons():
-            from .piece_icons import build_piece_icon_image
+            from .piece_icons import build_piece_icon_image, build_ui_icon_image
             self.icon_tex = {
                 (k, s): self._keep(_pil_to_texture(build_piece_icon_image(k, s, 512)))
                 for k in Kind for s in Side
+            }
+            self.ui_icon_tex = {
+                k: self._keep(_pil_to_texture(build_ui_icon_image(k, 128), mipmaps=True))
+                for k in Kind
             }
 
         def markings():
