@@ -27,6 +27,7 @@ log = logging.getLogger("xianqi.render")
 
 PT_SHADOW_SLOT = 6  # texture unit for single 2x2 local point-light shadow atlas (3D pass only)
 SKY_SLOT = 9       # texture unit reserved for equirectangular 360 sky panorama
+ENV_SLOT = 7       # texture unit for the mipmapped sky panorama that armour reflects
 BLOOM_SLOT = 10    # texture unit reserved for HDR isotropic bloom (2D post pass only)
 ANAM_SLOT = 11     # texture unit reserved for HDR horizontal anamorphic flare
 RT_HALF_SLOT = 12  # texture unit reserved for the half-res ray-tracing buffer
@@ -684,6 +685,28 @@ class RenderAssets:
                 ("Building meshes (64-segment discs, plateaus, sea grid)", meshes),
                 ("Linking materials & spotlight shadow map", materials)]
         return out
+
+    def get_env_pano(self, key: str):
+        """The sky panorama again, with mipmaps (trilinear): armour samples it at a mip level
+        picked by roughness for blurred image-based reflections. A separate copy, so the sky dome
+        itself keeps sampling the sharp base level without seams at the wrap-around."""
+        cache = self.__dict__.setdefault("env_panos", {})
+        if key in cache:
+            return cache[key]
+        tex = None
+        sky_dir = os.path.join(config.ASSET_DIR, "textures", "skies")
+        for ext in (".jpg", ".png"):
+            p = os.path.join(sky_dir, f"sky_{key}{ext}")
+            if os.path.exists(p):
+                t = rl.load_texture(p)
+                if t.id > 0:
+                    rl.gen_texture_mipmaps(t)
+                    rl.set_texture_filter(t, rl.TEXTURE_FILTER_TRILINEAR)
+                    rl.set_texture_wrap(t, rl.TEXTURE_WRAP_REPEAT)
+                    tex = self._keep(t)
+                break
+        cache[key] = tex
+        return tex
 
     def get_sky_pano(self, key: str):
         """Lazily load & cache a 360 sky panorama texture on first combat use."""

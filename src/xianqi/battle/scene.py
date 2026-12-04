@@ -1280,6 +1280,8 @@ class DuelScene(Scene):
         light.bind()
         if pt_rig is not None and pt_rig.count > 0:
             pt_rig.bind()
+        from ..render.characters import bind_armor_env
+        bind_armor_env(a, mood, self.combat)        # silver armour reflects this arena's real sky
         if mood is not None and getattr(self, "backdrop_bundle", None) is not None:
             draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t, fade=backdrop_fade)
         self.arena.draw_opaque(a, t=t)

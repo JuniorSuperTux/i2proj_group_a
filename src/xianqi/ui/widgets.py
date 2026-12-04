@@ -2,7 +2,7 @@
 
 No cards, borders or boxes: text floats directly over the void. Buttons are
 minimal text triggers that scale to 1.10x on hover and grow an emissive glow
-line underneath (#FF2A4B / #00E5FF).
+line underneath (#FF9E38 / #00E5FF).
 """
 
 from __future__ import annotations

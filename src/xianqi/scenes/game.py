@@ -39,6 +39,8 @@ SNAP_RADIUS = layout.SNAP_RADIUS   # CLAUDE.md 12.3
 BOARD_CAM_TARGET_Y = -1.35
 BOARD_CAM_PITCH = 1.05
 BOARD_CAM_DIST = 17.3
+CHECK_CAM_DIST = 15.6     # the single framing a check / Flying General alignment zooms to
+CHECK_CAM_PITCH = 0.97
 RED_F = (1.0, 0.16, 0.29)
 CYAN_F = (0.0, 0.9, 1.0)
 GOLD_F = (1.0, 0.78, 0.36)
@@ -123,12 +125,15 @@ class GameScene(Scene):
         return min(1.0, f1 + f2) * 0.85
 
     def _trigger_camera_drama(self, strength: float = 0.85) -> None:
-        """Brief dramatic camera zoom/tilt beat on Check or Flying General alignment."""
-        self.camera.set_goal(
-            dist=max(13.8, self.camera.goal_dist - 1.5 * strength),
-            pitch=max(0.84, self.camera.goal_pitch - 0.08 * strength),
-        )
-        self.camera.add_shake(0.08 * strength)
+        """Camera beat on Check or Flying General alignment: zoom to ONE fixed framing.
+
+        Repeated checks never stack (each used to zoom a little further in); if the camera
+        is already at the check framing, nothing happens - no zoom and no shake."""
+        cam = self.camera
+        if (abs(cam.goal_dist - CHECK_CAM_DIST) < 0.05 and abs(cam.goal_pitch - CHECK_CAM_PITCH) < 0.01):
+            return
+        cam.set_goal(dist=CHECK_CAM_DIST, pitch=CHECK_CAM_PITCH)
+        cam.add_shake(0.08 * strength)
 
     def _start_round_intro(self) -> None:
         """Circle panoramically around the board & surrounding backdrop while smoothly zooming in."""

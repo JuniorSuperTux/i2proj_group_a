@@ -1126,3 +1126,96 @@ class BattleHUDIntroTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KitSoundTimingTests(unittest.TestCase):
+    """Dragon whip-sword: lash once as the blade starts to shoot out, reel-in once as it
+    starts the slow retract (driven by rig.extend, so puppets sound the same)."""
+
+    def test_dragon_lash_then_retract_once_each(self):
+        from types import SimpleNamespace
+
+        from xianqi.combat.engine import CombatEngine
+        from xianqi.combat.fighter import State
+
+        played = []
+        eng = SimpleNamespace(_blade={}, _sfx=lambda name, f, *a, **k: played.append(name))
+        rig = SimpleNamespace(extend=0.0)
+        f = SimpleNamespace(rig=rig, state=State.ATTACK)
+        # shoot out fast over the wind-up, hold, then reel in at 1.3 /s (60 fps)
+        ext = [0.0] * 3 + [min(1.0, 0.18 * i) for i in range(1, 8)] + [1.0] * 27
+        x = 1.0
+        while x > 0.0:
+            x = max(0.0, x - 1.3 / 60)
+            ext.append(x)
+        for e in ext + [0.0] * 5:
+            rig.extend = e
+            CombatEngine._dragon_audio(eng, f, 1)
+        self.assertEqual(played, ["dragon_lash", "dragon_retract"])
+
+    def test_new_swing_dip_is_not_a_retract(self):
+        from types import SimpleNamespace
+
+        from xianqi.combat.engine import CombatEngine
+        from xianqi.combat.fighter import State
+
+        played = []
+        eng = SimpleNamespace(_blade={}, _sfx=lambda name, f, *a, **k: played.append(name))
+        rig = SimpleNamespace(extend=1.0)
+        f = SimpleNamespace(rig=rig, state=State.ATTACK)
+        CombatEngine._dragon_audio(eng, f, 1)
+        # a new swing snaps the blade back fast (14 /s), then it shoots out again
+        for e in (0.77, 0.54, 0.31, 0.08, 0.0, 0.2, 0.6, 1.0):
+            rig.extend = e
+            CombatEngine._dragon_audio(eng, f, 1)
+        self.assertEqual(played, ["dragon_lash"])
+
+
+class CheckZoomTests(unittest.TestCase):
+    def test_check_zooms_to_one_framing_and_never_stacks(self):
+        from types import SimpleNamespace
+
+        from xianqi.render.world import OrbitCamera
+        from xianqi.scenes.game import BOARD_CAM_DIST, CHECK_CAM_DIST, CHECK_CAM_PITCH, GameScene
+
+        cam = OrbitCamera()
+        cam.goal_dist, cam.goal_pitch, cam.shake = BOARD_CAM_DIST, 1.05, 0.0
+        scene = SimpleNamespace(camera=cam)
+        GameScene._trigger_camera_drama(scene, 0.85)
+        self.assertAlmostEqual(cam.goal_dist, CHECK_CAM_DIST)
+        self.assertAlmostEqual(cam.goal_pitch, CHECK_CAM_PITCH)
+        shake = cam.shake
+        self.assertGreater(shake, 0.0)
+        GameScene._trigger_camera_drama(scene, 0.95)          # a second check: nothing happens
+        self.assertAlmostEqual(cam.goal_dist, CHECK_CAM_DIST)
+        self.assertEqual(cam.shake, shake)
+
+
+class HipPlateLegCollisionTests(unittest.TestCase):
+    """Hip / skirt plates treat the wearer's own legs as solid: a plate edge pushed into a leg
+    capsule swings about its hinge onto the leg's surface instead of passing through."""
+
+    def test_capsule_push(self):
+        from xianqi.render.characters import CharacterRig
+        hit = CharacterRig._capsule_push((0.05, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0), 0.1, 0.1)
+        self.assertIsNotNone(hit)
+        self.assertAlmostEqual(hit[0], 0.05, places=5)
+        self.assertAlmostEqual(hit[1][0], 0.1, places=5)
+        self.assertIsNone(CharacterRig._capsule_push((0.2, 0.0, 0.0), (0, 1, 0), (0, -1, 0), 0.1, 0.1))
+
+    def test_plate_swings_out_of_the_leg_and_stops(self):
+        from types import SimpleNamespace
+
+        from raylib import rl as C
+
+        from xianqi.combat.mathx import xform_point
+        from xianqi.render.characters import CharacterRig
+        rig = SimpleNamespace(_capsule_push=CharacterRig._capsule_push)
+        piv = (0.0, 1.0, 0.25)                           # the plate's hinge, in front of the leg
+        probes = [(0.0, 0.5, 0.05)]                      # its lower edge, pushed into the leg
+        caps = [((0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 0.10, 0.10)]
+        st = [0.0, 3.0, 0.0, 2.0, 0.0, 1.0]
+        out = CharacterRig._collide_with_legs(rig, C.MatrixIdentity(), piv, probes, caps, st)
+        p = xform_point(out, probes[0])
+        self.assertGreaterEqual((p[0] ** 2 + p[2] ** 2) ** 0.5, 0.099)      # on or outside the leg
+        self.assertEqual((st[1], st[3], st[5]), (0.0, 0.0, 0.0))            # its spring stopped
