@@ -99,6 +99,7 @@ class CombatEngine:
         self._predicted_shell_at = -9.0                 # guest: last locally fired predicted shell
         self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
         self._ult_prev: dict[int, tuple] = {}           # (34) (ult time left, state) last frame
+        self._blade: dict[int, list] = {}               # Dragon blade: [extend last frame, rising, reeling]
         self.water_steps: list[tuple[float, float, float, float]] = []
         self.water_impacts: list[tuple[float, float, float, float, float]] = []
 
@@ -513,6 +514,28 @@ class CombatEngine:
             volume *= 1.0 / (1.0 + dist / 6.0)
         self.sound.play(name, volume, pitch=pitch)
 
+    def _dragon_audio(self, f: Fighter, k: int) -> None:
+        """Dragon whip-sword: the lash plays the moment the blade starts shooting out (its
+        peak lands on the hit window ~7 frames later), the reel-in when the extended blade
+        starts its slow retract (data.DRAGON_RETRACT). Driven by rig.extend, which puppets
+        also animate, so the guest hears the opponent's blade the same way."""
+        ext = f.rig.extend
+        last, rising, reeling = self._blade.get(k, [ext, False, False])
+        d = ext - last
+        if d > 0.004 and not rising and f.state != State.DEATH:
+            rising, reeling = True, False
+            self._sfx("dragon_lash", f, 1.0)
+        elif d < -0.0005:
+            rising = False
+            # slow fall from (near) full extension = the reel-in; a fast dip (a new swing
+            # taking over) is not
+            if not reeling and last > 0.85 and -d < 0.06:
+                reeling = True
+                self._sfx("dragon_retract", f, 0.9)
+        elif ext <= 0.001:
+            rising = reeling = False
+        self._blade[k] = [ext, rising, reeling]
+
     def _audio(self, f: Fighter) -> None:
         """Footsteps, jumps, landings and dashes from what each fighter actually does, so the
         puppet on the guest sounds the same as a simulated fighter. A footstep plays the
@@ -550,8 +573,11 @@ class CombatEngine:
             if self.sound and hasattr(self.sound, "play"):
                 self.sound.play("peril")
         self._ult_prev[k] = (f.ult_left, f.state)
-        # (32) slices: a whoosh each time a weapon swing enters a hit window (puppets too)
-        act = f.active_window() and f.kit.kit not in ("cannon", "crossbow")
+        if f.kit.kit == "queen":
+            self._dragon_audio(f, k)
+        # (32) slices: a whoosh each time a weapon swing enters a hit window (puppets too);
+        # the Dragon's segmented blade has its own lash (_dragon_audio)
+        act = f.active_window() and f.kit.kit not in ("cannon", "crossbow", "queen")
         if act and not self._swinging.get(k, False):
             heavy = f.is_finisher() or f.state == State.SPECIAL
             kit = f.kit.kit

@@ -35,6 +35,17 @@ uniform float u_sunIntensity;
 uniform float u_metallic;        // glTF metalness
 uniform float u_roughness;       // 0.12 = honed weapon blade, 0.48 = brushed forged armor
 uniform int u_isWeapon;          // 0 = armor plate, 1 = weapon / metal projectile
+uniform float u_polish;          // 0 = forged armour, 1 = polished mirror plate (silver armour)
+// Image-based reflections for polished plate: the arena's real 360 sky panorama (mip-blurred by
+// roughness), graded like cinematic_sky.fs so the armour reflects the sky the player sees.
+uniform sampler2D u_envPano;
+uniform int u_hasEnvPano;
+uniform float u_envAz;           // panorama azimuth offset (sun azimuth - 0.35, as the sky dome)
+uniform vec3 u_envZenith;
+uniform vec3 u_envMid;
+uniform vec3 u_envHorizon;
+uniform vec3 u_envCloud;
+uniform float u_envExposure;
 uniform float u_emissive;        // >0 for the Queen's lava blades & glowing projectiles
 uniform vec3 u_emissiveColor;
 uniform float u_time;
@@ -155,6 +166,40 @@ vec3 perturbNormal(vec3 N, vec3 V, vec2 uv) {
     return normalize(mat3(T * invmax, B * invmax, N) * mapN);
 }
 
+// Karis 2014, "Physically Based Shading on Mobile": analytic fit of the split-sum
+// environment BRDF (Lazarov) - how much of the prefiltered environment a surface reflects.
+vec3 envBRDFApprox(vec3 specColor, float rough, float NoV) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = rough * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
+    return specColor * AB.x + AB.y;
+}
+
+// The environment seen along R: the graded sky panorama above the horizon (blurrier for rougher
+// metal), a lit ground below it.
+vec3 sampleEnv(vec3 R, float rough) {
+    R = normalize(R);
+    float elev = R.y;
+    vec3 sky = mix(u_envHorizon, u_envMid, smoothstep(0.0, 0.35, elev));
+    sky = mix(sky, u_envZenith, smoothstep(0.35, 1.0, elev));
+    if (u_hasEnvPano != 0) {
+        float az = atan(R.z, R.x) - u_envAz;
+        float u = fract(az / 6.2831853 + 0.5);
+        float v = clamp(0.5 - asin(clamp(elev, -1.0, 1.0)) / 3.14159265, 0.002, 0.998);
+        vec3 pano = textureLod(u_envPano, vec2(u, v), rough * 7.0).rgb;
+        pano = pow(max(pano, vec3(0.0)), vec3(2.2));
+        float pl = dot(pano, vec3(0.299, 0.587, 0.114));
+        vec3 graded = mix(u_envZenith * 0.75, u_envMid * 1.15, smoothstep(0.04, 0.30, pl));
+        graded = mix(graded, u_envCloud * 0.95, smoothstep(0.32, 0.85, pl));
+        graded = mix(graded, pano * 0.85, 0.30);
+        sky = mix(sky, graded, smoothstep(-0.02, 0.14, elev) * 0.82);
+    }
+    vec3 ground = u_bounceColor * 1.6 + u_skyAmbient * 0.85;
+    return mix(ground, sky, smoothstep(-0.12, 0.05, elev)) * u_envExposure;
+}
+
 void main() {
     vec3 albedo = colDiffuse.rgb;
     if (u_hasAlbedoMap != 0) {
@@ -197,21 +242,21 @@ void main() {
     float coat = pow(max(dot(N, H), 0.0), coatExp);
 
     float NdotV = max(dot(N, V), 0.0);
-    float effMetal = isWeapon ? max(mapMetal, 0.72) : min(mapMetal, 0.86);
+    float effMetal = isWeapon ? max(mapMetal, 0.72) : mix(min(mapMetal, 0.86), max(mapMetal, 0.97), u_polish);
     vec3 F0 = mix(vec3(0.04), isWeapon ? max(albedo, vec3(0.32)) : albedo, effMetal);
     vec3 fresnel = F0 + (vec3(1.0) - F0) * pow(1.0 - NdotV, 5.0);
 
     vec3 diffuse = albedo * (1.0 - effMetal * 0.76) * diff * u_lightColor * (isWeapon ? 1.05 : 1.15);
-    float specScale = isWeapon ? 1.75 : (0.36 + 0.42 * smoothK);
-    vec3 specular = u_lightColor * fresnel * (aniso * specScale + coat * (isWeapon ? 1.45 : 0.22));
+    float specScale = isWeapon ? 1.75 : mix(0.36 + 0.42 * smoothK, 1.35, u_polish);
+    vec3 specular = u_lightColor * fresnel * (aniso * specScale + coat * (isWeapon ? 1.45 : mix(0.22, 1.25, u_polish)));
 
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
     vec3 skyFill = (u_isDirectional != 0) ? u_skyAmbient : vec3(0.07, 0.06, 0.10);
-    vec3 ambient = albedo * skyFill * 1.15
-                 + albedo * u_bounceColor * (0.55 + 0.85 * side);
+    vec3 ambient = (albedo * skyFill * 1.15
+                 + albedo * u_bounceColor * (0.55 + 0.85 * side)) * mix(1.0, 0.12, u_polish);
 
     // Subtle directional fill without washing armor plates out into shiny plastic.
-    vec3 fill = albedo * u_lightColor * spot * (0.14 + 0.12 * NdotV) * (1.0 - 0.55 * effMetal);
+    vec3 fill = albedo * u_lightColor * spot * (0.14 + 0.12 * NdotV) * (1.0 - 0.55 * effMetal) * mix(1.0, 0.25, u_polish);
 
     // Procedural Arena / Studio Environment Reflection (sky-matched in directional mode)
     vec3 R = reflect(-V, N);
@@ -224,12 +269,16 @@ void main() {
     vec3 envTop = (u_isDirectional != 0) ? (u_skyAmbient * 2.4) : vec3(0.18, 0.28, 0.42);
     vec3 envHoriz = (u_isDirectional != 0) ? u_rimColor : vec3(0.48, 0.70, 0.95);
     vec3 envSky = mix(vec3(0.02, 0.05, 0.10), envTop, envUp)
-                + u_lightColor * skySpot * (isWeapon ? 2.4 : 0.48)
-                + envHoriz * horizonStrip * (isWeapon ? (0.85 + 0.95 * studioBand) : 0.28)
-                + u_lightColor * rimStrip * (isWeapon ? 0.65 : 0.18);
+                + u_lightColor * skySpot * (isWeapon ? 2.4 : mix(0.48, 1.9, u_polish))
+                + envHoriz * horizonStrip * (isWeapon ? (0.85 + 0.95 * studioBand) : mix(0.28, 0.75 + 0.85 * studioBand, u_polish))
+                + u_lightColor * rimStrip * (isWeapon ? 0.65 : mix(0.18, 0.55, u_polish));
     vec3 envGround = mix(vec3(0.05, 0.03, 0.03), u_bounceColor * 1.5, 0.70);
+    vec3 litGround = u_bounceColor * 1.6 + skyFill * 0.85 + u_lightColor * 0.10;
+    envGround = mix(envGround, litGround, u_polish);
+    float chromeBands = 0.55 + 0.45 * smoothstep(-0.2, 0.6, sin(az * 3.0 + R.y * 7.0));
+    envSky *= mix(1.0, chromeBands, u_polish);
     vec3 envCol = mix(envGround, envSky, smoothstep(-0.18, 0.18, R.y));
-    float envGain = isWeapon ? (0.68 + 0.78 * smoothK) : (0.10 + 0.18 * smoothK);
+    float envGain = isWeapon ? (0.68 + 0.78 * smoothK) : mix(0.10 + 0.18 * smoothK, 0.62 + 0.70 * smoothK, u_polish);
     vec3 envRefl = envCol * fresnel * envGain * mix(0.65, 1.0, spot * 0.65 + 0.35);
 
     // Backlit cinematic sun silhouette rim on armor and blades
@@ -239,6 +288,25 @@ void main() {
                 : vec3(0.0);
 
     vec3 color = ambient * 0.62 + fill + envRefl + lit * (diffuse + specular) + sunRim;
+    if (u_polish > 0.001) {
+        // 1) interpolated / skinned normals can face away from the eye at silhouettes; the
+        //    reflection would then point INTO the model. Bend such normals back toward the view.
+        vec3 Np = N;
+        float nv = dot(Np, V);
+        if (nv < 0.05) Np = normalize(Np + V * (0.05 - nv));
+        float NoVp = clamp(dot(Np, V), 1e-3, 1.0);
+        vec3 Rp = reflect(-V, Np);
+        // 2) horizon fade: reflections that would come from below the surface are occluded
+        float horizon = clamp(1.0 + dot(Rp, normalize(fragNormal)), 0.0, 1.0);
+        horizon *= horizon;
+        // 3) metal = coloured specular only (no diffuse); split-sum environment reflection
+        vec3 specColor = mix(vec3(0.04), albedo, effMetal);
+        vec3 ibl = sampleEnv(Rp, rough) * envBRDFApprox(specColor, rough, NoVp) * horizon;
+        // shadowed parts still reflect the sky, a little dimmer
+        ibl *= mix(0.7, 1.0, lit);
+        vec3 polished = ibl + lit * specular + sunRim * 0.6 + ambient * 0.25;
+        color = mix(color, polished, u_polish);
+    }
     if (u_rayTracing != 0 && u_gelCount > 0) {
         for (int i = 0; i < 2; ++i) {
             if (i >= u_gelCount) break;

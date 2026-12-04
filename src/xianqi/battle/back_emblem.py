@@ -19,7 +19,7 @@ EMBLEM_SIZE = 0.58
 BACK_OFFSET = (0.0, 1.37, -0.35)
 TEX_SZ = 512
 
-EMBLEM_TRANSITION_START_SEC = 6.50
+EMBLEM_TRANSITION_START_SEC = 1.20      # s into the fight the overhead icon turns into the back halo (was 6.5)
 EMBLEM_TRANSITION_DUR_SEC = 0.65
 EMBLEM_TRANSITION_END_SEC = EMBLEM_TRANSITION_START_SEC + EMBLEM_TRANSITION_DUR_SEC
 EMBLEM_FLASH_RAMP_SEC = 0.08
@@ -223,7 +223,7 @@ class BackEmblemRenderer:
             pts_main = self._whoosh_points(fighter, sweep_sign=1.0)
             pts_alt = self._whoosh_points(fighter, sweep_sign=-0.82)
             palette = (
-                ((255, 222, 130), (255, 72, 96))
+                ((255, 222, 130), (255, 128, 34))
                 if side is Side.RED
                 else ((205, 252, 255), (30, 228, 255))
             )
@@ -270,7 +270,7 @@ class BackEmblemRenderer:
             pts_alt = self._whoosh_points(fighter, sweep_sign=-0.82)
             sc = fighter.rig.scale
             if side is Side.RED:
-                lead_col, tail_col = (1.0, 0.84, 0.42), (1.0, 0.18, 0.30)
+                lead_col, tail_col = (1.0, 0.86, 0.46), (1.0, 0.46, 0.08)
             else:
                 lead_col, tail_col = (0.78, 0.98, 1.0), (0.08, 0.52, 1.0)
             sh.set_vec("u_trailColor", lead_col)
@@ -328,8 +328,8 @@ class BackEmblemRenderer:
             right = norm((-fwd[2], 0.0, fwd[0]))
             up = (0.0, 1.0, 0.0)
             is_red = side is Side.RED
-            flash_col = (1.0, 0.55, 0.36) if is_red else (0.45, 0.94, 1.0)
-            spark_pal = ((255, 232, 165), (255, 86, 108)) if is_red else ((225, 254, 255), (42, 232, 255))
+            flash_col = (1.0, 0.62, 0.24) if is_red else (0.45, 0.94, 1.0)
+            spark_pal = ((255, 232, 165), (255, 136, 40)) if is_red else ((225, 254, 255), (42, 232, 255))
 
             if hasattr(vfx, "flash"):
                 vfx.flash(center, flash_col, 26.0, 0.28)
@@ -378,7 +378,7 @@ class BackEmblemRenderer:
             right = norm((-fwd[2], 0.0, fwd[0]))
             up = (0.0, 1.0, 0.0)
             is_red = side is Side.RED
-            spark_pal = ((255, 224, 140), (255, 76, 98)) if is_red else ((212, 252, 255), (36, 228, 255))
+            spark_pal = ((255, 224, 140), (255, 130, 36)) if is_red else ((212, 252, 255), (36, 228, 255))
 
             # Tangential orbiting sand-spark embers shedding along the halo
             for i in range(orbit_n):
@@ -411,7 +411,7 @@ class BackEmblemRenderer:
                 continue
             sc = fighter.rig.scale
             is_red = side is Side.RED
-            pal = ((255, 232, 160), (255, 92, 112)) if is_red else ((220, 254, 255), (40, 232, 255))
+            pal = ((255, 232, 160), (255, 140, 44)) if is_red else ((220, 254, 255), (40, 232, 255))
             for k in range(ORBIT_SPARK_COUNT):
                 fk = float(k)
                 dir_sign = 1.0 if (k % 3 != 0) else -0.78
@@ -474,7 +474,7 @@ class BackEmblemRenderer:
             seed = float(int(side) + 1)
             is_red = side is Side.RED
             core_col = (1.0, 0.86, 0.68) if is_red else (0.82, 0.99, 1.0)
-            glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
+            glow_col = (1.0, 0.50, 0.10) if is_red else (0.0, 0.90, 1.0)       # Red: the pieces' orange
             accent_col = (1.0, 0.72, 0.22) if is_red else (0.42, 0.62, 1.0)
             stats = state.fighters[side].stats
             tex = self._icon_emblem_texture(stats.kind) if use_icon else self._emblem_texture(stats.glyph(side))

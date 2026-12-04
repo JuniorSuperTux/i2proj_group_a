@@ -445,8 +445,8 @@ class BattleHUD:
                 seed = float(int(em["side"]) + 1)
                 wobble = float(em.get("wobble", 1.0))
                 is_red = em["side"] is Side.RED
-                core_col = (1.0, 0.72, 0.78) if is_red else (0.76, 0.98, 1.0)
-                glow_col = (1.0, 0.16, 0.29) if is_red else (0.0, 0.90, 1.0)
+                core_col = (1.0, 0.88, 0.64) if is_red else (0.76, 0.98, 1.0)       # Red: the pieces' orange
+                glow_col = (1.0, 0.50, 0.10) if is_red else (0.0, 0.90, 1.0)
                 accent_col = (1.0, 0.76, 0.26) if is_red else (0.42, 0.58, 1.0)
             sway_x = math.sin(t * 2.5 + seed * 2.1) * 4.0 * k_sz * wobble
             sway_y = math.cos(t * 3.3 + seed * 1.7) * 3.5 * k_sz * wobble

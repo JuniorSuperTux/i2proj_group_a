@@ -1019,22 +1019,7 @@ def _build_queen(wb: WardrobeBuilder):
             rows=10, cols=6, thickness=0.009, uv_scale=(1.6, 2.8),
         )
         wb.add_bmesh(sash, "PH_Cloth_SilkGold", _chain_weights(["Hips", f"Jig_Hip_{side}"], [1.00, 0.72]))
-        # Floating forearm satin ribbons (Jig_Sleeve_L/R)
-        wrib = _drape_cloth(
-            Vector((sgn * 0.62, 0.02, 1.41)),
-            Vector((sgn * 0.65, 0.10, 1.12)),
-            0.06, 0.10, curve_y=0.05, folds=2, fold_amp=0.008,
-            rows=6, cols=4, thickness=0.007, uv_scale=(1.5, 2.0),
-        )
-        wb.add_bmesh(wrib, "PH_Cloth_VelvetRed", _chain_weights([f"LowerArm_{side}", f"Jig_Sleeve_{side}"], [1.41, 1.22]))
-        # Crown horn crimson silk streamers (Jig_HatWing_L/R)
-        hrib = _drape_cloth(
-            Vector((sgn * 0.11, 0.04, 1.78)),
-            Vector((sgn * 0.25, 0.26, 1.50)),
-            0.045, 0.065, curve_y=0.12, folds=2, fold_amp=0.008,
-            rows=7, cols=4, thickness=0.007, uv_scale=(1.2, 2.5),
-        )
-        wb.add_bmesh(hrib, "PH_Cloth_SilkGold", _chain_weights(["Head", f"Jig_HatWing_{side}"], [1.78, 1.62]))
+        # (the forearm ribbons and crown streamers were removed: armour revamp)
     # Sculpted Velvet & Gold Dragon Valkyrie boots fitting Calf/Foot/Toes!
     _add_boots(wb, "PH_Cloth_VelvetRed", "XQ_Armor_Gold", use_ph_boots=None, shin_armor=True)
     # Glowing Ember Crown Rune Core on chest clasp (Jig_Pendant)
@@ -1069,8 +1054,9 @@ def reweight_queen_armor(arm_obj: bpy.types.Object) -> None:
             vgroups.new(name=jname)
     for v in arm_obj.data.vertices:
         c = v.co
-        # Upper outer pauldron wing flare gets subtle bounce from Jig_Pauldron_L/R
-        if c.z > 1.42 and abs(c.x) > 0.22:
+        # Upper outer pauldron wing flare gets subtle bounce from Jig_Pauldron_L/R - only the
+        # shoulder itself: past |x| 0.30 is the arm (T-pose), which must keep the arm's weights
+        if c.z > 1.42 and 0.22 < abs(c.x) < 0.30:
             t = min(0.75, (abs(c.x) - 0.22) * 5.0)
             gname = "Jig_Pauldron_L" if c.x > 0 else "Jig_Pauldron_R"
             cbone = "Clavicle_L" if c.x > 0 else "Clavicle_R"

@@ -11,7 +11,7 @@ from .widgets import measure, ui_scale
 
 TITLE = "XIANQI: CHAOS"
 GOLD_TOP = (1.0, 0.86, 0.45)
-RED_BOTTOM = (0.92, 0.12, 0.20)
+RED_BOTTOM = (1.0, 0.46, 0.10)        # orange, like the Red pieces
 
 
 def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0.0, size: float = 96.0, text: str = TITLE) -> float:
@@ -39,8 +39,8 @@ def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0
     m = measure(font, text, s, spacing)
     x, y = cx - m.x / 2, cy - m.y / 2
 
-    # Multi-drop shadows (deep crimson -> black), offset down-right.
-    for i, (off, col) in enumerate(((10, (0, 0, 0, 150)), (6, (70, 4, 14, 200)), (3, (140, 20, 30, 220)))):
+    # Multi-drop shadows (deep orange -> black), offset down-right.
+    for i, (off, col) in enumerate(((10, (0, 0, 0, 150)), (6, (74, 26, 4, 200)), (3, (150, 64, 12, 220)))):
         rl.draw_text_ex(font, text, rl.Vector2(x + off * 0.6, y + off), s, spacing, rl.Color(*col))
 
     # Emissive bloom halo.
@@ -50,7 +50,7 @@ def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0
         for ang in range(0, 360, 30):
             ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
             rl.draw_text_ex(font, text, rl.Vector2(x + ox, y + oy), s, spacing,
-                            rl.Color(255, 70 + int(60 * (ang % 90) / 90), 50, int(255 * a * pulse)))
+                            rl.Color(255, 120 + int(50 * (ang % 90) / 90), 40, int(255 * a * pulse)))
     rl.end_blend_mode()
 
     # Gradient fill via shader (framebuffer-space rect so it works on HiDPI).

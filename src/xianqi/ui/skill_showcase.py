@@ -787,6 +787,8 @@ class ShowcaseLane:
         rl.begin_mode_3d(self.cam)
         assets.capture_camera(view_pos)
         assets.light.bind()
+        from ..render.characters import bind_armor_env
+        bind_armor_env(assets, None, self.ca)       # no arena sky here: graded gradient only
         self.slab.draw_opaque(assets)
         self.skill_fx.draw_opaque(self.engine, self.terrain)
         for f in fighter_list:

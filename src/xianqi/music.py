@@ -57,6 +57,10 @@ class Bgm:
         if not pr.is_audio_device_ready():
             return
         self.ready = True
+        # bigger stream buffers: a frame hitch (loading an arena, entering a duel) no longer
+        # starves the music stream, which replays a stale chunk and crackles
+        from .render.rain_audio import STREAM_BUFFER_FRAMES
+        pr.set_audio_stream_buffer_size_default(STREAM_BUFFER_FRAMES)
         if not MUSIC_DIR.is_dir():
             return
         by_stem: dict[str, Path] = {}

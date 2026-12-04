@@ -30,12 +30,12 @@ from raylib import rl as C
 
 from .. import config
 from ..battle.data import WEAPON_GIRTH, WEAPON_REACH
-from ..combat.mathx import (add, compose, invert, mul, norm, rot_axis, rot_y, scale, sub, transform_to_matrix,
-                            translate, xform_dir, xform_point)
+from ..combat.mathx import (add, compose, cross, dot, invert, length, mul, norm, rot_axis, rot_y, scale, sub,
+                            transform_to_matrix, translate, v3, xform_dir, xform_point)
 from ..combat.obb import OBB
 from ..combat.verlet import ChainBehavior, VerletChain
 from ..game.pieces import Kind, Side
-from .assets import PT_SHADOW_SLOT, SHADOW_SLOT
+from .assets import PT_SHADOW_SLOT, ENV_SLOT, SHADOW_SLOT
 from .gl import ShaderProgram
 
 MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
@@ -202,6 +202,10 @@ class CombatAssets:
         for p in (self.gel, self.armor, self.cloth, self.metal):
             p.set_int("u_shadowMap", SHADOW_SLOT)
             p.set_int("u_ptShadowAtlas", PT_SHADOW_SLOT)
+        for p in (self.armor, self.metal):
+            p.set_int("u_envPano", ENV_SLOT)
+            p.set_int("u_hasEnvPano", 0)
+            p.set_float("u_envExposure", 1.0)
         for p in (self.armor, self.cloth, self.metal):
             p.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             p.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")
@@ -716,6 +720,7 @@ class CharacterRig:
                 "glow_col": (1.0, 0.55, 0.15),
                 "glow_int": 2.5,
                 "glow_mode": 0,
+                "polish": 0.0,
             }
 
             if name == "XQ_Armor_Core" or (dragon and c.g > 240 and c.r < 120 and c.b < 200):
@@ -752,7 +757,9 @@ class CharacterRig:
                   or name in ("rubber_boots", "fishermans_hat", "old_gas_mask", "stick_grenade")):
                 prog = self.assets.cloth
                 params["kind"] = "cloth"
-                if "Velvet" in name:
+                if "VelvetBlack" in name:          # the Advisor's black cape: a cool, neutral sheen
+                    params.update(roughness=0.74, sheen=0.70, sheen_col=(0.62, 0.66, 0.78), subsurface=0.10)
+                elif "Velvet" in name:
                     params.update(roughness=0.72, sheen=0.88, sheen_col=(1.0, 0.36, 0.44), subsurface=0.40)
                 elif "Silk" in name:
                     params.update(roughness=0.34, sheen=0.82, sheen_col=(1.0, 0.86, 0.50), subsurface=0.35)
@@ -778,6 +785,8 @@ class CharacterRig:
                     met = float(met_f) if met_f is not None else 0.86
                     rgh = float(rgh_f) if rgh_f is not None else (0.28 if has_mr else 0.44)
                 params.update(metallic=met, roughness=rgh)
+                # silver armour plate shades exactly like the Dragon's gold (same metal / roughness,
+                # no mirror polish); u_polish stays available in metal_aniso.fs but is unused
 
             mat.shader = prog.shader
             self._mat_progs.append(prog)
@@ -804,6 +813,26 @@ class CharacterRig:
         "Jig_Pack":       (7.2, 0.48, (-0.04, 0.22), (-0.14, 0.14), (-0.18, 0.18)),
         "Jig_Pendant":    (5.6, 0.34, (-0.48, 0.04), (-0.35, 0.35), (-0.45, 0.45)),
     }
+
+    # Plates hanging from the hips ride on these jiggle bones. Each gets probe points along its
+    # plate's lower edge (bind-pose model space, raylib axes: x = left, y = up, z = forward),
+    # from xq_rig.JIG_BONES: Blender (x, y, z) -> raylib (x, z, -y).
+    _LEG_PROBES = {
+        "Jig_Skirt_F_01": [(-0.08, 0.80, 0.15), (0.0, 0.80, 0.15), (0.08, 0.80, 0.15),
+                           (-0.08, 0.68, 0.17), (0.0, 0.68, 0.17), (0.08, 0.68, 0.17)],
+        "Jig_Skirt_F_02": [(-0.08, 0.55, 0.18), (0.0, 0.55, 0.18), (0.08, 0.55, 0.18),
+                           (-0.08, 0.42, 0.19), (0.0, 0.42, 0.19), (0.08, 0.42, 0.19)],
+        "Jig_Skirt_B_01": [(-0.08, 0.80, -0.16), (0.0, 0.80, -0.16), (0.08, 0.80, -0.16),
+                           (-0.08, 0.68, -0.19), (0.0, 0.68, -0.19), (0.08, 0.68, -0.19)],
+        "Jig_Skirt_B_02": [(-0.08, 0.55, -0.21), (0.0, 0.55, -0.21), (0.08, 0.55, -0.21),
+                           (-0.08, 0.42, -0.23), (0.0, 0.42, -0.23), (0.08, 0.42, -0.23)],
+        "Jig_Hip_L": [(0.18, 0.80, 0.05), (0.18, 0.80, -0.05), (0.20, 0.68, 0.05), (0.20, 0.68, -0.05)],
+        "Jig_Hip_R": [(-0.18, 0.80, 0.05), (-0.18, 0.80, -0.05), (-0.20, 0.68, 0.05), (-0.20, 0.68, -0.05)],
+    }
+    # Leg collision volumes around the wearer's own legs: (top bone, bottom bone, r_top, r_bottom).
+    # Radii include the fitted armour on the leg, so a hip plate meets the greave, not the skin.
+    _LEG_CAPSULES = (("Thigh_L", "Calf_L", 0.100, 0.072), ("Calf_L", "Foot_L", 0.068, 0.054),
+                     ("Thigh_R", "Calf_R", 0.100, 0.072), ("Calf_R", "Foot_R", 0.068, 0.054))
 
     def _init_secondary_bones(self) -> None:
         sk = self.model.skeleton
@@ -842,6 +871,8 @@ class CharacterRig:
                 translate(piv),
                 spec,
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],  # [rx, vx, ry, vy, rz, vz]
+                piv,
+                self._LEG_PROBES.get(name),      # plates that must not pass through the legs
             ])
         self._sec_init = False
         self._sec_time = 0.0
@@ -852,8 +883,32 @@ class CharacterRig:
         self._idx_chest = self.bone_index.get("Chest", -1)
         self._idx_hand_l = self.bone_index.get("Hand_L", -1)
         self._idx_hand_r = self.bone_index.get("Hand_R", -1)
-        self._idx_knee_l = self.bone_index.get("Knee_L", -1)
-        self._idx_knee_r = self.bone_index.get("Knee_R", -1)
+        # the knee is the head of the Calf bone (there is no Knee bone in the 54-bone rig)
+        self._idx_knee_l = self.bone_index.get("Calf_L", -1)
+        self._idx_knee_r = self.bone_index.get("Calf_R", -1)
+        self._leg_caps = [(self.bone_index.get(a, -1), self.bone_index.get(b, -1), ra, rb)
+                          for a, b, ra, rb in self._LEG_CAPSULES]
+        # Contact tolerance per probe (a hair, so plates resting on a leg don't jitter); any real
+        # overlap - in the default pose too - is pushed out.
+        bind_caps = []
+        for ia, ib, ra, rb in self._leg_caps:
+            if ia >= 0 and ib >= 0:
+                ta, tb = sk.bindPose[ia].translation, sk.bindPose[ib].translation
+                bind_caps.append(((float(ta.x), float(ta.y), float(ta.z)), (float(tb.x), float(tb.y), float(tb.z)), ra, rb))
+        for item in self._jigs:
+            probes = item[10]
+            if not probes:
+                item.append(None)
+                continue
+            allow = []
+            for pt in probes:
+                pen = 0.0
+                for a, b, ra, rb in bind_caps:
+                    h = self._capsule_push(pt, a, b, ra, rb)
+                    if h:
+                        pen = max(pen, h[0])
+                allow.append(0.003)                # tiny contact tolerance only (no rest overlap kept)
+            item.append(allow)
         self._idx_thigh_l = self.bone_index.get("Thigh_L", -1)
         self._idx_thigh_r = self.bone_index.get("Thigh_R", -1)
 
@@ -930,7 +985,7 @@ class CharacterRig:
             imp_kick = 0.018 * ay - 0.08 * vch[1]
 
             for item in self._jigs:
-                _, _, kind_code, param, w, _, _, (_, zeta, rxl, ryl, rzl), st = item
+                _, _, kind_code, param, w, _, _, (_, zeta, rxl, ryl, rzl), st = item[:9]
                 wave_a = 0.045 + 0.028 * min(speed, 7.0)
 
                 if kind_code == 0:
@@ -992,11 +1047,77 @@ class CharacterRig:
                     st[4], st[5] = self._spring_axis(st[4], st[5], tz, w, zeta, rzl[0], rzl[1], h)
 
         mats = self.model.boneMatrices
-        for idx, parent, _, _, _, p_inv, p_fwd, _, st in self._jigs:
+        caps = self._leg_capsules_now(pose)
+        for idx, parent, _, _, _, p_inv, p_fwd, _, st, piv, probes, allow in self._jigs:
             r_spring = compose(C.MatrixRotateZ(st[4]), C.MatrixRotateY(st[2]), C.MatrixRotateX(st[0]))
             d_b = compose(p_inv, r_spring, p_fwd, self.bone_delta(parent))
+            if probes and caps:
+                d_b = self._collide_with_legs(d_b, piv, probes, caps, st, allow)
             self._deltas[idx] = d_b
             mats[idx] = d_b
+
+    def _leg_capsules_now(self, pose) -> list:
+        """The wearer's leg capsules in current model space: [(a, b, r_a, r_b)]."""
+        out = []
+        for ia, ib, ra, rb in getattr(self, "_leg_caps", ()):
+            if ia < 0 or ib < 0:
+                continue
+            ta, tb = pose[ia].translation, pose[ib].translation
+            out.append(((float(ta.x), float(ta.y), float(ta.z)), (float(tb.x), float(tb.y), float(tb.z)), ra, rb))
+        return out
+
+    @staticmethod
+    def _capsule_push(p, a, b, ra, rb):
+        """(penetration depth, point on the capsule surface to move p to) or None."""
+        ab = sub(b, a)
+        L2 = max(dot(ab, ab), 1e-8)
+        t = max(0.0, min(1.0, dot(sub(p, a), ab) / L2))
+        q = add(a, mul(ab, t))
+        r = ra + (rb - ra) * t
+        d = sub(p, q)
+        dist = length(d)
+        if dist >= r:
+            return None
+        if dist < 1e-6:
+            return None
+        return r - dist, add(q, mul(d, r / dist))
+
+    def _collide_with_legs(self, d_b, piv, probes, caps, st, allow=None):
+        """Self-collision for a hip plate: if any probe on the plate's edge is inside the wearer's
+        leg capsules, swing the plate about its hinge (the jiggle bone's pivot) just far enough to
+        rest on the leg, and stop its spring there - so a lifted knee pushes the plate up instead
+        of passing through it. Two passes settle plates touching two capsules."""
+        for _ in range(2):
+            pc = xform_point(d_b, piv)
+            worst = None
+            for k, pt in enumerate(probes):
+                cur = xform_point(d_b, pt)
+                slack = allow[k] if allow else 0.0
+                for a, b, ra, rb in caps:
+                    hit = self._capsule_push(cur, a, b, ra - slack, rb - slack)
+                    if hit is not None and (worst is None or hit[0] > worst[0]):
+                        worst = (hit[0], cur, hit[1])
+            if worst is None:
+                return d_b
+            va, vb = sub(worst[1], pc), sub(worst[2], pc)
+            na, nb = length(va), length(vb)
+            if na < 1e-5 or nb < 1e-5:
+                return d_b
+            axis = cross(va, vb)
+            if length(axis) < 1e-7:
+                return d_b
+            ang = math.acos(max(-1.0, min(1.0, dot(va, vb) / (na * nb))))
+            axis = norm(axis)
+            best = None
+            for sgn in (1.0, -1.0):                    # pick the rotation sense that reaches the surface
+                rot = compose(translate((-pc[0], -pc[1], -pc[2])),
+                              C.MatrixRotate(v3(*axis), sgn * ang * 1.05), translate(pc))
+                err = length(sub(xform_point(rot, worst[1]), worst[2]))
+                if best is None or err < best[0]:
+                    best = (err, rot)
+            d_b = compose(d_b, best[1])
+            st[1] = st[3] = st[5] = 0.0                # the plate rests on the leg: no bounce back through
+        return d_b
 
     # -- animation -----------------------------------------------------------------
     @staticmethod
@@ -1445,6 +1566,7 @@ class CharacterRig:
             prog.set_vec("u_dissolveColor", team_col)
         a.armor.set_int("u_isWeapon", 0)
         a.armor.set_float("u_emissive", 0.0)
+        a.armor.set_float("u_polish", 0.0)
         if opp_gel is not None:
             a.gel.set_vec("u_oppGelBase", opp_gel[0])
             a.gel.set_vec("u_oppGelTop", opp_gel[1])
@@ -1467,6 +1589,7 @@ class CharacterRig:
                 p.set_int("u_hasMRMap", mp["has_mr"])
                 p.set_float("u_metallic", mp["metallic"])
                 p.set_float("u_roughness", mp["roughness"])
+                p.set_float("u_polish", mp.get("polish", 0.0))
             elif kind == "cloth":
                 p = a.cloth
                 p.set_int("u_hasAlbedoMap", mp["has_alb"])
@@ -1749,3 +1872,37 @@ def _draw_chain(sim: VerletChain, meta: dict, color, part: WeaponPart) -> None:
         C.DrawSphere(tip, 0.02 + 0.015 * flick, (255, 200, 80, 255))
         C.DrawSphere(tip, 0.05, (255, 120, 20, 60))
         rl.end_blend_mode()
+
+
+def bind_armor_env(assets, mood, combat=None) -> None:
+    """Give the character metal shaders the sky they should reflect (image-based lighting on the
+    polished silver armour): the arena's panorama on ENV_SLOT plus its grading colours. With no
+    mood (board, rules page) the shaders fall back to the graded gradient only."""
+    ca = combat
+    progs = []
+    for owner in (ca, assets):
+        for name in ("armor", "metal"):
+            p = getattr(owner, name, None) if owner is not None else None
+            if p is not None and hasattr(p, "set_int") and p not in progs:
+                progs.append(p)
+    tex = assets.get_env_pano(mood.sky_tex_key) if (mood is not None and hasattr(assets, "get_env_pano")) else None
+    if tex is not None:
+        rl.rl_active_texture_slot(ENV_SLOT)
+        rl.rl_enable_texture(tex.id)
+        rl.rl_active_texture_slot(0)
+    for p in progs:
+        p.set_int("u_hasEnvPano", 1 if tex is not None else 0)
+        if mood is not None:
+            sx, _sy, sz = mood.sun_dir
+            p.set_float("u_envAz", math.atan2(sz, sx) - 0.35)
+            p.set_vec("u_envZenith", mood.sky_zenith)
+            p.set_vec("u_envMid", mood.sky_mid)
+            p.set_vec("u_envHorizon", mood.sky_horizon)
+            p.set_vec("u_envCloud", mood.sky_cloud_lit)
+            p.set_float("u_envExposure", max(0.6, float(getattr(mood, "sky_exposure", 1.0))))
+        else:
+            p.set_vec("u_envZenith", (0.30, 0.38, 0.50))
+            p.set_vec("u_envMid", (0.55, 0.60, 0.68))
+            p.set_vec("u_envHorizon", (0.80, 0.80, 0.82))
+            p.set_vec("u_envCloud", (0.90, 0.90, 0.92))
+            p.set_float("u_envExposure", 1.0)

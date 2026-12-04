@@ -27,6 +27,9 @@ from .environment import Env
 SAMPLE_RATE = 22050
 LOOP_SEC = 5.0
 THUNDER_SEC = 3.8
+# Audio stream buffer (frames). raylib refills streams once per game frame; a larger buffer
+# rides out frame hitches instead of looping a stale chunk (heard as crackle / buzz).
+STREAM_BUFFER_FRAMES = 16384
 
 
 def _make_sound(samples: list[float]):
@@ -43,6 +46,35 @@ def _make_sound(samples: list[float]):
     wave.channels = 1
     wave.data = buf
     return C.LoadSoundFromWave(wave[0]), buf
+
+
+def _make_loop_music(samples: list[float]):
+    """A seamlessly looping music stream of the samples (an in-memory 16-bit WAV).
+
+    The ambience used to be a one-shot Sound restarted the frame after it ended: a gap
+    and a waveform jump every LOOP_SEC, heard as a pop / static crackle all the time.
+    A looping stream wraps sample-accurately instead."""
+    import io
+    import wave as _wave
+    peak = max(1e-5, max(abs(s) for s in samples))
+    gain = min(1.0, 0.88 / peak)
+    pcm = bytearray(2 * len(samples))
+    for i, s in enumerate(samples):
+        v = int(max(-1.0, min(1.0, s * gain)) * 32767)
+        pcm[2 * i] = v & 0xFF
+        pcm[2 * i + 1] = (v >> 8) & 0xFF
+    bio = io.BytesIO()
+    with _wave.open(bio, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes(bytes(pcm))
+    data = bio.getvalue()
+    buf = ffi.new("unsigned char[]", data)            # the stream reads from this: keep it alive
+    C.SetAudioStreamBufferSizeDefault(STREAM_BUFFER_FRAMES)
+    music = C.LoadMusicStreamFromMemory(b".wav", buf, len(data))
+    music.looping = True
+    return music, buf
 
 
 def _crossfade_loop(raw: list[float], n: int, xfade: int) -> list[float]:
@@ -277,7 +309,9 @@ class EnvAmbience:
                 Env.LAVA: _synth_lava_loop,
                 Env.SKY: _synth_wind_loop,
             }[env]
-            snd, buf = _make_sound(synth())
+            snd, buf = _make_loop_music(synth())
+            if snd.frameCount <= 0:
+                return
             self._snd[env] = snd
             self._keep.append(buf)
             self._ok = True
@@ -373,7 +407,7 @@ class EnvAmbience:
             cur = self._levels[e]
             if tgt <= 0.001 and cur <= 0.001:
                 if self._playing[e] and e in self._snd:
-                    C.StopSound(self._snd[e])
+                    C.StopMusicStream(self._snd[e])
                     self._playing[e] = False
                 self._levels[e] = 0.0
                 continue
@@ -387,19 +421,20 @@ class EnvAmbience:
             eff = cur * sfx_master
             if eff <= 0.002:
                 if self._playing[e]:
-                    C.StopSound(snd)
+                    C.StopMusicStream(snd)
                     self._playing[e] = False
                 continue
-            C.SetSoundVolume(snd, min(1.0, eff))
-            if not self._playing[e] or not C.IsSoundPlaying(snd):
-                C.PlaySound(snd)
+            C.SetMusicVolume(snd, min(1.0, eff))
+            if not self._playing[e] or not C.IsMusicStreamPlaying(snd):
+                C.PlayMusicStream(snd)
                 self._playing[e] = True
+            C.UpdateMusicStream(snd)                    # refill the looping stream every frame
 
     def unload(self) -> None:
         for e, snd in list(self._snd.items()):
             if self._playing.get(e):
-                C.StopSound(snd)
-            C.UnloadSound(snd)
+                C.StopMusicStream(snd)
+            C.UnloadMusicStream(snd)
         for snd in self._thunder_snds:
             C.StopSound(snd)
             C.UnloadSound(snd)
