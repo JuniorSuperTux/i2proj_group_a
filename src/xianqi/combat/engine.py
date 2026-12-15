@@ -23,7 +23,11 @@ from .fighter import ATTACK_STATES, CHARGE_MAX, Fighter, State
 from .mathx import add, length, mul, norm, rand_unit, sub, xform_point
 from .obb import contact_point, obb_intersect, obb_sphere
 
-HITSTOP_CLASH = 0.08
+HITSTOP_CLASH = 0.115
+PARRY_SYNC_WINDOW = 0.14      # s: simultaneous attack timing window for Perfect Parry / Deflect
+PARRY_MUTUAL_WINDOW = 0.045   # s: ultra-tight dead-even timing = mutual perfect parry
+PARRY_COUNTER_BONUS = 1.25    # +25% counter-attack damage after a Perfect Parry / Deflect
+PARRY_DEFLECT_STUN = 0.36     # s: stagger opening on the deflected attacker
 HITSTOP_HIT = 0.045
 HITSTOP_MAX = 0.12            # (30) hit-stop grows with the damage: 0.05 s light ... 0.12 s heavy
 HEAVY_HIT = 30.0              # (30) damage from which a hit plays the heavy thud
@@ -48,25 +52,53 @@ ULT_AURA = {"gspear": (255, 120, 30), "pawn": (190, 240, 255), "cannon": (255, 1
 
 
 class CameraShake:
+    """Smooth, stutter-free multi-frequency harmonic trauma shake + damped physical recoil.
+    Unlike frame-to-frame white noise (which reads as harsh micro-stutter at 60-144 Hz),
+    continuous phase-coherent waves modulated by quadratic trauma decay produce weighty,
+    fluid AAA camera recoil."""
+
     def __init__(self) -> None:
         self.t = 99.0
         self.amp = 0.0
+        self._phase = 0.0
+        self._seed = (0.7, 2.3, 4.1)
+        self._cur = (0.0, 0.0, 0.0)
 
     def kick(self, amp: float = SHAKE_A) -> None:
+        # Preserve continuity of current oscillation phase while smoothly boosting trauma
+        cur_a = self.amp * math.exp(-7.5 * self.t)
+        self.amp = min(0.55, max(amp * 1.35, cur_a + amp * 0.65))
         self.t = 0.0
-        self.amp = max(amp, self.amp * math.exp(-SHAKE_K * self.t))
+        self._seed = (
+            self._seed[0] + random.uniform(0.6, 1.4),
+            self._seed[1] + random.uniform(0.6, 1.4),
+            self._seed[2] + random.uniform(0.6, 1.4),
+        )
 
     def update(self, dt: float):
         self.t += dt
-        a = self.amp * math.exp(-SHAKE_K * self.t)
-        if a < 1e-4:
-            return (0.0, 0.0, 0.0)
-        return mul(rand_unit(), a)
+        self._phase += dt
+        # Slower, silkier decay (rate 7.5 instead of harsh 25.0) so impacts truly register
+        env = self.amp * math.exp(-7.5 * self.t)
+        if env < 5e-4:
+            self._cur = (0.0, 0.0, 0.0)
+            return self._cur
+        p = self._phase
+        sx, sy, sz = self._seed
+        # Smooth organic dual-harmonic camera trauma (16-24 rad/s feels weighty, never jittery)
+        ox = (0.68 * math.sin(p * 19.0 + sx) + 0.32 * math.sin(p * 31.0 + sx * 1.7)) * env
+        oy = (0.72 * math.cos(p * 17.0 + sy) + 0.28 * math.sin(p * 29.0 + sy * 1.3)) * env * 0.85
+        oz = (0.65 * math.sin(p * 15.0 + sz) + 0.35 * math.cos(p * 27.0 + sz * 1.5)) * env * 0.70
+        # Gentle low-pass follow guarantees zero high-frequency frame-to-frame snapping
+        k = 1.0 - math.exp(-26.0 * max(0.0, dt))
+        cx, cy, cz = self._cur
+        self._cur = (cx + (ox - cx) * k, cy + (oy - cy) * k, cz + (oz - cz) * k)
+        return self._cur
 
 
 class CombatEngine:
     def __init__(self, state: BattleState, fighters: dict, vfx: VFXSystem, shake: CameraShake, sound=None,
-                 authoritative: bool = True, terrain=None) -> None:
+                 authoritative: bool = True, terrain=None, env: str = "sea") -> None:
         self.state = state
         self.by_side = dict(fighters)
         self.fighters = [fighters[s] for s in sorted(fighters, key=int)]
@@ -77,9 +109,12 @@ class CombatEngine:
         self.sound = sound
         self.authoritative = authoritative
         self.terrain = terrain
+        self.env = str(env or "sea").lower()
         self.clash_count = 0
+        self.last_parry_winner: int = -1               # -1 = mutual perfect parry, else winning Side int
         self.log: list[str] = []
         self.net_events: list[dict] = []
+        self.combat_events: list[dict] = []            # local cinematic UI/camera/post-FX event queue
         self.lag_comp: dict[int, float] = {}
         self._clock = 0.0
         self._hurt_hist: dict[int, deque] = {id(f): deque() for f in self.fighters}
@@ -136,26 +171,65 @@ class CombatEngine:
     def scoring(self) -> bool:
         return self.authoritative and not self.state.finished
 
+    def _emit_combat_event(self, ev: dict) -> None:
+        evs = getattr(self, "combat_events", None)
+        if evs is None:
+            evs = self.combat_events = []
+        evs.append(ev)
+        if len(evs) > 64:
+            self.combat_events = evs[-64:]
+
+    def record_damage_number(self, point, amount: float, heavy: bool = False, *,
+                             crit: bool = False, burn: bool = False, side: int = 0) -> None:
+        if amount < 0.5:
+            return
+        self._emit_combat_event({
+            "kind": "damage_num",
+            "pos": tuple(point),
+            "amount": float(amount),
+            "heavy": bool(heavy),
+            "crit": bool(crit),
+            "burn": bool(burn),
+            "side": int(side),
+        })
+
     # -- damage pipeline (19.3) -----------------------------------------------------------------
     def damage(self, atk: Fighter | None, tgt: Fighter, amount: float, *, point=None, knock=None,
                controls: bool = True, stun: float = 0.0, burn=None, shake: float = 0.05,
                leave_mark: bool = True) -> bool:
         if not self.scoring or tgt.state == State.DEATH or tgt.invulnerable:
             return False
+        crit = False
+        if atk is not None and atk is not tgt and atk.counter_buff_t > 0.0:
+            amount *= PARRY_COUNTER_BONUS
+            atk.counter_buff_t = 0.0
+            crit = True
         if atk is not None and atk.buff_t > 0.0:
             amount *= data.BOOST_DAMAGE
         if tgt.buff_t > 0.0:
             amount *= data.BOOST_DEFENSE
         if tgt.dashing:
             amount *= data.DASH_DAMAGE_TAKEN
+        prev_alive = self.status[id(tgt)].alive
         self.status[id(tgt)].apply_damage(amount)
         tgt.hit_flash = 1.0
         hit_pt = point or tgt.rig.bone_world("Chest")
-        heavy = amount >= HEAVY_HIT
-        self.on_hit(tgt, hit_pt, False, heavy, leave_mark=leave_mark)
-        self.shake.kick(shake)
-        self.net_events.append({"e": "hit", "s": int(self.side_of[id(tgt)]), "p": [round(v, 3) for v in hit_pt],
-                                "b": False, "h": heavy})
+        heavy = amount >= HEAVY_HIT or crit
+        tgt_side = int(self.side_of[id(tgt)])
+        atk_pos = atk.position if atk is not None else self.opponent(tgt).position
+        self.on_hit(tgt, hit_pt, heavy, leave_mark=leave_mark, amount=amount, crit=crit, atk_pos=atk_pos)
+        self.shake.kick(max(shake, 0.09 if crit else shake))
+        self.net_events.append({
+            "e": "hit", "s": tgt_side, "p": [round(v, 3) for v in hit_pt],
+            "h": heavy, "d": round(amount, 1), "cr": crit,
+        })
+        if prev_alive and not self.status[id(tgt)].alive:
+            self._emit_combat_event({
+                "kind": "ko",
+                "pos": tuple(hit_pt),
+                "loser": tgt_side,
+                "winner": int(Side(tgt_side).opponent),
+            })
         if atk is not None and atk is not tgt:
             atk.landed = True                                     # (28) basic -> special cancel
             self.ult_of(atk).add(ULT_GAIN_DEAL)
@@ -384,6 +458,7 @@ class CombatEngine:
         self._clock += dt
         for f in self.fighters:
             self._events(f)
+            self._telegraph(f)
             self._continuous(f, dt)
             self._trails(f)
             self._record_hurtboxes(f)
@@ -413,27 +488,109 @@ class CombatEngine:
             if f.state == State.DEATH:
                 self._death(f, dt)
 
-    # -- clash / melee -------------------------------------------------------------------------------
+    # -- simultaneous-attack perfect parry / deflect -------------------------------------------------
+    def _telegraph(self, f: Fighter) -> None:
+        """Emit a crisp ~160 ms weapon-tip glint + subtle cue during heavy / special / ult wind-ups."""
+        if f.telegraph_emitted or f.state == State.DEATH:
+            return
+        tkind = f.telegraph_kind()
+        if tkind is None:
+            return
+        w = f.windows()
+        if w and f.frame >= w[0][0]:
+            f.telegraph_emitted = True
+            return
+        parts = self._socket_parts(f)
+        if parts and parts[0].matrix is not None:
+            pos = parts[0].tip
+        else:
+            pos = add(f.position, add(mul(f.rig.forward(), 0.75), (0.0, 1.35 * f.rig.scale, 0.0)))
+        f.telegraph_emitted = True
+        if hasattr(self.vfx, "telegraph_glint"):
+            self.vfx.telegraph_glint(pos, kind=tkind)
+        self._sfx("telegraph_ult" if tkind == "ult" else "telegraph", f, 0.72 if tkind == "ult" else 0.52)
+
+    def _parry_contact(self, a: Fighter, b: Fighter):
+        """Return world clash point if both fighters' simultaneous attacks meet, else None."""
+        # 1. Direct weapon OBB intersection (exact blade-on-blade contact)
+        if a.melee() and b.melee() and a.kit.kit != "chains" and b.kit.kit != "chains":
+            for _pa, oa in a.rig.weapon_obbs(a.hit_scale()):
+                for _pb, ob in b.rig.weapon_obbs(b.hit_scale()):
+                    if obb_intersect(oa, ob):
+                        return contact_point(oa, ob)
+        # 2. Simultaneous-attack timing intersection across all melee/zone/spear/dragon/chain kits
+        dt_start = abs(a.attack_started_at - b.attack_started_at)
+        if dt_start > PARRY_SYNC_WINDOW:
+            return None
+        if not (a.active_window() or b.active_window()
+                or a.state in (State.PLUNGE, State.WHIRL)
+                or b.state in (State.PLUNGE, State.WHIRL)):
+            return None
+        rel_ab = (b.position[0] - a.position[0], b.position[2] - a.position[2])
+        dist = math.hypot(*rel_ab)
+        dy = abs(b.position[1] - a.position[1])
+        reach = max(a.parry_reach(), b.parry_reach()) + 0.55
+        if dist > reach or dy > 2.2:
+            return None
+        if dist > 0.35:
+            fa, fb = a.rig.forward(), b.rig.forward()
+            dir_ab = (rel_ab[0] / dist, rel_ab[1] / dist)
+            facing_a = fa[0] * dir_ab[0] + fa[2] * dir_ab[1]
+            facing_b = -(fb[0] * dir_ab[0] + fb[2] * dir_ab[1])
+            if facing_a < 0.20 or facing_b < 0.20:
+                return None
+        pa = add(a.position, (0.0, 1.15 * a.rig.scale, 0.0))
+        pb = add(b.position, (0.0, 1.15 * b.rig.scale, 0.0))
+        return mul(add(pa, pb), 0.5)
+
     def _check_clash(self, a: Fighter, b: Fighter) -> bool:
-        if not (a.active_window() and b.active_window() and a.melee() and b.melee()):
-            return False
-        if a.kit.kit == "chains" or b.kit.kit == "chains":
+        """Simultaneous-Attack Perfect Parry / Deflect (replaces blocking):
+        when both fighters strike at the precise same moment, their weapons clash
+        and deflect cleanly with crystalline sparks, freeze-frame hitstop, and a
+        counter-attack opening."""
+        if not (a.is_parry_strike() and b.is_parry_strike()):
             return False
         if "clash" in a.hit_targets or "clash" in b.hit_targets:
             return False
-        for _pa, oa in a.rig.weapon_obbs(a.hit_scale()):
-            for _pb, ob in b.rig.weapon_obbs(b.hit_scale()):
-                if obb_intersect(oa, ob):
-                    p = contact_point(oa, ob)
-                    for f in (a, b):
-                        f.hitstop = HITSTOP_CLASH
-                        f.pending_recoil = f.rig.forward()
-                        f.hit_targets.add("clash")
-                        f.hit_flash = 0.6
-                    self.on_clash(p)
-                    self.net_events.append({"e": "clash", "p": [round(v, 3) for v in p]})
-                    return True
-        return False
+        p = self._parry_contact(a, b)
+        if p is None:
+            return False
+
+        delta = a.attack_started_at - b.attack_started_at
+        # Ultra-tight dead-even timing -> Mutual Perfect Parry; slightly later reactive strike -> Perfect Deflect!
+        if abs(delta) <= PARRY_MUTUAL_WINDOW:
+            winner: Fighter | None = None
+            winner_side = -1
+        elif delta > 0.0:
+            winner = a
+            winner_side = int(self.side_of[id(a)])
+        else:
+            winner = b
+            winner_side = int(self.side_of[id(b)])
+
+        for f, opp in ((a, b), (b, a)):
+            f.hit_targets.add("clash")
+            f.hit_targets.add(id(opp))
+            f.hit_flash = 0.85
+            f.parry_flash_t = 1.0
+            if winner is None:
+                f.hitstop = HITSTOP_CLASH
+                f.pending_recoil = f.rig.forward()
+                f.counter_buff_t = max(f.counter_buff_t, 1.5)
+                self.ult_of(f).add(14.0)
+            elif f is winner:
+                f.hitstop = HITSTOP_CLASH * 0.80
+                f.pending_recoil = None
+                f.counter_buff_t = max(f.counter_buff_t, 1.8)
+                self.ult_of(f).add(16.0)
+            else:
+                f.hitstop = HITSTOP_CLASH
+                f.pending_recoil = f.rig.forward()
+                f.apply_stun(PARRY_DEFLECT_STUN)
+
+        self.on_clash(p, winner_side=winner_side)
+        self.net_events.append({"e": "clash", "p": [round(v, 3) for v in p], "w": winner_side})
+        return True
 
     IMPACT_SOUNDS = {                                  # (33) fx_impact kind -> (sound, volume, pitch)
         "meteor": [("explosion", 0.9, 0.9)],
@@ -451,49 +608,82 @@ class CombatEngine:
         for name, vol, pitch in self.IMPACT_SOUNDS.get(kind, ()):
             self.sfx_at(name, p, vol, pitch)
 
-    def on_clash(self, p) -> None:
+    def on_clash(self, p, winner_side: int = -1) -> None:
         self.vfx.clash(p)
-        self.shake.kick(SHAKE_A)
+        self.shake.kick(SHAKE_A * 1.45)
+        for f in self.fighters:
+            f.parry_flash_t = max(f.parry_flash_t, 1.0)
+            if getattr(f, "rig", None) is not None:
+                f.rig.parry_glow = 1.25
+                f.rig.parry_color = (1.0, 0.94, 0.72)
         if self.sound and hasattr(self.sound, "play"):
-            self.sound.play("clash")                       # (33) metal on metal...
-            self.sound.play("clang", 0.35)                 # ...with a short ring
+            self.sound.play("clash", 0.95)                 # metal-on-metal impact
+            self.sound.play("parry_chime", 0.88)           # crystalline Frutiger Aero glass-bell ring
+            self.sound.play("clang", 0.38, pitch=1.18)
         elif self.sound:
             self.sound.clang()
         self.clash_count += 1
-        self.log.append("WEAPON CLASH")
+        self.last_parry_winner = int(winner_side)
+        self.log.append("PERFECT PARRY" if winner_side == -1 else "PERFECT DEFLECT")
+        self._emit_combat_event({
+            "kind": "parry",
+            "pos": tuple(p),
+            "winner": int(winner_side),
+        })
 
-    def on_hit(self, tgt: Fighter, point, blocked: bool, heavy: bool = False, leave_mark: bool = True) -> None:
+    def on_hit(self, tgt: Fighter, point, heavy: bool = False, leave_mark: bool = True,
+               amount: float = 0.0, crit: bool = False, atk_pos=None) -> None:
         tgt.hit_flash = 1.0
-        tgt.rig.flinch(1.4 if heavy else 1.0)               # (30) the body snaps back from the blow
+        tgt.rig.flinch(1.45 if (heavy or crit) else 1.0)     # (30) the body snaps back from the blow
         side = self.side_of[id(tgt)]
         team = TEAM_RGB[side]
         opp = self.opponent(tgt)
-        d = norm((point[0] - opp.position[0], 0.0, point[2] - opp.position[2]))
+        src_pos = atk_pos if atk_pos is not None else opp.position
+        d = norm((point[0] - src_pos[0], 0.0, point[2] - src_pos[2]))
         if length(d) < 0.5:
             d = rand_unit()
-        for _ in range(6):
-            self.vfx.particles.append(Particle(point, mul(rand_unit(), random.uniform(2, 5)), 0.25, 0.25, 0.03,
-                                               (255, 255, 255) if blocked else team, "spark", gravity=5.0))
-        if not blocked:
-            # (30) gel "blood" in the target's team colour: a spray along the blow plus slow drops
-            n = 26 if heavy else 16
-            for i in range(n):
-                sp = random.uniform(2.0, 5.5) * (1.3 if heavy else 1.0)
-                v = add(mul(d, sp), mul(rand_unit(), random.uniform(0.6, 1.8)))
-                v = (v[0], v[1] + random.uniform(0.8, 3.2), v[2])
-                life = random.uniform(0.45, 0.85)
-                self.vfx.particles.append(Particle(point, v, life, life, random.uniform(0.028, 0.065), team, "blood",
-                                                   gravity=13.0))
-            if leave_mark and self.authoritative and (heavy or random.random() < 0.6):
-                ox, oz = d[0] * random.uniform(0.3, 0.9), d[2] * random.uniform(0.3, 0.9)
-                self.add_mark(tgt.position[0] + ox, tgt.position[2] + oz, random.uniform(0.18, 0.34) * (1.4 if heavy else 1.0),
-                              "stain", int(side))
-        if not blocked and opp.kit.kit in ("pawn", "queen"):
-            # sword hit for Soldier / Queen
+        for _ in range(10 if crit else 6):
+            sp_col = (140, 245, 255) if crit else team
+            self.vfx.particles.append(Particle(point, mul(rand_unit(), random.uniform(2.5, 6.0 if crit else 5.0)),
+                                               0.28, 0.28, 0.036 if crit else 0.03,
+                                               sp_col, "spark", gravity=5.0))
+        # (30) gel "blood" in the target's team colour: a spray along the blow plus slow drops
+        n = 28 if (heavy or crit) else 16
+        for _ in range(n):
+            sp = random.uniform(2.0, 5.5) * (1.3 if (heavy or crit) else 1.0)
+            v = add(mul(d, sp), mul(rand_unit(), random.uniform(0.6, 1.8)))
+            v = (v[0], v[1] + random.uniform(0.8, 3.2), v[2])
+            life = random.uniform(0.45, 0.85)
+            self.vfx.particles.append(Particle(point, v, life, life, random.uniform(0.028, 0.065), team, "blood",
+                                               gravity=13.0))
+        if leave_mark and self.authoritative and (heavy or random.random() < 0.6):
+            ox, oz = d[0] * random.uniform(0.3, 0.9), d[2] * random.uniform(0.3, 0.9)
+            self.add_mark(tgt.position[0] + ox, tgt.position[2] + oz,
+                          random.uniform(0.18, 0.34) * (1.4 if heavy else 1.0), "stain", int(side))
+        # Material-aware hit audio layering: steel-on-armor clang for heavily armored pieces + blade-on-gel slice
+        armored = tgt.piece in (Kind.GENERAL, Kind.CHARIOT, Kind.ELEPHANT, Kind.HORSE, Kind.QUEEN)
+        if opp.kit.kit in ("pawn", "queen"):
             self._sfx("sword_hit", tgt, 1.0 if heavy else 0.85,
                       pitch=random.uniform(0.82, 0.9) if heavy else random.uniform(0.95, 1.08))
+            if armored:
+                self._sfx("armor_hit", tgt, 0.62 if heavy else 0.42)
         else:
             self._sfx("hit_heavy" if heavy else "hit", tgt)
+            if armored:
+                self._sfx("armor_hit", tgt, 0.58 if heavy else 0.36)
+        if crit:
+            self._sfx("parry_chime", tgt, 0.55, pitch=1.32)
+        if amount > 0.0:
+            self.record_damage_number(point, amount, heavy, crit=crit, side=int(side))
+        self._emit_combat_event({
+            "kind": "hit",
+            "pos": tuple(point),
+            "target_side": int(side),
+            "attacker_pos": tuple(src_pos),
+            "heavy": bool(heavy),
+            "crit": bool(crit),
+            "amount": float(amount),
+        })
 
     # -- sounds (30) ----------------------------------------------------------------------------------
     def sfx_at(self, name: str, p, volume: float = 1.0, pitch: float | None = None) -> None:
@@ -549,6 +739,10 @@ class CombatEngine:
         was_air, was_state, feet, was_vy, was_pos = prev
         if f.state == State.DASH and was_state != State.DASH:
             self._sfx("dash", f)
+            if f is self.listener:
+                self._emit_combat_event({"kind": "fov_kick", "delta": 9.5, "boom": 0.42, "roll": 2.2, "hold": 0.06})
+            if hasattr(self.vfx, "biome_step"):
+                self.vfx.biome_step(f.position, self.env, strength=1.25, kind="dash")
         if f.kit.kit == "crossbow":                       # bow charge-up: starts on hold, stops on release/cancel
             if f.state == State.AIM and was_state != State.AIM:
                 self._sfx("bow_charge", f, 1.0, pitch=1.0)
@@ -564,7 +758,13 @@ class CombatEngine:
         elif air and was_air and f.velocity[1] - was_vy > 2.0 and f.state == State.AIRBORNE and f.knock_t <= 0.0:
             self._sfx("jump", f, 0.5, pitch=1.22)             # double jump: fainter and lighter (31)
         if was_air and not air and was_vy < -3.0 and f.state != State.CLIMB:
-            self._sfx("land", f, min(1.0, 0.4 + (-was_vy) / 18.0))
+            land_str = min(1.0, 0.4 + (-was_vy) / 18.0)
+            self._sfx("land", f, land_str)
+            if hasattr(self.vfx, "biome_step"):
+                self.vfx.biome_step(f.position, self.env, strength=land_str * 1.4, kind="land")
+            if land_str >= 0.72 and self.authoritative:
+                self.add_mark(f.position[0], f.position[2], 0.55 * land_str,
+                              "scorch" if self.env == "lava" else "stain", int(self.side_of[id(f)]))
         # (34) danger cue: an ultimate just started (rising ult timer or an ult state), heard by
         # both players at full volume - it is a warning
         prev_ult, prev_st = self._ult_prev.get(k, (f.ult_left, f.state))
@@ -607,7 +807,17 @@ class CombatEngine:
             for ph in STEP_PHASES[clip]:
                 if any(lo < ph + w <= hi for w in (-1.0, 0.0, 1.0)):
                     step_str = 0.5 + min(0.5, speed / 10.0)
-                    self._sfx("step", f, step_str)
+                    in_water = (self.terrain is not None and self.terrain.water_level(f.position[0], f.position[2]) is not None)
+                    if in_water:
+                        self._sfx("splash", f, step_str * 0.65, pitch=random.uniform(1.05, 1.30))
+                    elif self.env == "sea":
+                        self._sfx("step_wet", f, step_str)
+                    elif self.env == "lava":
+                        self._sfx("step_rock", f, step_str)
+                    else:
+                        self._sfx("step_marble", f, step_str)
+                    if hasattr(self.vfx, "biome_step"):
+                        self.vfx.biome_step(f.position, self.env, strength=step_str * 0.75, kind="step")
                     self.water_steps.append((f.position[0], f.position[1], f.position[2], step_str))
                     if len(self.water_steps) > 64:
                         self.water_steps = self.water_steps[-64:]
@@ -637,7 +847,7 @@ class CombatEngine:
         tip = [p.tip for p in self._socket_parts(atk) if p.matrix is not None]
         point = min((c for c, _r in spheres), key=lambda c: math.dist(c, tip[0])) if tip else tgt.rig.bone_world("Chest")
         heavy = atk.hit_damage() >= HEAVY_HIT
-        self.on_hit(tgt, point, False, heavy)
+        self.on_hit(tgt, point, heavy)
         atk.hitstop = max(atk.hitstop, self._hitstop_for(atk.hit_damage(), atk.is_finisher()))
         self.predicted_hit_at = self._clock
 
@@ -848,7 +1058,19 @@ class CombatEngine:
                 dps = max(dps, f.burn_dps)
             if dps > 0.0 and not f.invulnerable:
                 mult = data.BOOST_DEFENSE if f.buff_t > 0 else 1.0
-                self.status[id(f)].apply_damage(dps * dt * mult)
+                dmg_tick = dps * dt * mult
+                self.status[id(f)].apply_damage(dmg_tick)
+                burn_acc = getattr(self, "_burn_num_acc", None)
+                if burn_acc is None:
+                    self._burn_num_acc = burn_acc = {}
+                acc = burn_acc.get(id(f), 0.0) + dmg_tick
+                if acc >= 4.0:
+                    burn_acc[id(f)] = 0.0
+                    sc = getattr(getattr(f, "rig", None), "scale", 1.0)
+                    self.record_damage_number(add(f.position, (0.0, 1.55 * sc, 0.0)), acc,
+                                              False, burn=True, side=side)
+                else:
+                    burn_acc[id(f)] = acc
 
     # -- events from the fighters' animations --------------------------------------------------------------
     def aim_target(self, f: Fighter, src):
@@ -1302,6 +1524,12 @@ class CombatEngine:
         if f.buff_t > 0.0 and random.random() < dt * 14:
             p = add(f.position, (random.uniform(-0.5, 0.5), random.uniform(0.1, 1.4), random.uniform(-0.5, 0.5)))
             v.particles.append(Particle(p, (0, 0.9, 0), 0.9, 0.9, 0.09, (80, 170, 255), "plus"))
+        # Live sizzling incandescent sparks directly off the parry-charged weapon blade!
+        if (f.counter_buff_t > 0.0 or f.parry_flash_t > 0.15) and hasattr(v, "blade_charge_sparks"):
+            inten = 1.6 if f.parry_flash_t > 0.25 else 0.9
+            for part in self._socket_parts(f):
+                if part.matrix is not None:
+                    v.blade_charge_sparks(part.base, part.tip, dt, intensity=inten)
         if f.ult_left > 0.0 and f.state != State.DEATH and random.random() < dt * 24:
             p = add(f.position, (random.uniform(-0.4, 0.4), random.uniform(0.1, 1.8) * f.rig.scale,
                                  random.uniform(-0.4, 0.4)))

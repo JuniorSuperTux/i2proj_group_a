@@ -620,6 +620,8 @@ class CharacterRig:
         self.hp_ratio = 1.0
         self.hit_flash = 0.0
         self.burn_fx = 0.0
+        self.parry_glow = 0.0
+        self.parry_color = (1.0, 0.90, 0.58)
         self.shatter = 0.0
         self.visible = True
 
@@ -911,6 +913,27 @@ class CharacterRig:
             item.append(allow)
         self._idx_thigh_l = self.bone_index.get("Thigh_L", -1)
         self._idx_thigh_r = self.bone_index.get("Thigh_R", -1)
+        self._idx_foot_l = self.bone_index.get("Foot_L", -1)
+        self._idx_foot_r = self.bone_index.get("Foot_R", -1)
+        self.foot_ik_terrain = None
+        self._ik_pelvis_y = 0.0
+        self._ik_foot_dy = [0.0, 0.0]
+        self._ik_chains = []
+        for sfx, th, ca, ft in (
+            ("L", self._idx_thigh_l, self._idx_knee_l, self._idx_foot_l),
+            ("R", self._idx_thigh_r, self._idx_knee_r, self._idx_foot_r),
+        ):
+            if th >= 0 and ca >= 0 and ft >= 0:
+                sk_ik = self.model.skeleton
+                desc = []
+                for bi in range(sk_ik.boneCount):
+                    j = int(sk_ik.bones[bi].parent)
+                    while j >= 0:
+                        if j == ft:
+                            desc.append(bi)
+                            break
+                        j = int(sk_ik.bones[j].parent)
+                self._ik_chains.append((th, ca, ft, tuple(desc)))
 
     @staticmethod
     def _spring_axis(x: float, v: float, target: float, w: float, zeta: float,
@@ -1224,6 +1247,7 @@ class CharacterRig:
                 self.flinch_t = -1.0
         if abs(a) > 1e-3:
             self._tilt_upper(a)
+        self._apply_foot_ik(dt)
         self._deltas.clear()
         self._step_secondary_bones(dt)
 
@@ -1248,6 +1272,128 @@ class CharacterRig:
             t.translation.x, t.translation.y, t.translation.z = p
             t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w = q.x, q.y, q.z, q.w
             mats[b] = compose(self.bind_inv[b], transform_to_matrix(t))
+
+    def _apply_foot_ik(self, dt: float) -> None:
+        """2-Bone analytical Foot IK & pelvis slope grounding on hills and stairs."""
+        chains = getattr(self, "_ik_chains", None)
+        if not chains or len(chains) != 2:
+            return
+        terrain = getattr(self, "foot_ik_terrain", None)
+        flat_arena = terrain is None or (terrain.height_fn is None and not terrain.boxes)
+        if flat_arena and abs(self._ik_pelvis_y) < 1e-4 and abs(self._ik_foot_dy[0]) < 1e-4 and abs(self._ik_foot_dy[1]) < 1e-4:
+            return
+        pose = self.model.currentPose
+        mats = self.model.boneMatrices
+        inv_s = 1.0 / max(self.scale, 1e-3)
+        k_smooth = min(1.0, max(0.0, dt) * 16.0) if dt > 0.0 else 1.0
+
+        want_pelvis = 0.0
+        want_dy = [0.0, 0.0]
+        if not flat_arena and abs(self.roll) < 1e-3 and self.shatter < 0.25:
+            root_y = self.position[1]
+            for idx, (_th, _ca, ft, _desc) in enumerate(chains):
+                ft_t = pose[ft].translation
+                wp = xform_point(self.world, (ft_t.x, ft_t.y, ft_t.z))
+                gy = terrain.surface_y(wp[0], wp[2])
+                delta_w = max(-0.34, min(0.34, gy - root_y))
+                want_dy[idx] = delta_w * inv_s
+            want_pelvis = min(0.0, want_dy[0], want_dy[1])
+
+        self._ik_pelvis_y += (want_pelvis - self._ik_pelvis_y) * k_smooth
+        for idx in (0, 1):
+            self._ik_foot_dy[idx] += (want_dy[idx] - self._ik_foot_dy[idx]) * k_smooth
+
+        pelvis_dy = self._ik_pelvis_y
+        max_leg = max(abs(self._ik_foot_dy[0] - pelvis_dy), abs(self._ik_foot_dy[1] - pelvis_dy))
+        if abs(pelvis_dy) < 0.004 and max_leg < 0.005:
+            return
+
+        # Drop pelvis (and full rig) so the downhill foot always stays planted on slopes
+        if abs(pelvis_dy) >= 0.004:
+            bc_ik = self.model.skeleton.boneCount
+            for b in range(bc_ik):
+                t = pose[b]
+                t.translation.y += pelvis_dy
+                mats[b] = compose(self.bind_inv[b], transform_to_matrix(t))
+
+        # Analytical 2-bone IK per leg for any foot raised onto an uphill slope or step
+        for idx, (th, ca, ft, foot_desc) in enumerate(chains):
+            lift = self._ik_foot_dy[idx] - pelvis_dy
+            if abs(lift) < 0.006:
+                continue
+            p_th = (pose[th].translation.x, pose[th].translation.y, pose[th].translation.z)
+            p_ca = (pose[ca].translation.x, pose[ca].translation.y, pose[ca].translation.z)
+            p_ft = (pose[ft].translation.x, pose[ft].translation.y, pose[ft].translation.z)
+            u_vec = sub(p_ca, p_th)
+            l_vec = sub(p_ft, p_ca)
+            L1 = length(u_vec)
+            L2 = length(l_vec)
+            if L1 < 1e-4 or L2 < 1e-4:
+                continue
+            tgt = (p_ft[0], p_ft[1] + lift, p_ft[2])
+            to_t = sub(tgt, p_th)
+            dist = length(to_t)
+            min_d = abs(L1 - L2) + 0.04
+            max_d = (L1 + L2) - 0.015
+            if dist < 1e-4:
+                continue
+            d_clamped = max(min_d, min(max_d, dist))
+            dir_t = mul(to_t, 1.0 / dist)
+            tgt_clamped = add(p_th, mul(dir_t, d_clamped))
+
+            # Pole vector: keep the knee bending naturally in its existing forward plane (+Z in model space)
+            pole = (p_ca[0] - p_th[0], p_ca[1] - p_th[1], (p_ca[2] - p_th[2]) + 0.18)
+            proj = pole[0] * dir_t[0] + pole[1] * dir_t[1] + pole[2] * dir_t[2]
+            bend_dir = sub(pole, mul(dir_t, proj))
+            b_len = length(bend_dir)
+            if b_len < 1e-4:
+                bend_dir = (0.0, 0.0, 1.0)
+            else:
+                bend_dir = mul(bend_dir, 1.0 / b_len)
+
+            cos_a = max(-1.0, min(1.0, (L1 * L1 + d_clamped * d_clamped - L2 * L2) / (2.0 * L1 * d_clamped)))
+            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+            new_ca = add(p_th, add(mul(dir_t, L1 * cos_a), mul(bend_dir, L1 * sin_a)))
+            new_u = sub(new_ca, p_th)
+            new_l = sub(tgt_clamped, new_ca)
+
+            q_th = self._quat_between(u_vec, new_u)
+            q_ca = self._quat_between(l_vec, new_l)
+
+            r_th = C.QuaternionMultiply(q_th, pose[th].rotation)
+            pose[th].rotation.x, pose[th].rotation.y, pose[th].rotation.z, pose[th].rotation.w = r_th.x, r_th.y, r_th.z, r_th.w
+            mats[th] = compose(self.bind_inv[th], transform_to_matrix(pose[th]))
+
+            pose[ca].translation.x, pose[ca].translation.y, pose[ca].translation.z = new_ca
+            r_ca = C.QuaternionMultiply(q_ca, pose[ca].rotation)
+            pose[ca].rotation.x, pose[ca].rotation.y, pose[ca].rotation.z, pose[ca].rotation.w = r_ca.x, r_ca.y, r_ca.z, r_ca.w
+            mats[ca] = compose(self.bind_inv[ca], transform_to_matrix(pose[ca]))
+
+            d_ft = sub(tgt_clamped, p_ft)
+            pose[ft].translation.x, pose[ft].translation.y, pose[ft].translation.z = tgt_clamped
+            mats[ft] = compose(self.bind_inv[ft], transform_to_matrix(pose[ft]))
+            for bi in foot_desc:
+                tb = pose[bi]
+                tb.translation.x += d_ft[0]
+                tb.translation.y += d_ft[1]
+                tb.translation.z += d_ft[2]
+                mats[bi] = compose(self.bind_inv[bi], transform_to_matrix(tb))
+
+    @staticmethod
+    def _quat_between(a, b):
+        """Shortest-arc quaternion rotating direction `a` onto direction `b`."""
+        na, nb = norm(a), norm(b)
+        dot = max(-1.0, min(1.0, na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]))
+        if dot > 0.9999:
+            return C.QuaternionIdentity()
+        cx = na[1] * nb[2] - na[2] * nb[1]
+        cy = na[2] * nb[0] - na[0] * nb[2]
+        cz = na[0] * nb[1] - na[1] * nb[0]
+        c_len = math.sqrt(cx * cx + cy * cy + cz * cz)
+        if c_len < 1e-5:
+            return C.QuaternionFromAxisAngle((1.0, 0.0, 0.0), math.pi)
+        ang = math.acos(dot)
+        return C.QuaternionFromAxisAngle((cx / c_len, cy / c_len, cz / c_len), ang)
 
     def _tilt_upper(self, a: float) -> None:
         """Rotate the upper body about the Spine_02 joint around the model's lateral
@@ -1565,6 +1711,7 @@ class CharacterRig:
             prog.set_float("u_dissolve", self.shatter)
             prog.set_vec("u_dissolveColor", team_col)
         a.armor.set_int("u_isWeapon", 0)
+        a.armor.set_float("u_parryGlow", 0.0)
         a.armor.set_float("u_emissive", 0.0)
         a.armor.set_float("u_polish", 0.0)
         if opp_gel is not None:
@@ -1742,6 +1889,8 @@ class CharacterRig:
         prog.set_vec("u_dissolveColor", TEAM_RGB[self.side])
         prog.set_float("u_roughness", 0.12)
         prog.set_int("u_isWeapon", 1)
+        prog.set_float("u_parryGlow", float(getattr(self, "parry_glow", 0.0)))
+        prog.set_vec("u_parryColor", getattr(self, "parry_color", (1.0, 0.90, 0.58)))
         for part in self.weapons:
             if not self.part_visible(part):
                 continue
@@ -1770,6 +1919,7 @@ class CharacterRig:
                 C.DrawMesh(m.meshes[i], mat, part.matrix)
         prog.set_float("u_roughness", 0.12)
         prog.set_float("u_dissolve", 0.0)
+        prog.set_float("u_parryGlow", 0.0)
 
     def draw_chains(self) -> None:
         mats = self.assets.manifest["materials"]

@@ -1,13 +1,12 @@
 """Arena-duel tuning derived from the shared kit table (CLAUDE.md Sections 10, 13).
 
-`game.kits.KITS` stays the single source of truth for HP / hover / block; this
+`game.kits.KITS` stays the single source of truth for HP / hover; this
 module only parses it into numbers the real-time combat code needs and holds the
 round constants of Section 13.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from ..game.kits import KITS
@@ -81,7 +80,6 @@ class FighterStats:
     kind: Kind
     max_hp: int
     ult_cost: int
-    block_reduction: float     # 0..1 (first figure of the kit's "Block Red.")
     hover_time: float          # tau_hover (s)
     hover_ext: float           # delta tau per air attack (s)
 
@@ -93,13 +91,8 @@ class FighterStats:
         return GLYPHS[self.kind][int(side)]
 
 
-def _block(text: str) -> float:
-    m = re.search(r"(\d+)\s*%", text)
-    return int(m.group(1)) / 100.0 if m else 0.75
-
-
 STATS: dict[Kind, FighterStats] = {
-    k: FighterStats(k, kit.hp, kit.ult_cost, _block(kit.block), kit.hover, kit.hover_ext)
+    k: FighterStats(k, kit.hp, kit.ult_cost, kit.hover, kit.hover_ext)
     for k, kit in KITS.items()
 }
 

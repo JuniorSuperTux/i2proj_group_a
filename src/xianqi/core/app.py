@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -450,6 +451,7 @@ class App:
             self.hdr_ctrl.apply(True, hwnd=self._window_handle())
         self.show_fps = False
         self.quit_requested = False
+        self._windowed_size: Optional[tuple[int, int]] = None
         self._post_rt = None
         self._post_size = (0, 0)
         self._post_hdr_rt = None
@@ -463,6 +465,11 @@ class App:
         self._bloom_size = (0, 0)
         self.cinematic_mood = None
         self.cinematic_letterbox = 0.0
+        self.cinematic_hit_pulse = 0.0
+        self.cinematic_hit_pulse_color = (0.45, 0.96, 1.0)
+        self.cinematic_ssao_scale = 1.0
+        self.cinematic_fog_scale = 1.0
+        self.cinematic_aero_sheen = 0.42
         self._rt_half = None
         self._rt_half_size = (0, 0)
         self._ui_rt = None
@@ -903,13 +910,30 @@ class App:
         cpost.set_vec("u_sunColor", mood.sun_color)
         cpost.set_float("u_rainLens", float(getattr(mood, "rain_lens", 0.0)))
         cpost.set_float("u_time", self.time)
+        cpost.set_mat("u_invVP", self.assets.cam_inv_vp)
+        cpost.set_vec("u_viewPos", self.assets.cam_view_pos)
+        cpost.set_vec("u_sunDir", mood.sun_dir)
+        fog_scale = float(getattr(self, "cinematic_fog_scale", 1.0))
+        cpost.set_vec("u_heightFogColor", mood.fog_color)
+        cpost.set_vec("u_heightFogSunColor", mood.fog_sun_color)
+        cpost.set_vec("u_heightFogParams", (
+            float(mood.fog_density) * fog_scale,
+            float(mood.fog_height_falloff),
+            float(mood.fog_base_y),
+            float(getattr(mood, "post_fog_max", 0.36)) * min(1.2, fog_scale),
+        ))
+        ssao_base = 0.0 if preset.tier <= 0 else (0.28 if preset.tier == 1 else (0.38 if preset.tier == 2 else 0.48))
+        cpost.set_float("u_ssaoStrength", ssao_base * float(getattr(self, "cinematic_ssao_scale", 1.0)))
+        cpost.set_float("u_aeroSheen", float(getattr(mood, "aero_sheen", getattr(self, "cinematic_aero_sheen", 0.42))))
+        cpost.set_float("u_hitPulse", float(getattr(self, "cinematic_hit_pulse", 0.0)))
+        cpost.set_vec("u_hitPulseColor", getattr(self, "cinematic_hit_pulse_color", (0.45, 0.96, 1.0)))
         if rt_half is not None:
             cpost.set_vec("u_halfRes", (float(rt_half.texture.width), float(rt_half.texture.height)))
             rl.rl_active_texture_slot(RT_HALF_SLOT)
             rl.rl_enable_texture(rt_half.texture.id)
-        if rt_half is not None or dream_blur > 0.005 or lens_flare > 0.005:
-            rl.rl_active_texture_slot(DEPTH_SLOT)
-            rl.rl_enable_texture(rt.depth.id)
+        # Depth texture is always needed for unified height fog, SSAO, half-RT bilateral upsample, DoF & sun flare occlusion
+        rl.rl_active_texture_slot(DEPTH_SLOT)
+        rl.rl_enable_texture(rt.depth.id)
         rl.rl_active_texture_slot(BLOOM_SLOT)
         rl.rl_enable_texture(bloom_a.texture.id)
         rl.rl_active_texture_slot(ANAM_SLOT)
@@ -950,6 +974,34 @@ class App:
         self._esc_prev = esc_down
         return pressed
 
+    def is_fullscreen(self) -> bool:
+        """Return True when the window is in either native fullscreen or borderless fullscreen."""
+        return bool(rl.is_window_fullscreen() or rl.is_window_state(rl.FLAG_BORDERLESS_WINDOWED_MODE))
+
+    def toggle_fullscreen(self) -> None:
+        """Toggle fullscreen cleanly across Wayland/X11/Windows without right/bottom black bars."""
+        if sys.platform.startswith("linux"):
+            if rl.is_window_state(rl.FLAG_BORDERLESS_WINDOWED_MODE):
+                rl.toggle_borderless_windowed()
+            elif rl.is_window_fullscreen():
+                rl.toggle_fullscreen()
+                if self._windowed_size is not None:
+                    rl.set_window_size(self._windowed_size[0], self._windowed_size[1])
+            else:
+                sw, sh = rl.get_screen_width(), rl.get_screen_height()
+                if sw >= 320 and sh >= 200:
+                    self._windowed_size = (sw, sh)
+                mon = rl.get_current_monitor()
+                mw, mh = rl.get_monitor_width(mon), rl.get_monitor_height(mon)
+                # Resize Raylib's screen dimensions to the monitor's native mode BEFORE ToggleFullscreen
+                # so GLFW/Wayland (Sway, Hyprland, GNOME) requests a full-resolution surface instead of
+                # pinning the old windowed dimensions into the top-left corner with black bars.
+                if mw > 0 and mh > 0:
+                    rl.set_window_size(mw, mh)
+                rl.toggle_fullscreen()
+        else:
+            rl.toggle_borderless_windowed()
+
     def frame(self, dt: float) -> None:
         self.time += dt
         if rl.is_key_pressed(rl.KEY_F2):
@@ -961,11 +1013,13 @@ class App:
         if rl.is_key_pressed(rl.KEY_F5):
             self.set_hdr(not self.hdr)
         if rl.is_key_pressed(rl.KEY_F11):
-            rl.toggle_borderless_windowed()
+            self.toggle_fullscreen()
         if self.check_escape():
             scene = self.scenes.current
             if scene is not None:
                 scene.handle_escape()
+        if self.cinematic_hit_pulse > 0.0:
+            self.cinematic_hit_pulse = max(0.0, self.cinematic_hit_pulse - dt * 3.8)
         self.scenes.update(dt)
         scene = self.scenes.current
         from ..render.rain_audio import rain_audio

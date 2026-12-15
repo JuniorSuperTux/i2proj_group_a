@@ -1219,3 +1219,182 @@ class HipPlateLegCollisionTests(unittest.TestCase):
         p = xform_point(out, probes[0])
         self.assertGreaterEqual((p[0] ** 2 + p[2] ** 2) ** 0.5, 0.099)      # on or outside the leg
         self.assertEqual((st[1], st[3], st[5]), (0.0, 0.0, 0.0))            # its spring stopped
+
+
+class AAACombatOverhaulTests(unittest.TestCase):
+    """Tests for blocking removal, simultaneous Perfect Parry / Deflect, camera choreography,
+    post-FX height fog + SSAO uniforms, K.O. slow-mo, and new dynamic audio recipes."""
+
+    def test_blocking_removed_from_hud_state_and_fighter(self):
+        from xianqi.battle.data import stats
+        from xianqi.battle.state import default_abilities
+        from xianqi.combat.fighter import Intent, State
+        from xianqi.game.pieces import Kind
+
+        slots = default_abilities()
+        labels = [s.label for s in slots]
+        self.assertEqual(labels, ["BASIC", "SPECIAL", "DASH"])
+        self.assertNotIn("BLOCK", labels)
+        self.assertFalse(hasattr(State, "BLOCK"))
+        self.assertFalse(hasattr(Intent(), "block"))
+        self.assertFalse(hasattr(stats(Kind.SOLDIER), "block_reduction"))
+
+    def test_simultaneous_attack_triggers_mutual_perfect_parry(self):
+        import math
+
+        from xianqi.combat.fighter import Intent
+        from xianqi.game.pieces import Kind, Side
+
+        sim = _make_headless_sim(Side.RED, True, red_kind=Kind.SOLDIER, black_kind=Kind.ADVISOR)
+        a, b = sim.fighters[Side.RED], sim.fighters[Side.BLACK]
+        a.position, b.position = (-0.75, 0.0, 0.0), (0.75, 0.0, 0.0)
+        a.yaw, b.yaw = math.pi / 2, -math.pi / 2
+        hp_a0, hp_b0 = sim.state.fighters[Side.RED].hp, sim.state.fighters[Side.BLACK].hp
+
+        # Both start attacking on the exact same tick -> Mutual Perfect Parry!
+        sim.step(1 / 60, {Side.RED: Intent(light=True), Side.BLACK: Intent(light=True)})
+        for _ in range(30):
+            sim.step(1 / 60, {})
+            if sim.engine.clash_count > 0:
+                break
+
+        self.assertEqual(sim.engine.clash_count, 1)
+        self.assertEqual(sim.engine.last_parry_winner, -1)
+        self.assertEqual(sim.state.fighters[Side.RED].hp, hp_a0)
+        self.assertEqual(sim.state.fighters[Side.BLACK].hp, hp_b0)
+        self.assertGreater(a.counter_buff_t, 0.0)
+        self.assertGreater(b.counter_buff_t, 0.0)
+        self.assertTrue(any(ev.get("kind") == "parry" for ev in sim.engine.combat_events))
+
+    def test_reactive_simultaneous_attack_awards_perfect_deflect_and_counter_bonus(self):
+        import math
+
+        from xianqi.combat.engine import PARRY_COUNTER_BONUS
+        from xianqi.combat.fighter import Intent, State
+        from xianqi.game.pieces import Kind, Side
+
+        sim = _make_headless_sim(Side.RED, True, red_kind=Kind.SOLDIER, black_kind=Kind.SOLDIER)
+        a, b = sim.fighters[Side.RED], sim.fighters[Side.BLACK]
+        a.position, b.position = (-0.75, 0.0, 0.0), (0.75, 0.0, 0.0)
+        a.yaw, b.yaw = math.pi / 2, -math.pi / 2
+
+        # RED attacks first; BLACK reacts 75 ms later (inside 140 ms window, outside 45 ms mutual window)
+        sim.step(1 / 60, {Side.RED: Intent(light=True)})
+        for _ in range(4):
+            sim.step(1 / 60, {})
+        sim.step(1 / 60, {Side.BLACK: Intent(light=True)})
+        for _ in range(30):
+            sim.step(1 / 60, {})
+            if sim.engine.clash_count > 0:
+                break
+
+        self.assertEqual(sim.engine.clash_count, 1)
+        self.assertEqual(sim.engine.last_parry_winner, int(Side.BLACK))
+        self.assertGreater(b.counter_buff_t, 0.0)
+        self.assertEqual(a.state, State.STUN)
+
+        # BLACK's counter hit consumes counter_buff_t and deals +25% bonus crit damage
+        sim.engine.combat_events.clear()
+        hp_before = sim.state.fighters[Side.RED].hp
+        sim.engine.damage(b, a, 20.0)
+        self.assertAlmostEqual(hp_before - sim.state.fighters[Side.RED].hp, 20.0 * PARRY_COUNTER_BONUS, places=3)
+        self.assertEqual(b.counter_buff_t, 0.0)
+        self.assertTrue(any(ev.get("kind") == "hit" and ev.get("crit") for ev in sim.engine.combat_events))
+
+    def test_camera_fov_punch_soft_lock_and_ko_orbit(self):
+        from xianqi.battle.camera import ThirdPersonCamera
+
+        cam = ThirdPersonCamera(yaw=0.0)
+        cam.kick_fov(-8.0, boom=-0.30, roll_deg=3.0, hold=0.08)
+        self.assertLess(cam.fov_kick, -2.0)
+        self.assertLess(cam._boom_kick, 0.0)
+        self.assertGreater(cam._roll_rad, 0.0)
+        for _ in range(4):
+            cam.update(1 / 60, (0.0, 0.0, 0.0), 1.0)
+        peak_fov = cam.fov_kick
+        self.assertLess(peak_fov, -5.0)
+        for _ in range(45):
+            cam.update(1 / 60, (0.0, 0.0, 0.0), 1.0)
+        self.assertGreater(cam.fov_kick, peak_fov)  # smoothly recovers back toward 0
+
+        cam.locked = True
+        cam.apply_soft_lock(0.2, (0.0, 0.0, 0.0), (4.0, 0.0, 0.0))
+        self.assertGreater(cam.yaw, 0.2)
+
+        cam.apply_ko_orbit(0.5, (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0))
+        self.assertLess(cam.cam.fovy, 58.0)
+
+    def test_ko_slowmo_curve_and_post_shader_uniforms_and_audio_recipes(self):
+        import os
+
+        from xianqi import config
+        from xianqi.battle.duel import DuelDriver
+        from xianqi.combat.audio import DuelSound
+        from xianqi.render.atmosphere import get_atmosphere, get_board_atmosphere
+        from xianqi.render.environment import Env
+
+        drv = DuelDriver(None)
+        drv._set_phase("result")
+        drv.phase_t = 0.02
+        self.assertAlmostEqual(drv.slow, 0.03)
+        drv.phase_t = 0.40
+        self.assertAlmostEqual(drv.slow, 0.16)
+        drv.phase_t = 2.50
+        self.assertAlmostEqual(drv.slow, 0.0)
+
+        with open(os.path.join(config.ASSET_DIR, "shaders", "cinematic_post.fs"), "r", encoding="utf-8") as fh:
+            src = fh.read()
+        for sym in ("u_invVP", "u_heightFogParams", "u_ssaoStrength", "u_hitPulse", "u_aeroSheen"):
+            self.assertIn(sym, src)
+
+        for env in (Env.SEA, Env.SKY, Env.LAVA):
+            m = get_atmosphere(env)
+            mb = get_board_atmosphere(env)
+            self.assertGreater(m.post_fog_max, 0.0)
+            self.assertGreater(m.aero_sheen, 0.0)
+            self.assertLess(mb.post_fog_max, m.post_fog_max)
+
+        for key in ("parry_chime", "telegraph", "telegraph_ult", "armor_hit",
+                    "step_wet", "step_rock", "step_marble", "heartbeat", "ko_boom"):
+            self.assertIn(key, DuelSound.RECIPES)
+
+    def test_burning_wood_embers_glb_no_duplicate_color_attr(self):
+        import json
+        import os
+        import struct
+
+        from xianqi import config
+
+        path = os.path.join(config.ASSET_DIR, "models", "vfx", "burning_wood_embers.glb")
+        with open(path, "rb") as fh:
+            magic, _ver, _length = struct.unpack("<4sII", fh.read(12))
+            self.assertEqual(magic, b"glTF")
+            jlen, jtype = struct.unpack("<I4s", fh.read(8))
+            self.assertEqual(jtype, b"JSON")
+            jdata = json.loads(fh.read(jlen).decode("utf-8"))
+        self.assertGreaterEqual(len(jdata.get("meshes", [])), 5)
+        for m in jdata["meshes"]:
+            for pr in m["primitives"]:
+                attrs = pr["attributes"]
+                self.assertIn("COLOR_0", attrs)
+                self.assertNotIn("COLOR_1", attrs)
+
+    def test_perf_optimizations_and_fullscreen_helper(self):
+        import os
+
+        from xianqi import config
+        from xianqi.core.app import App
+
+        self.assertTrue(callable(getattr(App, "toggle_fullscreen", None)))
+        self.assertTrue(callable(getattr(App, "is_fullscreen", None)))
+
+        with open(os.path.join(config.ASSET_DIR, "shaders", "cinematic_post.fs"), "r", encoding="utf-8") as fh:
+            post_src = fh.read()
+        self.assertIn("linEyeZ(", post_src)
+        self.assertIn("SSAO6", post_src)
+
+        with open(os.path.join(config.ASSET_DIR, "shaders", "raymarch_fireball.fs"), "r", encoding="utf-8") as fh:
+            fb_src = fh.read()
+        self.assertIn("Empty-space skip", fb_src)
+        self.assertIn("sphereHalf", fb_src)
+

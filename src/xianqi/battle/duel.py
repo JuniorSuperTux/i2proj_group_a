@@ -52,6 +52,7 @@ from .terrain import Terrain
 SIM_HZ = 60.0
 SNAP_HZ = 60.0                # 60 Hz host snapshots (~35 KB/s)
 COUNTDOWN_SEC = 2.8
+KO_SLOWMO_SEC = 0.85          # cinematic slow-mo finisher before verdict overlay fades in
 RESULT_SEC = 1.8
 STALE_SEC = 0.75              # no packets for this long -> freeze + "waiting"
 DISCONNECT_LOSE_SEC = 10.0    # silent this long -> the silent side loses
@@ -116,7 +117,7 @@ class DuelSim:
             f._sync_rig(0.0)
             self.fighters[side] = f
         self.engine = CombatEngine(self.state, self.fighters, vfx, self.shake, sound, authoritative=authoritative,
-                                   terrain=self.terrain)
+                                   terrain=self.terrain, env=self.setup.env)
         self.engine.listener = self.fighters[setup.local_side]   # (30) sounds are heard from the local fighter
         self.vfx = vfx
         self.shoved = False
@@ -256,7 +257,6 @@ class RemoteInput:
     move: tuple = (0.0, 0.0)
     yaw: Optional[float] = None
     aim: Optional[tuple] = None
-    block: bool = False
     held: bool = False
     counters: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
     consumed: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
@@ -279,7 +279,6 @@ class RemoteInput:
             self.move = (mx, mz)
         y = msg.get("y")
         self.yaw = P.finite(y, 0.0, -1e3, 1e3) if isinstance(y, (int, float)) else None
-        self.block = bool(msg.get("b"))
         self.held = bool(msg.get("h"))
         a = msg.get("a")
         if isinstance(a, list) and len(a) == 3:
@@ -311,7 +310,7 @@ class RemoteInput:
         fresh = [n - u for n, u in zip(self.counters, self.consumed)]
         self.consumed = list(self.counters)
         return Intent(move=self.move, light=fresh[0] > 0, special=fresh[1] > 0, heavy=fresh[2] > 0,
-                      jump=fresh[3] > 0, dash=fresh[4] > 0, block=self.block, face_yaw=self.yaw, aim=self.aim,
+                      jump=fresh[3] > 0, dash=fresh[4] > 0, face_yaw=self.yaw, aim=self.aim,
                       light_held=self.held)
 
 
@@ -489,7 +488,7 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
     A press the fighter could not act on right now (mid-attack, stunned) is refused
     without spending the cooldown. Sword-kit ult halves the cooldowns it starts, and
     a special resets the basic cooldown (CLAUDE.md 17.2 / 17.4)."""
-    basic, special, _block, dash = state.side_abilities[side]
+    basic, special, dash = state.side_abilities[side]
     acc = {}
     if f.state == State.MISSILE:                                    # any button = detonate (25), no cooldowns
         it.light = bool(it.light or it.special or it.heavy or it.jump or it.dash)
@@ -524,8 +523,6 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         it.heavy = (f.state not in (State.DEATH, State.STUN, State.ULT_TARGET, State.ULT_CAST)
                     and f.ult_left <= 0.0 and state.ults[side].try_fire())
         acc["ULT"] = it.heavy
-    if it.block:
-        acc["BLOCK"] = False          # reserved (15.5)
     pressed = it.dash
     if it.dash or f.buf_dash > 0.0:
         if f.airborne:
@@ -567,11 +564,17 @@ class DuelDriver:
 
     @property
     def slow(self) -> float:
-        """After the verdict the fighters ease to a stop (20.10): 1 -> 0 over 1.4 s."""
+        """Cinematic K.O. slow-mo finisher: drops to 0.16x for ~1.05 s on the final blow,
+        then eases gracefully to 0 so the gel shatter and sparks breathe in slow motion."""
         if self.phase not in ("result", "done"):
             return 1.0
-        u = min(1.0, self.phase_t / 1.4)
-        return 1.0 - u * u * (3.0 - 2.0 * u)
+        if self.phase_t < KO_SLOWMO_SEC:
+            # Brief 60 ms impact freeze right at K.O., then silky 0.16x slow motion
+            if self.phase_t < 0.06:
+                return 0.03
+            return 0.16
+        u = min(1.0, (self.phase_t - KO_SLOWMO_SEC) / 1.15)
+        return 0.16 * (1.0 - u * u * (3.0 - 2.0 * u))
 
     @property
     def countdown(self) -> float:
@@ -1007,16 +1010,22 @@ class ClientDriver(DuelDriver):
         p = ev.get("p")
         point = tuple(P.finite(v) for v in p) if isinstance(p, list) and len(p) == 3 else None
         if e == "clash" and point:
-            self.sim.engine.on_clash(point)
+            w_side = ev.get("w", -1)
+            self.sim.engine.on_clash(point, winner_side=w_side if w_side in (-1, 0, 1) else -1)
             for f in self.sim.fighters.values():
-                f.hit_flash = max(f.hit_flash, 0.6)
+                f.hit_flash = max(f.hit_flash, 0.75)
         elif e == "hit" and point and ev.get("s") in (0, 1):
             eng = self.sim.engine
             mine = Side(ev["s"]) != self.sim.setup.local_side
+            dmg_val = float(ev.get("d", 0.0))
+            crit = bool(ev.get("cr", False))
             if mine and eng._clock - eng.predicted_hit_at < 0.45:
                 eng.predicted_hit_at = -9.0              # (30) already shown when our blade connected
+                if dmg_val > 0.0:
+                    eng.record_damage_number(point, dmg_val, bool(ev.get("h")), crit=crit, side=ev["s"])
             else:
-                eng.on_hit(self.sim.fighters[Side(ev["s"])], point, bool(ev.get("b")), bool(ev.get("h")))
+                eng.on_hit(self.sim.fighters[Side(ev["s"])], point, bool(ev.get("h")),
+                           amount=dmg_val, crit=crit)
             if mine:
                 self.sim.local.landed = True             # (28) our hit landed (shells, zones): special may cancel
         elif e == "orb" and ev.get("s") in (0, 1):
@@ -1112,7 +1121,7 @@ class ClientDriver(DuelDriver):
             me = sim.local
             self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [round(mx, 3), round(mz, 3)],
                         "y": round(local.face_yaw, 4) if local.face_yaw is not None else None,
-                        "c": self.counters.as_list(), "b": bool(local.block), "h": held,
+                        "c": self.counters.as_list(), "h": held,
                         "a": [round(v, 2) for v in local.aim] if local.aim is not None else None,
                         "p": [round(v, 4) for v in me.position], "v": [round(v, 3) for v in me.velocity],
                         "e": self.epoch, "sk": self._last_tick, "dl": round(self._interp.delay, 3)}, False)
@@ -1132,7 +1141,7 @@ class ClientDriver(DuelDriver):
         self._hb_at = now
         self.seq += 1
         self._send({"t": P.T.DUEL_IN, "q": self.seq, "m": [0.0, 0.0], "y": None,
-                    "c": self.counters.as_list(), "b": False, "e": self.epoch,
+                    "c": self.counters.as_list(), "e": self.epoch,
                     "sk": self._last_tick}, False)
         self.link.flush()
 

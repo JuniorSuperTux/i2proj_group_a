@@ -169,7 +169,7 @@ class SettingsScene(BackdropScene):
         return ("ON" if on else "OFF"), (config.CYAN_ACCENT if on else config.TEXT_DIM)
 
     def _display_value(self):
-        full = rl.is_window_state(rl.FLAG_BORDERLESS_WINDOWED_MODE)
+        full = self.app.is_fullscreen()
         return ("FULLSCREEN" if full else "WINDOWED"), config.CYAN_ACCENT
 
     def _env_value(self):
@@ -232,7 +232,7 @@ class SettingsScene(BackdropScene):
         self.app.show_fps = not self.app.show_fps
 
     def _toggle_full(self) -> None:
-        rl.toggle_borderless_windowed()
+        self.app.toggle_fullscreen()
 
     def back(self) -> None:
         self.app.go_menu()

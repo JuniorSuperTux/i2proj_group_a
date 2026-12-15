@@ -201,6 +201,7 @@ class VFXSystem:
 
         self.trails: dict[tuple, WeaponTrail] = {}
         self.particles: list[Particle] = []
+        self.steel_sparks: list[Particle] = []
         self.sparks: list[list] = []            # [pos, age]
         self.burns: list[BurnDecal] = []
         self.arcs: list[list] = []              # [origin, forward, age, life]
@@ -230,8 +231,8 @@ class VFXSystem:
             self._owns_gpu = False
 
     def clear(self) -> None:
-        for lst in (self.particles, self.sparks, self.burns, self.arcs, self.slashes, self.stabs, self.shockwaves,
-                    self.projectiles,
+        for lst in (self.particles, getattr(self, "steel_sparks", []), self.sparks, self.burns, self.arcs,
+                    self.slashes, self.stabs, self.shockwaves, self.projectiles,
                     self.cones, self.ghosts, self.gales, self.flashes, self.nukes,
                     getattr(self, "fireballs", []), self.bow_bursts):
             lst.clear()
@@ -246,12 +247,118 @@ class VFXSystem:
         self.flashes.append(Flash(pos, color, intensity, duration, duration))
 
     def clash(self, pos) -> None:
-        self.sparks.append([pos, 0.0])
-        self.flash(pos, (1.0, 0.85, 0.5), 25.0, 0.12)
-        for _ in range(28):
+        """Photorealistic high-carbon steel-on-steel clash burst:
+        - Razor-sharp white-hot contact core + cinema anamorphic lens spike
+        - 68 ultra-fine velocity-stretched incandescent steel spark needles with gravity & floor bounce
+        - Subtle warm golden-white flash light (zero floating cartoon rings)."""
+        self.sparks.append([pos, 0.0, (1.50, 1.22, 0.68), 1.10])
+        self.flash(pos, (1.0, 0.90, 0.64), 22.0, 0.16)
+        steel = getattr(self, "steel_sparks", None)
+        if steel is None:
+            steel = self.steel_sparks = []
+        # Primary high-speed incandescent steel spark needles (real thin filaments that arc & bounce off stone!)
+        for i in range(68):
             d = rand_unit()
-            self.particles.append(Particle(pos, mul(d, random.uniform(3.0, 9.0)), 0.35, 0.35, 0.03,
-                                           (255, 220, 140), "spark", gravity=6.0))
+            # Natural katana deflection shower: fast outward spray with slight upward bias
+            vy = d[1] * random.uniform(2.5, 9.0) + random.uniform(1.2, 4.4)
+            spd = random.uniform(4.8, 16.5)
+            vel = (d[0] * spd, vy, d[2] * spd)
+            life = random.uniform(0.28, 0.72)
+            # Starts blazing white-gold; _draw_steel_sparks cools physically toward molten amber-orange
+            col = (255, 250, 232) if (i % 6 != 0) else (212, 246, 255)
+            steel.append(Particle(pos, vel, life, life, random.uniform(0.0045, 0.0092),
+                                  col, "steel_spark", gravity=15.5))
+        # Fine close-in micro-glitter shards right at the blade kiss
+        for _ in range(14):
+            d = rand_unit()
+            vel = mul(d, random.uniform(1.8, 5.4))
+            life = random.uniform(0.16, 0.30)
+            self.particles.append(Particle(pos, vel, life, life, random.uniform(0.012, 0.022),
+                                           (255, 240, 185), "glitter", gravity=4.0))
+
+    def blade_charge_sparks(self, base, tip, dt: float, intensity: float = 1.0) -> None:
+        """Emit live sizzling steel sparks & bright metallic glint beads directly off a parry-charged weapon."""
+        if dt <= 0.0 or random.random() > min(1.0, dt * 42.0 * intensity):
+            return
+        u = random.uniform(0.15, 0.98)
+        p = (base[0] + (tip[0] - base[0]) * u,
+             base[1] + (tip[1] - base[1]) * u,
+             base[2] + (tip[2] - base[2]) * u)
+        d = rand_unit()
+        vel = (d[0] * random.uniform(0.9, 3.2), random.uniform(0.8, 2.6), d[2] * random.uniform(0.9, 3.2))
+        life = random.uniform(0.18, 0.38)
+        steel = getattr(self, "steel_sparks", None)
+        if steel is None:
+            steel = self.steel_sparks = []
+        col = (255, 246, 200) if random.random() < 0.75 else (185, 245, 255)
+        steel.append(Particle(p, vel, life, life, random.uniform(0.0042, 0.0078),
+                              col, "steel_spark", gravity=10.5))
+
+    def telegraph_glint(self, pos, kind: str = "heavy") -> None:
+        """Crisp ~160 ms weapon-tip star flare warning before heavy/special/ult strikes."""
+        if kind == "ult":
+            col = (1.85, 0.36, 0.88)
+            flash_c = (1.0, 0.26, 0.58)
+            sz = 0.88
+        else:
+            col = (1.55, 1.38, 0.78)
+            flash_c = (1.0, 0.90, 0.58)
+            sz = 0.64
+        self.sparks.append([pos, 0.08, col, sz])
+        self.flash(pos, flash_c, 16.0 if kind == "ult" else 11.0, 0.11)
+
+    def biome_step(self, pos, env: str, strength: float = 1.0, kind: str = "step") -> None:
+        """Biome-matched footstep, dash-kick, and landing bursts (Sea spray / Lava ash / Sky cloud wisps)."""
+        s = max(0.25, min(2.0, float(strength)))
+        env_l = str(env or "sea").lower()
+        n = 5 if kind == "step" else (12 if kind == "dash" else 14)
+        base_p = (pos[0], pos[1] + 0.05, pos[2])
+        if env_l == "sea":
+            # Translucent glossy aqua water sprays & mist beads
+            for _ in range(n):
+                ang = random.uniform(0.0, math.tau)
+                spd = random.uniform(0.7, 2.4 if kind == "step" else 4.2) * s
+                vy = random.uniform(1.0, 2.8 if kind == "step" else 4.0) * s
+                col = (180, 240, 255) if random.random() < 0.65 else (235, 252, 255)
+                self.particles.append(Particle(base_p, (math.cos(ang) * spd, vy, math.sin(ang) * spd),
+                                               random.uniform(0.24, 0.44), 0.44,
+                                               random.uniform(0.025, 0.052) * s, col, "droplet", gravity=10.5))
+            if kind in ("dash", "land"):
+                self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, 0.36 * s, (150, 236, 255)])
+        elif env_l == "lava":
+            # Glowing volcanic embers & fine scorched cinder kicks
+            for i in range(n):
+                ang = random.uniform(0.0, math.tau)
+                spd = random.uniform(0.8, 2.6 if kind == "step" else 4.4) * s
+                vy = random.uniform(0.9, 2.6 if kind == "step" else 3.8) * s
+                if i % 3 == 0:
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd, vy, math.sin(ang) * spd),
+                                                   random.uniform(0.28, 0.52), 0.52,
+                                                   random.uniform(0.03, 0.058) * s,
+                                                   (255, random.randint(110, 190), 36), "ember", gravity=4.2))
+                else:
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd * 0.6, vy * 0.5, math.sin(ang) * spd * 0.6),
+                                                   random.uniform(0.32, 0.56), 0.56,
+                                                   random.uniform(0.08, 0.15) * s, (85, 62, 52), "smoke", grow=0.22))
+            if kind in ("dash", "land"):
+                self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, 0.36 * s, (255, 145, 58)])
+        else:
+            # Sky: dreamy iridescent pastel cloud-vapor wisps & pearlescent motes
+            for i in range(n):
+                ang = random.uniform(0.0, math.tau)
+                spd = random.uniform(0.5, 2.0 if kind == "step" else 3.6) * s
+                vy = random.uniform(0.4, 1.5 if kind == "step" else 2.2) * s
+                if i % 3 == 0:
+                    col = random.choice(((210, 244, 255), (255, 232, 248), (242, 250, 255)))
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd, vy, math.sin(ang) * spd),
+                                                   random.uniform(0.30, 0.52), 0.52,
+                                                   random.uniform(0.03, 0.055) * s, col, "glitter", gravity=0.6))
+                else:
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd * 0.7, vy * 0.6, math.sin(ang) * spd * 0.7),
+                                                   random.uniform(0.30, 0.50), 0.50,
+                                                   random.uniform(0.09, 0.16) * s, (226, 238, 255), "wisp", grow=0.26))
+            if kind in ("dash", "land"):
+                self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, 0.38 * s, (200, 240, 255)])
 
     def muzzle(self, pos, forward, backblast: bool = False, scale: float = 1.0) -> None:
         self.flash(pos, (1.0, 0.65, 0.22), 34.0 * scale, 0.11)
@@ -510,26 +617,26 @@ class VFXSystem:
         self.shockwaves.append([(pos[0], pos[1] + 0.08, pos[2]), 0.0, radius / 2.6, (255, 165, 65)])
         self.shockwaves.append([(pos[0], pos[1] + 0.12, pos[2]), 0.0, radius / 3.4, (255, 95, 30)])
         # Ground base-surge radial ash/dust cloud rolling outward across the floor
-        for _ in range(56):
+        for _ in range(32):
             ang = random.uniform(0.0, math.tau)
             spd = random.uniform(4.5, 13.5)
             v = (math.cos(ang) * spd, random.uniform(0.2, 2.2), math.sin(ang) * spd)
             g = random.randint(42, 86)
             self.particles.append(Particle(add(pos, (math.cos(ang) * 0.8, 0.35, math.sin(ang) * 0.8)), v,
-                                           3.6, 3.6, random.uniform(0.65, 1.20), (g + 24, g + 10, g),
-                                           "smoke", grow=1.75))
+                                           2.7, 2.7, random.uniform(0.65, 1.15), (g + 24, g + 10, g),
+                                           "smoke", grow=1.05))
         # Convective rising stem smoke + nuclear ash billowing high into the mushroom cap
-        for _ in range(44):
+        for _ in range(24):
             ang = random.uniform(0.0, math.tau)
             r0 = random.uniform(0.2, 1.8)
             v = (math.cos(ang) * random.uniform(0.3, 2.0), random.uniform(5.5, 12.5),
                  math.sin(ang) * random.uniform(0.3, 2.0))
             g = random.randint(36, 78)
             self.particles.append(Particle(add(pos, (math.cos(ang) * r0, 0.6, math.sin(ang) * r0)), v,
-                                           3.8, 3.8, random.uniform(0.55, 1.05), (g + 28, g + 8, g - 6),
-                                           "smoke", grow=1.55))
+                                           2.8, 2.8, random.uniform(0.55, 1.00), (g + 28, g + 8, g - 6),
+                                           "smoke", grow=0.95))
         # Blazing incandescent nuclear embers & fallout sparks
-        for _ in range(75):
+        for _ in range(52):
             d = norm((random.uniform(-1, 1), random.uniform(0.15, 1.3), random.uniform(-1, 1)))
             col = (255, 245, 190) if random.random() < 0.3 else (255, random.randint(95, 180), 30)
             self.particles.append(Particle(add(pos, (0, 1.2, 0)), mul(d, random.uniform(7.0, 20.0)),
@@ -612,6 +719,30 @@ class VFXSystem:
         self.particles = [p for p in self.particles if p.life > 0]
         if len(self.particles) > MAX_PARTICLES:          # worst-case ult moments stay cheap
             self.particles = self.particles[-MAX_PARTICLES:]
+        steel_sparks = getattr(self, "steel_sparks", None)
+        if steel_sparks:
+            drag = math.exp(-dt * 2.4)
+            alive_sparks = []
+            for p in steel_sparks:
+                p.life -= dt
+                if p.life <= 0.0:
+                    continue
+                vx = p.vel[0] * drag
+                vy = p.vel[1] - p.gravity * dt
+                vz = p.vel[2] * drag
+                px = p.pos[0] + vx * dt
+                py = p.pos[1] + vy * dt
+                pz = p.pos[2] + vz * dt
+                floor_y = terrain.surface_y(px, pz) if terrain is not None else 0.0
+                if py < floor_y + 0.025 and vy < 0.0:
+                    py = floor_y + 0.025
+                    vy = -vy * 0.42
+                    vx *= 0.74
+                    vz *= 0.74
+                p.vel = (vx, vy, vz)
+                p.pos = (px, py, pz)
+                alive_sparks.append(p)
+            self.steel_sparks = alive_sparks[-160:] if len(alive_sparks) > 160 else alive_sparks
         for g in self.ghosts:
             g[5] += dt
         self.ghosts = [g for g in self.ghosts if g[5] < g[4]]
@@ -626,7 +757,10 @@ class VFXSystem:
         for b in self.bow_bursts:
             b[1] += dt
         self.bow_bursts = [b for b in self.bow_bursts if b[1] < b[2]]
-        for lst, limit in ((self.sparks, 0.15), (self.cones, 0.6), (self.gales, 0.4)):
+        for e in self.sparks:
+            e[1] += dt
+        self.sparks = [e for e in self.sparks if e[1] < 0.28]
+        for lst, limit in ((self.cones, 0.6), (self.gales, 0.4)):
             for e in lst:
                 e[-1] += dt
             lst[:] = [e for e in lst if e[-1] < limit]
@@ -740,6 +874,7 @@ class VFXSystem:
         self._draw_arcs()
         self._draw_projectiles(fwd, up)
         self._draw_particles(right, up, additive=True)
+        self._draw_steel_sparks(cam_pos)
         self._draw_sparks(right, up)
         self._draw_bow_sigils_and_bursts(right, up)
         C.EndBlendMode()
@@ -835,13 +970,72 @@ class VFXSystem:
         self._quad(sub(sub(center, r), u), add(sub(center, u), r), add(add(center, r), u), sub(add(center, u), r),
                    color=color)
 
+    def _draw_steel_sparks(self, cam_pos) -> None:
+        """Render velocity-aligned 3D incandescent steel spark filaments with physical blackbody cooling
+        (blazing white-hot -> molten gold-yellow -> deep forged orange-amber)."""
+        sparks = getattr(self, "steel_sparks", None)
+        if not sparks:
+            return
+        rlColor4ub = C.rlColor4ub
+        rlVertex3f = C.rlVertex3f
+        cx, cy, cz = cam_pos
+        C.rlBegin(rl.RL_QUADS)
+        for p in sparks:
+            t = max(0.0, min(1.0, p.life / max(1e-4, p.max_life)))
+            vx, vy, vz = p.vel
+            spd = math.sqrt(vx * vx + vy * vy + vz * vz)
+            if spd < 0.15:
+                continue
+            # Streak length scales physically with speed (fast sparks stretch into razor-thin burning needles)
+            tail_dt = min(0.064, 0.024 + 0.0030 * spd) * (0.55 + 0.45 * t)
+            hx, hy, hz = p.pos
+            tx, ty, tz = hx - vx * tail_dt, hy - vy * tail_dt, hz - vz * tail_dt
+            # Camera-facing perpendicular side vector for the 3D ribbon filament
+            dx, dy, dz = hx - tx, hy - ty, hz - tz
+            ex, ey, ez = cx - hx, cy - hy, cz - hz
+            sx = dy * ez - dz * ey
+            sy = dz * ex - dx * ez
+            sz = dx * ey - dy * ex
+            sl = math.sqrt(sx * sx + sy * sy + sz * sz)
+            if sl < 1e-5:
+                continue
+            w = max(0.0035, p.size * (0.60 + 0.55 * t)) / sl
+            sx, sy, sz = sx * w, sy * w, sz * w
+
+            # Physical blackbody cooling curve: white-hot (t~1) -> bright gold (t~0.6) -> molten orange (t~0.2)
+            base_c = p.color
+            if base_c[2] > 240 and base_c[0] < 230:
+                # Subtle cool prismatic glint filament
+                hr, hg, hb = 235, 252, 255
+                tr, tg, tb = 110, 220, 255
+            else:
+                hr = 255
+                hg = int(125 + 130 * (t ** 0.65))
+                hb = int(32 + 218 * (t ** 1.6))
+                tr = 255
+                tg = int(75 + 115 * (t ** 0.9))
+                tb = int(12 + 85 * (t ** 2.0))
+            ha = int(255 * min(1.0, t * 1.9))
+            ta = int(35 * (t * t))
+
+            rlColor4ub(hr, hg, hb, ha)
+            rlVertex3f(hx + sx, hy + sy, hz + sz)
+            rlVertex3f(hx - sx, hy - sy, hz - sz)
+            rlColor4ub(tr, tg, tb, ta)
+            rlVertex3f(tx - sx * 0.18, ty - sy * 0.18, tz - sz * 0.18)
+            rlVertex3f(tx + sx * 0.18, ty + sy * 0.18, tz + sz * 0.18)
+        C.rlEnd()
+
     def _draw_sparks(self, right, up) -> None:
-        for pos, age in self.sparks:
+        for entry in self.sparks:
+            pos, age = entry[0], entry[1]
+            col = entry[2] if len(entry) > 2 else (1.5, 1.3, 0.8)
+            sz = entry[3] if len(entry) > 3 else 1.25
             self.spark_sh.set_float("u_flashAge", age)
-            self.spark_sh.set_vec("u_sparkColor", (1.5, 1.3, 0.8))
+            self.spark_sh.set_vec("u_sparkColor", col)
             C.BeginShaderMode(self.spark_sh.shader)
             C.rlBegin(rl.RL_QUADS)
-            self._billboard(pos, right, up, 0.9)
+            self._billboard(pos, right, up, sz)
             C.rlEnd()
             C.EndShaderMode()
 

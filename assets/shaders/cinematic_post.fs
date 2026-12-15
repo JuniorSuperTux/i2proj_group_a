@@ -31,6 +31,16 @@ uniform float u_sunVisible;        // 0..1 visibility when sun is in front of ca
 uniform vec3 u_sunColor;           // Sunlight tint for physical lens veiling glare
 uniform float u_rainLens;          // 0..1 subtle peripheral camera-lens rainwater droplets (Sea combat)
 uniform float u_time;
+uniform mat4 u_invVP;              // Inverse view-projection matrix for world-space fog & SSAO
+uniform vec3 u_viewPos;            // Camera world position
+uniform vec3 u_sunDir;             // Normalized direction toward sun/moon for Mie in-scattering
+uniform vec3 u_heightFogColor;     // Thin height-hugging aerial mist tint
+uniform vec3 u_heightFogSunColor;  // Directional Mie scatter color in fog
+uniform vec4 u_heightFogParams;    // (density, heightFalloff, baseY, maxOpacity)
+uniform float u_ssaoStrength;      // 0..1 fast depth-buffer ambient occlusion (quality-scaled)
+uniform float u_aeroSheen;         // 0..1 dreamy Frutiger Aero crystalline sheen
+uniform float u_hitPulse;          // 0..1 radial chromatic/prismatic pulse on heavy hits & Perfect Parry
+uniform vec3 u_hitPulseColor;      // Pulse tint (prismatic aqua-gold on parry, crimson-amber on heavy hit)
 
 const vec2 BOKEH8[8] = vec2[8](
     vec2( 1.000,  0.000), vec2( 0.707,  0.707),
@@ -149,6 +159,96 @@ vec3 _lensDropLayer(vec2 uv, float t, vec2 grid) {
     return vec3(nrm, specDot);
 }
 
+// Exact scalar linear eye-space depth in meters from u_invVP's bottom row (1 MAD + 1 RCP, zero mat4 mul!)
+float linEyeZ(float depth) {
+    return 1.0 / max(u_invVP[2][3] * (depth * 2.0 - 1.0) + u_invVP[3][3], 1e-5);
+}
+
+// Fast world-space position reconstruction from hardware depth buffer (only called for distant fog pixels)
+vec3 reconstructWorldPos(vec2 uv, float depth) {
+    vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 wp = u_invVP * clip;
+    return wp.xyz / max(wp.w, 1e-5);
+}
+
+const vec2 SSAO6[6] = vec2[6](
+    vec2( 1.0000,  0.0000), vec2( 0.5000,  0.8660),
+    vec2(-0.5000,  0.8660), vec2(-1.0000,  0.0000),
+    vec2(-0.5000, -0.8660), vec2( 0.5000, -0.8660)
+);
+const vec2 SSAO4[4] = vec2[4](
+    vec2( 1.0000,  0.0000), vec2( 0.0000,  1.0000),
+    vec2(-1.0000,  0.0000), vec2( 0.0000, -1.0000)
+);
+
+// Fast bilateral depth-buffer SSAO (uses scalar linEyeZ per tap -> 6x faster than world-pos reconstruction)
+float computeSSAO(vec2 uv, float dCenter, float linZ, vec2 px) {
+    if (u_ssaoStrength <= 0.005 || dCenter >= 0.9985 || linZ >= 42.0) return 1.0;
+    float distFade = 1.0 - smoothstep(26.0, 42.0, linZ);
+    if (distFade <= 0.005) return 1.0;
+
+    int taps = (u_quality >= 3) ? 6 : ((u_quality >= 1) ? 4 : 0);
+    if (taps <= 0) return 1.0;
+    float ang = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    float ca = cos(ang), sa = sin(ang);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+
+    // Project a ~0.46 m world-space sampling kernel into screen pixels
+    float radPx = clamp(0.46 * u_resolution.y / max(linZ, 1.4), 2.5, 20.0);
+    float occ = 0.0;
+    float rangeM = clamp(0.55 + linZ * 0.035, 0.55, 2.2);
+    float bias = 0.035 + linZ * 0.004;
+
+    for (int i = 0; i < 6; ++i) {
+        if (i >= taps) break;
+        vec2 baseDir = (taps == 6) ? SSAO6[i] : SSAO4[i & 3];
+        vec2 dir = rot * baseDir;
+        float rScale = ((i & 1) == 0) ? 0.55 : 1.0;
+        vec2 suv = clamp(uv + dir * (radPx * rScale) * px, vec2(0.002), vec2(0.998));
+        float sD = texture(u_depthTex, suv).r;
+        if (sD >= 0.9985) continue;
+        float sLinZ = linEyeZ(sD);
+        // Positive delta means neighbor is closer to the camera (occluding this surface)
+        float delta = linZ - sLinZ;
+        float rangeW = smoothstep(rangeM, 0.0, abs(delta));
+        occ += smoothstep(bias, bias + rangeM * 0.55, delta) * rangeW;
+    }
+    float ao = clamp((occ / float(taps)) * 1.45 * u_ssaoStrength * distFade, 0.0, 0.62);
+    return 1.0 - ao;
+}
+
+// Thin layered height-hugging aerial fog + drifting low mist (0-9 m around fighters stays 100% crisp)
+vec3 applyHeightFog(vec3 col, vec3 worldPos, float dist, float dCenter) {
+    if (u_heightFogParams.x <= 1e-5 || dCenter >= 0.9992) return col;
+    float clearMask = smoothstep(8.2, 16.5, dist);
+    if (clearMask <= 0.002) return col;
+
+    vec3 viewDir = (worldPos - u_viewPos) / max(dist, 1e-4);
+    float hRel = max(0.0, worldPos.y - u_heightFogParams.z);
+    float heightBand = exp(-hRel * max(u_heightFogParams.y, 0.01));
+
+    // Gentle 2-octave drifting mist curl in world XZ (zero texture fetches)
+    float w1 = sin(worldPos.x * 0.14 + u_time * 0.34 + cos(worldPos.z * 0.11 - u_time * 0.22));
+    float w2 = cos(worldPos.z * 0.17 - u_time * 0.26 + sin(worldPos.x * 0.13 + u_time * 0.19));
+    float mistCurl = 0.68 + 0.32 * (w1 * w2);
+
+    // Thin low-altitude ground veil (skims gracefully 0..3 m above cobblestones, water, or rocks)
+    float lowVeil = exp(-hRel * 0.42) * smoothstep(9.0, 26.0, dist) * 0.18 * mistCurl;
+
+    float dEff = max(0.0, dist - 8.2);
+    float expFog = 1.0 - exp(-dEff * u_heightFogParams.x * (0.48 + 0.92 * heightBand * mistCurl));
+    float fogFactor = clamp((expFog + lowVeil) * clearMask, 0.0, u_heightFogParams.w);
+
+    // Directional Mie sunlight/moonlight forward scattering + subtle dreamy Frutiger Aero pearl lift
+    float sunAmt = pow(max(dot(viewDir, normalize(u_sunDir)), 0.0), 5.5);
+    vec3 fogRgb = mix(u_heightFogColor, u_heightFogSunColor, clamp(sunAmt * 0.72, 0.0, 0.85));
+    if (u_aeroSheen > 0.005) {
+        vec3 aeroMist = mix(vec3(0.58, 0.88, 1.02), vec3(0.95, 0.84, 1.04), clamp(viewDir.y * 1.4 + 0.4, 0.0, 1.0));
+        fogRgb = mix(fogRgb, fogRgb * 0.78 + aeroMist * 0.28, u_aeroSheen * 0.35 * heightBand);
+    }
+    return mix(col, fogRgb, fogFactor);
+}
+
 void main() {
     // Smooth cinematic letterbox bars during intro & ultimate activations
     if (u_letterbox > 0.002) {
@@ -182,6 +282,38 @@ void main() {
         hdr = applyRtHalf(hdr, fragTexCoord);
     }
 
+    // Unified depth-buffer SSAO & thin layered height-hugging aerial mist
+    float dScene = texture(u_depthTex, fragTexCoord).r;
+    if (dScene < 0.9992 && (u_ssaoStrength > 0.005 || u_heightFogParams.x > 1e-5)) {
+        float linZ = linEyeZ(dScene);
+        if (u_ssaoStrength > 0.005) {
+            float ao = computeSSAO(fragTexCoord, dScene, linZ, px);
+            // Slightly cool crystalline ambient tint inside AO crevices rather than muddy black
+            hdr *= mix(vec3(0.76, 0.86, 0.96), vec3(1.0), ao);
+        }
+        // Skip world-space reconstruction & fog math completely for foreground pixels (< 7.8 m)!
+        if (u_heightFogParams.x > 1e-5 && linZ > 7.8) {
+            vec3 wp = reconstructWorldPos(fragTexCoord, dScene);
+            float wDist = length(wp - u_viewPos);
+            hdr = applyHeightFog(hdr, wp, wDist, dScene);
+        }
+    }
+
+    // Radial chromatic / prismatic impact pulse (heavy strikes, Perfect Parry / Deflect, K.O.)
+    if (u_hitPulse > 0.005) {
+        float hp = clamp(u_hitPulse, 0.0, 1.2);
+        float edgeR = length(centered);
+        vec2 radDir = (edgeR > 1e-4) ? (centered / edgeR) : vec2(0.0);
+        vec2 pOff = radDir * (hp * (3.5 + 14.0 * edgeR)) * px;
+        float rS = texture(texture0, clamp(fragTexCoord + pOff, vec2(0.002), vec2(0.998))).r;
+        float bS = texture(texture0, clamp(fragTexCoord - pOff, vec2(0.002), vec2(0.998))).b;
+        hdr.r = mix(hdr.r, rS, clamp(hp * 0.65, 0.0, 0.72));
+        hdr.b = mix(hdr.b, bS, clamp(hp * 0.65, 0.0, 0.72));
+        // Luminous glassy rim shock ring radiating outward on impact / deflect
+        float ringMask = smoothstep(0.18, 0.68, edgeR) * hp;
+        hdr += u_hitPulseColor * (ringMask * 0.24);
+    }
+
     // Subtle peripheral camera-lens rainwater droplets in Sea combat (center combat area stays 100% clear!)
     if (u_rainLens > 0.005) {
         float aspectL = u_resolution.x / max(u_resolution.y, 1.0);
@@ -210,7 +342,7 @@ void main() {
     vec3 sunVeil = vec3(0.0);
     if (u_dreamBlur > 0.005) {
         float db = clamp(u_dreamBlur, 0.0, 1.2);
-        float dCenter = texture(u_depthTex, fragTexCoord).r;
+        float dCenter = dScene;
         float invD = 1.0 / max(1.0 - dCenter, 1e-5);
         // Keep arena foreground & fighters sharp while distant monuments & sky drift gently soft
         float farDoF = smoothstep(280.0, 960.0, invD) * db;
@@ -328,6 +460,14 @@ void main() {
         vec2 pD = (fragTexCoord - (u_sunScreenUV + axis * 2.08)) * asp;
         float gD = hexBokeh(pD, 0.018, 0.006);
         sunVeil += sunTint * vec3(1.12, 0.96, 0.88) * gD * 0.11 * flareGain * sunOpen;
+    }
+
+    // Subtle dreamy Frutiger Aero crystalline sheen on luminous speculars & sunlit edges
+    if (u_aeroSheen > 0.005) {
+        float hlLift = smoothstep(0.62, 1.45, luma(hdr)) * clamp(u_aeroSheen, 0.0, 1.0);
+        vec3 iris = mix(vec3(0.78, 0.98, 1.08), vec3(1.06, 0.92, 1.08),
+                        clamp(fragTexCoord.y * 0.8 + fragTexCoord.x * 0.2, 0.0, 1.0));
+        sunVeil += (bloom * iris * 0.16 + hdr * iris * 0.055) * hlLift;
     }
 
     if (u_hdrMode != 0) {

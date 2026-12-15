@@ -15,7 +15,9 @@ uniform float u_fade;       // 1..0 lifetime fade
 uniform int u_mode;         // 0 = atomic mushroom cloud, 1 = RPG blast fireball
 
 float hash3(vec3 p) {
-    return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
 }
 
 float noise3d(vec3 p) {
@@ -28,14 +30,21 @@ float noise3d(vec3 p) {
     return mix(a, b, f.z);
 }
 
+float fbm2(vec3 p) {
+    float v = 0.58 * noise3d(p);
+    p = p * 2.03 + vec3(1.7, -2.3, 1.1);
+    v += 0.30 * noise3d(p);
+    return v * 1.136;
+}
+
 float fbm3(vec3 p) {
-    float v = 0.0, a = 0.5;
-    for (int i = 0; i < 4; ++i) {
+    float v = 0.0, a = 0.54;
+    for (int i = 0; i < 3; ++i) {
         v += a * noise3d(p);
         p = p * 2.03 + vec3(1.7, -2.3, 1.1);
         a *= 0.5;
     }
-    return v;
+    return v * 1.058;
 }
 
 float smin(float a, float b, float k) {
@@ -82,21 +91,31 @@ float sdAtomicCloud(vec3 p, float prog, out float heatOut, out float vaporOut, o
     float d = smin(dBase, dStem, 0.12);
     d = smin(d, dCap, 0.15);
 
-    // Deep billowing cauliflower lobes (low-freq chunky billows + high-freq pyroclastic folds)
-    vec3 adv = p * 3.4 - vec3(0.0, u_time * 1.45, 0.0);
-    float bigLobes = fbm3(adv);
-    float fineFolds = fbm3(adv * 2.3 + vec3(2.9, -u_time * 1.1, 1.7));
-    float billow = (bigLobes - 0.46) * 0.28 + (fineFolds - 0.5) * 0.10;
-    lobeOut = clamp(bigLobes * 0.75 + fineFolds * 0.25, 0.0, 1.0);
-    float dFinal = d - billow;
-
-    // 4. Delicate wispy Wilson condensation vapor skirt around the stem
+    // 4. Delicate wispy Wilson condensation vapor skirt around the stem (only evaluate noise inside band)
     float collarY = mix(-0.34, 0.02, riseEase);
     float collarR = 0.30 + 0.28 * riseEase;
     float dCollar = sdTorus((p - vec3(0.0, collarY, 0.0)) * vec3(1.0, 4.2, 1.0), vec2(collarR, 0.055)) * 0.36;
-    float vNoise = fbm3(p * 5.2 + vec3(u_time * 0.4, 0.0, -u_time * 0.3));
-    vaporOut = smoothstep(0.05, -0.02, dCollar) * smoothstep(0.28, 0.72, vNoise)
-             * smoothstep(0.12, 0.40, rise) * smoothstep(0.0, 0.45, u_fade);
+    vaporOut = 0.0;
+    if (dCollar < 0.055 && rise > 0.12) {
+        float vNoise = fbm2(p * 5.2 + vec3(u_time * 0.4, 0.0, -u_time * 0.3));
+        vaporOut = smoothstep(0.05, -0.02, dCollar) * smoothstep(0.28, 0.72, vNoise)
+                 * smoothstep(0.12, 0.40, rise) * smoothstep(0.0, 0.45, u_fade);
+    }
+
+    // Empty-space skip: outside the maximum billow displacement band, avoid all 3D noise evaluations!
+    if (d > 0.24) {
+        lobeOut = 0.5;
+        heatOut = 0.0;
+        return d - 0.16;
+    }
+
+    // Deep billowing cauliflower lobes (2-octave base + gated 3rd-octave pyroclastic folds)
+    vec3 adv = p * 3.4 - vec3(0.0, u_time * 1.45, 0.0);
+    float bigLobes = fbm2(adv);
+    float fineFolds = (d < 0.12) ? noise3d(adv * 2.35 + vec3(2.9, -u_time * 1.1, 1.7)) : 0.5;
+    float billow = (bigLobes - 0.46) * 0.28 + (fineFolds - 0.5) * 0.10;
+    lobeOut = clamp(bigLobes * 0.75 + fineFolds * 0.25, 0.0, 1.0);
+    float dFinal = d - billow;
 
     // Internal incandescent nuclear fire: blazing inside deep fissures, underside of cap, and stem core
     float deepCore = clamp(1.0 - (d + 0.16) * 2.8, 0.0, 1.0);
@@ -133,10 +152,16 @@ float sdBlastBall(vec3 p, float prog, out float heatOut, out float lobeOut) {
     d = smin(d, length(j4) - (0.10 + 0.14 * expn), 0.14);
     d = smin(d, length(j5) - (0.10 + 0.14 * expn), 0.14);
 
+    if (d > 0.34) {
+        lobeOut = 0.5;
+        heatOut = 0.0;
+        return d - 0.24;
+    }
+
     // 3. Deep multi-octave upward-advected turbulent flame tendrils carving torn voids
     vec3 adv = p * 3.1 - vec3(0.0, u_time * 3.8 + expn * 1.6, 0.0);
-    float nBig = fbm3(adv);
-    float nFine = fbm3(adv * 2.4 + vec3(3.1, -u_time * 2.5, -1.9));
+    float nBig = fbm2(adv);
+    float nFine = (d < 0.20) ? noise3d(adv * 2.45 + vec3(3.1, -u_time * 2.5, -1.9)) : 0.5;
     float turb = nBig * 0.65 + nFine * 0.35;
     lobeOut = turb;
 
@@ -161,14 +186,18 @@ vec3 blackbody(float temp) {
 
 void main() {
     vec2 uv = (fragTexCoord - 0.5) * 2.0;
-    if (max(abs(uv.x), abs(uv.y)) > 0.995) discard;
+    float uvLen = length(uv);
+    if (uvLen > 0.995) discard;
 
     // fragTexCoord.y = 0 at billboard bottom, 1 at top -> +uv.y is world +Y (up)
     vec3 ro = vec3(uv.x, uv.y, -1.65);
     vec3 rd = normalize(vec3(uv.x * 0.14, uv.y * 0.14, 1.0));
 
-    float t = 0.25;
-    const int STEPS = 24;
+    // Start marching right at the bounding sphere entry to skip empty air in front of the cloud
+    float sphereHalf = sqrt(max(0.0, 1.18 - uvLen * uvLen));
+    float t = max(0.32, 1.65 - sphereHalf);
+    float tMax = min(2.95, 1.65 + sphereHalf);
+    const int STEPS = 14;
     vec3 accumCol = vec3(0.0);
     float trans = 1.0;
 
@@ -183,7 +212,7 @@ void main() {
                                  : sdBlastBall(p, u_progress, heat, lobe);
 
         if (vapor > 0.02 && u_mode == 0) {
-            float va = vapor * 0.30;
+            float va = vapor * 0.32;
             vec3 vCol = vec3(0.88, 0.92, 0.98);
             accumCol += trans * vCol * va;
             trans *= (1.0 - va * 0.65);
@@ -204,16 +233,16 @@ void main() {
                                                             : (1.15 + 1.55 * pow(heat, 2.0)));
             vec3 voxelCol = mix(smokeCol, fireCol, fireMask);
 
-            float stepAlpha = 1.0 - exp(-dens * (u_mode == 0 ? 1.35 : 0.62));
+            float stepAlpha = 1.0 - exp(-dens * (u_mode == 0 ? 1.55 : 0.72));
             accumCol += trans * voxelCol * stepAlpha;
-            trans *= (1.0 - stepAlpha * (u_mode == 0 ? 0.94 : 0.76));
-            if (trans < 0.02) break;
+            trans *= (1.0 - stepAlpha * (u_mode == 0 ? 0.94 : 0.78));
+            if (trans < 0.025) break;
         }
-        t += max(0.058, sd * 0.48 + 0.048);
-        if (t > 3.05) break;
+        t += (sd > 0.14) ? max(0.13, sd * 0.76) : max(0.082, sd * 0.54 + 0.062);
+        if (t > tMax) break;
     }
 
-    float radialFade = 1.0 - smoothstep(0.84, 1.0, length(uv));
+    float radialFade = 1.0 - smoothstep(0.84, 1.0, uvLen);
     float boxFade = (1.0 - smoothstep(0.82, 0.99, abs(uv.x))) * (1.0 - smoothstep(0.84, 0.99, abs(uv.y)));
     float edgeFade = radialFade * boxFade;
     float alpha = clamp((1.0 - trans) * u_fade * edgeFade, 0.0, 1.0);

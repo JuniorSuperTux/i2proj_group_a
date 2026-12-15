@@ -10,10 +10,10 @@ One scene for both uses:
 * **Developer sandbox** — `python main.py --battle-sandbox general:queen`: you vs
   the sparring AI, fully local. Not reachable from the menus (11.1).
 
-Third-person controls (15.5): mouse = facing / camera, WASD = move, SPACE =
-jump (double jump in the air), LMB = basic (combo; crossbow: hold to charge), E = special,
-Q = ultimate, SHIFT = dash, mouse wheel = camera distance; walk into a wall to climb it.
-RMB block is bound but reserved. ESC releases the mouse (sandbox: back to the menu).
+Third-person controls: mouse = facing / camera, WASD = move, SPACE = jump (double jump in the air),
+LMB = basic (combo; crossbow: hold to charge), E = special, Q = ultimate, SHIFT = dash,
+RMB / TAB = soft target lock-on, mouse wheel = camera distance; walk into a wall to climb it.
+Simultaneous attacks trigger Perfect Parry / Deflect. ESC releases the mouse (sandbox: back to the menu).
 """
 
 from __future__ import annotations
@@ -357,6 +357,8 @@ class DuelScene(Scene):
         self._intro_burst = False
         self._prev_phase = self.driver.phase
         self._fight_t = 0.0
+        self._hb_timer = 0.0
+        self._ko_triggered = False
         for f in self.sim.fighters.values():
             f.rig.shatter = 1.0
             f.rig.weapon_alpha = 0.0
@@ -392,6 +394,7 @@ class DuelScene(Scene):
         self._rt = None
         self.app.cinematic_mood = None
         self.app.cinematic_letterbox = 0.0
+        self.app.cinematic_hit_pulse = 0.0
         a.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         a.set_calm_rects(a.board_calm_rects())
         a.set_sdf_scene()
@@ -512,6 +515,11 @@ class DuelScene(Scene):
             self.show_help = not self.show_help
         if self.overlay is None and rl.is_key_pressed(rl.KEY_G):
             self.show_hitboxes = not self.show_hitboxes
+        if (self.overlay is None and d.phase == "fight"
+                and (rl.is_key_pressed(rl.KEY_TAB) or rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_RIGHT))):
+            self.camera.locked = not self.camera.locked
+            if self.sound and hasattr(self.sound, "play"):
+                self.sound.play("ui_click", 0.45, pitch=1.28 if self.camera.locked else 0.92)
 
         if self.overlay is None:
             self._keep_captured()
@@ -545,6 +553,11 @@ class DuelScene(Scene):
             self.camera.aerial = None
         bow_aim = me.state == State.AIM or (me.state == State.SHOOT and me.kit.kit == "crossbow" and me.aimed_shot)
         self.camera.aim_t += ((1.0 if bow_aim else 0.0) - self.camera.aim_t) * min(1.0, dt * (12.0 if bow_aim else 7.5))
+        if self.overlay is None and d.phase == "fight" and self.sim.remote.state != State.DEATH:
+            self.camera.apply_soft_lock(dt, me.visual_position, self.sim.remote.visual_position)
+
+        if self.overlay is None and d.phase == "fight" and self.sim.remote.state != State.DEATH:
+            self.camera.apply_soft_lock(dt, me.visual_position, self.sim.remote.visual_position)
 
         if self.overlay is not None:
             intent = Intent(face_yaw=self.camera.yaw)
@@ -612,10 +625,11 @@ class DuelScene(Scene):
                 self._lava_bubbles.update(dt * d.slow, self.sim.vfx)
         else:
             env_ambience.set_env(Env.SKY, 0.32)
-        # Smooth widescreen letterbox bars during the 3-stage cinematic intro & Ultimate casts
+        # Smooth widescreen letterbox bars during intro, Ultimate casts & K.O. slow-mo climax
         intro_cin = (not self._intro_skip) and d.phase in ("connecting", "countdown") and self._intro_cam_u() < 0.88
         ult_cin = any(f.state is State.ULT_CAST for f in self.sim.fighters.values())
-        want_lb = 1.0 if intro_cin else (0.55 if ult_cin else 0.0)
+        ko_cin = d.phase == "result" and d.phase_t < 1.15
+        want_lb = 1.0 if intro_cin else (0.72 if ko_cin else (0.55 if ult_cin else 0.0))
         self._letterbox_t += (want_lb - self._letterbox_t) * min(1.0, dt * 6.5)
         self.app.cinematic_letterbox = self._letterbox_t
         self.water.update(dt * d.slow, self.sim.terrain, list(self.sim.fighters.values()), self.sim.engine, self.sim.vfx)
@@ -634,9 +648,10 @@ class DuelScene(Scene):
         for title, sub_ in d.toasts:
             self.hud.toast(title, sub_, config.GOLD, life=1.5)
         d.toasts.clear()
+        self._drain_combat_events(dt)
         if self.sim.engine.clash_count != self._clashes_seen:
             self._clashes_seen = self.sim.engine.clash_count
-            self.hud.toast("CLASH", "", config.GOLD, life=1.2)
+        self._update_low_hp_tension(dt)
         ult = self.sim.state.ult
         ult_ready = bool(ult.full and ult.active <= 0.0)
         if d.phase == "fight":
@@ -661,6 +676,10 @@ class DuelScene(Scene):
         me = self.sim.local
         self.camera.update(dt, me.visual_position, me.rig.scale, self.sim.shake.update(dt))
         self._apply_intro_camera()
+        if d.phase == "result" and (not self.sim.state.player.alive or not self.sim.state.enemy.alive):
+            loser = self.sim.remote if not self.sim.state.enemy.alive else self.sim.local
+            winner = self.sim.local if loser is self.sim.remote else self.sim.remote
+            self.camera.apply_ko_orbit(d.phase_t, loser.visual_position, winner.visual_position)
         self.hud.update(self.sim.state, dt, phase=d.phase, phase_t=d.phase_t, intro_skip=self._intro_skip)
 
         if d.phase == "result":
@@ -669,6 +688,86 @@ class DuelScene(Scene):
                     self.restart()
             elif d.phase_t >= RESULT_SEC:
                 self._return_to_board()
+
+    def _drain_combat_events(self, dt: float) -> None:
+        """Bridge CombatEngine events to camera FOV punch, radial post-FX pulse, floating damage numbers & hit arcs."""
+        evs = self.sim.engine.combat_events
+        if not evs:
+            return
+        local_side = int(self.sim.setup.local_side)
+        me = self.sim.local
+        for ev in evs:
+            kind = ev.get("kind")
+            if kind == "fov_kick":
+                roll_sgn = 1.0 if random.random() < 0.5 else -1.0
+                self.camera.kick_fov(
+                    float(ev.get("delta", 0.0)),
+                    boom=float(ev.get("boom", 0.0)),
+                    roll_deg=float(ev.get("roll", 0.0)) * roll_sgn,
+                    hold=float(ev.get("hold", 0.0)),
+                )
+            elif kind == "damage_num":
+                self.hud.push_damage_number(
+                    ev["pos"], ev["amount"],
+                    heavy=bool(ev.get("heavy")), crit=bool(ev.get("crit")), burn=bool(ev.get("burn")),
+                )
+            elif kind == "parry":
+                # Purely diegetic parry/deflect feedback (no HUD text!):
+                # prominent smooth camera lens snap + Dutch roll + radial steel-prism pulse + glowing weapon sparks!
+                roll_sgn = 1.0 if random.random() < 0.5 else -1.0
+                self.camera.kick_fov(-9.5, boom=-0.38, roll_deg=3.8 * roll_sgn, hold=0.11)
+                self.app.cinematic_hit_pulse = 0.88
+                self.app.cinematic_hit_pulse_color = (1.0, 0.88, 0.56)
+            elif kind == "hit":
+                heavy = bool(ev.get("heavy"))
+                crit = bool(ev.get("crit"))
+                tgt_side = int(ev.get("target_side", -1))
+                roll_sgn = 1.0 if random.random() < 0.5 else -1.0
+                if heavy or crit:
+                    self.camera.kick_fov(
+                        -8.2 if crit else -5.8,
+                        boom=-0.30 if crit else -0.22,
+                        roll_deg=(3.2 if crit else 2.2) * roll_sgn,
+                        hold=0.08 if crit else 0.06,
+                    )
+                    self.app.cinematic_hit_pulse = max(self.app.cinematic_hit_pulse, 0.78 if crit else 0.50)
+                    self.app.cinematic_hit_pulse_color = (1.0, 0.90, 0.62) if crit else (1.0, 0.36, 0.32)
+                else:
+                    # Subtle, silky contact punch even on normal melee hits so every strike has weight
+                    self.camera.kick_fov(-2.6, boom=-0.10, roll_deg=1.0 * roll_sgn, hold=0.03)
+                if tgt_side == local_side and ev.get("attacker_pos") is not None:
+                    ap = ev["attacker_pos"]
+                    dx = ap[0] - me.position[0]
+                    dz = ap[2] - me.position[2]
+                    if dx * dx + dz * dz > 1e-4:
+                        ang_world = math.atan2(dx, dz)
+                        # Relative angle to camera facing: 0 = front, +pi/2 = right, -pi/2 = left, pi = behind
+                        rel = (self.camera.yaw - ang_world + math.pi) % (2.0 * math.pi) - math.pi
+                        self.hud.push_hit_arc(rel, heavy=heavy or crit)
+            elif kind == "ko":
+                self.camera.kick_fov(-10.5, boom=-0.42, roll_deg=3.5, hold=0.14)
+                self.app.cinematic_hit_pulse = 1.10
+                self.app.cinematic_hit_pulse_color = (1.0, 0.92, 0.68)
+                if hasattr(self.vfx, "clash"):
+                    self.vfx.clash(ev["pos"])
+                if self.sound and hasattr(self.sound, "play"):
+                    self.sound.play("ko_boom", 0.95)
+        evs.clear()
+
+    def _update_low_hp_tension(self, dt: float) -> None:
+        """Subtle low-HP heartbeat pulse + gentle ambience ducking below 25% HP."""
+        st = self.sim.state.player
+        if self.driver.phase != "fight" or not st.alive or st.hp_ratio >= 0.25:
+            self._hb_timer = 0.0
+            return
+        # Faster heartbeat as HP drops from 25% toward 1%
+        urgency = max(0.0, min(1.0, (0.25 - st.hp_ratio) / 0.25))
+        period = 0.92 - 0.34 * urgency
+        self._hb_timer += dt
+        if self._hb_timer >= period:
+            self._hb_timer -= period
+            if self.sound and hasattr(self.sound, "play"):
+                self.sound.play("heartbeat", 0.38 + 0.35 * urgency, pitch=0.95 + 0.14 * urgency)
 
     def _intro_yaw(self) -> float:
         return 0.0 if self.sim.setup.local_side is Side.RED else math.pi
@@ -1387,11 +1486,17 @@ class DuelScene(Scene):
                   and crosshair_hits_target(self.camera, foe.rig.hurt_spheres()))
         ult = self.sim.state.ult
         ult_ready = bool(ult.full and ult.active <= 0.0)
+        lock_pos = None
+        if self.camera.locked and d.phase == "fight" and foe.state != State.DEATH:
+            vp = foe.visual_position
+            lock_pos = (vp[0], vp[1] + 1.15 * foe.rig.scale, vp[2])
         overlay.update(charge=min(1.0, me.charge / max(1e-3, cmax)) if me.state == State.AIM else 0.0,
                        aiming=me.state == State.AIM, on_target=on_tgt,
                        targeting=me.state == State.ULT_TARGET, target_left=me.timer,
+                       counter=me.counter_buff_t,
                        stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t,
-                       ult_ready=ult_ready, ult_ready_t=self._ult_ready_t)
+                       ult_ready=ult_ready, ult_ready_t=self._ult_ready_t,
+                       camera=self.camera.cam, lock_pos=lock_pos)
         self.hud.draw(self.sim.state, self.app.time, overlay)
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
@@ -1402,10 +1507,10 @@ class DuelScene(Scene):
         if self.show_help and d.phase not in ("result", "done") and self.overlay is None:
             help_a, _, _, _, _ = self.hud.intro_timings(d.phase, d.phase_t, self._intro_skip, 0)
             if help_a > 0.01:
-                lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  ESC menu"]
+                lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  RMB/TAB lock-on  ·  ESC menu"]
                 if self.mode == "sandbox":
                     lines.append("1/2 dmg  ·  3/4 heal  ·  U ult  ·  O orb  ·  T -30s")
-                    lines.append("B sparring  ·  C clash  ·  G hitboxes  ·  F1 hide")
+                    lines.append("B sparring  ·  C parry  ·  G hitboxes  ·  F1 hide")
                 for i, line in enumerate(lines):
                     text(self.app.font, line, w / 2, h - (38 - i * 12) * sc, 8 * sc,
                          UIC(config.TEXT_FAINT, help_a), spacing=1, align="center")

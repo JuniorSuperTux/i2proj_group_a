@@ -8,7 +8,7 @@ rings borrowed from the pieces.
 
                                3D ARENA
 
-    (Q) ULTIMATE (100/100)          (LMB BASIC) (E SPECIAL) (RMB BLOCK) (SHIFT DASH)
+    (Q) ULTIMATE (100/100)              (LMB BASIC) (E SPECIAL) (SHIFT DASH)
 
 Keybinds sit on top of each ability medallion and are replaced by an "X.X"
 countdown while it cools down. No bar backgrounds: empty HUD regions show the
@@ -89,6 +89,8 @@ class BattleHUD:
         self._press: dict[str, float] = {}
         self._deny: dict[str, float] = {}
         self._vig = 0.0
+        self._dmg_nums: list[dict] = []       # floating 3D-projected damage numbers
+        self._hit_arcs: list[dict] = []       # directional off-screen hit-indicator arcs
         self.toasts.items.clear()
 
     # Intro choreography during countdown (COUNTDOWN_SEC = 2.80 s: "2" at 0.65 s, "1" at 1.65 s, "START!" at 2.60 s).
@@ -150,6 +152,37 @@ class BattleHUD:
     def toast(self, title: str, sub: str = "", color=config.GOLD, life: float = 2.2) -> None:
         self.toasts.push(title, sub, color, life)
 
+    def push_damage_number(self, world_pos, amount: float, *, heavy: bool = False,
+                           crit: bool = False, burn: bool = False) -> None:
+        """Spawn a sleek glassy floating 3D damage number above the strike point."""
+        import random
+        self._dmg_nums.append({
+            "pos": (world_pos[0] + random.uniform(-0.22, 0.22),
+                    world_pos[1] + random.uniform(0.18, 0.42),
+                    world_pos[2] + random.uniform(-0.22, 0.22)),
+            "text": f"{int(round(amount))}{'!' if crit else ''}",
+            "sub": "COUNTER" if crit else "",
+            "age": 0.0,
+            "life": 1.05 if (heavy or crit) else 0.82,
+            "vy": 1.35 if (heavy or crit) else 1.05,
+            "heavy": heavy,
+            "crit": crit,
+            "burn": burn,
+        })
+        if len(self._dmg_nums) > 28:
+            self._dmg_nums = self._dmg_nums[-28:]
+
+    def push_hit_arc(self, rel_angle: float, heavy: bool = False) -> None:
+        """Add a directional edge-arc pointing toward an incoming strike (`rel_angle` rad, 0=front)."""
+        self._hit_arcs.append({
+            "ang": float(rel_angle),
+            "age": 0.0,
+            "life": 0.72 if heavy else 0.52,
+            "heavy": bool(heavy),
+        })
+        if len(self._hit_arcs) > 8:
+            self._hit_arcs = self._hit_arcs[-8:]
+
     # -- update --------------------------------------------------------------------
     def update(self, state: BattleState, dt: float, phase: str | None = None,
                phase_t: float = 0.0, intro_skip: bool = False) -> None:
@@ -187,6 +220,15 @@ class BattleHUD:
                 if d[k] <= 0.0:
                     del d[k]
         self.toasts.update(dt)
+        for item in self._dmg_nums:
+            item["age"] += dt
+            p = item["pos"]
+            item["pos"] = (p[0], p[1] + item["vy"] * dt, p[2])
+            item["vy"] *= math.exp(-dt * 2.8)
+        self._dmg_nums = [it for it in self._dmg_nums if it["age"] < it["life"]]
+        for arc in self._hit_arcs:
+            arc["age"] += dt
+        self._hit_arcs = [a for a in self._hit_arcs if a["age"] < a["life"]]
         # Gradual (19.9): dimming and blood build up continuously as HP drains.
         target = 1.0 if not state.player.alive else (1.0 - state.player.hp_ratio)
         self._vig = damp(self._vig, target, 3.0, dt)
@@ -205,11 +247,17 @@ class BattleHUD:
         )
         self._draw_vignette(w, h, t)
         self._draw_overhead_emblems(sc, t, ov.get("emblems"))
+        cam3d = ov.get("camera")
+        if cam3d is not None:
+            self._draw_damage_numbers(w, h, sc, cam3d)
+            if ov.get("lock_pos") is not None and phase == "fight":
+                self._draw_lock_reticle(w, h, sc, t, cam3d, ov["lock_pos"])
         piece_style = str(ov.get("piece_style", "text")).lower()
         self._draw_top(state, w, sc, t, alpha=top_alpha, hp_u=hp_u, hp_surge=hp_surge, piece_style=piece_style)
         self._draw_bottom(state, w, h, sc, t, ult_u=ult_u, slot_us=slot_us)
         if phase == "fight" and ov.get("waiting") is None:
             self._reticle(w, h, sc, t, ov)
+            self._draw_hit_arcs(w, h, sc)
             self._kit_overlay(w, h, sc, t, ov)
         self._draw_arena_banner(state, w, h, sc, ov)
         self.toasts.draw(self.fonts.ui, w / 2, h * 0.30)
@@ -558,8 +606,13 @@ class BattleHUD:
             )
             _C.DrawRectangleRounded((core_x, core_y, core_w, core_h), rnd, seg, mix_col)
             _C.DrawRectangleRounded(
-                (core_x + 3 * sc, core_y + 1 * sc, max(0.0, core_w - 6 * sc), core_h * 0.38),
-                rnd, seg, _rgba(hi, 95 * alpha),
+                (core_x + 3 * sc, core_y + 1 * sc, max(0.0, core_w - 6 * sc), core_h * 0.42),
+                rnd, seg, _rgba(hi, 120 * alpha),
+            )
+            # Subtle Frutiger Aero glassy aqua-white top specular sheen along the gel bar
+            _C.DrawRectangleRounded(
+                (core_x + 5 * sc, core_y + 1.5 * sc, max(0.0, core_w - 10 * sc), max(1.5 * sc, core_h * 0.18)),
+                rnd, seg, (238, 252, 255, int(92 * alpha)),
             )
             if core_w > 0.0 and core_h > 0.0:
                 bubble_col = _rgba(hi, 70 * alpha)
@@ -655,9 +708,11 @@ class BattleHUD:
 
     def _rings(self, cx: float, cy: float, r: float, sc: float, alpha: float) -> None:
         c = (cx, cy)
-        _C.DrawCircleV(c, r, MEDALLION)
+        _C.DrawCircleV(c, r, (10, 18, 26, int(175 * alpha)))
+        # Subtle Frutiger Aero translucent glass top highlight crescent
+        _C.DrawCircleSector((cx, cy - r * 0.14), r * 0.78, 195.0, 345.0, 28, (210, 245, 255, int(44 * alpha)))
         _C.DrawRing(c, r - 2.2 * sc, r, 0, 360, 72, _rgba(INLAY_GOLD, 235 * alpha))
-        _C.DrawRing(c, r - 6.0 * sc, r - 5.0 * sc, 0, 360, 72, _rgba(INLAY_GOLD, 170 * alpha))
+        _C.DrawRing(c, r - 6.0 * sc, r - 5.0 * sc, 0, 360, 72, (168, 238, 255, int(140 * alpha)))
 
     def _rings_reveal(self, cx: float, cy: float, r: float, sc: float, alpha: float,
                       reveal: float, accent) -> None:
@@ -729,9 +784,6 @@ class BattleHUD:
 
     def _ability(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float, t: float, accent,
                  reveal: float = 1.0) -> None:
-        if slot.reserved:
-            self._reserved(slot, idx, cx, cy, r, sc, reveal=reveal)
-            return
         e = ease_out_cubic(reveal)
         dy = (1.0 - e) * 26.0 * sc
         scale_k = 1.0 if reveal >= 0.999 else (0.50 + 0.50 * e + math.sin(reveal * math.pi) * 0.10)
@@ -744,7 +796,7 @@ class BattleHUD:
         self._rings_reveal(cx, cy_eff, r_eff, sc, 1.0 if ready else 0.55, reveal, accent)
         flare = 0.0 if reveal >= 0.999 else math.sin(reveal * math.pi)
         icon_a = (150 if ready else 60) + 105 * flare
-        self._icon(idx, cx, cy_eff, r_eff, sc, _rgba(accent, icon_a * e))
+        self._icon(slot.label, cx, cy_eff, r_eff, sc, _rgba(accent, icon_a * e))
         c = (cx, cy_eff)
         kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
         if not ready:
@@ -764,26 +816,6 @@ class BattleHUD:
             _C.DrawCircleV(c, r_eff, (255, 255, 255, int(110 * self._press[slot.label])))
         if self._deny.get(slot.label):
             _C.DrawRing(c, r_eff, r_eff + 3 * sc, 0, 360, 64, _rgba(config.RED_ACCENT, 255 * self._deny[slot.label]))
-
-    def _reserved(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float,
-                  reveal: float = 1.0) -> None:
-        """Bound but not implemented yet (CLAUDE.md 15.5): dim medallion + keybind."""
-        e = ease_out_cubic(reveal)
-        dy = (1.0 - e) * 26.0 * sc
-        scale_k = 1.0 if reveal >= 0.999 else (0.50 + 0.50 * e + math.sin(reveal * math.pi) * 0.10)
-        r_eff = r * scale_k
-        cy_eff = cy + dy
-        text(self.fonts.ui, slot.label, cx, cy_eff - r_eff - 26 * sc, 13 * sc,
-             C(config.TEXT_FAINT, e), spacing=3, align="center")
-        self._rings_reveal(cx, cy_eff, r_eff, sc, 0.35, reveal, config.TEXT_DIM)
-        self._icon(idx, cx, cy_eff, r_eff, sc, _rgba(config.TEXT_FAINT, 70 * e))
-        kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
-        self._keybind(slot.keybind, cx, cy_eff, sc, dim=True, alpha=kb_a)
-        text(self.fonts.ui, "SOON", cx, cy_eff + r_eff + 8 * sc, 11 * sc,
-             C(config.TEXT_FAINT, e), spacing=3, align="center")
-        if self._deny.get(slot.label):
-            _C.DrawRing((cx, cy_eff), r_eff, r_eff + 3 * sc, 0, 360, 64,
-                        _rgba(config.TEXT_DIM, 200 * self._deny[slot.label]))
 
     def _reticle(self, w: int, h: int, sc: float, t: float = 0.0, ov: dict | None = None) -> None:
         """High-contrast tactical reticle with obsidian outline, target-lock tint, and bow charge contraction."""
@@ -885,13 +917,102 @@ class BattleHUD:
         text(self.fonts.ui, sub, w / 2, h * 0.36 + 62 * sc, 17 * sc, C(config.TEXT_DIM), spacing=3, align="center")
         glow_line(w / 2, h * 0.36 + 94 * sc, 360 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.5)
 
-    def _icon(self, idx: int, cx: float, cy: float, r: float, sc: float, col) -> None:
+    def _draw_damage_numbers(self, w: int, h: int, sc: float, cam3d) -> None:
+        if not self._dmg_nums:
+            return
+        import pyray as rl
+        cp, ct = cam3d.position, cam3d.target
+        fx, fy, fz = ct.x - cp.x, ct.y - cp.y, ct.z - cp.z
+        for item in self._dmg_nums:
+            p = item["pos"]
+            if (p[0] - cp.x) * fx + (p[1] - cp.y) * fy + (p[2] - cp.z) * fz <= 0.2:
+                continue
+            sp = rl.get_world_to_screen(rl.Vector3(p[0], p[1], p[2]), cam3d)
+            if not (-60 <= sp.x <= w + 60 and -60 <= sp.y <= h + 60):
+                continue
+            u = item["age"] / max(1e-3, item["life"])
+            # Pop-in spring scale then silky fade out
+            pop = 1.0 + 0.42 * math.exp(-u * 11.0) * math.sin(min(1.0, u * 6.5) * math.pi)
+            alpha = min(1.0, u / 0.08) * (1.0 - max(0.0, (u - 0.58) / 0.42) ** 1.6)
+            if alpha <= 0.01:
+                continue
+            is_parry = bool(item.get("parry"))
+            if is_parry:
+                base_sz = 26.0 * sc * pop
+                col = (242, 254, 255)
+                glow = (120, 240, 255)
+            elif item["crit"]:
+                base_sz = 30.0 * sc * pop
+                col = (255, 252, 224)
+                glow = (125, 242, 255)
+            elif item["burn"]:
+                base_sz = 16.0 * sc * pop
+                col = (255, 198, 125)
+                glow = (255, 92, 28)
+            elif item["heavy"]:
+                base_sz = 26.0 * sc * pop
+                col = (255, 244, 192)
+                glow = config.GOLD
+            else:
+                base_sz = 19.0 * sc * pop
+                col = (242, 249, 255)
+                glow = (145, 215, 255)
+            glow_text(self.fonts.ui, item["text"], sp.x, sp.y, base_sz, C(col, alpha),
+                      C(glow, alpha), spacing=2 if is_parry else 1, align="center",
+                      strength=(0.95 if (item["crit"] or is_parry) else 0.55) * alpha)
+            if item.get("sub"):
+                text(self.fonts.ui, item["sub"], sp.x, sp.y + base_sz * 0.92, 10.5 * sc,
+                     C((180, 248, 255), alpha * 0.92), spacing=3, align="center")
+
+    def _draw_hit_arcs(self, w: int, h: int, sc: float) -> None:
+        if not self._hit_arcs:
+            return
+        from .camera import RETICLE_Y
+        cx, cy = w / 2, h * RETICLE_Y
+        _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+        for arc in self._hit_arcs:
+            u = arc["age"] / max(1e-3, arc["life"])
+            alpha = (1.0 - u) ** 1.45
+            if alpha <= 0.01:
+                continue
+            # rel_angle=0 points straight ahead (top = -90 deg in screen space); +right = clockwise
+            deg = -90.0 + math.degrees(arc["ang"])
+            span = 26.0 if arc["heavy"] else 20.0
+            r_in = (62.0 + 12.0 * u) * sc
+            r_out = r_in + (7.5 if arc["heavy"] else 5.0) * sc
+            col = (255, 72, 105) if arc["heavy"] else (255, 130, 148)
+            _C.DrawRing((cx, cy), r_in, r_out, deg - span, deg + span, 20, _rgba(col, 230 * alpha))
+            _C.DrawRing((cx, cy), r_in - 2.0 * sc, r_out + 2.0 * sc, deg - span * 0.65, deg + span * 0.65,
+                        16, _rgba((255, 225, 235), 140 * alpha))
+        _C.EndBlendMode()
+
+    def _draw_lock_reticle(self, w: int, h: int, sc: float, t: float, cam3d, lock_pos) -> None:
+        """Sleek translucent aqua-glass Frutiger Aero target lock-on ring on the locked opponent."""
+        import pyray as rl
+        cp, ct = cam3d.position, cam3d.target
+        if ((lock_pos[0] - cp.x) * (ct.x - cp.x) + (lock_pos[1] - cp.y) * (ct.y - cp.y)
+                + (lock_pos[2] - cp.z) * (ct.z - cp.z)) <= 0.3:
+            return
+        sp = rl.get_world_to_screen(rl.Vector3(lock_pos[0], lock_pos[1], lock_pos[2]), cam3d)
+        if not (0 <= sp.x <= w and 0 <= sp.y <= h):
+            return
+        pulse = 0.5 + 0.5 * math.sin(t * 5.2)
+        r = (17.0 + 2.2 * pulse) * sc
+        rot = (t * 68.0) % 360.0
+        _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+        _C.DrawRing((sp.x, sp.y), r - 1.6 * sc, r + 1.0 * sc, rot, rot + 72.0, 20, (125, 242, 255, 210))
+        _C.DrawRing((sp.x, sp.y), r - 1.6 * sc, r + 1.0 * sc, rot + 180.0, rot + 252.0, 20, (125, 242, 255, 210))
+        _C.DrawRing((sp.x, sp.y), r * 0.52 - 1.0 * sc, r * 0.52 + 0.8 * sc, 0.0, 360.0, 28, (240, 252, 255, 145))
+        _C.DrawCircleV((sp.x, sp.y), 2.4 * sc, (255, 248, 210, 235))
+        _C.EndBlendMode()
+
+    def _icon(self, label: str, cx: float, cy: float, r: float, sc: float, col) -> None:
         k = r * 0.42
         th = 3.5 * sc
-        if idx == 0:      # BASIC: twin slash
+        if label == "BASIC":      # twin slash
             for off in (-0.25, 0.25):
                 _C.DrawLineEx((cx - k + off * k, cy + k), (cx + k + off * k, cy - k), th, col)
-        elif idx == 1:    # SPECIAL: four-point star
+        elif label == "SPECIAL":  # four-point star
             pts = []
             for j in range(8):
                 a = -math.pi / 2 + j * math.pi / 4
@@ -899,14 +1020,10 @@ class BattleHUD:
                 pts.append((cx + math.cos(a) * rr, cy + math.sin(a) * rr))
             for j in range(8):
                 _C.DrawLineEx(pts[j], pts[(j + 1) % 8], th * 0.8, col)
-        elif idx == 3:    # DASH: double chevron
+        else:                     # DASH: double chevron
             for off in (-0.45, 0.25):
                 _C.DrawLineEx((cx + (off - 0.3) * k, cy - k * 0.7), (cx + (off + 0.3) * k, cy), th, col)
                 _C.DrawLineEx((cx + (off + 0.3) * k, cy), (cx + (off - 0.3) * k, cy + k * 0.7), th, col)
-        else:             # BLOCK: shield
-            for a, b in (((-0.8, -1), (0.8, -1)), ((-0.8, -1), (-0.8, 0)), ((0.8, -1), (0.8, 0)),
-                         ((-0.8, 0), (0, 1)), ((0.8, 0), (0, 1))):
-                _C.DrawLineEx((cx + a[0] * k, cy + a[1] * k), (cx + b[0] * k, cy + b[1] * k), th, col)
 
     def _keybind(self, label: str, cx: float, cy: float, sc: float, dim: bool = False, alpha: float = 1.0) -> None:
         if alpha <= 0.01:
@@ -922,7 +1039,19 @@ class BattleHUD:
     # result -------------------------------------------------------------------------
     def _draw_result(self, state: BattleState, w: int, h: int, sc: float, t: float, ov: dict | None = None) -> None:
         ov = ov or {}
-        _C.DrawRectangle(0, 0, w, h, (3, 3, 5, 170))
+        pt = float(ov.get("phase_t", 9.9)) if ov else 9.9
+        # During the first ~0.80 s K.O. slow-mo climax, flash a crisp 3D luminous "K.O." while the camera orbits!
+        if ov and pt < 0.80:
+            ko_u = pt / 0.80
+            ko_a = min(1.0, ko_u / 0.12) * (1.0 - max(0.0, (ko_u - 0.65) / 0.35))
+            if ko_a > 0.01:
+                sc_pop = 1.0 + 0.22 * math.exp(-ko_u * 6.0)
+                self._draw_3d_countdown("K.O.", w / 2, h * 0.36, 114 * sc * sc_pop, sc, alpha=ko_a)
+                glow_line(w / 2, h * 0.36 + 74 * sc, 320 * sc * (0.4 + 0.6 * ko_u),
+                          (120, 240, 255), config.GOLD, 0.9 * ko_a)
+            return
+        fade = 1.0 if not ov else min(1.0, max(0.0, (pt - 0.80) / 0.32))
+        _C.DrawRectangle(0, 0, w, h, (3, 5, 10, int(172 * fade)))
         verdict = ov.get("verdict")
         if verdict is not None:
             winner = state.attacker if verdict == "attacker" else state.defender
@@ -931,18 +1060,19 @@ class BattleHUD:
         player_won = winner is state.player
         title = "VICTORY" if player_won else "DEFEAT"
         col = side_color(winner.side) if winner is not None else config.GOLD
-        glow_text(self.fonts.ui, title, w / 2, h * 0.30, 96 * sc, C(config.TEXT), C(col), spacing=10)
+        glow_text(self.fonts.ui, title, w / 2, h * 0.30, 96 * sc, C(config.TEXT, fade), C(col, fade),
+                  spacing=10, strength=1.0 * fade)
         reason = (ov.get("reason") or "").upper() or {
             BattleResult.ATTACKER_WINS: "THE ATTACKER ELIMINATED THE DEFENDER",
             BattleResult.DEFENDER_WINS: "THE DEFENDER ELIMINATED THE ATTACKER",
             BattleResult.ATTACKER_TIMEOUT: "TIME UP   ·   THE ATTACKER TAKES THE SQUARE",
         }.get(state.result, "")
-        text(self.fonts.ui, reason, w / 2, h * 0.30 + 120 * sc, 20 * sc, C(config.TEXT_DIM), spacing=4, align="center")
-        a = 0.55 + 0.45 * math.sin(t * 3.0)
+        text(self.fonts.ui, reason, w / 2, h * 0.30 + 120 * sc, 20 * sc, C(config.TEXT_DIM, fade), spacing=4, align="center")
+        a = (0.55 + 0.45 * math.sin(t * 3.0)) * fade
         if ov.get("networked"):
             follow = "THE BATTLE IS OVER" if ov.get("forfeited") else "RETURNING TO THE BOARD"
         else:
             follow = "ENTER  REMATCH      ·      ESC  MENU"
         text(self.fonts.ui, follow, w / 2, h * 0.30 + 152 * sc, 15 * sc, C(config.TEXT_FAINT, a), spacing=4,
              align="center")
-        glow_line(w / 2, h * 0.52, 420 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)
+        glow_line(w / 2, h * 0.52, 420 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6 * fade)

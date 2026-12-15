@@ -75,7 +75,6 @@ class AbilitySlot:
     keybind: str
     cooldown: float
     remaining: float = 0.0
-    reserved: bool = False     # bound but not implemented yet (RMB block)
 
     @property
     def ready(self) -> bool:
@@ -86,7 +85,7 @@ class AbilitySlot:
         return 0.0 if self.cooldown <= 0 else max(0.0, min(1.0, self.remaining / self.cooldown))
 
     def try_trigger(self) -> bool:
-        if not self.ready or self.reserved:
+        if not self.ready:
             return False
         self.remaining = self.cooldown
         return True
@@ -138,12 +137,11 @@ class Pickup:
 
 
 def default_abilities() -> list[AbilitySlot]:
-    """Duel controls (CLAUDE.md 15.5, 17): LMB basic, E special, SHIFT dash,
-    Q ultimate (gauge); RMB block is bound and shown but reserved for later."""
+    """Duel controls: LMB basic, E special, SHIFT dash, Q ultimate (gauge).
+    Simultaneous attacks trigger Perfect Parry / Deflect."""
     return [
         AbilitySlot("BASIC", "LMB", data.COOLDOWN_BASIC),
         AbilitySlot("SPECIAL", "E", data.COOLDOWN_SPECIAL),
-        AbilitySlot("BLOCK", "RMB", 0.0, reserved=True),
         AbilitySlot("DASH", "SHIFT", data.COOLDOWN_DASH),
     ]
 

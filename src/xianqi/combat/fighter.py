@@ -95,7 +95,6 @@ class State(Enum):
     HELI = auto()
     WHIRL = auto()
     STUN = auto()
-    BLOCK = auto()
     RECOIL = auto()
     DEATH = auto()
     MISSILE = auto()               # Chariot ult (24): flies as a steerable missile
@@ -105,7 +104,7 @@ BASE_CLIP = {
     State.IDLE: "Anim_Idle", State.RUN: "Anim_Run", State.AIRBORNE: "Anim_Air_Idle", State.DASH: "Anim_Dash",
     State.CLIMB: "Anim_Climb", State.ULT_CAST: "Anim_Ult_Cast", State.ULT_TARGET: "Anim_Idle",
     State.AIM: "Anim_Aim_Hold", State.SHOOT: "Anim_Bow_Shoot", State.PLUNGE: "Anim_Special_Plunge",
-    State.HELI: "Anim_Heli_Spin", State.WHIRL: "Anim_Chain_Whirl", State.BLOCK: "Anim_Block_Hold",
+    State.HELI: "Anim_Heli_Spin", State.WHIRL: "Anim_Chain_Whirl",
     State.RECOIL: "Anim_HitStop_Recoil", State.DEATH: "Anim_Shatter_Death", State.MISSILE: "Anim_Special_Plunge",
 }
 SPECIAL_CLIP = {"pawn": "Anim_Special_Spiral", "spear": "Anim_Special_Plunge", "gspear": "Anim_Combo_4", "kanabo": "Anim_Special_Upswing", "guandao": "Anim_Ult_Cast",
@@ -158,14 +157,12 @@ class Intent:
     light_held: bool = False    # LMB held (crossbow charge)
     special: bool = False       # E
     heavy: bool = False         # Q ultimate
-    block: bool = False         # RMB (reserved)
     dash: bool = False          # SHIFT
     jump: bool = False          # SPACE
     face_yaw: float | None = None
     aim: tuple | None = None    # world point under the crosshair
 
 
-BLOCK_ENABLED = False
 STATE_LIST = list(State)
 
 
@@ -242,6 +239,11 @@ class Fighter:
     step_visual_x: float = 0.0      # smoothed visual offset across step-ups & ledge vaults
     step_visual_y: float = 0.0
     step_visual_z: float = 0.0
+    attack_clock: float = 0.0       # monotonic local fighter clock for simultaneous parry timing
+    attack_started_at: float = -9.0 # timestamp when the current offensive swing began
+    counter_buff_t: float = 0.0     # post-parry counter-attack damage window (+25% dmg)
+    parry_flash_t: float = 0.0      # brief incandescent steel blade flash right on parry/deflect
+    telegraph_emitted: bool = False # whether the current heavy/special/ult windup emitted its glint
 
     @property
     def visual_position(self) -> tuple[float, float, float]:
@@ -430,6 +432,46 @@ class Fighter:
         f = self.frame
         return any(a <= f <= b for a, b in self.windows())
 
+    def is_parry_strike(self) -> bool:
+        """True when executing a weapon/melee strike eligible for simultaneous Perfect Parry / Deflect."""
+        if self.hitstop > 0.0 or self.state == State.DEATH:
+            return False
+        if self.kit.kit in ("cannon", "crossbow"):
+            return False
+        if self.state in (State.PLUNGE, State.WHIRL):
+            return True
+        if self.state not in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
+            return False
+        w = self.windows()
+        if not w:
+            return True
+        f = self.frame
+        return (w[0][0] - 5.0) <= f <= (w[-1][1] + 2.0)
+
+    def parry_reach(self) -> float:
+        """Approximate horizontal engagement reach (m) for simultaneous blade clash detection."""
+        k = self.kit.kit
+        base = 2.6
+        if k == "queen":
+            base = 4.2
+        elif k == "chains":
+            base = 3.6
+        elif k in data.SPEAR_KITS:
+            base = 3.2
+        elif k == "pawn":
+            base = 2.6
+        return base * self.rig.scale * (1.18 if self.state == State.SPECIAL else 1.0)
+
+    def telegraph_kind(self) -> str | None:
+        """Return 'ult' or 'heavy' during wind-up of high-impact strikes (for attack glint cues)."""
+        if self.state == State.ULT_CAST:
+            return "ult"
+        if self.state == State.SPECIAL:
+            return "heavy"
+        if self.state == State.ATTACK and self.is_finisher() and self.kit.kit not in ("cannon", "crossbow"):
+            return "heavy"
+        return None
+
     def melee(self) -> bool:
         """Does the current attack hit with the weapon itself?"""
         k = self.kit.kit
@@ -490,6 +532,9 @@ class Fighter:
         self.state_time = 0.0
         self.hit_targets.clear()
         self.windows_seen.clear()
+        self.telegraph_emitted = False
+        if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.PLUNGE, State.WHIRL, State.ULT_CAST):
+            self.attack_started_at = self.attack_clock
         if st not in (State.IDLE, State.RUN, State.AIRBORNE):
             self.bow_pending = False
             self.bow_press_t = 0.0
@@ -504,7 +549,7 @@ class Fighter:
             self.events.append(("enter", st, None))
             return
         if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST, State.ULT_TARGET,
-                  State.AIM, State.SHOOT, State.BLOCK) and self.view_yaw is not None:
+                  State.AIM, State.SHOOT) and self.view_yaw is not None:
             self.yaw = self.view_yaw
             self.rig.yaw = self.view_yaw
         speed = 1.0
@@ -619,6 +664,9 @@ class Fighter:
     # -- per frame -------------------------------------------------------------------------------
     def update(self, dt: float, intent: Intent, opponent: "Fighter | None") -> None:
         self.events.clear()
+        self.attack_clock += dt
+        self.counter_buff_t = max(0.0, self.counter_buff_t - dt)
+        self.parry_flash_t = max(0.0, self.parry_flash_t - dt * 2.4)
         self.jump_buffer = JUMP_BUFFER if intent.jump else max(0.0, self.jump_buffer - dt)
         self.buf_light = max(0.0, self.buf_light - dt)
         self.buf_special = max(0.0, self.buf_special - dt)
@@ -691,9 +739,9 @@ class Fighter:
             return
         if st == State.PLUNGE:
             return
-        # Turn back straight toward the camera facing when attacking, aiming/shooting bow, or blocking
+        # Turn back straight toward the camera facing when attacking or aiming/shooting bow
         if st in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL, State.ULT_CAST, State.ULT_TARGET,
-                  State.AIM, State.SHOOT, State.BLOCK):
+                  State.AIM, State.SHOOT):
             if intent.face_yaw is not None:
                 self.yaw = intent.face_yaw + self.magnet_offset()      # (30) melee magnetism
                 self.rig.yaw = self.yaw
@@ -986,10 +1034,6 @@ class Fighter:
                 self.enter(State.AIRBORNE)
             return
         self.air_jumps = 0
-        if it.block and BLOCK_ENABLED:
-            if st != State.BLOCK:
-                self.enter(State.BLOCK)
-            return
         if moving:
             if st != State.RUN:
                 self.enter(State.RUN)
@@ -1263,7 +1307,7 @@ class Fighter:
         else:
             moving = length((it.move[0], 0.0, it.move[1])) > 0.1
             m = norm((it.move[0], 0.0, it.move[1])) if moving else (0.0, 0.0, 0.0)
-            controllable = st not in (State.RECOIL, State.DEATH, State.BLOCK) and self.stun <= 0.0 \
+            controllable = st not in (State.RECOIL, State.DEATH) and self.stun <= 0.0 \
                 and self.knock_t <= 0.0
             hs = math.hypot(vx, vz)
             if moving and controllable and hs > 0.05 and (vx * m[0] + vz * m[2]) / hs < -0.5:
@@ -1465,6 +1509,13 @@ class Fighter:
             self._dragon_blade(dt)
         self.rig.chain_mode = "whirl" if self.state == State.WHIRL else (
             "swing" if self.state in (State.ATTACK, State.AIR_ATTACK, State.ULT_CAST) else "idle")
+        # Diegetic weapon-edge parry/counter glow (replaces text banners!)
+        c_glow = min(0.72, self.counter_buff_t * 0.65) if self.counter_buff_t > 0.0 else 0.0
+        self.rig.parry_glow = max(self.parry_flash_t * 1.25, c_glow)
+        self.rig.parry_color = (1.0, 0.94, 0.72) if self.parry_flash_t > 0.25 else (0.76, 0.96, 1.0)
+        ik_ok = (self.terrain is not None and not self.airborne
+                 and self.state not in (State.CLIMB, State.DEATH, State.MISSILE, State.PLUNGE, State.HELI, State.DASH))
+        self.rig.foot_ik_terrain = self.terrain if ik_ok else None
         self.rig.update_pose(dt)
         self.rig.update_attachments(dt)
 

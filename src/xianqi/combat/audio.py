@@ -157,6 +157,126 @@ def _dash(rng, pitch):
     return out
 
 
+def _parry_chime(rng, pitch):
+    """Dreamy Frutiger Aero crystalline glass-bell parry/deflect chime + metallic sparkle."""
+    dur = 0.72
+    n = int(SAMPLE_RATE * dur)
+    nz = _Noise(rng)
+    # Luminous crystalline chord (E6 + B6 + E7 + shimmering air harmonic)
+    partials = [
+        (1318.5 * pitch, 1.00, 4.8),
+        (1975.5 * pitch, 0.72, 6.2),
+        (2637.0 * pitch, 0.52, 8.0),
+        (3951.1 * pitch, 0.32, 11.5),
+        (5274.0 * pitch, 0.18, 15.0),
+    ]
+    out = []
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Soft attack (4 ms) + shimmering crystal sustain
+        env = min(1.0, t / 0.004)
+        s = sum(a * math.exp(-d * t) * math.sin(2.0 * math.pi * f * t) for f, a, d in partials)
+        sparkle = nz.low(6200.0) * 0.55 * math.exp(-t * 42.0)
+        # Subtle glassy stereo shimmer tremolo
+        shimmer = 0.88 + 0.12 * math.sin(2.0 * math.pi * 11.0 * t)
+        out.append((s * shimmer * 0.42 + sparkle) * env)
+    return out
+
+
+def _telegraph(rng, pitch, ult: bool):
+    """Crisp rising weapon-glint warning sting (pearl-gold heavy vs deep crimson ult)."""
+    dur = 0.24 if ult else 0.16
+    n = int(SAMPLE_RATE * dur)
+    f0, f1 = (540.0, 1680.0) if ult else (1240.0, 2780.0)
+    ph, ph2, out = 0.0, 0.0, []
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = t / dur
+        f = (f0 + (f1 - f0) * (u ** 1.4)) * pitch
+        ph += 2.0 * math.pi * f / SAMPLE_RATE
+        ph2 += 2.0 * math.pi * (f * 1.5) / SAMPLE_RATE
+        env = math.sin(math.pi * u) ** 1.1
+        sub = math.sin(2.0 * math.pi * 110.0 * t) * 0.45 * math.exp(-t * 7.0) if ult else 0.0
+        out.append((math.sin(ph) * 0.55 + math.sin(ph2) * 0.28) * env + sub)
+    return out
+
+
+def _armor_hit(rng, pitch):
+    """Metallic steel-on-armor plate impact resonance layered on armored targets."""
+    dur = 0.28
+    n = int(SAMPLE_RATE * dur)
+    nz = _Noise(rng)
+    partials = [(460.0 * pitch, 0.9, 18.0), (925.0 * pitch, 0.65, 22.0),
+                (1610.0 * pitch, 0.48, 28.0), (2890.0 * pitch, 0.28, 36.0)]
+    out = []
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        ring = sum(a * math.exp(-d * t) * math.sin(2.0 * math.pi * f * t) for f, a, d in partials)
+        clack = nz.low(3400.0) * 1.8 * math.exp(-t * 95.0)
+        out.append(ring * 0.45 + clack * 0.5)
+    return out
+
+
+def _step_surface(rng, pitch, surface: str):
+    """Biome-matched footstep synthesis: wet stone (Sea), volcanic rock (Lava), sky marble (Sky)."""
+    dur = 0.13 if surface == "wet" else 0.11
+    n = int(SAMPLE_RATE * dur)
+    nz = _Noise(rng)
+    ph, out = 0.0, []
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        if surface == "wet":
+            ph += 2.0 * math.pi * (120.0 * pitch) / SAMPLE_RATE
+            tap = math.sin(ph) * math.exp(-t * 52.0) * 0.65
+            splash = nz.low(4600.0) * 2.4 * math.exp(-t * 32.0) * (0.4 + 0.6 * min(1.0, t / 0.018))
+            out.append(tap + splash * 0.55)
+        elif surface == "rock":
+            ph += 2.0 * math.pi * (88.0 * pitch) * (1.0 + 0.4 * math.exp(-t * 50.0)) / SAMPLE_RATE
+            thud = math.sin(ph) * math.exp(-t * 42.0) * 0.85
+            grit = nz.low(2100.0) * 2.2 * math.exp(-t * 48.0)
+            out.append(thud + grit * 0.55)
+        else:  # sky marble: crisp glassy tap with subtle bright overtone
+            ph += 2.0 * math.pi * (195.0 * pitch) / SAMPLE_RATE
+            tap = math.sin(ph) * math.exp(-t * 60.0) * 0.6
+            chime = math.sin(2.0 * math.pi * 1420.0 * pitch * t) * math.exp(-t * 78.0) * 0.28
+            click = nz.low(4200.0) * 1.4 * math.exp(-t * 150.0)
+            out.append(tap + chime + click * 0.45)
+    return out
+
+
+def _heartbeat(rng, pitch):
+    """Low-HP tension double lub-dub heartbeat."""
+    dur = 0.48
+    n = int(SAMPLE_RATE * dur)
+    out = []
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        lub = math.sin(2.0 * math.pi * (54.0 * pitch) * t) * math.exp(-t * 18.0) * min(1.0, t / 0.012)
+        t2 = max(0.0, t - 0.16)
+        dub = (math.sin(2.0 * math.pi * (44.0 * pitch) * t2) * math.exp(-t2 * 22.0) * min(1.0, t2 / 0.012)
+               if t >= 0.16 else 0.0)
+        out.append(lub * 0.95 + dub * 0.72)
+    return out
+
+
+def _ko_boom(rng, pitch):
+    """Cinematic K.O. slow-mo impact bass drop + airy crystalline shatter ring."""
+    dur = 1.05
+    n = int(SAMPLE_RATE * dur)
+    nz = _Noise(rng)
+    ph, out = 0.0, []
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f = (92.0 - 56.0 * min(1.0, t / 0.55)) * pitch
+        ph += 2.0 * math.pi * max(28.0, f) / SAMPLE_RATE
+        sub = math.sin(ph) * math.exp(-t * 3.1) * min(1.0, t / 0.008)
+        glass = (math.sin(2.0 * math.pi * 1760.0 * pitch * t) * 0.25
+                 + math.sin(2.0 * math.pi * 2637.0 * pitch * t) * 0.16) * math.exp(-t * 5.2)
+        air = nz.low(1600.0) * 1.4 * math.exp(-t * 9.0)
+        out.append(sub * 0.95 + glass + air * 0.35)
+    return out
+
+
 class DuelSound:
     """All duel sound effects. `play(name, volume)` picks a variant and a free alias."""
 
@@ -168,8 +288,21 @@ class DuelSound:
         "jump": (lambda rng, v: _jump(rng, 1.0 + 0.08 * v), 2),
         "land": (lambda rng, v: _land(rng, 1.0 + 0.1 * v), 2),
         "dash": (lambda rng, v: _dash(rng, 1.0 + 0.1 * v), 2),
+        "parry_chime": (lambda rng, v: _parry_chime(rng, 0.97 + 0.05 * v), 3),
+        "telegraph": (lambda rng, v: _telegraph(rng, 0.96 + 0.06 * v, False), 2),
+        "telegraph_ult": (lambda rng, v: _telegraph(rng, 0.96 + 0.06 * v, True), 2),
+        "armor_hit": (lambda rng, v: _armor_hit(rng, 0.94 + 0.07 * v), 3),
+        "step_wet": (lambda rng, v: _step_surface(rng, 0.94 + 0.07 * v, "wet"), 3),
+        "step_rock": (lambda rng, v: _step_surface(rng, 0.94 + 0.07 * v, "rock"), 3),
+        "step_marble": (lambda rng, v: _step_surface(rng, 0.94 + 0.07 * v, "marble"), 3),
+        "heartbeat": (lambda rng, v: _heartbeat(rng, 0.98 + 0.04 * v), 2),
+        "ko_boom": (lambda rng, v: _ko_boom(rng, 0.97 + 0.05 * v), 2),
     }
-    BASE_VOLUME = {"clang": 0.9, "hit": 0.85, "hit_heavy": 1.0, "step": 0.30, "jump": 0.45, "land": 0.55, "dash": 0.55}
+    BASE_VOLUME = {
+        "clang": 0.9, "hit": 0.85, "hit_heavy": 1.0, "step": 0.30, "jump": 0.45, "land": 0.55, "dash": 0.55,
+        "parry_chime": 0.78, "telegraph": 0.45, "telegraph_ult": 0.62, "armor_hit": 0.58,
+        "step_wet": 0.34, "step_rock": 0.34, "step_marble": 0.30, "heartbeat": 0.52, "ko_boom": 0.88,
+    }
     # (30) recorded samples (file glob in assets/sounds) and their baseline-balanced mix volumes
     FILES = {"step": ("step_dry_0*.wav", 0.45), "hit": ("hit_body_0*.wav", 0.94),
              "hit_heavy": ("hit_heavy_body_0*.wav", 1.0), "land": ("land_thud_0*.wav", 0.95),
