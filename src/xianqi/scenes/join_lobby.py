@@ -211,7 +211,8 @@ class JoinLobbyScene(BackdropScene):
                           token=start_msg.get("token") if isinstance(start_msg.get("token"), str) else "",
                           unrestricted=bool(start_msg.get("unrestricted", True)),
                           local_side=guest_side,
-                          piece_style=P.clean_piece_style(start_msg.get("piece_style")))
+                          piece_style=P.clean_piece_style(start_msg.get("piece_style")),
+                          timer_minutes=P.clean_timer_minutes(start_msg.get("timer_minutes", 0)))
         link.feed(rest)
         self.app.note_battle_env(link.env)
         self.handed_off = True
@@ -248,11 +249,15 @@ class JoinLobbyScene(BackdropScene):
             ps_is_icon = getattr(lobby, "piece_style", "text") == "icon"
             ps_lbl = "ICONS" if ps_is_icon else "TEXT"
             ps_col = (150, 232, 255, 255) if ps_is_icon else INLAY_BRASS
+            tm_min = P.clean_timer_minutes(getattr(lobby, "timer_minutes", 0))
+            tm_lbl = f"TIMER {tm_min}M" if tm_min > 0 else "NO TIMER"
+            tm_col = config.GOLD if tm_min > 0 else config.TEXT_DIM
 
             tags = [
                 (env_key.upper(), env_col),
                 (mode_lbl, mode_col),
                 (ps_lbl, ps_col),
+                (tm_lbl, tm_col),
                 (you_lbl, you_col),
             ]
             # Flow tags cleanly across 1 or 2 rows so there is never text spaghetti or overflow
@@ -326,6 +331,7 @@ class JoinLobbyScene(BackdropScene):
                                 self.app.set_env(target_env)
                         if getattr(lob, "piece_style", ""):
                             self.app.assets.set_piece_style(lob.piece_style)
+                        self.session.timer_minutes = P.clean_timer_minutes(getattr(lob, "timer_minutes", 0))
                         break
 
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
@@ -483,7 +489,7 @@ class JoinLobbyScene(BackdropScene):
         self.connect_btn.draw(f)
 
         sy = top + 254 * sc
-        st_card = rl.Rectangle(right, sy, rw, 134 * sc)
+        st_card = rl.Rectangle(right, sy, rw, 148 * sc)
         st_acc = accent if (self.session is not None and self.session.state == "joined") else INLAY_BRASS
         draw_aero_panel(st_card, alpha=0.86, accent=st_acc, tint="wood", radius_px=12.0 * sc)
         pad = 18 * sc
@@ -493,10 +499,14 @@ class JoinLobbyScene(BackdropScene):
             s_label = "RED" if is_red else "BLACK"
             s_col = config.RED_ACCENT if is_red else config.CYAN_ACCENT
             host_up = (self.session.host_name or "HOST").upper()
-            glow_text(f, f"JOINED {host_up}", right + pad, sy + 42 * sc, 16 * sc,
+            tm_min = P.clean_timer_minutes(getattr(self.session, "timer_minutes", 0))
+            tm_txt = f"TIMER: {P.format_timer_label(tm_min)}"
+            tm_col = config.GOLD if tm_min > 0 else config.TEXT_DIM
+            glow_text(f, f"JOINED {host_up}", right + pad, sy + 40 * sc, 16 * sc,
                       C(config.TEXT), C(s_col), spacing=1.2, align="left", strength=0.6)
-            text(f, f"COMMANDING {s_label}", right + pad, sy + 72 * sc, 12 * sc, C(s_col), spacing=1.0)
-            text(f, "WAITING FOR HOST...", right + pad, sy + 96 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1.0)
+            text(f, f"COMMANDING {s_label}", right + pad, sy + 68 * sc, 12 * sc, C(s_col), spacing=1.0)
+            text(f, tm_txt, right + pad, sy + 92 * sc, 11.5 * sc, C(tm_col), spacing=1.0)
+            text(f, "WAITING FOR HOST...", right + pad, sy + 114 * sc, 11 * sc, C(config.TEXT_FAINT), spacing=1.0)
         elif self.status:
             cy = sy + 44 * sc
             for ln in wrap_text(f, self.status, 12 * sc, rw - pad * 2, 1.0):

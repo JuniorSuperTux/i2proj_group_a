@@ -63,6 +63,7 @@ class LobbyInfo:
     unrestricted: bool = True
     host_side: int = 0
     piece_style: str = "text"
+    timer_minutes: int = 0
 
     @property
     def joinable(self) -> bool:
@@ -71,7 +72,8 @@ class LobbyInfo:
 
 class LobbyBeacon:
     def __init__(self, name: str, game_port: int, discovery_port: int = config.DISCOVERY_PORT,
-                 unrestricted: bool = True, host_side: int = 0, piece_style: str = "text") -> None:
+                 unrestricted: bool = True, host_side: int = 0, piece_style: str = "text",
+                 timer_minutes: int = 0) -> None:
         self.lobby_id = uuid.uuid4().hex[:10]
         self.name = P.clean_name(name)
         self.game_port = game_port
@@ -82,6 +84,7 @@ class LobbyBeacon:
         self.unrestricted = bool(unrestricted)
         self.host_side = int(host_side)
         self.piece_style = P.clean_piece_style(piece_style)
+        self.timer_minutes = P.clean_timer_minutes(timer_minutes)
         self._targets = broadcast_targets()
         self._next = 0.0
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -102,6 +105,7 @@ class LobbyBeacon:
                 "unrestricted": self.unrestricted,
                 "host_side": self.host_side,
                 "piece_style": self.piece_style,
+                "timer_minutes": self.timer_minutes,
             },
             separators=(",", ":"),
             ensure_ascii=False,
@@ -188,6 +192,7 @@ class LobbyBrowser:
             unrestricted=bool(msg.get("unrestricted", True)),
             host_side=int(msg.get("host_side", 0)) if str(msg.get("host_side", 0)).isdigit() else 0,
             piece_style=P.clean_piece_style(msg.get("piece_style")),
+            timer_minutes=P.clean_timer_minutes(msg.get("timer_minutes", 0)),
         )
 
     def close(self) -> None:

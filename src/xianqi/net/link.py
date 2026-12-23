@@ -85,9 +85,12 @@ class MatchLink:
     online = False
 
     def __init__(self, local_sides: set[Side], names: dict[Side, str], start_fen: str = START_FEN,
-                 unrestricted: bool = True, piece_style: str = "text") -> None:
+                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0) -> None:
         self.unrestricted = bool(unrestricted)
         self.piece_style = P.clean_piece_style(piece_style)
+        self.timer_minutes = P.clean_timer_minutes(timer_minutes)
+        self.clock_remaining: dict[Side, float] = self._fresh_clock()
+        self._clock_sync_t: float = 0.0
         self.match = Match(start_fen=start_fen, unrestricted=self.unrestricted)
         self.local_sides = frozenset(local_sides)
         self.names = dict(names)
@@ -97,6 +100,50 @@ class MatchLink:
         self.duel: Optional[DuelInfo] = None
         self.duel_inbox: list[dict] = []
         self.awaiting_duel = False
+
+    def _fresh_clock(self) -> dict[Side, float]:
+        secs = float(self.timer_minutes * 60)
+        return {Side.RED: secs, Side.BLACK: secs}
+
+    @property
+    def clock_enabled(self) -> bool:
+        return self.timer_minutes > 0
+
+    def _clock_pair(self) -> Optional[tuple[float, float]]:
+        if not self.clock_enabled:
+            return None
+        return (self.clock_remaining[Side.RED], self.clock_remaining[Side.BLACK])
+
+    def _apply_clock_pair(self, pair) -> None:
+        if not self.clock_enabled or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return
+        max_s = float(self.timer_minutes * 60)
+        self.clock_remaining[Side.RED] = P.finite(pair[0], self.clock_remaining[Side.RED], 0.0, max_s)
+        self.clock_remaining[Side.BLACK] = P.finite(pair[1], self.clock_remaining[Side.BLACK], 0.0, max_s)
+
+    def tick_clock(self, dt: float, board_active: bool) -> Optional[Side]:
+        """Advance the active side's chess clock when the board is live and idle of animations."""
+        if not self.clock_enabled or self.match.over or not board_active or dt <= 0.0:
+            return None
+        side = self.match.turn
+        if self.is_authority:
+            self.clock_remaining[side] = max(0.0, self.clock_remaining[side] - dt)
+            if self.clock_remaining[side] <= 0.0:
+                self.match.forfeit(side, f"{side.label} ran out of time")
+                self._on_authoritative_timeout(side)
+                self._emit("timeout", side=side)
+                return side
+            self._on_authoritative_clock_tick(dt, side)
+        else:
+            # Smooth local countdown between host syncs; host authority decides exact 0.0 flag.
+            self.clock_remaining[side] = max(0.05, self.clock_remaining[side] - dt)
+        return None
+
+    def _on_authoritative_timeout(self, loser: Side) -> None:
+        pass
+
+    def _on_authoritative_clock_tick(self, dt: float, active_side: Side) -> None:
+        pass
 
     # -- queries ----------------------------------------------------------
     def can_move(self, side: Side) -> bool:
@@ -198,9 +245,9 @@ class MatchLink:
 
 class LocalLink(MatchLink):
     def __init__(self, names: Optional[dict[Side, str]] = None, env: str = "sea",
-                 unrestricted: bool = True, piece_style: str = "text") -> None:
+                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0) -> None:
         super().__init__({Side.RED, Side.BLACK}, names or {Side.RED: "Red", Side.BLACK: "Black"},
-                         unrestricted=unrestricted, piece_style=piece_style)
+                         unrestricted=unrestricted, piece_style=piece_style, timer_minutes=timer_minutes)
         self.env = Env.parse(env)
 
     def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
@@ -212,6 +259,7 @@ class LocalLink(MatchLink):
 
     def request_rematch(self) -> None:
         self.match = Match(unrestricted=self.unrestricted)
+        self.clock_remaining = self._fresh_clock()
         self._emit("new_game")
 
 
@@ -219,9 +267,9 @@ class _NetLink(MatchLink):
     online = True
 
     def __init__(self, session, local_side: Side, names: dict[Side, str], start_fen: str, moves: list[str],
-                 unrestricted: bool = True, piece_style: str = "text") -> None:
+                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0) -> None:
         super().__init__({local_side}, names, start_fen=start_fen, unrestricted=unrestricted,
-                         piece_style=piece_style)
+                         piece_style=piece_style, timer_minutes=timer_minutes)
         self.session = session
         self.local_side = local_side
         self.peer_left_reason = ""
@@ -313,9 +361,9 @@ class HostLink(_NetLink):
 
     def __init__(self, session: HostSession, beacon: Optional[LobbyBeacon], names: dict[Side, str],
                  env: str = "sea", unrestricted: bool = True, host_side: Side = Side.RED,
-                 piece_style: str = "text") -> None:
+                 piece_style: str = "text", timer_minutes: int = 0) -> None:
         super().__init__(session, host_side, names, START_FEN, [], unrestricted=unrestricted,
-                         piece_style=piece_style)
+                         piece_style=piece_style, timer_minutes=timer_minutes)
         self.env = Env.parse(env)
         self.beacon = beacon
         self.token = secrets.token_hex(8)
@@ -325,11 +373,25 @@ class HostLink(_NetLink):
         if beacon is not None:
             beacon.players = 2
             beacon.state = "in_game"
+            beacon.timer_minutes = self.timer_minutes
         guest_side = host_side.opponent
         session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
                              unrestricted=self.unrestricted, guest_side=guest_side.value,
-                             piece_style=self.piece_style))
+                             piece_style=self.piece_style, timer_minutes=self.timer_minutes))
         session.flush()
+
+    def _on_authoritative_timeout(self, loser: Side) -> None:
+        self.session.send(P.timeout(loser.value, self.clock_remaining[Side.RED], self.clock_remaining[Side.BLACK]))
+        self.session.flush()
+
+    def _on_authoritative_clock_tick(self, dt: float, active_side: Side) -> None:
+        self._clock_sync_t += dt
+        if self._clock_sync_t >= 0.65:
+            self._clock_sync_t = 0.0
+            self.session.send(
+                P.clock_sync(self.clock_remaining[Side.RED], self.clock_remaining[Side.BLACK], active_side.value),
+                reliable=False,
+            )
 
     @property
     def is_authority(self) -> bool:
@@ -342,7 +404,7 @@ class HostLink(_NetLink):
             return self._begin_duel(code)
         rec = self._apply_local(code, drop)
         if rec is not None:
-            self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+            self.session.send(P.move(rec.code, rec.ply, self.match.state_hash(), clock=self._clock_pair()))
             self.session.flush()
         return rec
 
@@ -373,7 +435,7 @@ class HostLink(_NetLink):
             log.error("duel result %s rejected: %s", code, exc)
             return None
         self.session.send(P.duel_end(d.duel_id, "attacker" if attacker_won else "defender", reason))
-        self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+        self.session.send(P.move(rec.code, rec.ply, self.match.state_hash(), clock=self._clock_pair()))
         self.session.flush()
         self._emit("move", rec)
         return rec
@@ -387,6 +449,8 @@ class HostLink(_NetLink):
 
     def _start_new_game(self) -> None:
         self.match = Match(unrestricted=self.unrestricted)
+        self.clock_remaining = self._fresh_clock()
+        self._clock_sync_t = 0.0
         self.duel = None
         self.duel_inbox.clear()
         self.duel_peer_lost_at = None
@@ -394,7 +458,7 @@ class HostLink(_NetLink):
         guest_side = self.local_side.opponent
         self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
                                   unrestricted=self.unrestricted, guest_side=guest_side.value,
-                                  piece_style=self.piece_style))
+                                  piece_style=self.piece_style, timer_minutes=self.timer_minutes))
         self.session.flush()
         self._emit("new_game")
 
@@ -424,7 +488,7 @@ class HostLink(_NetLink):
         if valid_token and (self.duel_peer_lost_at is not None or self.duel is not None):
             self.duel_peer_lost_at = None
             self.duel_reconnected = True
-            self.session.send(P.sync(*self._sync_payload()))
+            self.session.send(P.sync(*self._sync_payload(), clock=self._clock_pair()))
             if self.duel is not None:
                 d = self.duel
                 self.session.send(P.duel_start(d.duel_id, d.code, d.ply, d.seed, d.env))
@@ -459,13 +523,13 @@ class HostLink(_NetLink):
                 except (IllegalMove, ValueError) as exc:
                     reason = str(exc)
             if rec is None:
-                self.session.send(P.move_reject(reason, *self._sync_payload()))
+                self.session.send(P.move_reject(reason, *self._sync_payload(), clock=self._clock_pair()))
                 return
             self._emit("move", rec)
-            self.session.send(P.move(rec.code, rec.ply, self.match.state_hash()))
+            self.session.send(P.move(rec.code, rec.ply, self.match.state_hash(), clock=self._clock_pair()))
             self.session.flush()
         elif t == P.T.SYNC_REQ:
-            self.session.send(P.sync(*self._sync_payload()))
+            self.session.send(P.sync(*self._sync_payload(), clock=self._clock_pair()))
         elif t == P.T.REMATCH_REQ:
             if self.rematch_requested:
                 self._start_new_game()
@@ -490,9 +554,9 @@ class ClientLink(_NetLink):
 
     def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str],
                  env: str = "sea", token: str = "", unrestricted: bool = True,
-                 local_side: Side = Side.BLACK, piece_style: str = "text") -> None:
+                 local_side: Side = Side.BLACK, piece_style: str = "text", timer_minutes: int = 0) -> None:
         super().__init__(session, local_side, names, start_fen, moves, unrestricted=unrestricted,
-                         piece_style=piece_style)
+                         piece_style=piece_style, timer_minutes=timer_minutes)
         self.env = Env.parse(env)
         self.token = token
         self._pending: dict[int, str] = {}  # ply -> move string awaiting host ack
@@ -586,6 +650,8 @@ class ClientLink(_NetLink):
         if self._handle_common(msg):
             return
         if t == P.T.MOVE:
+            if "clock" in msg:
+                self._apply_clock_pair(msg.get("clock"))
             ply = msg.get("ply")
             mv = msg.get("mv")
             if not isinstance(ply, int):
@@ -612,11 +678,27 @@ class ClientLink(_NetLink):
             if ply == self.match.ply - 1 and not self._pending and msg.get("hash") != self.match.state_hash():
                 log.warning("state hash mismatch at ply %s; requesting sync", ply)
                 self.session.send(P.simple(P.T.SYNC_REQ))
+        elif t == P.T.CLOCK:
+            self._apply_clock_pair((msg.get("r"), msg.get("b")))
+        elif t == P.T.TIMEOUT:
+            self._apply_clock_pair((msg.get("r"), msg.get("b")))
+            try:
+                loser = Side(int(msg.get("loser", 0)))
+            except (ValueError, TypeError):
+                return
+            self.clock_remaining[loser] = 0.0
+            if not self.match.over:
+                self.match.forfeit(loser, f"{loser.label} ran out of time")
+                self._emit("timeout", side=loser)
         elif t == P.T.MOVE_REJECT:
             self.awaiting_duel = False
+            if "clock" in msg:
+                self._apply_clock_pair(msg.get("clock"))
             self._resync(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])),
                          f"Move rejected: {str(msg.get('reason', ''))[:60]}")
         elif t == P.T.SYNC:
+            if "clock" in msg:
+                self._apply_clock_pair(msg.get("clock"))
             self._resync(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])), "")
         elif t == P.T.START:
             self._pending.clear()
@@ -637,6 +719,9 @@ class ClientLink(_NetLink):
                     pass
             if "piece_style" in msg:
                 self.piece_style = P.clean_piece_style(msg["piece_style"])
+            if "timer_minutes" in msg:
+                self.timer_minutes = P.clean_timer_minutes(msg["timer_minutes"])
+            self.clock_remaining = self._fresh_clock()
             self._reset(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])))
             self._emit("new_game")
         elif t == P.T.REMATCH_REQ:

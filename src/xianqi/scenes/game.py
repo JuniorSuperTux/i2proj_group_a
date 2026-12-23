@@ -26,6 +26,7 @@ from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
 from ..combat.audio import sfx
 from ..render.atmosphere import apply_lightning_mood, get_atmosphere, get_board_atmosphere, get_board_lights, lerp_atmosphere
+from ..render.board_clock import BoardClockView, board_target_x, clock_anchor_xz
 from ..render.board_view import BoardView
 from ..render.environment import Env
 from ..render.rain import draw_sea_board_rain, sea_lightning_state
@@ -70,6 +71,7 @@ class GameScene(Scene):
         self.link = link
         self.env = getattr(link, "env", Env.SEA)
         self.view = BoardView(self.env)
+        self._clock_view = BoardClockView(self.env)
         self.toasts = Toasts()
         self.selected: Optional[tuple] = None
         self.targets: list = []
@@ -90,9 +92,9 @@ class GameScene(Scene):
 
         local = link.local_sides
         self.view_side = Side.BLACK if local == frozenset({Side.BLACK}) else Side.RED
-        self.camera = OrbitCamera(target=(layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z),
+        self.camera = OrbitCamera(target=(self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z),
                                   yaw=self._yaw_for(self.view_side), pitch=1.30, dist=23.0, fovy=40.0)
-        self.camera.set_goal(pitch=BOARD_CAM_PITCH, dist=BOARD_CAM_DIST)
+        self.camera.set_goal(pitch=BOARD_CAM_PITCH, dist=self._board_cam_dist())
         if link.online:
             mine = link.local_sides and next(iter(link.local_sides))
             self.view.markers.local_color = RED_F if mine is Side.RED else CYAN_F
@@ -144,6 +146,27 @@ class GameScene(Scene):
         cam.set_goal(dist=CHECK_CAM_DIST, pitch=CHECK_CAM_PITCH)
         cam.add_shake(0.08 * strength)
 
+    def _board_center_x(self) -> float:
+        return board_target_x(self.view_side, getattr(self.link, "clock_enabled", False))
+
+    def _board_cam_dist(self) -> float:
+        return BOARD_CAM_DIST + (1.15 if getattr(self.link, "clock_enabled", False) else 0.0)
+
+    def _clock_running(self) -> bool:
+        """True only while a player is actively on the board to move with no animations running."""
+        return (
+            bool(getattr(self.link, "clock_enabled", False))
+            and not self.match.over
+            and self._round_intro is None
+            and self._duel_intro is None
+            and not self._suspended
+            and getattr(self.link, "duel", None) is None
+            and not getattr(self.link, "awaiting_duel", False)
+            and not self.view.busy
+            and not getattr(self.app.scenes, "transitioning", False)
+            and self.overlay not in ("over", "peer_left")
+        )
+
     def _start_round_intro(self) -> None:
         """Fast, fluid, cinematic sweeping crane reveal with velvet-smooth asymptotic landing."""
         end_yaw = self._yaw_for(self.view_side)
@@ -152,6 +175,8 @@ class GameScene(Scene):
         start_dist = 27.5
         start_ty = 1.35
         start_fovy = 47.0
+        end_tx = self._board_center_x()
+        end_dist = self._board_cam_dist()
         self._round_intro = {
             "t": 0.0,
             "dur": 2.65,
@@ -160,7 +185,9 @@ class GameScene(Scene):
             "start_pitch": start_pitch,
             "end_pitch": BOARD_CAM_PITCH,
             "start_dist": start_dist,
-            "end_dist": BOARD_CAM_DIST,
+            "end_dist": end_dist,
+            "start_tx": layout.CENTER_X,
+            "end_tx": end_tx,
             "start_ty": start_ty,
             "end_ty": BOARD_CAM_TARGET_Y,
             "start_fovy": start_fovy,
@@ -178,7 +205,7 @@ class GameScene(Scene):
         if self._round_intro is None:
             return
         self._round_intro = None
-        self.camera.target = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+        self.camera.target = [self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z]
         self.camera.fovy = 40.0
         self.camera.goal_yaw = self.camera.yaw
         self.camera.goal_pitch = min(1.45, max(0.35, self.camera.pitch))
@@ -192,7 +219,7 @@ class GameScene(Scene):
                 "yaw": ri["end_yaw"],
                 "pitch": ri["end_pitch"],
                 "dist": ri["end_dist"],
-                "target": [layout.CENTER_X, ri["end_ty"], layout.CENTER_Z],
+                "target": [ri.get("end_tx", self._board_center_x()), ri["end_ty"], layout.CENTER_Z],
                 "fovy": ri["end_fovy"],
             }
             self._round_intro = None
@@ -227,10 +254,10 @@ class GameScene(Scene):
                 dist = saved["dist"]
                 fovy = saved["fovy"]
             else:
-                tgt = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+                tgt = [self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z]
                 yaw = self._yaw_for(self.view_side)
                 pitch = BOARD_CAM_PITCH
-                dist = BOARD_CAM_DIST
+                dist = self._board_cam_dist()
                 fovy = 40.0
             self.camera.fovy = fovy
             self.camera.target = tgt
@@ -613,6 +640,12 @@ class GameScene(Scene):
             elif k == "resigned":
                 side = ev.data["side"]
                 self.toasts.push(f"{side.label} RESIGNS", "", side_color(side))
+            elif k == "timeout":
+                side = ev.data["side"]
+                sfx("piece_break", 0.85)
+                self.toasts.push(f"{side.label} OUT OF TIME",
+                                 f"{side.opponent.label} WINS ON TIME",
+                                 side_color(side.opponent), 2.6)
             elif k == "notice":
                 self._say(ev.data.get("text", ""))
             elif k == "duel_start":
@@ -684,8 +717,22 @@ class GameScene(Scene):
         mote_ratio = q.mote_ratio if q is not None else 1.0
         self.view.quality_tier = q_tier
         self.view.splash.quality_tier = q_tier
+        if hasattr(self.link, "tick_clock"):
+            self.link.tick_clock(dt, self._clock_running())
         self._on_link_events()
         self._on_view_events(self.view.update(dt))
+        if hasattr(self.link, "clock_remaining"):
+            self._clock_view.update(
+                dt,
+                env=self.env,
+                enabled=bool(getattr(self.link, "clock_enabled", False)),
+                timer_minutes=int(getattr(self.link, "timer_minutes", 0)),
+                red_secs=self.link.clock_remaining.get(Side.RED, 0.0),
+                black_secs=self.link.clock_remaining.get(Side.BLACK, 0.0),
+                active_side=self.match.turn,
+                running=self._clock_running(),
+                view_side=self.view_side,
+            )
         if self._duel_intro is not None:
             intro = self._duel_intro
             intro["t"] += dt
@@ -765,6 +812,7 @@ class GameScene(Scene):
             self.camera.yaw = self.camera.goal_yaw = ri["start_yaw"] + (ri["end_yaw"] - ri["start_yaw"]) * e_yaw
             self.camera.dist = self.camera.goal_dist = ri["start_dist"] + (ri["end_dist"] - ri["start_dist"]) * e_dist
             self.camera.pitch = self.camera.goal_pitch = ri["start_pitch"] + (ri["end_pitch"] - ri["start_pitch"]) * e_lift
+            self.camera.target[0] = ri["start_tx"] + (ri["end_tx"] - ri["start_tx"]) * e_dist
             self.camera.target[1] = ri["start_ty"] + (ri["end_ty"] - ri["start_ty"]) * e_lift
             base_fov = ri["start_fovy"] + (ri["end_fovy"] - ri["start_fovy"]) * e_dist
             # sin^2 has exact 0.0 derivative at p=0 and p=1 (no abrupt zoom stop!)
@@ -773,8 +821,11 @@ class GameScene(Scene):
             self.camera.update(0.0)
             if p >= 1.0:
                 self.camera.fovy = ri["end_fovy"]
+                self.camera.target[0] = ri["end_tx"]
                 self._round_intro = None
         else:
+            goal_tx = self._board_center_x()
+            self.camera.target[0] += (goal_tx - self.camera.target[0]) * min(1.0, dt * 7.0)
             self.camera.update(dt)
         self._apply_pause_camera(float(rl.get_screen_width()), float(rl.get_screen_height()))
         self.toasts.update(dt)
@@ -869,8 +920,8 @@ class GameScene(Scene):
                 self._face(self.view_side.opponent)
             if rl.is_key_pressed(rl.KEY_R):
                 self._cancel_round_intro()
-                self.camera.target = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
-                self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=BOARD_CAM_PITCH, dist=BOARD_CAM_DIST)
+                self.camera.target = [self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+                self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=BOARD_CAM_PITCH, dist=self._board_cam_dist())
         self._update_markers()
         self.link.send_hover(self.selected, self.hover)
 
@@ -1000,8 +1051,12 @@ class GameScene(Scene):
             a.set_env(self.env)
         self._ensure_cinematic_assets()
         self.app.cinematic_mood = self.mood
-        a.set_calm_rects(a.board_calm_rects())
-        a.light.set_directional_sun(self.mood, layout.CENTER_X, layout.CENTER_Z, ortho_half=14.5)
+        calm = list(a.board_calm_rects())
+        if self._clock_view.enabled and self.env in (Env.SEA, Env.LAVA):
+            cx, cz = clock_anchor_xz(self.view_side)
+            calm.append((cx - 1.75, cx + 1.75, cz - 1.75, cz + 1.75))
+        a.set_calm_rects(calm)
+        a.light.set_directional_sun(self.mood, layout.CENTER_X, layout.CENTER_Z, ortho_half=15.5)
         fade_alpha, _ = self.view._intro_state()
         layers = [self.view]
         if fade_alpha > 0.02 and self._board_sanctuary is not None:
@@ -1013,6 +1068,14 @@ class GameScene(Scene):
                     draw_board_sanctuary_model(assets, sanct, depth_only=True, y_offset=sanct_y)
 
             layers.append(_SanctDepth())
+        if self._clock_view.enabled and fade_alpha > 0.02:
+            clock_v = self._clock_view
+
+            class _ClockDepth:
+                def draw_depth(self_, assets):
+                    clock_v.draw_depth(assets, fade=fade_alpha)
+
+            layers.append(_ClockDepth())
         shadow_pass(a, layers)
 
     def draw_world(self) -> None:
@@ -1116,6 +1179,8 @@ class GameScene(Scene):
         else:
             backdrop_fade = 1.0
 
+        self._clock_view.prepare_shaders(a, view_pos, t, q_tier, hdr_flag, sea_rain, sea_lightning)
+
         RL_C.rlSetClipPlanes(0.20, 1600.0)
         rl.begin_mode_3d(self.camera.cam)
         a.capture_camera(view_pos)
@@ -1133,12 +1198,20 @@ class GameScene(Scene):
                 core_emissive=((1.05, 0.84, 0.40) if self.env is Env.SEA else None),
             )
         self.view.draw_opaque(a)
+        if self._clock_view.enabled and fade_alpha > 0.02:
+            self._clock_view.draw_opaque(a, fade=fade_alpha)
         if has_cinematic_sky:
             draw_cinematic_sky(a, mood, t, in_3d=True)
         if water_fade[1] > 0.005:
             draw_water(a, t, fade=water_fade)
         rl.rl_disable_depth_mask()
         self.view.draw_transparent(a)
+        if self._clock_view.enabled and fade_alpha > 0.02:
+            self._clock_view.draw_transparent(
+                a, self.camera.cam, fade=fade_alpha,
+                rain_str=sea_rain, lightning=sea_lightning,
+                mote_ratio=(q.mote_ratio if q is not None else 1.0),
+            )
         if bl_pos and fade_alpha > 0.05 and self.env is Env.SEA:
             # Soft yellowish volumetric light shafts beaming inward across the Sea chessboard corners
             draw_sea_board_light_rays(a, bl_pos, bl_col, t, fade=fade_alpha)

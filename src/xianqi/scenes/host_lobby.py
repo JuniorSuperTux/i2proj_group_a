@@ -13,6 +13,7 @@ import pyray as rl
 from .. import config
 from ..game import Side
 from ..net import HostLink, HostSession, LobbyBeacon, local_ipv4_addresses
+from ..net import protocol as P
 from ..render.environment import Env
 from ..render.environment import spec as env_spec
 from ..ui.widgets import (
@@ -69,11 +70,13 @@ class HostLobbyScene(BackdropScene):
         self.unrestricted = app.unrestricted_movement
         self.side = app.default_side
         self.piece_style = app.default_piece_style
+        self.timer_minutes = 0
 
         self.env_sel = Selector(self._cycle_env, [e.title for e in Env])
         self.rules_sel = Selector(lambda d: self._toggle_rules(), ["CHAOS (UNRESTRICTED)", "STANDARD (XIANGQI)"])
         self.side_sel = Selector(lambda d: self._toggle_side(), ["RED", "BLACK"])
         self.piece_sel = Selector(lambda d: self._toggle_piece_style(), ["CHINESE TEXT", "ICONS"])
+        self.timer_sel = Selector(self._cycle_timer, [P.format_timer_label(m) for m in P.TIMER_OPTIONS])
 
         self.picker_helps = [
             HelpBadge(lambda: f"Sets the world beneath the board and transforms all 3D combat arenas. "
@@ -82,19 +85,21 @@ class HostLobbyScene(BackdropScene):
                       "STANDARD follows traditional Xiangqi palace and river limits."),
             HelpBadge("Choose your faction. Red commands the near plateau and always moves first; Black moves second."),
             HelpBadge("Switch between traditional engraved Chinese characters and carved emblem icons on pieces and HUD."),
+            HelpBadge("Chess clock per player (Disabled or 3/5/10/15/20 min). Counts down only on the active player's turn on the board—paused during animations and 3D arena duels."),
         ]
         self.t = 0.0
 
-    def _toggle_side(self) -> None:
-        from ..net import protocol as P
+    def _push_welcome_if_connected(self) -> None:
+        if self.session is not None and self.session.peer is not None and self.session.guest_name:
+            self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=self.app.env.value,
+                                        piece_style=self.piece_style, timer_minutes=self.timer_minutes))
+            self.session.flush()
 
+    def _toggle_side(self) -> None:
         self.side = self.side.opponent
         if self.session is not None:
             self.session.host_side = self.side.value
-            if self.session.peer is not None and self.session.guest_name:
-                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=self.app.env.value,
-                                            piece_style=self.piece_style))
-                self.session.flush()
+            self._push_welcome_if_connected()
         if self.beacon is not None:
             self.beacon.host_side = self.side.value
             self.beacon.update(force=True)
@@ -106,18 +111,24 @@ class HostLobbyScene(BackdropScene):
             self.beacon.update(force=True)
 
     def _toggle_piece_style(self) -> None:
-        from ..net import protocol as P
-
         self.piece_style = "text" if self.piece_style == "icon" else "icon"
         self.app.assets.set_piece_style(self.piece_style)
         if self.session is not None:
             self.session.piece_style = self.piece_style
-            if self.session.peer is not None and self.session.guest_name:
-                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=self.app.env.value,
-                                            piece_style=self.piece_style))
-                self.session.flush()
+            self._push_welcome_if_connected()
         if self.beacon is not None:
             self.beacon.piece_style = self.piece_style
+            self.beacon.update(force=True)
+
+    def _cycle_timer(self, step: int) -> None:
+        opts = P.TIMER_OPTIONS
+        idx = opts.index(self.timer_minutes) if self.timer_minutes in opts else 0
+        self.timer_minutes = opts[(idx + step) % len(opts)]
+        if self.session is not None:
+            self.session.timer_minutes = self.timer_minutes
+            self._push_welcome_if_connected()
+        if self.beacon is not None:
+            self.beacon.timer_minutes = self.timer_minutes
             self.beacon.update(force=True)
 
     def enter(self) -> None:
@@ -127,9 +138,10 @@ class HostLobbyScene(BackdropScene):
             self.session.host_side = self.side.value
             self.session.env = self.app.env.value
             self.session.piece_style = self.piece_style
+            self.session.timer_minutes = self.timer_minutes
             self.beacon = LobbyBeacon(self.app.profile.name, self.session.port,
                                       unrestricted=self.unrestricted, host_side=self.side.value,
-                                      piece_style=self.piece_style)
+                                      piece_style=self.piece_style, timer_minutes=self.timer_minutes)
             self.beacon.env = self.app.env.value
             self.beacon.update(force=True)
         except OSError as exc:
@@ -159,16 +171,11 @@ class HostLobbyScene(BackdropScene):
             self.beacon.update(force=True)
 
     def _cycle_env(self, step: int) -> None:
-        from ..net import protocol as P
-
         env = self.app.env.next(step)
         self.app.set_env(env)
         if self.session is not None:
             self.session.env = env.value
-            if self.session.peer is not None and self.session.guest_name:
-                self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=env.value,
-                                            piece_style=self.piece_style))
-                self.session.flush()
+            self._push_welcome_if_connected()
         if self.beacon is not None:
             self.beacon.env = env.value
             self.beacon.update(force=True)
@@ -182,7 +189,7 @@ class HostLobbyScene(BackdropScene):
         self.app.note_battle_env(self.app.env)
         link = HostLink(self.session, self.beacon, names, self.app.env.value,
                         unrestricted=self.unrestricted, host_side=self.side,
-                        piece_style=self.piece_style)
+                        piece_style=self.piece_style, timer_minutes=self.timer_minutes)
         self.handed_off = True
         from .game import GameScene
 
@@ -220,9 +227,11 @@ class HostLobbyScene(BackdropScene):
         is_icon = self.piece_style == "icon"
         self.piece_sel.value = "ICONS" if is_icon else "CHINESE TEXT"
         self.piece_sel.color = config.CYAN_ACCENT if is_icon else config.GOLD
-        step = 94 * sc
-        for i, sel in enumerate((self.env_sel, self.rules_sel, self.side_sel, self.piece_sel)):
-            sel.layout(f, right, top + i * step + 26 * sc, rw, 22 * sc, "left")
+        self.timer_sel.value = P.format_timer_label(self.timer_minutes)
+        self.timer_sel.color = config.GOLD if self.timer_minutes > 0 else config.TEXT_DIM
+        step = 82 * sc
+        for i, sel in enumerate((self.env_sel, self.rules_sel, self.side_sel, self.piece_sel, self.timer_sel)):
+            sel.layout(f, right, top + i * step + 24 * sc, rw, 21 * sc, "left")
 
     def update(self, dt: float) -> None:
         super().update(dt)
@@ -235,6 +244,7 @@ class HostLobbyScene(BackdropScene):
                 self.beacon.unrestricted = self.unrestricted
                 self.beacon.host_side = self.side.value
                 self.beacon.piece_style = self.piece_style
+                self.beacon.timer_minutes = self.timer_minutes
                 self.beacon.update()
         self.begin_btn.enabled = self.session is not None and self.session.has_guest
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
@@ -262,7 +272,7 @@ class HostLobbyScene(BackdropScene):
             hb.update(dt, mouse)
         self.begin_btn.update(self.app.font, dt, mouse, clicked)
         self.back_btn.update(self.app.font, dt, mouse, clicked)
-        for sel in (self.env_sel, self.rules_sel, self.side_sel, self.piece_sel):
+        for sel in (self.env_sel, self.rules_sel, self.side_sel, self.piece_sel, self.timer_sel):
             sel.update(dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_M) and not self.name_input.active:
             _ui_sfx("ui_click")
@@ -273,6 +283,9 @@ class HostLobbyScene(BackdropScene):
         elif rl.is_key_pressed(rl.KEY_P) and not self.name_input.active:
             _ui_sfx("ui_click")
             self._toggle_piece_style()
+        elif rl.is_key_pressed(rl.KEY_T) and not self.name_input.active:
+            _ui_sfx("ui_click")
+            self._cycle_timer(1)
 
     def draw_ui(self) -> None:
         f = self.app.font
@@ -289,41 +302,57 @@ class HostLobbyScene(BackdropScene):
         self.name_input.draw(f, left, top, lw)
 
         card_y = top + 98 * sc
-        card_h = 264 * sc
+        pad = 22 * sc
+        pad_top = 18 * sc
+        pad_bot = 18 * sc
+        inner_w = max(80.0, lw - pad * 2)
+        err_lines: list[str] = []
+        shown_ips = self.ips[:3]
+        if self.error:
+            err_lines = wrap_text(f, self.error, 13 * sc, inner_w)
+            card_h = pad_top + max(1, len(err_lines)) * 22 * sc + pad_bot
+            div_y = 0.0
+            y2 = 0.0
+        elif self.session is not None:
+            ip_row_h = 24.0 * sc
+            div_y = card_y + pad_top + 28.0 * sc + len(shown_ips) * ip_row_h + 10.0 * sc
+            y2 = div_y + 16.0 * sc
+            card_h = (y2 + 42.0 * sc + pad_bot) - card_y
+        else:
+            card_h = pad_top + 48.0 * sc + pad_bot
+            div_y = 0.0
+            y2 = 0.0
+
         card = rl.Rectangle(left, card_y, lw, card_h)
         draw_aero_panel(card, alpha=0.88, accent=accent, tint="wood", radius_px=12.0 * sc, corners=True)
 
-        pad = 22 * sc
-        cy = card_y + 20 * sc
+        cy = card_y + pad_top
         if self.error:
-            for j, ln in enumerate(wrap_text(f, self.error, 13 * sc, lw - pad * 2)):
+            for j, ln in enumerate(err_lines):
                 text(f, ln, left + pad, cy + j * 22 * sc, 13 * sc, C(config.RED_ACCENT))
         elif self.session is not None:
             lw_lbl, lh_lbl = text(f, "LOBBY ADDRESS", left + pad, cy, 13 * sc, C(config.TEXT_DIM), spacing=1.5)
             self.addr_help.layout(left + pad + lw_lbl + 18 * sc, cy + lh_lbl * 0.48, sc)
             self.addr_help.draw()
 
-            ay = cy + 30 * sc
-            inner_w = max(80.0, lw - pad * 2)
-            for ip in self.ips[:3]:
+            ay = cy + 28.0 * sc
+            for ip in shown_ips:
                 ip_str = f"{ip}:{self.session.port}"
                 ip_sz = fit_size(f, ip_str, 17 * sc, inner_w, 1.0)
                 text(f, ip_str, left + pad, ay, ip_sz, C(config.CYAN_ACCENT), spacing=1.0)
-                ay += 28 * sc
+                ay += 24.0 * sc
 
-            div_y = card_y + card_h * 0.54
             glow_line(left + lw * 0.5, div_y, lw - pad * 2, config.RED_ACCENT, config.CYAN_ACCENT, 0.45)
 
-            y2 = div_y + 20 * sc
             if self.session.has_guest:
                 g_side = self.side.opponent
                 g_col = config.RED_ACCENT if g_side is Side.RED else config.CYAN_ACCENT
-                rl.draw_circle_v(rl.Vector2(left + pad + 6 * sc, y2 + 10 * sc), 5.5 * sc, C((70, 235, 165)))
+                rl.draw_circle_v(rl.Vector2(left + pad + 6 * sc, y2 + 9 * sc), 5.5 * sc, C((70, 235, 165)))
                 g_str = f"{self.session.guest_name.upper()} JOINED"
                 g_sz = fit_size(f, g_str, 16 * sc, max(60.0, inner_w - 22 * sc), 1.5)
                 glow_text(f, g_str, left + pad + 20 * sc, y2,
                           g_sz, C(config.TEXT), C(g_col), spacing=1.5, align="left", strength=0.65)
-                text(f, f"COMMANDING {g_side.label.upper()}", left + pad + 20 * sc, y2 + 30 * sc,
+                text(f, f"COMMANDING {g_side.label.upper()}", left + pad + 20 * sc, y2 + 26 * sc,
                      12 * sc, C(config.TEXT_DIM), spacing=1.0)
             else:
                 dots = "." * (int(self.t * 2) % 4)
@@ -332,13 +361,13 @@ class HostLobbyScene(BackdropScene):
                 text(f, w_str, left + pad, y2, w_sz, C(config.TEXT), spacing=1.0)
                 b_str = f"LAN BROADCAST · UDP {self.session.port}"
                 b_sz = fit_size(f, b_str, 11 * sc, inner_w, 1.0)
-                text(f, b_str, left + pad, y2 + 30 * sc,
+                text(f, b_str, left + pad, y2 + 26 * sc,
                      b_sz, C(config.TEXT_DIM), spacing=1.0)
 
         # -- Right column: Uniform Fixed-Width Pickers + (?) Tooltips -------
-        step = 94 * sc
-        labels = ("BATTLEFIELD", "RULESET", "YOUR SIDE", "PIECE STYLE")
-        sels = (self.env_sel, self.rules_sel, self.side_sel, self.piece_sel)
+        step = 82 * sc
+        labels = ("BATTLEFIELD", "RULESET", "YOUR SIDE", "PIECE STYLE", "MATCH TIMER")
+        sels = (self.env_sel, self.rules_sel, self.side_sel, self.piece_sel, self.timer_sel)
         for i, (label, sel, hb) in enumerate(zip(labels, sels, self.picker_helps)):
             by = top + i * step
             lw_t, lh_t = text(f, label, right, by, 13 * sc, C(config.TEXT_DIM), spacing=1.5)
