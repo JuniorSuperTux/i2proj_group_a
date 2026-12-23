@@ -874,16 +874,16 @@ class DuelScene(Scene):
             return 1.0
         if d.phase == "connecting":
             return 0.0
-        return min(1.0, d.phase_t / 1.85)
+        return min(1.0, d.phase_t / 2.55)
 
     def _intro_backdrop_fade(self) -> float:
-        """Smoothly materialize the arena backdrop & sky elements as the dive enters the arena."""
+        """Smoothly materialize the arena backdrop & sky elements as Stage 1 descends from the sky handoff."""
         d = self.driver
         if self._intro_skip or d.phase not in ("connecting", "countdown"):
             return 1.0
         if d.phase == "connecting":
             return 0.0
-        u = max(0.0, min(1.0, (d.phase_t - 0.04) / 0.55))
+        u = max(0.0, min(1.0, (d.phase_t - 0.08) / 0.80))
         return u * u * (3.0 - 2.0 * u)
 
     def _apply_intro_camera(self) -> None:
@@ -897,48 +897,51 @@ class DuelScene(Scene):
         yaw_sign = 1.0 if self.sim.setup.local_side is Side.RED else -1.0
         local_x = self.sim.local.position[0]
 
+        # Mid-stage wide quarter-side showcase: follows the pieces down onto the field
+        # and frames both fighters from the side-front while their bodies construct.
+        show_pos = (local_x * 0.45, 3.35, yaw_sign * 7.4)
+        show_target = (local_x * 0.25, 1.35, 0.0)
+        show_fov = 54.0
+
         tp_p = self.camera.cam.position
         tp_t = self.camera.cam.target
         tp_fov = float(self.camera.cam.fovy)
 
-        # Single continuous C2 cubic Bezier swoop (no mid-air stops or robotic segments!):
-        # Launches fast from the sky handoff, whips around the arena flank to showcase both
-        # fighters materializing, and glides smoothly behind the local fighter's shoulder.
-        inv = 1.0 - u
-        # Smooth cinematic speed curve: snappy energetic entry, silky eased lock-in
-        s = 1.0 - (inv * inv * inv) * (1.0 + 1.8 * u * inv)
-        s = max(0.0, min(1.0, s))
-        om = 1.0 - s
-        b0 = om * om * om
-        b1 = 3.0 * om * om * s
-        b2 = 3.0 * om * s * s
-        b3 = s * s * s
-
-        p0 = hf["cam_pos"]
-        p1 = (local_x * 0.28 + yaw_sign * 2.2, 5.4, yaw_sign * 10.2)
-        p2 = (local_x * 1.18, 2.25, yaw_sign * 4.6)
-        p3 = (tp_p.x, tp_p.y, tp_p.z)
-        pos = tuple(b0 * p0[i] + b1 * p1[i] + b2 * p2[i] + b3 * p3[i] for i in range(3))
-
-        # Target tracks descending pieces smoothly into arena center and onto combat aim target
-        drop_k = min(1.0, t_intro / 0.72)
-        drop_e = 1.0 - (1.0 - drop_k) ** 2.4
-        piece_y = 14.0 + (1.15 - 14.0) * drop_e
-        st = hf["cam_target"]
-        t0 = (st[0], piece_y, st[2])
-        t1 = (local_x * 0.20, 2.2, 0.0)
-        t2 = (local_x * 0.42, 1.45, 0.0)
-        t3 = (tp_t.x, tp_t.y, tp_t.z)
-        tgt = tuple(b0 * t0[i] + b1 * t1[i] + b2 * t2[i] + b3 * t3[i] for i in range(3))
-
-        # Dynamic cinematic FOV breath + subtle Dutch bank roll into the orbital whip
-        base_fov = hf["fovy"] + (tp_fov - hf["fovy"]) * s
-        fov = base_fov + 6.5 * math.sin(s * math.pi)
-        bank_rad = math.radians(4.8) * math.sin(s * math.pi) * (1.0 - s) * yaw_sign
-        fwd = norm((tgt[0] - pos[0], tgt[1] - pos[1], tgt[2] - pos[2]))
-        right = norm((-fwd[2], 0.0, fwd[0]))
-        cb, sb = math.cos(bank_rad), math.sin(bank_rad)
-        self.camera.cam.up = rl.Vector3(right[0] * sb, cb, right[2] * sb)
+        if t_intro < 0.95:
+            # Stage 1 (0.00s -> 0.95s): follow the two falling discs down onto the arena.
+            k = min(1.0, t_intro / 0.95)
+            e = k * k * (3.0 - 2.0 * k)
+            sp, st = hf["cam_pos"], hf["cam_target"]
+            pos = tuple(sp[i] + (show_pos[i] - sp[i]) * e for i in range(3))
+            # Track the actual falling piece height so both discs stay centered in frame.
+            drop_e = min(1.0, t_intro / 0.95)
+            drop_e = drop_e * drop_e * (3.0 - 2.0 * drop_e)
+            piece_y = 14.0 + (1.0 - 14.0) * drop_e
+            tgt = (
+                st[0] + (show_target[0] - st[0]) * e,
+                piece_y + (show_target[1] - piece_y) * (e * 0.65),
+                st[2] + (show_target[2] - st[2]) * e,
+            )
+            fov = hf["fovy"] + (show_fov - hf["fovy"]) * e
+        elif t_intro < 1.55:
+            # Stage 2 (0.95s -> 1.55s): gently orbit across the side-front to watch construction.
+            k = (t_intro - 0.95) / 0.60
+            e = k * k * (3.0 - 2.0 * k)
+            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
+            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
+            pos = tuple(show_pos[i] + (orbit_pos[i] - show_pos[i]) * e for i in range(3))
+            tgt = tuple(show_target[i] + (orbit_tgt[i] - show_target[i]) * e for i in range(3))
+            fov = show_fov + 1.5 * e
+        else:
+            # Stage 3 (1.55s -> 2.55s): swing behind the local fighter's shoulder.
+            k = min(1.0, (t_intro - 1.55) / 1.00)
+            e = k * k * (3.0 - 2.0 * k)
+            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
+            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
+            ep, etg = (tp_p.x, tp_p.y, tp_p.z), (tp_t.x, tp_t.y, tp_t.z)
+            pos = tuple(orbit_pos[i] + (ep[i] - orbit_pos[i]) * e for i in range(3))
+            tgt = tuple(orbit_tgt[i] + (etg[i] - orbit_tgt[i]) * e for i in range(3))
+            fov = (show_fov + 1.5) + (tp_fov - (show_fov + 1.5)) * e
 
         self.camera.cam.position = rl.Vector3(*pos)
         self.camera.cam.target = rl.Vector3(*tgt)
@@ -956,18 +959,18 @@ class DuelScene(Scene):
             self._materialized = True
             return
         t_mat = 0.0 if d.phase == "connecting" else d.phase_t
-        if t_mat >= 0.60 and not self._intro_burst:
+        if t_mat >= 0.85 and not self._intro_burst:
             self._intro_burst = True
             for s, f in self.sim.fighters.items():
                 col = (255, 42, 75) if s is Side.RED else (0, 229, 255)
                 self.vfx.materialize(f.position, col)
-        if t_mat < 0.55:
+        if t_mat < 0.80:
             sh, wa = 1.0, 0.0
-        elif t_mat < 1.65:
-            m = (t_mat - 0.55) / 1.10
+        elif t_mat < 2.20:
+            m = (t_mat - 0.80) / 1.40
             sm = m * m * (3.0 - 2.0 * m)
             sh = 1.0 - sm
-            wm = max(0.0, min(1.0, (m - 0.25) / 0.75))
+            wm = max(0.0, min(1.0, (m - 0.30) / 0.70))
             wa = wm * wm * (3.0 - 2.0 * wm)
         else:
             sh, wa = 0.0, 1.0
@@ -981,11 +984,11 @@ class DuelScene(Scene):
         if self._intro_skip or self.driver.phase not in ("connecting", "countdown"):
             return
         t_piece = 0.0 if self.driver.phase == "connecting" else self.driver.phase_t
-        if t_piece >= 1.05:
+        if t_piece >= 1.32:
             return
-        drop_k = min(1.0, t_piece / 0.72)
-        e = 1.0 - (1.0 - drop_k) ** 2.4
-        dissolve_k = max(0.0, (t_piece - 0.52) / 0.50)
+        drop_k = min(1.0, t_piece / 0.95)
+        e = drop_k * drop_k * (3.0 - 2.0 * drop_k)
+        dissolve_k = max(0.0, (t_piece - 0.72) / 0.60)
         alpha = 1.0 if dissolve_k <= 0.0 else max(0.0, 1.0 - dissolve_k)
         yaw = self._intro_yaw()
         hf = layout.handoff_frame((0.0, 14.0, 0.0), yaw)

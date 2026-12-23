@@ -195,7 +195,14 @@ class MainMenuScene(BackdropScene):
         self.app.go(SettingsScene(self.app))
 
     def ask_quit(self) -> None:
+        was_launching = self._launching is not None
+        self._launching = None
+        self._launch_t = 0.0
+        self._launch_fired = False
         self.confirm_quit = True
+        if was_launching:
+            # Nodes already vanished during click animation: go straight into fading in QUIT dialog (no flash)
+            self.quit_fade = max(self.quit_fade, 0.5)
         self.dim = 0.42
         self.quit_column.focus = 1
 
@@ -254,13 +261,19 @@ class MainMenuScene(BackdropScene):
             node.cx = w * nx
             node.cy = h * ny + bob
 
+    def _quit_panel_rect(self, w: float, h: float, sc: float) -> rl.Rectangle:
+        pw = min(w - 36.0, 480.0 * sc)
+        ph = 310.0 * sc
+        return rl.Rectangle(w * 0.5 - pw * 0.5, (h - ph) * 0.5, pw, ph)
+
     def update(self, dt: float) -> None:
         super().update(dt)
         self.t += dt
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
         self._layout_nodes(w, h, sc)
-        self.quit_column.layout(w / 2, h * 0.54)
+        qpanel = self._quit_panel_rect(w, h, sc)
+        self.quit_column.layout(w * 0.5, qpanel.y + 166.0 * sc)
 
         for sw in self._shockwaves:
             sw[3] += dt
@@ -481,12 +494,14 @@ class MainMenuScene(BackdropScene):
                 text(f, self.app.profile.name.upper(), w - 32 * sc, h - 36 * sc, 13 * sc,
                      C(INLAY_BRASS, bar_a * 0.92), spacing=1.0, align="right")
 
-        # Quit confirmation dialog
+        # Quit confirmation dialog (all internal elements anchored to panel.y so buttons never overflow)
         if quit_alpha > 0.001:
-            panel = rl.Rectangle(w * 0.5 - 240 * sc, h * 0.32, 480 * sc, 300 * sc)
+            panel = self._quit_panel_rect(w, h, sc)
+            self.quit_column.layout(w * 0.5, panel.y + 166.0 * sc)
             draw_aero_panel(panel, alpha=quit_alpha * 0.95, accent=config.RED_ACCENT, tint="wood",
                             roundness=0.14, glow=0.35 * quit_alpha, corners=True)
-            glow_text(f, "QUIT GAME?", w / 2, h * 0.37, 28 * sc,
+            glow_text(f, "QUIT GAME?", w * 0.5, panel.y + 38.0 * sc, 28 * sc,
                       C(config.TEXT, quit_alpha), C(config.RED_ACCENT, quit_alpha), spacing=3)
-            glow_line(w / 2, h * 0.455, 320 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.7 * quit_alpha)
+            glow_line(w * 0.5, panel.y + 106.0 * sc, min(320 * sc, panel.width - 48 * sc),
+                      config.RED_ACCENT, config.CYAN_ACCENT, 0.7 * quit_alpha)
             self.quit_column.draw(self.app.font, alpha=quit_alpha)

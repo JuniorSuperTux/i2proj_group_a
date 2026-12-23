@@ -39,6 +39,7 @@ from ..ui.widgets import (
     Toasts,
     draw_aero_panel,
     draw_piece_icon,
+    fit_size,
     get_body_font,
     get_cjk_font,
     get_heading_font,
@@ -46,6 +47,7 @@ from ..ui.widgets import (
     glow_text,
     text,
     ui_scale,
+    wrap_text,
 )
 
 DRAG_THRESHOLD_PX = 6.0
@@ -151,16 +153,16 @@ class GameScene(Scene):
         cam.add_shake(0.08 * strength)
 
     def _start_round_intro(self) -> None:
-        """Circle panoramically around the board & surrounding backdrop while smoothly zooming in."""
+        """Fast, fluid, cinematic sweeping crane reveal with velvet-smooth asymptotic landing."""
         end_yaw = self._yaw_for(self.view_side)
-        start_yaw = end_yaw + 2.35   # ~135 deg sweeping arc showcasing the surrounding backdrop monuments
-        start_pitch = 0.38           # low panoramic horizon angle so the backdrop fills the view
-        start_dist = 33.0
-        start_ty = 1.65
-        start_fovy = 48.0
+        start_yaw = end_yaw + 1.90   # ~109 deg sweeping reveal showcasing the backdrop
+        start_pitch = 0.42           # low dramatic horizon glance that lifts naturally into play view
+        start_dist = 27.5
+        start_ty = 1.35
+        start_fovy = 47.0
         self._round_intro = {
             "t": 0.0,
-            "dur": 3.8,
+            "dur": 2.65,
             "start_yaw": start_yaw,
             "end_yaw": end_yaw,
             "start_pitch": start_pitch,
@@ -308,7 +310,7 @@ class GameScene(Scene):
         self._duel_intro = {
             "duel": duel,
             "t": 0.0,
-            "dur": 0.56,
+            "dur": 0.75,
             "preloaded": False,
             "target_arena": target_arena,
             "start_mood": self.mood,
@@ -390,6 +392,21 @@ class GameScene(Scene):
     def _close_overlay(self) -> None:
         self.overlay = None
 
+    def _overlay_card_rect(self, w: float, h: float, sc: float) -> rl.Rectangle:
+        n_btns = max(1, len(self.overlay_btns))
+        card_w = min(float(w) - 36.0, 660.0 * sc)
+        card_h = max(360.0 * sc, (230.0 + n_btns * 72.0) * sc)
+        return rl.Rectangle(w * 0.5 - card_w * 0.5, (h - card_h) * 0.5, card_w, card_h)
+
+    def _layout_overlay_btns(self, w: float, h: float, sc: float) -> rl.Rectangle:
+        card = self._overlay_card_rect(w, h, sc)
+        n_btns = max(1, len(self.overlay_btns))
+        step = 68.0 * sc
+        start_y = card.y + card.height - 46.0 * sc - (n_btns - 1) * step
+        for i, b in enumerate(self.overlay_btns):
+            b.layout(w * 0.5, start_y + i * step)
+        return card
+
     def _build_overlay(self) -> None:
         o = self.overlay
         if o == "menu":
@@ -416,10 +433,9 @@ class GameScene(Scene):
             self.overlay_btns = [TextButton("MAIN MENU", self._leave, size=32)]
         else:
             self.overlay_btns = []
-        w, h = rl.get_screen_width(), rl.get_screen_height()
+        w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
-        for i, b in enumerate(self.overlay_btns):
-            b.layout(w / 2, h * 0.58 + i * 70 * sc)
+        self._layout_overlay_btns(w, h, sc)
 
     def handle_escape(self) -> bool:
         if self._duel_intro is not None:
@@ -558,8 +574,7 @@ class GameScene(Scene):
                 if getattr(self.app, "assets", None) is not None and getattr(self.app.assets, "ready", False):
                     load_backdrop_bundle(self.app.assets, intro["target_arena"], env=self.env)
             p = min(1.0, intro["t"] / intro["dur"])
-            # Accelerate smoothly into the sky handoff so it connects with zero halt into DuelScene's swoop
-            e = p * p * (2.2 - 1.2 * p)
+            e = p * p * (3.0 - 2.0 * p)
             # Zero-pop atmosphere morph into exact target arena preset before Frame 0 of DuelScene
             self.mood = lerp_atmosphere(intro["start_mood"], intro["target_mood"], e)
             self.app.cinematic_mood = self.mood
@@ -604,19 +619,23 @@ class GameScene(Scene):
             ri = self._round_intro
             ri["t"] += dt
             p = min(1.0, ri["t"] / ri["dur"])
-            # Graceful orbit & zoom ease-out; keep pitch low early so the surrounding backdrop shines,
-            # then smoothly lift into the playable board angle toward the end of the arc.
+            # Quartic asymptotic landing: velocity, acceleration, and jerk all decay smoothly to 0
+            # at p=1.0 so the transition from spinning to still is completely seamless.
             inv = 1.0 - p
-            e_orbit = 1.0 - inv ** 2.4
-            u_lift = max(0.0, min(1.0, (p - 0.14) / 0.86))
-            e_lift = u_lift * u_lift * (3.0 - 2.0 * u_lift)
-            self.camera.yaw = self.camera.goal_yaw = ri["start_yaw"] + (ri["end_yaw"] - ri["start_yaw"]) * e_orbit
-            self.camera.dist = self.camera.goal_dist = ri["start_dist"] + (ri["end_dist"] - ri["start_dist"]) * e_orbit
+            e_yaw = 1.0 - inv ** 4.0
+            e_dist = 1.0 - inv ** 3.8
+            e_lift = 1.0 - inv ** 3.6
+            self.camera.yaw = self.camera.goal_yaw = ri["start_yaw"] + (ri["end_yaw"] - ri["start_yaw"]) * e_yaw
+            self.camera.dist = self.camera.goal_dist = ri["start_dist"] + (ri["end_dist"] - ri["start_dist"]) * e_dist
             self.camera.pitch = self.camera.goal_pitch = ri["start_pitch"] + (ri["end_pitch"] - ri["start_pitch"]) * e_lift
             self.camera.target[1] = ri["start_ty"] + (ri["end_ty"] - ri["start_ty"]) * e_lift
-            self.camera.fovy = ri["start_fovy"] + (ri["end_fovy"] - ri["start_fovy"]) * e_lift
+            base_fov = ri["start_fovy"] + (ri["end_fovy"] - ri["start_fovy"]) * e_dist
+            # sin^2 has exact 0.0 derivative at p=0 and p=1 (no abrupt zoom stop!)
+            breath = math.sin(p * math.pi)
+            self.camera.fovy = base_fov + 2.6 * (breath * breath)
             self.camera.update(0.0)
             if p >= 1.0:
+                self.camera.fovy = ri["end_fovy"]
                 self._round_intro = None
         else:
             self.camera.update(dt)
@@ -637,10 +656,10 @@ class GameScene(Scene):
             return
 
         if self.overlay is not None:
-            w, h = rl.get_screen_width(), rl.get_screen_height()
+            w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
             sc = ui_scale()
-            for i, b in enumerate(self.overlay_btns):
-                b.layout(w / 2, h * 0.58 + i * 70 * sc)
+            self._layout_overlay_btns(w, h, sc)
+            for b in self.overlay_btns:
                 b.update(font, dt, mouse, clicked)
             self.hover = None
         else:
@@ -1026,17 +1045,14 @@ class GameScene(Scene):
         ui_a = 1.0
         if self._duel_intro is not None:
             intro = self._duel_intro
-            u = min(1.0, intro["t"] / 0.34)
+            u = min(1.0, intro["t"] / 0.42)
             ui_a = 1.0 - u * u * (3.0 - 2.0 * u)
-            # Reveal the target arena name right as the camera launches into the arena
-            ban_a = max(0.0, min(1.0, (intro["t"] - 0.14) / 0.28))
+            # Reveal boss-battle style target arena title smoothly as the camera dives in
+            ban_a = max(0.0, min(1.0, (intro["t"] - 0.22) / 0.36))
             if ban_a > 0.01:
-                title = intro["target_arena"].title
-                by = h * 0.145
-                _, th = glow_text(f, title, w / 2, by, 28 * sc, C(config.TEXT, ban_a),
-                                  C(config.GOLD, ban_a), spacing=6, align="center", strength=0.80 * ban_a)
-                glow_line(w / 2, by + th + 8 * sc, 380 * sc * (0.4 + 0.6 * ban_a),
-                          config.RED_ACCENT, config.CYAN_ACCENT, 0.78 * ban_a)
+                from ..battle.hud import draw_boss_arena_banner
+                draw_boss_arena_banner(f, intro["target_arena"].title, float(w), float(h), sc,
+                                       ban_a, drift=0.15 * ban_a)
             if ui_a <= 0.005:
                 return
         m = self.match
@@ -1197,7 +1213,10 @@ class GameScene(Scene):
     def _draw_overlay(self, f, w, h, sc) -> None:
         rl.draw_rectangle(0, 0, w, h, rl.Color(3, 4, 7, 175))
         m = self.match
-        card = rl.Rectangle(w * 0.5 - 290 * sc, h * 0.25, 580 * sc, 420 * sc)
+        card = self._layout_overlay_btns(float(w), float(h), sc)
+        inner_w = max(160.0, card.width - 64.0 * sc)
+        n_btns = max(1, len(self.overlay_btns))
+        div_y = card.y + card.height - 46.0 * sc - (n_btns - 1) * 68.0 * sc - 42.0 * sc
         if self.overlay == "over":
             winner = m.winner()
             if winner is None:
@@ -1208,27 +1227,46 @@ class GameScene(Scene):
             else:
                 title, col = f"{winner.label} VICTORY", side_color(winner)
             draw_aero_panel(card, alpha=0.94, accent=col, tint="wood", roundness=0.08, glow=0.45, corners=True)
-            glow_text(f, title, w / 2, h * 0.30, 48 * sc, C(config.TEXT), C(col), spacing=4)
+            t_sz = fit_size(f, title, 46 * sc, inner_w, 4.0)
+            ty = card.y + 30 * sc
+            _, th = glow_text(f, title, w / 2, ty, t_sz, C(config.TEXT), C(col), spacing=4.0)
             sub = m.end_reason.upper()
             if winner is not None:
                 sub = f"{self.link.names.get(winner, winner.label).upper()} WINS · {sub}"
-            text(f, sub, w / 2, h * 0.30 + 70 * sc, 13 * sc, C(config.TEXT_DIM), spacing=1.5, align="center")
-            text(f, f"{m.ply} MOVES PLAYED", w / 2, h * 0.30 + 98 * sc, 11 * sc, C(config.TEXT_FAINT),
+            sub_fs = 13.0 * sc
+            sub_lines = wrap_text(f, sub, sub_fs, inner_w, 1.2)
+            if len(sub_lines) > 2:
+                sub_fs = fit_size(f, sub_lines, 11.5 * sc, inner_w, 1.0, min_size=9.5)
+                sub_lines = wrap_text(f, sub, sub_fs, inner_w, 1.0)
+            sy = ty + th + 18 * sc
+            for ln in sub_lines[:3]:
+                text(f, ln, w / 2, sy, sub_fs, C(config.TEXT_DIM), spacing=1.2, align="center")
+                sy += sub_fs * 1.60
+            text(f, f"{m.ply} MOVES PLAYED", w / 2, min(sy + 4 * sc, div_y - 20 * sc), 11 * sc, C(config.TEXT_FAINT),
                  spacing=1.5, align="center")
         elif self.overlay == "peer_left":
             draw_aero_panel(card, alpha=0.94, accent=config.RED_ACCENT, tint="wood", roundness=0.08, corners=True)
-            glow_text(f, "OPPONENT LEFT", w / 2, h * 0.33, 34 * sc, C(config.TEXT), C(config.RED_ACCENT), spacing=3)
-            text(f, self.link.peer_left_reason if hasattr(self.link, "peer_left_reason") else "", w / 2,
-                 h * 0.33 + 58 * sc, 13 * sc, C(config.TEXT_DIM), align="center")
+            t_sz = fit_size(f, "OPPONENT LEFT", 34 * sc, inner_w, 3.0)
+            ty = card.y + 40 * sc
+            _, th = glow_text(f, "OPPONENT LEFT", w / 2, ty, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
+            reason = (self.link.peer_left_reason if hasattr(self.link, "peer_left_reason") else "").upper()
+            sy = ty + th + 20 * sc
+            for ln in wrap_text(f, reason, 13 * sc, inner_w, 1.2)[:3]:
+                text(f, ln, w / 2, sy, 13 * sc, C(config.TEXT_DIM), spacing=1.2, align="center")
+                sy += 21 * sc
         elif self.overlay == "resign":
             draw_aero_panel(card, alpha=0.94, accent=config.RED_ACCENT, tint="wood", roundness=0.08, corners=True)
-            glow_text(f, "RESIGN MATCH?", w / 2, h * 0.35, 34 * sc, C(config.TEXT), C(config.RED_ACCENT), spacing=3)
+            t_sz = fit_size(f, "RESIGN MATCH?", 34 * sc, inner_w, 3.0)
+            glow_text(f, "RESIGN MATCH?", w / 2, card.y + 62 * sc, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
         else:
             draw_aero_panel(card, alpha=0.94, accent=config.CYAN_ACCENT, tint="wood", roundness=0.08, corners=True)
-            glow_text(f, "PAUSED", w / 2, h * 0.34, 42 * sc, C(config.TEXT), C(config.CYAN_ACCENT), spacing=4)
+            t_sz = fit_size(f, "PAUSED", 42 * sc, inner_w, 4.0)
+            ty = card.y + 44 * sc
+            _, th = glow_text(f, "PAUSED", w / 2, ty, t_sz, C(config.TEXT), C(config.CYAN_ACCENT), spacing=4.0)
             if self.link.online:
-                text(f, "MATCH CONTINUES WHILE PAUSED", w / 2, h * 0.34 + 62 * sc, 11 * sc,
-                     C(config.TEXT_DIM), spacing=1.5, align="center")
-        glow_line(w / 2, h * 0.50, 380 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
+                for j, ln in enumerate(wrap_text(f, "MATCH CONTINUES WHILE PAUSED", 11 * sc, inner_w, 1.4)):
+                    text(f, ln, w / 2, ty + th + 18 * sc + j * 18 * sc, 11 * sc,
+                         C(config.TEXT_DIM), spacing=1.4, align="center")
+        glow_line(w / 2, div_y, min(380 * sc, inner_w), config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
         for b in self.overlay_btns:
             b.draw(f)

@@ -19,7 +19,7 @@ EMBLEM_SIZE = 0.58
 BACK_OFFSET = (0.0, 1.37, -0.35)
 TEX_SZ = 512
 
-EMBLEM_TRANSITION_START_SEC = 1.20      # s into the fight the overhead icon turns into the back halo (was 6.5)
+EMBLEM_TRANSITION_START_SEC = 6.50      # s into the fight the overhead icon turns into the back halo
 EMBLEM_TRANSITION_DUR_SEC = 0.65
 EMBLEM_TRANSITION_END_SEC = EMBLEM_TRANSITION_START_SEC + EMBLEM_TRANSITION_DUR_SEC
 EMBLEM_FLASH_RAMP_SEC = 0.08

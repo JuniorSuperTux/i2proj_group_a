@@ -51,6 +51,73 @@ GEL = {
 MEDALLION = (14, 10, 10, 200)
 
 
+ARENA_EPITHET = {
+    "IMPERIAL PALACE": "THE THRONE SANCTUARY",
+    "RIVERSIDE": "THE RIVER CROSSING",
+    "SCARRED LAND": "THE ASHEN FRONTIER",
+    "BATTLE-SCARRED LAND": "THE ASHEN FRONTIER",
+}
+
+
+def draw_boss_arena_banner(font, title: str, w: float, h: float, sc: float,
+                           alpha: float, drift: float = 0.0) -> None:
+    """Dramatic boss-battle style arena title card (smoky ink veil + expanding carved letters
+    + antique tarnished-gold ceremonial hairline & diamond seal, no neon stripe)."""
+    if alpha <= 0.01:
+        return
+    a = max(0.0, min(1.0, alpha))
+    cx = w * 0.5
+    cy = h * 0.205
+    title_up = title.upper()
+    epithet = ARENA_EPITHET.get(title_up, "DUEL ARENA")
+
+    # Atmospheric soft smoky obsidian band fading cleanly to transparent at left/right edges
+    band_w = min(w * 0.86, 860.0 * sc)
+    band_h = 114.0 * sc
+    by = int(cy - 18.0 * sc)
+    bh = int(band_h)
+    half_bw = int(band_w * 0.5)
+    ink = (5, 4, 7, int(152 * a))
+    clear = (5, 4, 7, 0)
+    _C.DrawRectangleGradientH(int(cx - half_bw), by, half_bw, bh, clear, ink)
+    _C.DrawRectangleGradientH(int(cx), by, half_bw, bh, ink, clear)
+
+    # Expanding carved uppercase title (drifts outward softly like a Souls/Sekiro area reveal)
+    sp = (6.5 + 3.5 * max(0.0, min(1.0, drift))) * sc
+    title_sz = 36.0 * sc
+    m_t = measure(font, title_up, title_sz, sp)
+    max_tw = w - 64.0
+    if m_t.x > max_tw and m_t.x > 0:
+        scale_down = max_tw / m_t.x
+        title_sz *= scale_down
+        sp *= scale_down
+        m_t = measure(font, title_up, title_sz, sp)
+
+    # Subtle warm antique-gold back-halo + deep obsidian carved shadow + warm parchment-ivory face
+    ty = cy
+    glow_text(font, title_up, cx, ty, title_sz,
+              C((248, 236, 206), a), C((196, 134, 52), a),
+              spacing=sp, align="center", strength=0.58 * a)
+
+    # Ceremonial tarnished-gold hairline extending symmetrically from a center diamond crest (── ◆ ──)
+    line_y = ty + m_t.y + 13.0 * sc
+    line_half = min(band_w * 0.44, max(160.0 * sc, m_t.x * 0.62)) * (0.45 + 0.55 * a)
+    dia_r = 5.5 * sc
+    gold_mid = (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(215 * a))
+    gold_clear = (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], 0)
+    seg_w = max(4, int(line_half - dia_r - 8.0 * sc))
+    _C.DrawRectangleGradientH(int(cx - dia_r - 8.0 * sc - seg_w), int(line_y - 1), seg_w, 2, gold_clear, gold_mid)
+    _C.DrawRectangleGradientH(int(cx + dia_r + 8.0 * sc), int(line_y - 1), seg_w, 2, gold_mid, gold_clear)
+    # Center carved gold diamond ornament
+    _C.DrawPoly((cx, line_y), 4, dia_r, 0.0, (244, 212, 132, int(235 * a)))
+    _C.DrawPolyLinesEx((cx, line_y), 4, dia_r + 2.5 * sc, 0.0, 1.0, (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(145 * a)))
+
+    # Ceremonial epithet whisper beneath the diamond seal
+    ep_sp = (3.2 + 1.4 * max(0.0, min(1.0, drift))) * sc
+    text(font, epithet, cx, line_y + 12.0 * sc, 11.5 * sc,
+         C(INLAY_BRASS, 0.88 * a), spacing=ep_sp, align="center")
+
+
 def side_color(side: Side):
     return config.RED_ACCENT if side is Side.RED else config.CYAN_ACCENT
 
@@ -360,28 +427,21 @@ class BattleHUD:
             return
         if phase == "connecting":
             alpha = 1.0
+            drift = 0.15
         elif phase == "countdown":
             pt = float(ov.get("phase_t", 0.0))
-            # Display prominently while the camera dives & spins into the arena (0.0 -> 1.85s),
-            # then fade cleanly away BEFORE the camera locks in and the fight starts!
-            if pt >= 1.95:
+            alpha = min(1.0, max(0.0, pt / 0.25))
+            drift = 0.15 + 0.40 * min(1.0, pt / 2.8)
+        elif phase == "fight":
+            ft = float(ov.get("fight_t", 99.0))
+            # Linger briefly (~2.4s) into combat before dissolving softly like ash
+            if ft >= 2.40:
                 return
-            if pt < 0.18:
-                alpha = max(0.0, pt / 0.18)
-            elif pt < 1.38:
-                alpha = 1.0
-            else:
-                alpha = max(0.0, 1.0 - (pt - 1.38) / 0.57)
+            alpha = 1.0 if ft < 1.35 else max(0.0, 1.0 - (ft - 1.35) / 1.05)
+            drift = 0.55 + 0.45 * min(1.0, ft / 2.40)
         else:
             return
-        if alpha <= 0.01:
-            return
-        title = state.arena.title
-        y = h * 0.145
-        _, th = glow_text(self.fonts.ui, title, w / 2, y, 28 * sc, C(config.TEXT, alpha),
-                          C(config.GOLD, alpha), spacing=6, align="center", strength=0.80 * alpha)
-        glow_line(w / 2, y + th + 8 * sc, 380 * sc * (0.4 + 0.6 * alpha),
-                  config.RED_ACCENT, config.CYAN_ACCENT, 0.78 * alpha)
+        draw_boss_arena_banner(self.fonts.ui, state.arena.title, float(w), float(h), sc, alpha, drift=drift)
 
     def _draw_3d_countdown(self, label: str, cx: float, cy: float, size: float, sc: float, alpha: float) -> None:
         if alpha <= 0.01:
