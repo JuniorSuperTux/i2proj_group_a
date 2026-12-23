@@ -78,6 +78,20 @@ class MenuWorld:
             ))
         self.repel: tuple | None = None
 
+    def blast(self, point: tuple[float, float] | None, strength: float = 5.5) -> None:
+        """Radial velocity & spin impulse from a clicked UI node's world projection."""
+        if point is None:
+            return
+        px, pz = point
+        for d in self.discs:
+            dx, dz = d.x - px, d.z - pz
+            dist = math.hypot(dx, dz) + 0.6
+            imp = strength / (dist * 0.55 + 0.8)
+            inv = 1.0 / max(1e-4, math.hypot(dx, dz))
+            d.vx += dx * inv * imp
+            d.vz += dz * inv * imp
+            d.spin = max(-MAX_SPIN, min(MAX_SPIN, d.spin + (1.8 if (dx * dz) >= 0 else -1.8)))
+
     def update(self, dt: float) -> None:
         dt = min(dt, 1 / 30)
         self.time += dt

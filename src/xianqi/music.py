@@ -16,6 +16,7 @@ MUSIC_DIR = Path(__file__).resolve().parents[2] / "assets" / "music"
 TRACK_VOL: dict[str, float] = {
     "menu": 0.33,      # original menu_bgm (-8.4 LUFS)
     "menu2": 0.40,     # Thophia (-10.0 LUFS)
+    "menu3": 0.52,     # Lily tree feat. Cassie Wei (-12.3 LUFS)
     "combat": 0.44,    # Lady Ethereal (-10.4 LUFS)
     "combat2": 0.76,   # original combat_bgm (-15.1 LUFS)
     "combat3": 0.48,   # original combat2_bgm (-11.1 LUFS)
@@ -76,13 +77,20 @@ class Bgm:
             m = pr.load_music_stream(str(p))
             if pr.is_music_valid(m):
                 try:
-                    m.looping = True
+                    m.looping = (grp != "menu")
                 except Exception:
                     pass
                 self.streams[name] = m
                 self.groups[grp].append(name)
                 self.level[name] = 0.0
                 self.playing[name] = False
+        # If there is only a single menu track, fall back to looping it
+        if len(self.groups["menu"]) == 1:
+            only = self.groups["menu"][0]
+            try:
+                self.streams[only].looping = True
+            except Exception:
+                pass
 
     def _pick(self, group: str) -> Optional[str]:
         pool = self.groups.get(group, [])
@@ -126,12 +134,31 @@ class Bgm:
                 cur = max(goal, cur - step / max(0.05, FADE_OUT.get(grp, 1.0)))
             self.level[name] = cur
             if cur > 0.0:
-                if not self.playing[name]:
+                just_started = not self.playing[name]
+                if just_started:
                     pr.play_music_stream(m)
                     self.playing[name] = True
                 base_vol = TRACK_VOL.get(name, GROUP_VOL[grp])
                 pr.set_music_volume(m, cur * base_vol * self.duck * master)
                 pr.update_music_stream(m)
+                # Menu tracks do not loop the same song: advance smoothly to another menu track when finished
+                if (not just_started and self._active_group == "menu" and grp == "menu" and self.target == name
+                        and len(self.groups["menu"]) > 1):
+                    length = pr.get_music_time_length(m)
+                    played = pr.get_music_time_played(m)
+                    ended = (not pr.is_music_stream_playing(m)) or (length > 1.0 and played >= length - 0.12)
+                    if ended:
+                        pr.stop_music_stream(m)
+                        self.playing[name] = False
+                        self.level[name] = 0.0
+                        nxt = self._pick("menu")
+                        if nxt is not None and nxt in self.streams:
+                            self.target = nxt
+                            self.level[nxt] = 0.0
+                            try:
+                                pr.seek_music_stream(self.streams[nxt], 0.0)
+                            except Exception:
+                                pass
             elif self.playing[name]:
                 pr.stop_music_stream(m)
                 self.playing[name] = False

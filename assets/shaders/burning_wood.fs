@@ -55,51 +55,51 @@ void main() {
     float crossSplit = fbm4(vec2(fragTexCoord.x * 8.5 + u_seed, fragTexCoord.y * 24.0 - u_seed * 2.1));
     float fineChar = fbm4(gUV * 2.6 + vec2(grain * 1.2, 2.3));
 
-    // Tight glowing fissures between matte dark charred wood blocks (authentic burnt firewood!)
-    float longCrack = 1.0 - smoothstep(0.0, 0.095, abs(grain - 0.50));
-    float xCrack    = 1.0 - smoothstep(0.0, 0.080, abs(crossSplit - 0.50));
-    float fissure   = clamp(longCrack * 0.85 + xCrack * 0.62, 0.0, 1.0);
-    float pocket = smoothstep(0.42, 0.78, fineChar * 0.65 + fragColor.b * 0.35);
+    // Tight glowing fissures between warm fire-lit charred wood blocks
+    float longCrack = 1.0 - smoothstep(0.0, 0.145, abs(grain - 0.50));
+    float xCrack    = 1.0 - smoothstep(0.0, 0.125, abs(crossSplit - 0.50));
+    float fissure   = clamp(longCrack * 0.95 + xCrack * 0.75, 0.0, 1.0);
+    float pocket = smoothstep(0.32, 0.72, fineChar * 0.65 + fragColor.b * 0.35);
 
-    // 3D directional lighting on matte dark charcoal-black wood so tumbling 3D faces read clearly
-    vec3 Lfire = normalize(vec3(0.45, -0.58, 0.68));   // warm fiery glow from below/front
-    vec3 Lsky  = normalize(vec3(-0.35, 0.82, 0.45));   // subtle smoky upper rim light
+    // Warm fiery directional lighting on charred wood so tumbling 3D faces glow brightly instead of reading pitch black
+    vec3 Lfire = normalize(vec3(0.42, -0.48, 0.76));   // bright fiery glow from front/below
+    vec3 Lsky  = normalize(vec3(-0.35, 0.78, 0.52));   // warm smoky upper bounce light
     float diffFire = max(dot(N, Lfire), 0.0);
     float diffSky  = max(dot(N, Lsky), 0.0);
-    float rim = pow(1.0 - NdotV, 2.8);
+    float rim = pow(1.0 - NdotV, 2.2);
 
-    // Deep dark matte charcoal wood surface (~65-70% of each piece) with subtle ash-grey grain highlights
-    vec3 charcoal = mix(vec3(0.015, 0.008, 0.007), vec3(0.068, 0.036, 0.028), fineChar);
-    vec3 ashRidge = vec3(0.14, 0.095, 0.082) * smoothstep(0.60, 0.88, grain) * (0.20 + 0.80 * diffSky);
-    vec3 litChar = charcoal * (0.34 + 1.10 * diffFire * vec3(1.20, 0.38, 0.16) + 0.58 * diffSky * vec3(0.85, 0.72, 0.66))
-                 + ashRidge * 0.45;
+    // Fire-illuminated ember-charcoal surface with glowing crimson-umber warmth & bright ash grain highlights
+    vec3 charcoal = mix(vec3(0.085, 0.028, 0.016), vec3(0.24, 0.082, 0.042), fineChar);
+    vec3 ashRidge = vec3(0.42, 0.18, 0.095) * smoothstep(0.52, 0.85, grain) * (0.35 + 0.65 * diffSky);
+    vec3 litChar = charcoal * (0.58 + 1.55 * diffFire * vec3(1.35, 0.50, 0.20) + 0.72 * diffSky * vec3(1.05, 0.68, 0.45))
+                 + ashRidge * 0.62;
 
-    // Realistic red-burning wood: charred dark surface split by glowing red fissures & hot snapped tips!
-    float edgeHeat = smoothstep(0.64, 0.98, fragColor.r);
-    float crackBake = smoothstep(0.55, 0.95, fragColor.g);
-    float breathe = 0.84 + 0.16 * sin(u_time * 4.8 + u_seed * 19.0 + fragTexCoord.y * 5.0);
+    // Vivid incandescent burning wood: glowing magma-red fissures, smoldering wood grain & blazing splinter tips
+    float edgeHeat = smoothstep(0.48, 0.94, fragColor.r);
+    float crackBake = smoothstep(0.40, 0.90, fragColor.g);
+    float breathe = 0.88 + 0.12 * sin(u_time * 5.2 + u_seed * 19.0 + fragTexCoord.y * 5.0);
 
     float burn = clamp(
-        (fissure * (0.46 + 0.56 * pocket) + edgeHeat * (0.42 + 0.36 * fineChar) + crackBake * 0.22 * pocket)
-        * (0.64 * u_heat) * breathe,
-        0.0, 1.30
+        (fissure * (0.68 + 0.62 * pocket) + edgeHeat * (0.62 + 0.44 * fineChar) + crackBake * 0.36 * pocket + 0.14 * pocket)
+        * (0.95 * u_heat) * breathe,
+        0.0, 1.55
     );
-    float emberMask = smoothstep(0.28, 0.74, burn);
+    float emberMask = smoothstep(0.16, 0.66, burn);
 
-    // Deep burning-wood red palette (smoldering dark red -> vivid burning red -> hot orange-red veins)
-    vec3 colDarkCrimson = vec3(0.38, 0.016, 0.003);
-    vec3 colBurnRed     = vec3(0.95, 0.085, 0.010);
-    vec3 colHotOrange   = vec3(1.38, 0.30, 0.024);
-    vec3 colAmberCore   = vec3(1.70, 0.64, 0.10);
+    // Radiant fiery ember palette (smoldering crimson -> vivid lava-orange -> blazing gold-white core)
+    vec3 colDarkCrimson = vec3(0.68, 0.06, 0.012);
+    vec3 colBurnRed     = vec3(1.28, 0.24, 0.025);
+    vec3 colHotOrange   = vec3(1.85, 0.62, 0.065);
+    vec3 colAmberCore   = vec3(2.35, 1.28, 0.34);
 
-    vec3 emberCol = mix(colDarkCrimson, colBurnRed, smoothstep(0.24, 0.56, burn));
-    emberCol = mix(emberCol, colHotOrange, smoothstep(0.56, 0.96, burn));
-    emberCol = mix(emberCol, colAmberCore, smoothstep(0.98, 1.28, burn));
+    vec3 emberCol = mix(colDarkCrimson, colBurnRed, smoothstep(0.16, 0.48, burn));
+    emberCol = mix(emberCol, colHotOrange, smoothstep(0.48, 0.92, burn));
+    emberCol = mix(emberCol, colAmberCore, smoothstep(0.92, 1.38, burn));
 
-    // Subtle glowing red rim along jagged burning splinter edges
-    vec3 rimGlow = colBurnRed * rim * (0.14 + 0.62 * edgeHeat) * u_heat;
+    // Fiery rim glow wrapping around every tumbling splinter silhouette
+    vec3 rimGlow = colHotOrange * rim * (0.34 + 0.72 * edgeHeat) * u_heat;
 
     vec3 outCol = mix(litChar, emberCol, emberMask) + rimGlow;
-    outCol = outCol / (vec3(1.0) + outCol * 0.36);
+    outCol = outCol / (vec3(1.0) + outCol * 0.26);
     finalColor = vec4(outCol, 1.0);
 }

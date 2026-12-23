@@ -42,7 +42,19 @@ from ..render.rain import build_arena_splash_mesh, draw_sea_combat_rain, sea_lig
 from ..render.rain_audio import env_ambience
 from ..render.world import draw_void, draw_water, shadow_pass
 from ..ui.widgets import C as UIC
-from ..ui.widgets import TextButton, glow_line, glow_text, text, ui_scale
+from ..ui.widgets import (
+    INLAY_BRASS,
+    TextButton,
+    draw_aero_panel,
+    draw_slanted_panel,
+    get_body_font,
+    get_heading_font,
+    glow_line,
+    glow_text,
+    text,
+    ui_scale,
+    wrap_text,
+)
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
 from .backdrop_world import (AmbientMotes, draw_arena_light_halos, draw_arena_lights_flames,
@@ -254,6 +266,8 @@ class DuelScene(Scene):
         self._nuke_aim = None
         self.overlay: str | None = None
         self.overlay_btns: list[TextButton] = []
+        self._pause_t = 0.0
+        self._pause_sub: str | None = None
 
     @classmethod
     def networked(cls, app, link, duel, return_scene) -> "DuelScene":
@@ -417,13 +431,18 @@ class DuelScene(Scene):
     def open_menu(self) -> None:
         if self.overlay is None:
             self.overlay = "menu"
+            self._pause_sub = None
             self._set_capture(False)
             self._build_overlay()
 
     def _close_overlay(self) -> None:
         self.overlay = None
+        self._pause_sub = None
         if self.driver.phase != "result":
             self._set_capture(True)
+
+    def _toggle_pause_controls(self) -> None:
+        self._pause_sub = None if self._pause_sub == "controls" else "controls"
 
     def _leave(self) -> None:
         if self.link is not None:
@@ -434,14 +453,33 @@ class DuelScene(Scene):
         if self.overlay == "menu":
             online = self.link is not None and getattr(self.link, "online", False)
             leave_label = "FORFEIT & LEAVE" if online else "LEAVE MATCH"
-            self.overlay_btns = [
-                TextButton("RESUME", self._close_overlay, size=32),
-                TextButton(leave_label, self._leave, size=28, accent=config.CYAN_ACCENT),
+            btns = [
+                TextButton("RESUME", self._close_overlay, size=32, accent=config.RED_ACCENT, width=290, align="left"),
+                TextButton("CONTROLS", self._toggle_pause_controls, size=30, accent=config.GOLD, width=290, align="left"),
             ]
-            w, h = rl.get_screen_width(), rl.get_screen_height()
-            sc = ui_scale()
-            for i, b in enumerate(self.overlay_btns):
-                b.layout(w / 2, h * 0.58 + i * 70 * sc)
+            if self.mode == "sandbox":
+                btns.append(TextButton("RESTART DUEL", self._restart_from_pause, size=30,
+                                       accent=config.CYAN_ACCENT, width=290, align="left"))
+            btns.append(TextButton(leave_label, self._leave, size=30, accent=(255, 92, 92, 255), width=290, align="left"))
+            self.overlay_btns = btns
+            self._layout_overlay_btns()
+
+    def _restart_from_pause(self) -> None:
+        self.overlay = None
+        self._pause_sub = None
+        self._pause_t = 0.0
+        self.restart()
+        self._set_capture(True)
+
+    def _layout_overlay_btns(self) -> None:
+        w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
+        sc = ui_scale()
+        ease = self._pause_t * self._pause_t * (3.0 - 2.0 * self._pause_t)
+        slide_x = (1.0 - ease) * (-64.0 * sc)
+        bx = 64.0 * sc + slide_x
+        top = h * 0.36
+        for i, b in enumerate(self.overlay_btns):
+            b.layout(bx, top + i * 62 * sc)
 
     def handle_escape(self) -> bool:
         from ..ui.widgets import _ui_sfx
@@ -457,15 +495,66 @@ class DuelScene(Scene):
         return False
 
     def _draw_overlay(self, f, w: float, h: float, sc: float) -> None:
-        rl.draw_rectangle(0, 0, int(w), int(h), rl.Color(3, 3, 5, 170))
-        glow_text(f, "PAUSED", w / 2, h * 0.36, 72 * sc, UIC(config.TEXT), UIC(config.CYAN_ACCENT), spacing=10)
+        u = max(0.0, min(1.0, self._pause_t))
+        if u <= 0.01:
+            return
+        ease = u * u * (3.0 - 2.0 * u)
+
+        rl.draw_rectangle_gradient_h(0, 0, int(w * 0.56), int(h),
+                                     rl.Color(3, 4, 7, int(170 * ease)), rl.Color(3, 4, 7, 0))
+
+        # Layout B: Angled Tactical Slate on the left half
+        slide_x = (1.0 - ease) * (-72.0 * sc)
+        slate_w = max(390.0 * sc, w * 0.39)
+        slant = w * 0.075
+        draw_slanted_panel(slide_x, 0.0, slate_w, h, slant, alpha=ease, accent=config.RED_ACCENT)
+
+        lx = 58.0 * sc + slide_x
+        st = self.sim.state
         online = self.link is not None and getattr(self.link, "online", False)
+
+        # Retro chunky header (PressStart2P)
+        hy = h * 0.14
         if online:
-            text(f, "The match continues while this menu is open.", w / 2, h * 0.36 + 92 * sc, 18 * sc,
-                 UIC(config.TEXT_DIM), align="center")
-        glow_line(w / 2, h * 0.52, 420 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)
+            rl.draw_circle_v(rl.Vector2(lx + 5 * sc, hy - 14 * sc), 4.5 * sc, UIC(config.CYAN_ACCENT, ease))
+            text(f, "LIVE MATCH", lx + 16 * sc, hy - 20 * sc, 11 * sc, UIC(config.CYAN_ACCENT, ease), spacing=1.5)
+        glow_text(f, "PAUSED", lx, hy, 40 * sc, UIC(config.TEXT, ease), UIC(config.RED_ACCENT, ease),
+                  spacing=4.0, align="left", strength=0.65 * ease)
+        sub = f"{st.player.stats.name} · {st.arena.title}"
+        text(f, sub, lx + 2 * sc, hy + 54 * sc, 13 * sc, UIC(config.GOLD, ease), spacing=1.0)
+        glow_line(lx + 145 * sc, hy + 84 * sc, 290 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.8 * ease)
+
+        self._layout_overlay_btns()
         for b in self.overlay_btns:
-            b.draw(f)
+            b.draw(f, alpha=ease)
+
+        # Optional inline kit & controls card below buttons
+        if self._pause_sub == "controls":
+            from ..ui.skill_showcase import SHOWCASE_META
+            cy = h * 0.36 + len(self.overlay_btns) * 62 * sc + 18 * sc
+            cw = min(360.0 * sc, slate_w - 90 * sc)
+            ch = min(220.0 * sc, h - cy - 26 * sc)
+            if ch > 90 * sc:
+                card = rl.Rectangle(lx, cy, cw, ch)
+                draw_aero_panel(card, alpha=0.92 * ease, accent=config.GOLD, tint="aqua", roundness=0.10)
+                skills = SHOWCASE_META[st.player.stats.kind]["skills"]
+                ky = cy + 14 * sc
+                for key_tag, sk, col in (
+                    ("LMB", skills[0], config.CYAN_ACCENT),
+                    ("E", skills[1], config.GOLD),
+                    ("Q", skills[2], config.RED_ACCENT),
+                ):
+                    text(f, f"[{key_tag}] {sk['title'].upper()}", lx + 14 * sc, ky, 11 * sc,
+                         UIC(col, ease), spacing=1.0)
+                    ky += 19 * sc
+                    for ln in wrap_text(f, sk["metrics"], 9.5 * sc, cw - 28 * sc, 1.0)[:1]:
+                        text(f, ln, lx + 14 * sc, ky, 9.5 * sc, UIC(config.TEXT_DIM, ease), spacing=1.0)
+                    ky += 24 * sc
+                text(f, "SHIFT DASH · SPACE JUMP · TAB LOCK",
+                     lx + 14 * sc, cy + ch - 24 * sc, 9 * sc, UIC(INLAY_BRASS, ease), spacing=1.0)
+        elif online:
+            text(f, "COMBAT CONTINUES WHILE PAUSED",
+                 lx, h - 44 * sc, 10 * sc, UIC(config.TEXT_FAINT, ease), spacing=1.0)
 
     def _set_capture(self, on: bool) -> None:
         """Mouse capture is for the 3D duel only (16.6); the board always gets it back."""
@@ -497,15 +586,20 @@ class DuelScene(Scene):
         dt = min(dt, 1.0 / 20.0)
         d = self.driver
 
+        # Smooth pause camera transition (0 = normal combat, 1 = front-right hero close-up)
+        pause_goal = 1.0 if self.overlay == "menu" else 0.0
+        self._pause_t += (pause_goal - self._pause_t) * min(1.0, dt * 8.0)
+        if abs(self._pause_t - pause_goal) < 0.002:
+            self._pause_t = pause_goal
+
         if self.overlay is not None:
-            w, h = rl.get_screen_width(), rl.get_screen_height()
-            sc = ui_scale()
             mouse = rl.get_mouse_position()
             clicked = rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)
             font = self.app.font
-            for i, b in enumerate(self.overlay_btns):
-                b.layout(w / 2, h * 0.58 + i * 70 * sc)
-                b.update(font, dt, mouse, clicked)
+            self._layout_overlay_btns()
+            for b in self.overlay_btns:
+                if b.update(font, dt, mouse, clicked):
+                    break
 
         regrab = False
         if self.overlay is None and rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT) and not self.capture_mouse:
@@ -625,10 +719,10 @@ class DuelScene(Scene):
                 self._lava_bubbles.update(dt * d.slow, self.sim.vfx)
         else:
             env_ambience.set_env(Env.SKY, 0.32)
-        # Smooth widescreen letterbox bars during intro, Ultimate casts & K.O. slow-mo climax
+        # Smooth widescreen letterbox bars during intro, Ultimate casts & entire K.O. / Victory sequence
         intro_cin = (not self._intro_skip) and d.phase in ("connecting", "countdown") and self._intro_cam_u() < 0.88
         ult_cin = any(f.state is State.ULT_CAST for f in self.sim.fighters.values())
-        ko_cin = d.phase == "result" and d.phase_t < 1.15
+        ko_cin = d.phase in ("result", "done")
         want_lb = 1.0 if intro_cin else (0.72 if ko_cin else (0.55 if ult_cin else 0.0))
         self._letterbox_t += (want_lb - self._letterbox_t) * min(1.0, dt * 6.5)
         self.app.cinematic_letterbox = self._letterbox_t
@@ -676,6 +770,8 @@ class DuelScene(Scene):
         me = self.sim.local
         self.camera.update(dt, me.visual_position, me.rig.scale, self.sim.shake.update(dt))
         self._apply_intro_camera()
+        if self._pause_t > 0.001 and d.phase != "result":
+            self.camera.apply_pause_orbit(self._pause_t, me.visual_position, me.yaw, me.rig.scale)
         if d.phase == "result" and (not self.sim.state.player.alive or not self.sim.state.enemy.alive):
             loser = self.sim.remote if not self.sim.state.enemy.alive else self.sim.local
             winner = self.sim.local if loser is self.sim.remote else self.sim.remote
@@ -778,21 +874,22 @@ class DuelScene(Scene):
             return 1.0
         if d.phase == "connecting":
             return 0.0
-        return min(1.0, d.phase_t / 2.55)
+        return min(1.0, d.phase_t / 1.85)
 
     def _intro_backdrop_fade(self) -> float:
-        """Smoothly materialize the arena backdrop & sky elements as Stage 1 descends from the sky handoff."""
+        """Smoothly materialize the arena backdrop & sky elements as the dive enters the arena."""
         d = self.driver
         if self._intro_skip or d.phase not in ("connecting", "countdown"):
             return 1.0
         if d.phase == "connecting":
             return 0.0
-        u = max(0.0, min(1.0, (d.phase_t - 0.08) / 0.80))
+        u = max(0.0, min(1.0, (d.phase_t - 0.04) / 0.55))
         return u * u * (3.0 - 2.0 * u)
 
     def _apply_intro_camera(self) -> None:
         u = self._intro_cam_u()
         if u >= 1.0:
+            self.camera.cam.up = rl.Vector3(0.0, 1.0, 0.0)
             return
         d = self.driver
         t_intro = 0.0 if d.phase == "connecting" else d.phase_t
@@ -800,51 +897,48 @@ class DuelScene(Scene):
         yaw_sign = 1.0 if self.sim.setup.local_side is Side.RED else -1.0
         local_x = self.sim.local.position[0]
 
-        # Mid-stage wide quarter-side showcase: follows the pieces down onto the field
-        # and frames both fighters from the side-front while their bodies construct.
-        show_pos = (local_x * 0.45, 3.35, yaw_sign * 7.4)
-        show_target = (local_x * 0.25, 1.35, 0.0)
-        show_fov = 54.0
-
         tp_p = self.camera.cam.position
         tp_t = self.camera.cam.target
         tp_fov = float(self.camera.cam.fovy)
 
-        if t_intro < 0.95:
-            # Stage 1 (0.00s -> 0.95s): follow the two falling discs down onto the arena.
-            k = min(1.0, t_intro / 0.95)
-            e = k * k * (3.0 - 2.0 * k)
-            sp, st = hf["cam_pos"], hf["cam_target"]
-            pos = tuple(sp[i] + (show_pos[i] - sp[i]) * e for i in range(3))
-            # Track the actual falling piece height so both discs stay centered in frame.
-            drop_e = min(1.0, t_intro / 0.95)
-            drop_e = drop_e * drop_e * (3.0 - 2.0 * drop_e)
-            piece_y = 14.0 + (1.0 - 14.0) * drop_e
-            tgt = (
-                st[0] + (show_target[0] - st[0]) * e,
-                piece_y + (show_target[1] - piece_y) * (e * 0.65),
-                st[2] + (show_target[2] - st[2]) * e,
-            )
-            fov = hf["fovy"] + (show_fov - hf["fovy"]) * e
-        elif t_intro < 1.55:
-            # Stage 2 (0.95s -> 1.55s): gently orbit across the side-front to watch construction.
-            k = (t_intro - 0.95) / 0.60
-            e = k * k * (3.0 - 2.0 * k)
-            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
-            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
-            pos = tuple(show_pos[i] + (orbit_pos[i] - show_pos[i]) * e for i in range(3))
-            tgt = tuple(show_target[i] + (orbit_tgt[i] - show_target[i]) * e for i in range(3))
-            fov = show_fov + 1.5 * e
-        else:
-            # Stage 3 (1.55s -> 2.55s): swing behind the local fighter's shoulder.
-            k = min(1.0, (t_intro - 1.55) / 1.00)
-            e = k * k * (3.0 - 2.0 * k)
-            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
-            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
-            ep, etg = (tp_p.x, tp_p.y, tp_p.z), (tp_t.x, tp_t.y, tp_t.z)
-            pos = tuple(orbit_pos[i] + (ep[i] - orbit_pos[i]) * e for i in range(3))
-            tgt = tuple(orbit_tgt[i] + (etg[i] - orbit_tgt[i]) * e for i in range(3))
-            fov = (show_fov + 1.5) + (tp_fov - (show_fov + 1.5)) * e
+        # Single continuous C2 cubic Bezier swoop (no mid-air stops or robotic segments!):
+        # Launches fast from the sky handoff, whips around the arena flank to showcase both
+        # fighters materializing, and glides smoothly behind the local fighter's shoulder.
+        inv = 1.0 - u
+        # Smooth cinematic speed curve: snappy energetic entry, silky eased lock-in
+        s = 1.0 - (inv * inv * inv) * (1.0 + 1.8 * u * inv)
+        s = max(0.0, min(1.0, s))
+        om = 1.0 - s
+        b0 = om * om * om
+        b1 = 3.0 * om * om * s
+        b2 = 3.0 * om * s * s
+        b3 = s * s * s
+
+        p0 = hf["cam_pos"]
+        p1 = (local_x * 0.28 + yaw_sign * 2.2, 5.4, yaw_sign * 10.2)
+        p2 = (local_x * 1.18, 2.25, yaw_sign * 4.6)
+        p3 = (tp_p.x, tp_p.y, tp_p.z)
+        pos = tuple(b0 * p0[i] + b1 * p1[i] + b2 * p2[i] + b3 * p3[i] for i in range(3))
+
+        # Target tracks descending pieces smoothly into arena center and onto combat aim target
+        drop_k = min(1.0, t_intro / 0.72)
+        drop_e = 1.0 - (1.0 - drop_k) ** 2.4
+        piece_y = 14.0 + (1.15 - 14.0) * drop_e
+        st = hf["cam_target"]
+        t0 = (st[0], piece_y, st[2])
+        t1 = (local_x * 0.20, 2.2, 0.0)
+        t2 = (local_x * 0.42, 1.45, 0.0)
+        t3 = (tp_t.x, tp_t.y, tp_t.z)
+        tgt = tuple(b0 * t0[i] + b1 * t1[i] + b2 * t2[i] + b3 * t3[i] for i in range(3))
+
+        # Dynamic cinematic FOV breath + subtle Dutch bank roll into the orbital whip
+        base_fov = hf["fovy"] + (tp_fov - hf["fovy"]) * s
+        fov = base_fov + 6.5 * math.sin(s * math.pi)
+        bank_rad = math.radians(4.8) * math.sin(s * math.pi) * (1.0 - s) * yaw_sign
+        fwd = norm((tgt[0] - pos[0], tgt[1] - pos[1], tgt[2] - pos[2]))
+        right = norm((-fwd[2], 0.0, fwd[0]))
+        cb, sb = math.cos(bank_rad), math.sin(bank_rad)
+        self.camera.cam.up = rl.Vector3(right[0] * sb, cb, right[2] * sb)
 
         self.camera.cam.position = rl.Vector3(*pos)
         self.camera.cam.target = rl.Vector3(*tgt)
@@ -862,18 +956,18 @@ class DuelScene(Scene):
             self._materialized = True
             return
         t_mat = 0.0 if d.phase == "connecting" else d.phase_t
-        if t_mat >= 0.85 and not self._intro_burst:
+        if t_mat >= 0.60 and not self._intro_burst:
             self._intro_burst = True
             for s, f in self.sim.fighters.items():
                 col = (255, 42, 75) if s is Side.RED else (0, 229, 255)
                 self.vfx.materialize(f.position, col)
-        if t_mat < 0.80:
+        if t_mat < 0.55:
             sh, wa = 1.0, 0.0
-        elif t_mat < 2.20:
-            m = (t_mat - 0.80) / 1.40
+        elif t_mat < 1.65:
+            m = (t_mat - 0.55) / 1.10
             sm = m * m * (3.0 - 2.0 * m)
             sh = 1.0 - sm
-            wm = max(0.0, min(1.0, (m - 0.30) / 0.70))
+            wm = max(0.0, min(1.0, (m - 0.25) / 0.75))
             wa = wm * wm * (3.0 - 2.0 * wm)
         else:
             sh, wa = 0.0, 1.0
@@ -887,11 +981,11 @@ class DuelScene(Scene):
         if self._intro_skip or self.driver.phase not in ("connecting", "countdown"):
             return
         t_piece = 0.0 if self.driver.phase == "connecting" else self.driver.phase_t
-        if t_piece >= 1.32:
+        if t_piece >= 1.05:
             return
-        drop_k = min(1.0, t_piece / 0.95)
-        e = drop_k * drop_k * (3.0 - 2.0 * drop_k)
-        dissolve_k = max(0.0, (t_piece - 0.72) / 0.60)
+        drop_k = min(1.0, t_piece / 0.72)
+        e = 1.0 - (1.0 - drop_k) ** 2.4
+        dissolve_k = max(0.0, (t_piece - 0.52) / 0.50)
         alpha = 1.0 if dissolve_k <= 0.0 else max(0.0, 1.0 - dissolve_k)
         yaw = self._intro_yaw()
         hf = layout.handoff_frame((0.0, 14.0, 0.0), yaw)
@@ -1475,7 +1569,7 @@ class DuelScene(Scene):
                    "waiting": d.waiting, "waiting_text": d.waiting_text,
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
                    "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems(),
-                   "intro_skip": self._intro_skip,
+                   "intro_skip": self._intro_skip, "letterbox": self._letterbox_t,
                    "piece_style": getattr(self.app.assets, "piece_style", "text")}
         me = self.sim.local
         from ..combat.fighter import CHARGE_MAX
@@ -1497,13 +1591,14 @@ class DuelScene(Scene):
                        stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t,
                        ult_ready=ult_ready, ult_ready_t=self._ult_ready_t,
                        camera=self.camera.cam, lock_pos=lock_pos)
-        self.hud.draw(self.sim.state, self.app.time, overlay)
+        if self._pause_t < 0.92:
+            self.hud.draw(self.sim.state, self.app.time, overlay)
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
         if not self.capture_mouse and d.phase not in ("result", "done") and self.overlay is None:
-            text(self.app.font, "MOUSE RELEASED   ·   CLICK TO RESUME AIMING" +
+            text(self.app.font, "CLICK TO RESUME AIMING" +
                  ("   ·   ESC FOR MENU" if self.mode == "sandbox" else ""),
-                 w / 2, h * 0.58, 16 * sc, UIC(config.CYAN_ACCENT), spacing=3, align="center")
+                 w / 2, h * 0.58, 15 * sc, UIC(config.CYAN_ACCENT), spacing=2, align="center")
         if self.show_help and d.phase not in ("result", "done") and self.overlay is None:
             help_a, _, _, _, _ = self.hud.intro_timings(d.phase, d.phase_t, self._intro_skip, 0)
             if help_a > 0.01:
@@ -1515,6 +1610,6 @@ class DuelScene(Scene):
                     text(self.app.font, line, w / 2, h - (38 - i * 12) * sc, 8 * sc,
                          UIC(config.TEXT_FAINT, help_a), spacing=1, align="center")
 
-        if self.overlay is not None:
+        if self._pause_t > 0.01:
             self._draw_overlay(self.app.font, w, h, sc)
 

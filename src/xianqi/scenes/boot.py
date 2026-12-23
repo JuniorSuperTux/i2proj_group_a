@@ -8,12 +8,24 @@ import math
 import time
 
 import pyray as rl
+from raylib import rl as _C
 
 from .. import config
 from ..core.scene import Scene
 from ..core.tween import damp
 from ..game import Board
-from ..ui.widgets import C, glow_line, text, ui_scale
+from ..ui.widgets import (
+    AERO_SHEEN,
+    INLAY_BRASS,
+    C,
+    ellipsize,
+    fit_size,
+    get_cjk_font,
+    glow_line,
+    measure,
+    text,
+    ui_scale,
+)
 
 log = logging.getLogger("xianqi.boot")
 
@@ -166,31 +178,59 @@ class BootScene(Scene):
         from ..ui.title import draw_title
 
         f = self.app.font
-        w, h = rl.get_screen_width(), rl.get_screen_height()
+        w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
 
-        # Vignette gradient behind title matching MainMenuScene
-        rl.draw_rectangle_gradient_v(0, 0, w, int(h * 0.42), rl.Color(3, 3, 5, 170), rl.Color(3, 3, 5, 0))
+        # Subtle top vignette matching MainMenuScene so title transitions pixel-perfectly
+        rl.draw_rectangle_gradient_v(0, 0, int(w), int(h * 0.34), rl.Color(3, 3, 5, 140), rl.Color(3, 3, 5, 0))
 
-        # Animated shiny title in the exact position as MainMenuScene (stays visible throughout)
-        title_h = draw_title(self.app.assets, self.app.fonts.title, w / 2, h * 0.22, self.app.time)
-        sub_y = h * 0.22 + title_h * 0.52 + 14 * sc
-        text(self.app.font, "楚河 · 漢界   —   A CHINESE CHESS WAR ON THE DARK WATER", w / 2, sub_y,
-             12 * sc, C(config.TEXT_DIM), spacing=2, align="center")
+        # Exact same Top-Left Title Anchor as MainMenuScene (zero jump on handoff!)
+        tx = 42 * sc
+        ty = 42 * sc
+        title_h = draw_title(self.app.assets, self.app.fonts.title, tx, ty, self.app.time, size=92.0, align="left")
+        line_w = min(560 * sc, max(180.0, w - tx * 2))
+        glow_line(tx + line_w * 0.5, ty + title_h + 10 * sc, line_w, config.RED_ACCENT, config.CYAN_ACCENT, 0.82)
+        text(f, "楚河 · 漢界", tx + 4 * sc, ty + title_h + 22 * sc, 13 * sc, C(INLAY_BRASS, 0.84), spacing=2.0)
 
         if self.loader_fade > 0.001:
             lf = self.loader_fade
-            pulse = 0.8 + 0.2 * math.sin(self.app.time * 2.2)
-            text(f, "PRECOMPILING SHADERS", w / 2, h * 0.46, 14 * sc, C(config.CYAN_ACCENT, pulse * lf),
-                 spacing=5, align="center")
+            t = self.app.time
+            pulse = 0.80 + 0.20 * math.sin(t * 2.2)
 
-            bar_w = 520 * sc
-            by = h * 0.53
-            rl.draw_rectangle(int(w / 2 - bar_w / 2), int(by), int(bar_w), 1, C(config.TEXT_FAINT, 0.5 * lf))
-            filled = bar_w * self.progress
-            glow_line(w / 2 - bar_w / 2 + filled / 2, by, filled, config.RED_ACCENT, config.CYAN_ACCENT, 1.0 * lf)
-            text(f, f"{int(self.progress * 100):3d}%", w / 2, by + 16 * sc, 16 * sc, C(config.TEXT_DIM, lf), spacing=3,
-                 align="center")
-            label = self.error or self.label
-            text(f, label.upper(), w / 2, by + 42 * sc, 13 * sc,
-                 C(config.RED_ACCENT if self.error else config.TEXT_FAINT, lf), spacing=2, align="center")
+            # Revolving carved wooden Xiangqi piece medallion
+            cjk = get_cjk_font() or f
+            seal_r = min(84.0 * sc, w * 0.13, h * 0.13)
+            sx = w * 0.76 if w >= 920 else w * 0.50
+            sy = h * 0.48
+            if sy - seal_r > ty + title_h + 44 * sc:
+                rot = (t * 28.0) % 360.0
+                _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+                _C.DrawCircleV((sx, sy), seal_r * 1.24, (0, 229, 255, int(22 * pulse * lf)))
+                _C.DrawCircleV((sx, sy), seal_r * 1.06, (255, 158, 56, int(26 * pulse * lf)))
+                _C.EndBlendMode()
+                _C.DrawCircleV((sx, sy), seal_r, (18, 15, 17, int(196 * lf)))
+                _C.DrawCircleSector((sx, sy - seal_r * 0.14), seal_r * 0.78, 195.0, 345.0, 28,
+                                    (AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int(40 * lf)))
+                _C.DrawRing((sx, sy), seal_r - 2.6 * sc, seal_r, 0.0, 360.0, 56,
+                            (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(215 * lf)))
+                _C.DrawRing((sx, sy), seal_r * 0.74, seal_r * 0.77, rot, rot + 210.0, 40,
+                            (255, 170, 72, int(165 * lf)))
+                _C.DrawRing((sx, sy), seal_r * 0.62, seal_r * 0.64, -rot * 1.35, -rot * 1.35 + 240.0, 40,
+                            (AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int(115 * lf)))
+                gsz = seal_r * 1.12
+                gm = rl.measure_text_ex(cjk, "帥", gsz, 0.0)
+                rl.draw_text_ex(cjk, "帥", rl.Vector2(sx - gm.x * 0.5, sy - gm.y * 0.50),
+                                gsz, 0.0, C(config.GOLD, 0.94 * lf))
+
+            base_y = h - 92.0 * sc
+            hdr = "BOOT ERROR" if self.error else "PRECOMPILING SHADERS"
+            text(f, hdr, tx, base_y, 16 * sc,
+                 C(config.RED_ACCENT if self.error else config.CYAN_ACCENT, pulse * lf), spacing=3.0)
+
+            lbl_raw = (self.error or self.label).upper()
+            max_w = max(120.0, w - tx * 2.0)
+            lbl_sz = fit_size(f, lbl_raw, 13 * sc, max_w, 1.5, min_size=9.0)
+            if measure(f, lbl_raw, lbl_sz, 1.5).x > max_w:
+                lbl_raw = ellipsize(f, lbl_raw, lbl_sz, max_w, 1.5)
+            text(f, lbl_raw, tx, base_y + 28 * sc, lbl_sz,
+                 C(config.RED_ACCENT if self.error else config.TEXT_DIM, lf), spacing=1.5)

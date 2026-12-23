@@ -196,23 +196,23 @@ class LavaWoodTransition:
         ))
         self.pieces = pieces
 
-        # 90 glowing red-orange ember sparks flying alongside the 3D burning wood pieces
+        # 150 glowing orange-gold ember sparks flying alongside the 3D burning wood pieces
         sparks: list[_Spark] = []
         spark_cols = (
-            (255, 78, 16),
-            (255, 128, 28),
-            (255, 188, 62),
-            (235, 48, 12),
+            (255, 108, 24),
+            (255, 158, 42),
+            (255, 214, 92),
+            (255, 76, 18),
         )
-        for _ in range(90):
-            depth = rng.uniform(1.4, 15.0)
+        for _ in range(150):
+            depth = rng.uniform(1.2, 15.0)
             dur = rng.uniform(0.26, 0.52)
             t_mid = max(dur * 0.5 + 0.004, min(1.0 - dur * 0.5 - 0.004,
                         0.50 + rng.triangular(-0.44, 0.44, 0.0)))
             half_h = depth * TAN_HALF_FOV
             sparks.append(_Spark(
                 depth=depth,
-                size=rng.uniform(0.045, 0.16) * (0.65 + 0.06 * depth),
+                size=rng.uniform(0.065, 0.22) * (0.68 + 0.06 * depth),
                 s_enter=t_mid - dur * 0.5,
                 s_exit=t_mid + dur * 0.5,
                 y0=rng.uniform(-1.05, 0.90) * half_h,
@@ -300,6 +300,18 @@ class LavaWoodTransition:
         rl.end_mode_3d()
         C.rlSetClipPlanes(0.05, 1000.0)
         rl.end_texture_mode()
+
+        # Warm glowing ember-heat haze behind the 3D burning wood storm so peak cover feels fiery, never pitch black
+        heat_bell = math.sin(max(0.0, min(1.0, sweep)) * math.pi)
+        heat_bell = heat_bell * heat_bell
+        if heat_bell > 0.01:
+            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+            rl.draw_rectangle_gradient_v(
+                0, 0, sw, sh_scr,
+                rl.Color(235, 62, 12, int(72 * heat_bell)),
+                rl.Color(255, 138, 32, int(115 * heat_bell)),
+            )
+            rl.end_blend_mode()
 
         # Composite transparent 3D wood-ember frame cleanly over the live scene
         rl.begin_blend_mode(rl.BLEND_ALPHA)

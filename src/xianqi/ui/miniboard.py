@@ -34,17 +34,47 @@ def board_height(width: float) -> float:
     return cell * 10 + cell * 0.6
 
 
+def pick_square(rect, mouse) -> tuple[int, int] | None:
+    """Return board (x, y) under `mouse`, or None if outside `rect`."""
+    if not rl.check_collision_point_rec(mouse, rect):
+        return None
+    cell = rect.width / 9.0
+    gap = cell * 0.6
+    gx = int((mouse.x - rect.x) / max(1e-4, cell))
+    if not (0 <= gx <= 8):
+        return None
+    rel_y = mouse.y - rect.y
+    top_h = cell * 5.0
+    if rel_y < top_h:
+        yy = int(rel_y / max(1e-4, cell))
+        gy = 9 - yy
+    elif rel_y >= top_h + gap:
+        yy = int((rel_y - gap) / max(1e-4, cell))
+        gy = 9 - yy
+    else:
+        return None
+    if 0 <= gy <= 9:
+        return (gx, gy)
+    return None
+
+
 def draw_mini_board(font, rect, board: Board | None = None, moves=(), captures=(), focus=None,
-                    arena_map: bool = False, alpha: float = 1.0) -> None:
+                    arena_map: bool = False, alpha: float = 1.0,
+                    highlight_arena: Arena | None = None) -> None:
     cell = rect.width / 9.0
     line = C((200, 160, 90), 0.55 * alpha)
     if arena_map:
         for y in range(10):
             for x in range(9):
                 p = _pt(rect, x, y)
-                tint = ARENA_TINT[select_arena(x, y)]
+                ar = select_arena(x, y)
+                tint = ARENA_TINT[ar]
+                if highlight_arena is None:
+                    ta = 0.28 * alpha
+                else:
+                    ta = (0.56 if ar is highlight_arena else 0.10) * alpha
                 rl.draw_rectangle(int(p.x - cell / 2 + 1), int(p.y - cell / 2 + 1), int(cell - 2), int(cell - 2),
-                                  C(tint, 0.22 * alpha))
+                                  C(tint, ta))
     for y in range(10):
         rl.draw_line_ex(_pt(rect, 0, y), _pt(rect, 8, y), 1.5, line)
     for x in range(9):

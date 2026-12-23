@@ -197,6 +197,8 @@ class Match:
         return target is not None
 
     def can_drown(self, x: int, y: int) -> bool:
+        if not self.unrestricted:
+            return False
         p = self.board.get(x, y) if 0 <= x < 9 and 0 <= y < 10 else None
         return not self.over and p is not None and p.side is self.turn
 

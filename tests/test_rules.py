@@ -246,6 +246,15 @@ class SeaCastTests(unittest.TestCase):
         self.assertIs(m.status, Status.BLACK_WIN)
         self.assertIn("cast off", m.end_reason)
 
+    def test_drown_disabled_in_standard_xiangqi(self):
+        m = Match(unrestricted=False)
+        self.assertFalse(m.can_drown(1, 2))
+        self.assertFalse(m.can_drown(4, 0))
+        with self.assertRaises(IllegalMove):
+            m.drown(1, 2)
+        with self.assertRaises(IllegalMove):
+            m.apply_code("D12")
+
     def test_codes_replay(self):
         codes = ["1242", "D79", "D03"]
         a = Match.replay(codes)
@@ -325,6 +334,67 @@ class LobbyLayoutTests(unittest.TestCase):
                 self.assertGreaterEqual(len(lines), 1)
                 for ln in lines:
                     self.assertLessEqual(fake_measure(None, ln, sz, 1.0).x, lw)
+
+    def test_text_input_mid_text_cursor_editing(self):
+        from xianqi.ui.widgets import TextInput
+
+        ti = TextInput("Address", "192.168.1.20", max_len=24)
+        self.assertEqual(ti.cursor, len("192.168.1.20"))
+        ti.move_cursor(-3)  # before ".20" -> index 9
+        self.assertEqual(ti.cursor, 9)
+        ti.backspace()      # deletes "1" -> "192.168..20"
+        self.assertEqual(ti.value, "192.168..20")
+        self.assertEqual(ti.cursor, 8)
+        ti.insert_text("50")
+        self.assertEqual(ti.value, "192.168.50.20")
+        self.assertEqual(ti.cursor, 10)
+        ti.delete_forward()  # deletes "."
+        self.assertEqual(ti.value, "192.168.5020")
+        ti.insert_text(".")
+        self.assertEqual(ti.value, "192.168.50.20")
+        ti.move_cursor(-100)
+        self.assertEqual(ti.cursor, 0)
+        ti.backspace()
+        self.assertEqual(ti.value, "192.168.50.20")
+
+    def test_menu_bgm_advances_to_different_track_on_finish(self):
+        from unittest import mock
+        from xianqi import music as M
+
+        b = M.Bgm()
+        b.ready = True
+        fake_streams = {"menu": object(), "menu2": object(), "menu3": object()}
+        b.streams = dict(fake_streams)
+        b.groups = {"menu": ["menu", "menu2", "menu3"], "combat": []}
+        b.level = {k: 0.0 for k in fake_streams}
+        b.playing = {k: False for k in fake_streams}
+
+        with mock.patch.object(M.pr, "play_music_stream"), \
+             mock.patch.object(M.pr, "stop_music_stream"), \
+             mock.patch.object(M.pr, "set_music_volume"), \
+             mock.patch.object(M.pr, "update_music_stream"), \
+             mock.patch.object(M.pr, "seek_music_stream"), \
+             mock.patch.object(M.pr, "get_music_time_length", return_value=120.0), \
+             mock.patch.object(M.pr, "get_music_time_played", return_value=10.0), \
+             mock.patch.object(M.pr, "is_music_stream_playing", return_value=True):
+            b.play("menu")
+            first = b.target
+            self.assertIn(first, ("menu", "menu2", "menu3"))
+            b.update(0.05)
+            self.assertEqual(b.target, first)
+
+        # Simulate current menu track reaching the end -> must switch to a DIFFERENT menu track
+        with mock.patch.object(M.pr, "play_music_stream"), \
+             mock.patch.object(M.pr, "stop_music_stream"), \
+             mock.patch.object(M.pr, "set_music_volume"), \
+             mock.patch.object(M.pr, "update_music_stream"), \
+             mock.patch.object(M.pr, "seek_music_stream"), \
+             mock.patch.object(M.pr, "get_music_time_length", return_value=120.0), \
+             mock.patch.object(M.pr, "get_music_time_played", return_value=119.95), \
+             mock.patch.object(M.pr, "is_music_stream_playing", return_value=False):
+            b.update(0.05)
+            self.assertIn(b.target, ("menu", "menu2", "menu3"))
+            self.assertNotEqual(b.target, first)
 
 
 if __name__ == "__main__":

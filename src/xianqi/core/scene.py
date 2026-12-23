@@ -127,7 +127,7 @@ class SceneManager:
         name = type(cur).__name__ if cur is not None else ""
         if name == "MainMenuScene":
             bgm.play("menu", ducked=bool(getattr(cur, "confirm_quit", False)))
-        elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "SettingsScene"):
+        elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "FightersScene", "SettingsScene"):
             bgm.play("menu", ducked=True)
         elif name == "DuelScene":
             bgm.play("combat", ducked=getattr(cur, "overlay", None) is not None)

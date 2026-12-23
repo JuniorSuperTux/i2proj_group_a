@@ -55,7 +55,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Dragon Spear Combo",
-                "metrics": "20 / 23 / 4x10 DMG  |  3.5m REACH",
+                "metrics": "20 / 23 / 4x10 DMG  |  3.5m FLURRY",
                 "desc": "Two wide polearm sweeps into a 4-stab Dragon Flurry; only direct stabs hit.",
             },
             {
@@ -82,14 +82,14 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Swift Razor Combo",
-                "metrics": "18 / 21 / 36 DMG  |  1.2x SPEED",
-                "desc": "High-speed 3-step twin blade slash chain with cyan razor arcs.",
+                "metrics": "18 / 21 / 36 DMG  |  0.24s CD  |  1.2x SPEED",
+                "desc": "High-speed 3-step jian slash chain with cyan razor arcs.",
             },
             {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Triple Spiral Slash",
-                "metrics": "3x 27 DMG  |  3.2m ARC  |  5s CD",
+                "metrics": "3x 27 DMG  |  2.5m ARC  |  6s CD",
                 "desc": "Three rapid 160-deg spiral cuts that knock the enemy back on the finisher.",
             },
             {
@@ -136,14 +136,14 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Gale Spear Combo",
-                "metrics": "18 / 21 / 4x9 DMG  |  3.5m REACH",
+                "metrics": "18 / 21 / 4x9 DMG  |  3.5m FLURRY",
                 "desc": "Two agile spear sweeps into a 4-stab flurry; only direct stabs hit.",
             },
             {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Riptide Corkscrew",
-                "metrics": "32 DMG + LAUNCH  |  24 m/s CORKSCREW",
+                "metrics": "32 DMG + LAUNCH  |  24 m/s  |  6s CD",
                 "desc": "Drills forward in a spinning vortex; crashes to a stop against walls.",
             },
             {
@@ -162,9 +162,9 @@ SHOWCASE_META: dict[Kind, dict] = {
             {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
-                "title": "Executioner Glaive",
-                "metrics": "22 / 25 / 4x11 DMG  |  3.5m REACH",
-                "desc": "Heavy glaive cleaves into a 4-stab flurry; only direct stabs hit.",
+                "title": "Dragon Guan Dao",
+                "metrics": "22 / 25 / 4x11 DMG  |  3.5m FLURRY",
+                "desc": "Heavy guan dao cleaves into a 4-stab flurry; only direct stabs hit.",
             },
             {
                 "key": "special",
@@ -191,21 +191,21 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Siege Mortar Shell",
                 "metrics": "50 INNER / 25 OUTER DMG  |  3.5m AOE",
-                "desc": "Fires an explosive mortar shell that blasts targets and craters the floor.",
+                "desc": "Fires an explosive siege rocket that blasts targets on impact.",
             },
             {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Heavy Siege Shell",
                 "metrics": "75 / 38 DMG  |  7.0m 2x BLAST  |  6s CD",
-                "desc": "Supercharged incendiary shell with double blast radius and heavy knockback.",
+                "desc": "Supercharged incendiary shell with double blast radius, scorch crater, and heavy knockback.",
             },
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Tactical Dragon Nuke",
-                "metrics": "80 DMG + 12 DPS BURN  |  6.5m ZONE  |  1.2s DROP",
-                "desc": "Guided aerial strike dropping an atomic warhead and scorching fire zone.",
+                "metrics": "80 DMG + 12 DPS BURN  |  6.5m BLAST  |  1.2s DROP",
+                "desc": "Guided aerial strike dropping an atomic warhead that leaves a burning zone.",
             },
         ],
     },
@@ -224,7 +224,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Spiral Cloud Slashes",
-                "metrics": "3x 18 DMG  |  3.2m ARC  |  5s CD",
+                "metrics": "3x 18 DMG  |  2.5m ARC  |  6s CD",
                 "desc": "Three wide 160-deg sweeping slashes that knock the target back on hit 3.",
             },
             {
@@ -251,8 +251,8 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Rising Dragon Spin",
-                "metrics": "60 SPIN + 30 WAVE DMG  |  5.0m RING",
-                "desc": "Leaps into a slanted 360-deg aerial flame ring and releases a wind wave.",
+                "metrics": "60 SPIN + 30 WAVE DMG  |  5.0m ARC  |  6s CD",
+                "desc": "Leaps into a slanted aerial spin slash (200-deg arc) and releases a wind wave.",
             },
             {
                 "key": "ult",
@@ -462,16 +462,13 @@ class ShowcaseLane:
             f.velocity = (0.0, 0.0, 0.0)
             f.yaw = yaw
             f.ground = 0.0
-            f.hover_left = 0.0
             f.air_jumps = 0
             f.combo_step = -1
             f.combo_timer = 0.0
             f.dash_left = 0.0
             f.ult_left = 0.0
-            f.fly_extra = 0.0
             f.blades_left = 0
             f.ext_hold = 0.0
-            f.gallop = 0.0
             f.charge = 0.0
             f.shot_charge = 0.0
             f.bow_pending = False
@@ -852,12 +849,28 @@ class ShowcaseManager:
         for lane in self.lanes:
             lane.update(dt)
 
+    def update_lane(self, dt: float, idx: int) -> None:
+        if 0 <= idx < len(self.lanes):
+            self.lanes[idx].update(dt)
+
+    def reset_lane(self, idx: int) -> None:
+        if 0 <= idx < len(self.lanes):
+            self.lanes[idx].reset_round()
+
     def render_3d(self, assets, t: float, pw: int, vh: int) -> None:
         if not self.lanes:
             return
         for lane in self.lanes:
             lane.render_3d(assets, t, pw, vh)
         # Restore spotlight center & SDF scene for the menu backdrop
+        assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
+        assets.set_calm_rects([])
+        assets.set_sdf_scene()
+
+    def render_lane_3d(self, assets, t: float, idx: int, pw: int, vh: int) -> None:
+        if not (0 <= idx < len(self.lanes)):
+            return
+        self.lanes[idx].render_3d(assets, t, pw, vh)
         assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         assets.set_calm_rects([])
         assets.set_sdf_scene()

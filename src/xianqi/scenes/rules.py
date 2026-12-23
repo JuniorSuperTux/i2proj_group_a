@@ -1,24 +1,80 @@
-"""RULES & TUTORIAL: paged guide with live move diagrams and 3D skill showcases."""
+"""RULES screen (Layout B: Left Sidebar + Visual Deck).
+
+Five concise visual chapters covering Arenas (with a live revolving 3D arena
+renderer), Xiangqi vs Chaos rulesets, Battlefields (Sea / Sky / Lava),
+Remote Play (LAN & Direct IP), and Basics & Controls.
+"""
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import pyray as rl
+from raylib import rl as _C
 
 from .. import config
-from ..battle import data
-from ..combat.fighter import State
-from ..game import Board, Kind, Piece, rules
-from ..game.kits import KITS
-from ..game.pieces import GLYPHS, NAMES
-from ..render.characters import CombatAssets
-from ..ui.miniboard import board_height, draw_mini_board
-from ..ui.skill_showcase import SHOWCASE_META, WAIT_AFTER_ROUND, ShowcaseManager
-from ..ui.widgets import C, TextButton, _ui_sfx, button_scale, fit_size, glow_text, measure, text, ui_scale
+from ..battle.arena_view import HALF, SPOT_HEIGHT, ArenaView
+from ..battle.backdrop_world import (
+    draw_arena_lights_model,
+    draw_cinematic_sky,
+    draw_colossal_backdrop,
+    load_arena_lights_model,
+    load_backdrop_bundle,
+)
+from ..core.tween import damp
+from ..game import Board, Kind, Piece, Side, rules as game_rules
+from ..game.arena import Arena, select_arena
+from ..game.pieces import GLYPHS
+from ..render import layout
+from ..render.atmosphere import get_arena_lights, get_atmosphere
+from ..render.environment import Env
+from ..render.world import draw_void, draw_water, shadow_pass
+from ..ui.miniboard import ARENA_TINT, board_height, draw_mini_board, pick_square
+from ..ui.widgets import (
+    INLAY_BRASS,
+    C,
+    TextButton,
+    _ui_sfx,
+    draw_aero_panel,
+    draw_piece_disc_badge,
+    fit_size,
+    get_body_font,
+    get_heading_font,
+    glow_line,
+    glow_text,
+    measure,
+    text,
+    ui_scale,
+    wrap_text,
+)
 from .backdrop import BackdropScene
 
 EMPTY = "9/9/9/9/9/9/9/9/9/9 r"
+
+ARENA_LIST = (Arena.IMPERIAL_PALACE, Arena.RIVERSIDE, Arena.BATTLE_SCARRED_LAND)
+ENV_LIST = (Env.SEA, Env.SKY, Env.LAVA)
+
+ARENA_DESC = {
+    Arena.IMPERIAL_PALACE: (
+        "Files d-f  |  Ranks 0-2 & 7-9",
+        "Grand palace hall with raised dais steps, climbable pillars, and enclosed walls.",
+    ),
+    Arena.RIVERSIDE: (
+        "River Banks  |  Ranks 3-6",
+        "Sculpted waterway, bridges, and piers. Turns into molten lava channels in Lava.",
+    ),
+    Arena.BATTLE_SCARRED_LAND: (
+        "Outer Flanks & Wings",
+        "Open 32m war-torn plateau with rocky ridges and volcanic craters in Lava.",
+    ),
+}
+
+ENV_ACCENT = {
+    Env.SEA: config.CYAN_ACCENT,
+    Env.SKY: (185, 224, 255, 255),
+    Env.LAVA: (255, 118, 42, 255),
+}
 
 
 def _board(*pieces) -> Board:
@@ -28,201 +84,211 @@ def _board(*pieces) -> Board:
     return b
 
 
-def _demo(kind: Kind):
-    """(board, focus square) demonstrating a piece's movement incl. blockers."""
-    if kind is Kind.GENERAL:
-        b = _board((4, 4, "K"), (4, 9, "k"), (2, 7, "p"))
-        return b, (4, 4)
-    if kind is Kind.ADVISOR:
-        return _board((2, 5, "A"), (3, 6, "p")), (2, 5)
-    if kind is Kind.ELEPHANT:
-        return _board((4, 4, "B"), (5, 3, "P"), (2, 6, "n")), (4, 4)
-    if kind is Kind.HORSE:
-        return _board((4, 5, "N"), (4, 6, "P"), (2, 6, "c")), (4, 5)
-    if kind is Kind.CHARIOT:
-        return _board((1, 3, "R"), (1, 7, "n"), (5, 3, "P")), (1, 3)
-    if kind is Kind.CANNON:
-        return _board((1, 2, "C"), (1, 6, "P"), (1, 9, "r"), (4, 2, "p"), (7, 2, "n")), (1, 2)
-    if kind is Kind.SOLDIER:
-        return _board((2, 3, "P"), (6, 6, "P"), (7, 6, "p")), (6, 6)
-    return _board((4, 5, "Q"), (6, 7, "p"), (4, 8, "P")), (4, 5)
+class ArenaOrbitPreview:
+    """Renders any live 3D ArenaView with a slowly revolving camera into an offscreen RenderTexture."""
 
+    def __init__(self) -> None:
+        self.key: tuple[Arena, Env] | None = None
+        self.arena_view: Optional[ArenaView] = None
+        self.backdrop = None
+        self.lights_model = None
+        self.mood = None
+        self.rt: Optional[rl.RenderTexture2D] = None
+        self.rt_size = (0, 0)
+        self.yaw = 0.55
+        self.pitch = 0.44
+        self.dist = 25.5
+        self.dragging = False
+        self.cam = rl.Camera3D(
+            rl.Vector3(0.0, 12.0, 22.0),
+            rl.Vector3(0.0, 1.8, 0.0),
+            rl.Vector3(0.0, 1.0, 0.0),
+            44.0,
+            rl.CAMERA_PERSPECTIVE,
+        )
 
-def _wrap(font, para: str, size: float, width: float) -> list[str]:
-    """Greedy word wrap by measured width."""
-    out, cur = [], ""
-    for word in para.split(" "):
-        trial = word if not cur else cur + " " + word
-        if cur and measure(font, trial, size, 1.0).x > width:
-            out.append(cur)
-            cur = word
+    def ensure(self, arena: Arena, env: Env, assets, fonts) -> None:
+        want = (arena, env)
+        if self.key == want and self.arena_view is not None:
+            return
+        self._unload_arena()
+        self.key = want
+        self.arena_view = ArenaView(assets, fonts, arena.title, Side.RED, ("帥", "將"), env=env, arena=arena)
+        self.mood = get_atmosphere(env, arena)
+        self.backdrop = load_backdrop_bundle(assets, arena, env=env)
+        self.lights_model = load_arena_lights_model(assets, env, arena)
+
+    def update(self, dt: float, vp_rect: rl.Rectangle, mouse) -> None:
+        if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT) and rl.check_collision_point_rec(mouse, vp_rect):
+            self.dragging = True
+        if not rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
+            self.dragging = False
+        if self.dragging:
+            md = rl.get_mouse_delta()
+            self.yaw -= md.x * 0.0075
+            self.pitch = max(0.20, min(1.05, self.pitch + md.y * 0.0055))
         else:
-            cur = trial
-    if cur:
-        out.append(cur)
-    return out
+            self.yaw = (self.yaw + dt * 0.19) % math.tau
 
+    def _ensure_rt(self, w: int, h: int) -> rl.RenderTexture2D:
+        w = max(128, int(w))
+        h = max(128, int(h))
+        if self.rt is None or self.rt_size != (w, h):
+            if self.rt is not None:
+                rl.unload_render_texture(self.rt)
+            self.rt = rl.load_render_texture(w, h)
+            self.rt_size = (w, h)
+        return self.rt
 
-# -----------------------------------------------------------------------------
-# Static Content Pages (Intro, Sea, Duel, Arenas, LAN)
-# -----------------------------------------------------------------------------
+    def render(self, assets, t: float, w: int, h: int) -> None:
+        if self.arena_view is None or self.key is None:
+            return
+        arena, env = self.key
+        rt = self._ensure_rt(w, h)
 
-def _intro_page():
-    return ("THE BATTLEFIELD", "Two floating plateaus - one dark river", [
-        "XIANQI: CHAOS is Chinese Chess fought on two wooden plateaus adrift on a black river. "
-        "Red (帥) moves first and holds the near plateau; Black (將) holds the far one.",
-        "The board is 9 files by 10 ranks. Pieces stand on the intersections. The river 楚河 / 漢界 "
-        "separates the territories between ranks 4 and 5.",
-        "This is a two-player LAN game: one player hosts with START LOBBY, the other joins with JOIN LOBBY. "
-        "WIN by capturing the enemy General. Generals are unbounded in CHAOS, so there is no palace to hide in "
-        "- a General left exposed can simply be taken. Facing Generals are legal, but deadly.",
-        "CONTROLS: click a piece to select it, then click a glowing marker to move - or drag the piece and "
-        "release it; it takes the legal move nearest to where you let go. Right-drag orbits the camera, the wheel "
-        "zooms, V flips the view, R resets it, Esc opens the match menu.",
-    ], None)
+        prev_env = assets.env
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        ty = 1.6
+        px = math.sin(self.yaw) * self.dist * cp
+        py = ty + self.dist * sp
+        pz = math.cos(self.yaw) * self.dist * cp
+        self.cam.position = rl.Vector3(px, py, pz)
+        self.cam.target = rl.Vector3(0.0, ty, 0.0)
+        view_pos = (px, py, pz)
 
+        assets.set_env(env)
+        assets.set_calm_rects([(-18.5, 18.5, -18.5, 18.5)] if getattr(self.arena_view, "custom_model", None) is not None
+                              else [(-HALF, HALF, -HALF, HALF)])
+        if self.mood is not None:
+            assets.light.set_directional_sun(self.mood, 0.0, 0.0, ortho_half=28.0)
+        else:
+            assets.light.set_center(0.0, 0.0, SPOT_HEIGHT)
 
-def _sea_page():
-    return ("OVERBOARD", "Precise drops - cast off the board - battlefields", [
-        "DRAG & DROP: hold a piece and drag it. A spinning reticle shows exactly where it will land. Let go "
-        "close to a legal move and it moves; let go anywhere else on the board - or back on its own square - and "
-        "it simply returns. No turn is spent.",
-        "Release a dragged piece OUTSIDE the chessboard - or, with a piece selected, click outside it - and that "
-        "piece is cast overboard. It is gone for good and it costs your turn. The General too: lose it and you "
-        "lose the battle. The river between the plateaus counts as part of the board.",
-        "BATTLEFIELDS: the host picks SEA, SKY or LAVA in START LOBBY. Overboard pieces splash and sink in the "
-        "sea, plunge through a burst of clouds in the sky, or flare red-hot, spark and smoke in the lava.",
-        "Splinters of defeated pieces that land on the plateaus stay there for the whole round.",
-    ], None)
+        shadow_pass(assets, [self.arena_view])
 
+        rl.begin_texture_mode(rt)
+        rl.clear_background(rl.Color(*config.VOID_BG))
 
-def _duel_page():
-    b = _board((4, 1, "K"), (4, 8, "k"))
-    return ("FLYING GENERAL DUEL", "Section 8.2 - targeted duel hint", [
-        "When the two Generals face each other on one file with nothing in between, the duel does NOT trigger "
-        "on its own.",
-        "Instead the enemy General is encircled by a pulsing red target ring. The side to move may then fly its "
-        "General straight down the open column to capture - an instant arena duel.",
-        "Block the file with any piece to deny the duel, or open it deliberately to threaten one.",
-    ], ("duel", b))
+        assets.camera = self.cam
+        rl.begin_mode_3d(self.cam)
+        assets.capture_camera(view_pos)
+        rl.end_mode_3d()
 
+        has_sky = self.mood is not None and getattr(assets, "cinematic_sky", None) is not None and assets.cinematic_sky.valid
+        if not has_sky:
+            draw_void(assets, t)
 
-def _arena_page():
-    return ("BATTLE ARENAS", "Every capture is a battle - the square decides where", [
-        "IMPERIAL PALACE ARENA (gold) - the two Nine-Palaces, files d-f, ranks 0-2 and 7-9. Throne hall with "
-        "destructible pillars and wall-pin damage.",
-        "RIVERSIDE ARENA (cyan) - ranks 3-6 beside the river. Shallow water slows movement 15% and lengthens "
-        "knockback slides.",
-        "BATTLE-SCARRED LAND ARENA (umber) - all other squares. A wide-open 32 m fortress plateau where heavy "
-        "slams crack the earth.",
-        "The arena for each capture is announced on the board as the pieces clash.",
-    ], ("arenas", None))
+        progs = [assets.wood, assets.water, assets.arena_water, assets.sky_clouds, assets.lava]
+        if getattr(assets, "arena_pbr", None) is not None and assets.arena_pbr.valid:
+            progs.append(assets.arena_pbr)
+        for prog in progs:
+            assets.light.apply(prog)
+            prog.set_vec("u_viewPos", view_pos)
+        assets.water.set_float("u_rainStrength", 0.0)
+        assets.water.set_float("u_lightning", 0.0)
+        assets.arena_water.set_float("u_rainStrength", 0.0)
+        assets.arena_water.set_float("u_lightning", 0.0)
+        assets.wood.set_float("u_rainStrength", 0.0)
+        assets.wood.set_float("u_lightning", 0.0)
+        if self.mood is not None and getattr(assets, "arena_pbr", None) is not None and assets.arena_pbr.valid:
+            assets.arena_pbr.set_vec("u_fogColor", self.mood.fog_color)
+            assets.arena_pbr.set_vec("u_fogSunColor", self.mood.fog_sun_color)
+            assets.arena_pbr.set_vec(
+                "u_fogParams",
+                (self.mood.fog_density, self.mood.fog_height_falloff, self.mood.fog_base_y, self.mood.fog_max_opacity),
+            )
+            assets.arena_pbr.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+            assets.arena_pbr.set_float("u_time", t)
+            assets.arena_pbr.set_float("u_rainStrength", 0.0)
+            assets.arena_pbr.set_float("u_lightning", 0.0)
+            al_pos, al_col = get_arena_lights(env, arena, t)
+            al_pos, al_col = al_pos[:14], al_col[:14]
+            assets.arena_pbr.set_int("u_arenaLightCount", len(al_pos))
+            if al_pos:
+                assets.arena_pbr.set_vec4_array("u_arenaLightPos", al_pos, 14)
+                assets.arena_pbr.set_vec4_array("u_arenaLightCol", al_col, 14)
+        assets.set_sdf_scene()
 
+        _C.rlSetClipPlanes(0.25, 1600.0)
+        rl.begin_mode_3d(self.cam)
+        assets.capture_camera(view_pos)
+        assets.light.bind()
+        if self.backdrop is not None and self.mood is not None:
+            draw_colossal_backdrop(assets, self.backdrop, self.mood, view_pos, t)
+        self.arena_view.draw_opaque(assets, t=t)
+        if self.lights_model is not None:
+            draw_arena_lights_model(assets, self.lights_model, depth_only=False)
+        if has_sky:
+            draw_cinematic_sky(assets, self.mood, t, in_3d=True)
+        if not getattr(self.arena_view, "replaces_outer_water", False):
+            draw_water(assets, t, fade=(30.0, 48.0))
+        rl.rl_disable_depth_mask()
+        self.arena_view.draw_transparent(assets, t=t)
+        rl.rl_enable_depth_mask()
+        rl.end_blend_mode()
+        rl.end_mode_3d()
+        _C.rlSetClipPlanes(0.05, 1000.0)
+        rl.end_texture_mode()
 
-def _lan_page():
-    return ("LAN MULTIPLAYER", "Host - discover - battle", [
-        "START LOBBY opens a lobby on your machine (you play Red) and broadcasts it to your local network.",
-        "JOIN LOBBY lists every lobby found on the LAN - click one to join as Black. If broadcasts are blocked, "
-        f"type the host's address (shown in their lobby) into Direct address. Game port {config.GAME_PORT}/UDP, "
-        f"discovery {config.DISCOVERY_PORT}/UDP.",
-        "The host is the authority: every move is validated by the host's rules engine. Your moves appear "
-        "instantly and are rolled back only if the host rejects them. You can see your opponent's cursor "
-        "and selection live on the board.",
-        "After a match either player may request a rematch; the other accepts to reset the board.",
-    ], None)
+        # Restore backdrop environment & board light state cleanly
+        assets.set_env(prev_env)
+        assets.set_calm_rects([])
+        assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
 
+    def _unload_arena(self) -> None:
+        if self.arena_view is not None:
+            self.arena_view.unload()
+            self.arena_view = None
+        self.backdrop = None
+        self.lights_model = None
+        self.mood = None
+        self.key = None
 
-# -----------------------------------------------------------------------------
-# Complete Master Page List (Overview + 3D Skill Showcase for each piece)
-# -----------------------------------------------------------------------------
+    def unload(self) -> None:
+        self._unload_arena()
+        if self.rt is not None:
+            rl.unload_render_texture(self.rt)
+            self.rt = None
+            self.rt_size = (0, 0)
 
-PIECES_ORDER = [
-    Kind.GENERAL,
-    Kind.ADVISOR,
-    Kind.ELEPHANT,
-    Kind.HORSE,
-    Kind.CHARIOT,
-    Kind.CANNON,
-    Kind.SOLDIER,
-    Kind.QUEEN,
-]
-
-PAGES: list[tuple] = [("intro", _intro_page())]
-for _k in PIECES_ORDER:
-    PAGES.append(("piece_overview", _k))
-    PAGES.append(("piece_showcase", _k))
-PAGES.extend([
-    ("sea", _sea_page()),
-    ("duel", _duel_page()),
-    ("arenas", _arena_page()),
-    ("lan", _lan_page()),
-])
-
-
-def _margin(w: float) -> float:
-    """Left/right page margin shared by every rules page."""
-    return max(16.0, w * 0.04)
-
-
-# Shared header geometry: every page draws its title at the same spot.
-TITLE_Y = 0.062          # fraction of window height
-TITLE_SIZE = 28
-SUB_SIZE = 13
-CONTENT_TOP = 76         # px (x ui_scale) below the title baseline
-
-
-# -----------------------------------------------------------------------------
-# RulesScene Main Controller
-# -----------------------------------------------------------------------------
 
 class RulesScene(BackdropScene):
+    TABS = (
+        ("arenas", "ARENAS"),
+        ("modes", "XIANGQI / CHAOS"),
+        ("battlefields", "BATTLEFIELDS"),
+        ("remote", "REMOTE PLAY"),
+        ("controls", "CONTROLS"),
+    )
+
     def __init__(self, app, page: int = 0) -> None:
         super().__init__(app)
-        self.dim = 0.58
-        self.page = page % len(PAGES)
-        self.prev_btn = TextButton("‹ PREV", lambda: self.turn(-1), size=34)
-        self.next_btn = TextButton("NEXT ›", lambda: self.turn(1), size=34)
-        self.back_btn = TextButton("BACK", self.back, size=34)
-        self.fade = 1.0
-        self.scroll = 0.0
-        self._scroll_max = 0.0
-        self._bar = None
-        self._drag = None
-        self.combat_assets: Optional[CombatAssets] = None
-        self.showcase = ShowcaseManager()
+        self.dim = 0.56
+        self.tab = page % len(self.TABS)
+        self.tab_hover = [0.0] * len(self.TABS)
+        self.tab_hot = [False] * len(self.TABS)
+        self.tab_rects = [rl.Rectangle(0, 0, 0, 0) for _ in self.TABS]
 
-    def get_combat_assets(self) -> CombatAssets:
-        if self.combat_assets is None:
-            if hasattr(self.app, "get_combat_assets"):
-                self.combat_assets = self.app.get_combat_assets(preload=False)
-            else:
-                self.combat_assets = CombatAssets(self.app.assets)
-                self.combat_assets.preload_all()
-        return self.combat_assets
+        self.arena_kind = Arena.IMPERIAL_PALACE
+        self.arena_env = app.env
+        self.preview = ArenaOrbitPreview()
+        self._vp_rect = rl.Rectangle(0, 0, 400, 300)
+        self._board_rect = rl.Rectangle(0, 0, 200, 220)
+        self._arena_btn_rects: list[tuple[rl.Rectangle, Arena]] = []
+        self._env_pill_rects: list[tuple[rl.Rectangle, Env]] = []
+        self._bf_card_rects: list[tuple[rl.Rectangle, Env]] = []
+        self._duel_board = _board((4, 1, "K"), (4, 8, "k"))
 
-    def turn(self, d: int) -> None:
-        self.page = (self.page + d) % len(PAGES)
-        self.fade = 0.0
-        self.scroll = 0.0
-        self._sync_page()
-
-    def _sync_page(self) -> None:
-        p_type = PAGES[self.page][0]
-        if p_type == "piece_showcase":
-            kind = PAGES[self.page][1]
-            ca = self.get_combat_assets()
-            self.showcase.ensure_kind(kind, self.app.assets, ca)
+        self.back_btn = TextButton("BACK", self.back, size=26, accent=config.CYAN_ACCENT, width=165)
 
     def enter(self) -> None:
         super().enter()
-        self._sync_page()
+        if self.tab == 0:
+            self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
 
     def exit(self) -> None:
         super().exit()
-        self.showcase.unload()
-        if self.combat_assets is not None and not hasattr(self.app, "get_combat_assets"):
-            self.combat_assets.unload()
-        self.combat_assets = None
+        self.preview.unload()
 
     def back(self) -> None:
         self.app.go_menu()
@@ -232,517 +298,574 @@ class RulesScene(BackdropScene):
         self.back()
         return True
 
+    def _layout_metrics(self):
+        w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
+        sc = ui_scale()
+        # Expand cleanly all the way to the screen edges with uniform outer padding
+        pad = max(14.0, 18.0 * sc)
+        frame_w = max(320.0, w - pad * 2.0)
+        frame_h = max(320.0, h - pad * 2.0)
+        fx = pad
+        fy = pad
+        side_w = max(168.0, min(255.0 * sc, frame_w * 0.19))
+        side_rect = rl.Rectangle(fx, fy, side_w, frame_h)
+        gap = max(12.0, 16.0 * sc)
+        stage_x = side_rect.x + side_rect.width + gap
+        stage_rect = rl.Rectangle(stage_x, fy, max(160.0, frame_w - side_w - gap), frame_h)
+        return w, h, sc, side_rect, stage_rect
+
+    def _compute_arena_rects(self, stage: rl.Rectangle, sc: float):
+        gap = max(12.0, 16.0 * sc)
+        left_w = max(210.0, min(490.0 * sc, stage.width * 0.40))
+        left_panel = rl.Rectangle(stage.x, stage.y, left_w, stage.height)
+        vp = rl.Rectangle(stage.x + left_w + gap, stage.y, max(140.0, stage.width - left_w - gap), stage.height)
+
+        # Give the 9x10 capture-zone chessboard maximum room above the 3 compact arena selectors
+        top_pad = 48.0 * sc
+        btns_h = 3 * (34.0 * sc) + 2 * (7.0 * sc) + 28.0 * sc
+        avail_h = max(120.0, stage.height - top_pad - btns_h)
+        bw = min(left_w - 28.0 * sc, avail_h / board_height(1.0))
+        bh = board_height(bw)
+        bx = left_panel.x + (left_panel.width - bw) * 0.5
+        by = left_panel.y + top_pad + max(0.0, (avail_h - bh) * 0.35)
+        board_rect = rl.Rectangle(bx, by, bw, bh)
+        return left_panel, board_rect, vp
+
+    def prepare_world(self) -> None:
+        super().prepare_world()
+        if self.tab == 0:
+            _, _, sc, _, stage = self._layout_metrics()
+            _, _, vp = self._compute_arena_rects(stage, sc)
+            self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+            self.preview.render(self.app.assets, self.app.time, int(vp.width), int(vp.height))
+
     def update(self, dt: float) -> None:
         super().update(dt)
-        self.fade = min(1.0, self.fade + dt * 4.0)
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        bsc = button_scale()
-        by = h * 0.92
-        btn_spacing = min(220.0 * bsc, w * 0.32)
-        self.prev_btn.layout(w / 2 - btn_spacing, by)
-        self.next_btn.layout(w / 2, by)
-        self.back_btn.layout(w / 2 + btn_spacing, by)
+        w, h, sc, side, stage = self._layout_metrics()
+        self.back_btn.fixed_width = min(165.0, max(100.0, (side.width - 24.0) / max(0.5, sc)))
+        self.back_btn.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc)
 
-        p_type = PAGES[self.page][0]
-        if p_type == "piece_showcase":
-            ca = self.get_combat_assets()
-            kind = PAGES[self.page][1]
-            self.showcase.ensure_kind(kind, self.app.assets, ca)
-            self.showcase.update(dt)
+        tab_y0 = side.y + 94 * sc
+        tab_h = 46 * sc
+        tab_gap = 10 * sc
+        for i in range(len(self.TABS)):
+            self.tab_rects[i] = rl.Rectangle(side.x + 14 * sc, tab_y0 + i * (tab_h + tab_gap),
+                                             side.width - 28 * sc, tab_h)
 
         if self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
-        for b in (self.prev_btn, self.next_btn, self.back_btn):
-            b.update(self.app.font, dt, mouse, clicked)
-        if rl.is_key_pressed(rl.KEY_RIGHT):
-            _ui_sfx("menu_boom")
-            self.turn(1)
-        if rl.is_key_pressed(rl.KEY_LEFT):
-            _ui_sfx("menu_boom")
-            self.turn(-1)
 
-        # Scroll long text on info pages
-        step = 40 * ui_scale()
-        self.scroll -= rl.get_mouse_wheel_move() * step * 1.5
-        if rl.is_key_down(rl.KEY_DOWN):
-            self.scroll += step * dt * 12
-        if rl.is_key_down(rl.KEY_UP):
-            self.scroll -= step * dt * 12
-        if self._bar is not None:
-            track, thumb = self._bar
-            if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT):
-                if rl.check_collision_point_rec(mouse, thumb):
-                    self._drag = mouse.y - thumb.y
-                elif rl.check_collision_point_rec(mouse, rl.Rectangle(track.x - 8, track.y, track.width + 16, track.height)):
-                    self._drag = thumb.height / 2
-            if self._drag is not None and rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
-                span = max(1.0, track.height - thumb.height)
-                self.scroll = (mouse.y - self._drag - track.y) / span * self._scroll_max
-        if not rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
-            self._drag = None
-        self.scroll = max(0.0, min(self._scroll_max, self.scroll))
+        for i, r in enumerate(self.tab_rects):
+            hot = rl.check_collision_point_rec(mouse, r)
+            if hot and not self.tab_hot[i]:
+                _ui_sfx("ui_hover")
+            self.tab_hot[i] = hot
+            self.tab_hover[i] = damp(self.tab_hover[i], 1.0 if hot else 0.0, 14.0, dt)
+            if hot and clicked:
+                if self.tab != i:
+                    _ui_sfx("ui_click")
+                    self.tab = i
+                    if self.tab == 0:
+                        self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
 
-    def _header(self, title: str, sub: str, a: float, glow=config.RED_ACCENT, sub_col=config.CYAN_ACCENT) -> float:
-        """Left-aligned page title + subtitle (identical placement on every page). Returns content top y."""
-        f = self.app.font
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        sc = ui_scale()
-        x = _margin(w)
-        size = fit_size(f, title, TITLE_SIZE * sc, w - 2 * x, 2.0)
-        glow_text(f, title, x, h * TITLE_Y, size, C(config.TEXT, a), C(glow), spacing=2, align="left", strength=a)
-        sub_size = fit_size(f, sub, SUB_SIZE * sc, w - 2 * x, 2.0)
-        text(f, sub, x, h * TITLE_Y + 42 * sc, sub_size, C(sub_col, a), spacing=2)
-        return h * TITLE_Y + CONTENT_TOP * sc
+        if rl.is_key_pressed(rl.KEY_DOWN):
+            _ui_sfx("ui_click")
+            self.tab = (self.tab + 1) % len(self.TABS)
+        elif rl.is_key_pressed(rl.KEY_UP):
+            _ui_sfx("ui_click")
+            self.tab = (self.tab - 1) % len(self.TABS)
 
-    def _showcase_text_layout(self, pw: float):
-        """Footer text sizes/lines for the 3 showcase lanes (computed together so the panels match)."""
-        f = self.app.font
-        sc = ui_scale()
-        size = 12.0 * sc
-        inner = pw - 24 * sc
-        lanes = self.showcase.lanes
-        while True:
-            lines = []
-            for lane in lanes:
-                lines.append((_wrap(f, lane.info["metrics"], size, inner), _wrap(f, lane.info["desc"], size, inner)))
-            n = max((len(m) + len(d) for m, d in lines), default=4)
-            if size <= 9 * sc or n <= 9:
-                break
-            size -= 1.0
-        return size, lines
+        if self.tab == 0:
+            _, board_rect, vp = self._compute_arena_rects(stage, sc)
+            self._board_rect = board_rect
+            self._vp_rect = vp
+            # Check env pill clicks BEFORE orbit drag so clicking SEA/SKY/LAVA doesn't drag the camera
+            pill_clicked = False
+            for r, ev in self._env_pill_rects:
+                if clicked and rl.check_collision_point_rec(mouse, r):
+                    _ui_sfx("ui_click")
+                    self.arena_env = ev
+                    self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+                    pill_clicked = True
+                    break
+            if not pill_clicked:
+                self.preview.update(dt, vp, mouse)
+            if clicked:
+                sq = pick_square(board_rect, mouse)
+                if sq is not None:
+                    new_ar = select_arena(*sq)
+                    if new_ar is not self.arena_kind:
+                        _ui_sfx("ui_click")
+                        self.arena_kind = new_ar
+                        self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+                for r, ar in self._arena_btn_rects:
+                    if rl.check_collision_point_rec(mouse, r) and ar is not self.arena_kind:
+                        _ui_sfx("ui_click")
+                        self.arena_kind = ar
+                        self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+                        break
+        elif self.tab == 2:
+            if clicked:
+                for r, ev in self._bf_card_rects:
+                    if rl.check_collision_point_rec(mouse, r) and ev is not self.app.env:
+                        _ui_sfx("ui_click")
+                        self.app.set_env(ev)
+                        break
 
-    def _showcase_panel_metrics(self) -> tuple[float, float, float, float, float, float]:
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        sc = ui_scale()
-        margin = _margin(w)
-        gap = max(8.0, 12.0 * sc)
-        pw = (w - 2.0 * margin - 2.0 * gap) / 3.0
-        py = h * TITLE_Y + CONTENT_TOP * sc
-        p_bottom = h * 0.845
-        ph = p_bottom - py
-        head_h = 52.0 * sc
-        if len(self.showcase.lanes) >= 3:
-            size, lines = self._showcase_text_layout(pw)
-            n = max(len(m) + len(d) for m, d in lines)
-            foot_h = (n * size * 1.5) + 30 * sc
-        else:
-            foot_h = 120.0 * sc
-        vh = max(120.0, ph - head_h - foot_h - 14.0 * sc)
-        return margin, gap, pw, py, head_h, vh
-
-    def prepare_world(self) -> None:
-        super().prepare_world()
-        p_type = PAGES[self.page][0]
-        if p_type == "piece_showcase":
-            kind = PAGES[self.page][1]
-            ca = self.get_combat_assets()
-            self.showcase.ensure_kind(kind, self.app.assets, ca)
-            _margin, _gap, pw, _py, _head_h, vh = self._showcase_panel_metrics()
-            self.showcase.render_3d(self.app.assets, self.app.time, int(pw), int(vh))
+        self.back_btn.update(self.app.font, dt, mouse, clicked)
 
     def draw_ui(self) -> None:
-        f = self.app.font
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        sc = ui_scale()
-        bsc = button_scale()
-        a = self.fade
+        w, h, sc, side, stage = self._layout_metrics()
+        f = self.app.font  # PressStart2P for all English UI (NotoSans strictly for (?) tooltips)
 
-        page_entry = PAGES[self.page]
-        p_type = page_entry[0]
+        # Left vertical sidebar (Layout B)
+        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", roundness=0.05, corners=True)
+        glow_text(f, "RULES", side.x + 22 * sc, side.y + 24 * sc, 24 * sc,
+                  C(config.TEXT), C(config.RED_ACCENT), spacing=2.0, align="left", strength=0.6)
+        glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 36 * sc,
+                  config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
 
-        text(f, "RULES & TUTORIAL", w - _margin(w), h * 0.012, 12 * sc, C(config.TEXT_DIM), spacing=2, align="right")
+        for i, (_key, label) in enumerate(self.TABS):
+            r = self.tab_rects[i]
+            active = i == self.tab
+            g = 1.0 if active else self.tab_hover[i]
+            if active or g > 0.03:
+                draw_aero_panel(
+                    r,
+                    alpha=0.95 if active else 0.55 * g,
+                    accent=config.GOLD if active else config.CYAN_ACCENT,
+                    tint="aqua" if active else "wood",
+                    roundness=0.22,
+                    glow=0.75 if active else 0.35 * g,
+                )
+            if active:
+                rl.draw_rectangle_rounded(
+                    rl.Rectangle(r.x + 3 * sc, r.y + 8 * sc, 3.5 * sc, r.height - 16 * sc),
+                    1.0, 3, C(config.GOLD),
+                )
+            lsz = fit_size(f, label, 14 * sc, r.width - 26 * sc, 1.0)
+            lm = measure(f, label, lsz, 1.0)
+            col = C(config.GOLD) if active else C(config.TEXT if g > 0.2 else config.TEXT_DIM)
+            text(f, label, r.x + 15 * sc, r.y + (r.height - lm.y) * 0.5, lsz, col, spacing=1.0, shadow=True)
 
-        if p_type in ("intro", "sea", "duel", "arenas", "lan"):
-            self._draw_info_page(page_entry[1], a)
-        elif p_type == "piece_overview":
-            self._draw_piece_overview(page_entry[1], a)
-        elif p_type == "piece_showcase":
-            self._draw_piece_showcase(page_entry[1], a)
+        self.back_btn.draw(f)
 
-        # Footer page counter & navigation buttons
-        text(f, f"{self.page + 1} / {len(PAGES)}", w / 2, h * 0.868, 16 * sc, C(config.TEXT_DIM), spacing=2,
-             align="center")
-        by = h * 0.92
-        btn_spacing = min(220.0 * bsc, w * 0.32)
-        self.prev_btn.layout(w / 2 - btn_spacing, by)
-        self.next_btn.layout(w / 2, by)
-        self.back_btn.layout(w / 2 + btn_spacing, by)
-        for b in (self.prev_btn, self.next_btn, self.back_btn):
-            b.draw(f)
-
-    # -------------------------------------------------------------------------
-    # 1. Standard Info Pages (Intro, Sea, Duel, Arenas, LAN)
-    # -------------------------------------------------------------------------
-    def _draw_info_page(self, data_tuple, a: float) -> None:
-        f = self.app.font
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        sc = ui_scale()
-        title, sub, body, diagram = data_tuple
-        has_diagram = diagram is not None
-        left = _margin(w)
-        width = (w * 0.54) if has_diagram else min(w - 2 * left, 1180 * sc)
-
-        top = self._header(title, sub.upper(), a)
-        bottom = h * 0.83
-        size = 18 * sc
-        lh = size * 1.7
-        bar_w = 6 * sc
-        lines = []
-        for para in body:
-            lines += [(ln, False) for ln in _wrap(f, para, size, width - bar_w * 4)]
-            lines.append(("", True))
-        total = sum(size * 0.8 if gap else lh for _, gap in lines)
-        view = bottom - top
-        self._scroll_max = max(0.0, total - view)
-        self.scroll = max(0.0, min(self._scroll_max, self.scroll))
-
-        rl.begin_scissor_mode(int(left - 12 * sc), int(top - 4 * sc), int(width + 24 * sc), int(view + 8 * sc))
-        y = top - self.scroll
-        for ln, gap in lines:
-            if gap:
-                y += size * 0.8
-                continue
-            if top - lh < y < bottom + lh:
-                text(f, ln, left, y, size, C(config.TEXT, a))
-            y += lh
-        rl.end_scissor_mode()
-
-        if self._scroll_max > 0.5:
-            track = rl.Rectangle(left + width - bar_w, top, bar_w, view)
-            th = max(36 * sc, view * view / total)
-            ty = top + (view - th) * (self.scroll / self._scroll_max)
-            thumb = rl.Rectangle(track.x - 2 * sc, ty, bar_w + 4 * sc, th)
-            self._bar = (track, thumb)
-            rl.draw_rectangle_rounded(track, 1.0, 6, C(config.TEXT_FAINT, 0.35 * a))
-            hot = self._drag is not None or rl.check_collision_point_rec(rl.get_mouse_position(), thumb)
-            rl.draw_rectangle_rounded(thumb, 1.0, 6, C(config.GOLD if hot else config.TEXT_DIM, 0.9 * a))
+        tab_key = self.TABS[self.tab][0]
+        if tab_key == "arenas":
+            self._draw_arenas_tab(stage, sc, f, f)
+        elif tab_key == "modes":
+            self._draw_modes_tab(stage, sc, f, f)
+        elif tab_key == "battlefields":
+            self._draw_battlefields_tab(stage, sc, f, f)
+        elif tab_key == "remote":
+            self._draw_remote_tab(stage, sc, f, f)
         else:
-            self._bar = None
+            self._draw_controls_tab(stage, sc, f, f)
 
-        if has_diagram:
-            bw = min(w * 0.30, ((bottom - top) * 0.98) / board_height(1.0))
-            rect = rl.Rectangle(w - _margin(w) - bw, top, bw, board_height(bw))
-            if diagram[0] == "duel":
-                board = diagram[1]
-                moves = [t for t in rules.piece_targets(board, 4, 1) if board.get(*t) is None]
-                draw_mini_board(f, rect, board, moves, [(4, 8)], focus=(4, 1), alpha=a)
-                p1 = rl.Vector2(rect.x + rect.width / 2, rect.y + rect.height * 0.2)
-                rl.draw_line_ex(p1, rl.Vector2(p1.x, rect.y + rect.height * 0.85), 3, C(config.RED_ACCENT, 0.5 * a))
-            else:
-                draw_mini_board(f, rect, None, arena_map=True, alpha=a)
+    # -- Tab 0: Live Revolving 3D Arenas ------------------------------------
+    def _draw_arenas_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
+        left_panel, board_rect, vp = self._compute_arena_rects(stage, sc)
 
-    # -------------------------------------------------------------------------
-    # 2. Piece Overview Page: Stats Bar Graph + Skills Table + Movement Board
-    # -------------------------------------------------------------------------
-    def _draw_piece_overview(self, kind: Kind, a: float) -> None:
-        self._bar = None
-        f = self.app.font
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        sc = ui_scale()
-        kit = KITS[kind]
-        st = data.stats(kind)
-        dkit = data.KIT[kind]
-        red_g, black_g = GLYPHS[kind]
+        # Left panel: interactive 9x10 arena zone map
+        draw_aero_panel(left_panel, alpha=0.88, accent=INLAY_BRASS, tint="wood", roundness=0.05)
+        cz_sz = fit_size(hf, "CAPTURE ZONES", 17 * sc, left_panel.width - 24 * sc, 1.5)
+        text(hf, "CAPTURE ZONES", left_panel.x + left_panel.width * 0.5, left_panel.y + 16 * sc,
+             cz_sz, C(config.GOLD), spacing=1.5, align="center", shadow=False)
+        draw_mini_board(self.app.font, board_rect, None, arena_map=True, highlight_arena=self.arena_kind)
 
-        margin = _margin(w)
-        avail_w = w - 2.0 * margin
+        self._arena_btn_rects = []
+        btn_h = 34 * sc
+        btn_gap = 7 * sc
+        btn_stack_h = len(ARENA_LIST) * btn_h + (len(ARENA_LIST) - 1) * btn_gap
+        btn_y = max(board_rect.y + board_rect.height + 14 * sc, left_panel.y + left_panel.height - btn_stack_h - 14 * sc)
+        btn_w = left_panel.width - 28 * sc
+        bx = left_panel.x + 14 * sc
+        for i, ar in enumerate(ARENA_LIST):
+            r = rl.Rectangle(bx, btn_y + i * (btn_h + btn_gap), btn_w, btn_h)
+            self._arena_btn_rects.append((r, ar))
+            active = ar is self.arena_kind
+            tint = ARENA_TINT[ar]
+            draw_aero_panel(r, alpha=0.95 if active else 0.55, accent=tint, tint="aqua" if active else "wood",
+                            roundness=0.25, glow=0.8 if active else 0.0)
+            sz = fit_size(hf, ar.title, 13.5 * sc, r.width - 16 * sc, 1.0)
+            tm = measure(hf, ar.title, sz, 1.0)
+            text(hf, ar.title, r.x + r.width * 0.5, r.y + (r.height - tm.y) * 0.48, sz,
+                 C(tint if active else config.TEXT_DIM), spacing=1.0, shadow=False, align="center")
 
-        # 1. Piece Title & Role Header (same placement as every other page)
-        title_str = f"{NAMES[kind].upper()}   {red_g}" if red_g == black_g else f"{NAMES[kind].upper()}   {red_g} / {black_g}"
-        sub_str = f"{kit.avatar.upper()}  |  {kit.weapon.upper()}"
-        content_top = self._header(title_str, sub_str, a)
+        # Right viewport: live revolving 3D RenderTexture
+        if self.preview.rt is not None:
+            rw, rh = self.preview.rt_size
+            rl.draw_texture_rec(
+                self.preview.rt.texture,
+                rl.Rectangle(0, 0, float(rw), -float(rh)),
+                rl.Vector2(vp.x, vp.y),
+                rl.WHITE,
+            )
+        rl.draw_rectangle_rounded_lines_ex(vp, 0.03, 8, 1.5, C(INLAY_BRASS, 0.72))
 
-        content_bottom = h * 0.83
-        # Right-side mini board dimensions
-        bw = min(avail_w * 0.30, ((content_bottom - content_top) * 0.90) / board_height(1.0))
-        bh = board_height(bw)
-        board_x = w - margin - bw
-        board_y = content_top
+        # Top-left arena plate inside viewport
+        zone_lbl, desc_txt = ARENA_DESC[self.arena_kind]
+        ar_tint = ARENA_TINT[self.arena_kind]
+        plate_w = min(380 * sc, max(180.0, vp.width - 28 * sc))
+        plate = rl.Rectangle(vp.x + 14 * sc, vp.y + 14 * sc, plate_w, 66 * sc)
+        draw_aero_panel(plate, alpha=0.88, accent=ar_tint, tint="wood", roundness=0.18)
+        at_sz = fit_size(hf, self.arena_kind.title, 17 * sc, plate.width - 26 * sc, 1.0)
+        text(hf, self.arena_kind.title, plate.x + 14 * sc, plate.y + 12 * sc, at_sz,
+             C(config.TEXT), spacing=1.0)
+        zl_sz = fit_size(bf, zone_lbl.upper(), 10.5 * sc, plate.width - 26 * sc, 1.0)
+        text(bf, zone_lbl.upper(), plate.x + 14 * sc, plate.y + 39 * sc, zl_sz, C(ar_tint), spacing=1.0)
 
-        left = margin
-        card_w = max(260.0, board_x - left - max(18.0, w * 0.025))
+        # Top-right SEA / SKY / LAVA switcher pills
+        pill_w = 76 * sc
+        pill_h = 34 * sc
+        pill_gap = 6 * sc
+        bar_w = len(ENV_LIST) * pill_w + (len(ENV_LIST) - 1) * pill_gap + 14 * sc
+        bar_r = rl.Rectangle(vp.x + vp.width - bar_w - 14 * sc, vp.y + 14 * sc, bar_w, pill_h + 12 * sc)
+        draw_aero_panel(bar_r, alpha=0.88, accent=INLAY_BRASS, tint="aqua", roundness=0.35)
+        self._env_pill_rects = []
+        for idx, ev in enumerate(ENV_LIST):
+            pr = rl.Rectangle(bar_r.x + 7 * sc + idx * (pill_w + pill_gap), bar_r.y + 6 * sc, pill_w, pill_h)
+            self._env_pill_rects.append((pr, ev))
+            act = ev is self.arena_env
+            ecol = ENV_ACCENT[ev]
+            if act:
+                rl.draw_rectangle_rounded(pr, 0.35, 6, C(ecol, 0.28))
+                rl.draw_rectangle_rounded_lines_ex(pr, 0.35, 6, 1.2, C(ecol, 0.9))
+            em = measure(hf, ev.title, 12 * sc, 1.0)
+            text(hf, ev.title, pr.x + pr.width * 0.5, pr.y + (pr.height - em.y) * 0.5, 12 * sc,
+                 C(ecol if act else config.TEXT_DIM), spacing=1.0, shadow=False, align="center")
 
-        # 2. Combat stats (2 columns x 3 rows)
-        stats_y = content_top
-        stats_h = 132 * sc
-        stats_rect = rl.Rectangle(left, stats_y, card_w, stats_h)
-        rl.draw_rectangle_rounded(stats_rect, 0.10, 6, C((14, 18, 28, int(215 * a))))
-        rl.draw_rectangle_rounded_lines_ex(stats_rect, 0.10, 6, 1.2, C((38, 50, 74, int(225 * a))))
+        # Bottom caption bar (larger readable copy)
+        cap_h = 62 * sc
+        cap = rl.Rectangle(vp.x + 14 * sc, vp.y + vp.height - cap_h - 12 * sc, vp.width - 28 * sc, cap_h)
+        draw_aero_panel(cap, alpha=0.88, accent=INLAY_BRASS, tint="wood", roundness=0.22)
+        cap_fs = 13.5 * sc
+        cap_lines = wrap_text(bf, desc_txt, cap_fs, max(120.0, cap.width - 190 * sc), 0.9)
+        if len(cap_lines) > 2:
+            cap_fs = 12.0 * sc
+            cap_lines = wrap_text(bf, desc_txt, cap_fs, max(120.0, cap.width - 190 * sc), 0.9)
+        lh_c = cap_fs * 1.48
+        tot_ch = len(cap_lines[:2]) * lh_c
+        cy0 = cap.y + (cap.height - tot_ch) * 0.5
+        for ci, cln in enumerate(cap_lines[:2]):
+            text(bf, cln, cap.x + 14 * sc, cy0 + ci * lh_c, cap_fs, C(config.TEXT), spacing=0.9, shadow=False)
+        text(bf, "DRAG TO ORBIT", cap.x + cap.width - 14 * sc, cap.y + (cap.height - 12 * sc) * 0.5, 11 * sc,
+             C(config.CYAN_ACCENT, 0.92), spacing=1.0, shadow=False, align="right")
 
-        block_num = int(kit.block.replace("%", "").split("/")[0].strip())
-        dmg_label = f"{int(dkit.damage)} DMG" if kind is not Kind.ELEPHANT else "12-48 DMG"
-        dmg_frac = (48.0 if kind is Kind.ELEPHANT else float(dkit.damage)) / 50.0
-        spd_mps = 4.2 * dkit.move
-        dash_m = 4.0 * dkit.dash
+    def _ui_icon(self, kind: Kind):
+        texs = getattr(self.app.assets, "ui_icon_tex", None)
+        return texs.get(kind) if texs else None
 
-        stat_bars = [
-            ("MAX HEALTH", f"{st.max_hp} HP", st.max_hp / 400.0, config.RED_ACCENT),
-            ("BASE ATTACK", dmg_label, dmg_frac, config.GOLD),
-            ("MOVE SPEED", f"{dkit.move:g}x ({spd_mps:.1f}m/s)", dkit.move / 2.0, config.CYAN_ACCENT),
-            ("DASH RANGE", f"{dkit.dash:g}x ({dash_m:.1f}m)", dkit.dash / 2.0, (80, 220, 165, 255)),
-            ("BLOCK SHIELD", kit.block, block_num / 100.0, (110, 175, 255, 255)),
-            ("AIR HOVER", f"{kit.hover:.1f}s  |  ULT {st.ult_cost}", kit.hover / 3.0, (195, 120, 255, 255)),
-        ]
+    # -- Tab 1: XIANGQI vs CHAOS --------------------------------------------
+    def _draw_modes_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
+        gap = max(12.0, 16.0 * sc)
+        right_w = max(210.0, min(440.0 * sc, stage.width * 0.34))
+        left_w = max(220.0, stage.width - right_w - gap)
 
-        pad_x = 16 * sc
-        col_gap = 22 * sc
-        col_w = (card_w - 2 * pad_x - col_gap) / 2.0
-        row_step = 42 * sc
-        # one size for the whole grid: label + value must fit side by side in a column
-        stat_size = min(fit_size(f, [lb + "  " + v for lb, v, _, _ in stat_bars], 12 * sc, col_w, 1.0), 12 * sc)
-        for i, (label, val_txt, frac, col) in enumerate(stat_bars):
-            cx = left + pad_x + (i % 2) * (col_w + col_gap)
-            cy = stats_y + 12 * sc + (i // 2) * row_step
-            text(f, label, cx, cy, stat_size, C(config.TEXT_DIM, a), spacing=1)
-            text(f, val_txt, cx + col_w, cy, stat_size, C(col, a), spacing=1, align="right")
-            by_bar = int(cy + stat_size + 7 * sc)
-            bh_bar = max(4, int(6 * sc))
-            rl.draw_rectangle(int(cx), by_bar, int(col_w), bh_bar, C((28, 34, 48, int(255 * a))))
-            rl.draw_rectangle(int(cx), by_bar, int(col_w * max(0.06, min(1.0, frac))), bh_bar, C(col, 0.92 * a))
+        # Comparison table panel
+        tbl = rl.Rectangle(stage.x, stage.y, left_w, stage.height)
+        draw_aero_panel(tbl, alpha=0.90, accent=INLAY_BRASS, tint="wood", roundness=0.05)
 
-        # 3. Structured Skills & Combat Kit Table
-        table_y = stats_y + stats_h + 14 * sc
-        hint_size = 11 * sc
-        table_bottom = content_bottom - hint_size - 14 * sc
-        table_h = max(220 * sc, table_bottom - table_y)
-        tbl_rect = rl.Rectangle(left, table_y, card_w, table_h)
-        rl.draw_rectangle_rounded(tbl_rect, 0.06, 6, C((14, 18, 28, int(215 * a))))
-        rl.draw_rectangle_rounded_lines_ex(tbl_rect, 0.06, 6, 1.2, C((38, 50, 74, int(225 * a))))
+        pad = 20 * sc
+        tt_sz = fit_size(hf, "XIANGQI  vs  CHAOS", 26 * sc, tbl.width - pad * 2, 1.5)
+        text(hf, "XIANGQI  vs  CHAOS", tbl.x + pad, tbl.y + 18 * sc, tt_sz, C(config.TEXT), spacing=1.5, shadow=False)
+        glow_line(tbl.x + tbl.width * 0.5, tbl.y + 56 * sc, tbl.width - pad * 2, config.GOLD, config.CYAN_ACCENT, 0.65)
 
-        head_size = 11 * sc
-        th_h = head_size + 20 * sc
-        slot_labels = ["LMB BASIC", "E SPECIAL", "Q ULTIMATE", "AIR / PASSIVE"]
-        pill_size = fit_size(f, slot_labels, 11 * sc, card_w * 0.22, 1.0)
-        badge_col_w = max(measure(f, lb, pill_size, 1.0).x for lb in slot_labels) + 26 * sc
-        col1_x = left + 14 * sc
-        col2_x = left + badge_col_w + 26 * sc
-        right_edge = left + card_w - 14 * sc
-        desc_w = max(120.0, right_edge - col2_x)
+        col1 = tbl.x + pad
+        col2 = tbl.x + left_w * 0.30
+        col3 = tbl.x + left_w * 0.64
+        c1_w = max(80.0, col2 - col1 - 14 * sc)
+        c2_w = max(80.0, col3 - col2 - 16 * sc)
+        c3_w = max(80.0, (tbl.x + left_w - pad) - col3)
 
-        text(f, "SLOT", col1_x, table_y + 10 * sc, head_size, C(config.CYAN_ACCENT, a), spacing=1)
-        text(f, "SKILL & COMBAT BREAKDOWN", col2_x, table_y + 10 * sc, head_size, C(config.CYAN_ACCENT, a), spacing=1)
-        rl.draw_line(int(left), int(table_y + th_h), int(left + card_w), int(table_y + th_h),
-                     C((42, 55, 80, int(235 * a))))
+        hy = tbl.y + 70 * sc
+        text(hf, "PIECE", col1, hy, 13.5 * sc, C(config.TEXT_DIM), spacing=1.0)
+        text(hf, "STANDARD (XIANGQI)", col2, hy, fit_size(hf, "STANDARD (XIANGQI)", 13.5 * sc, c2_w, 1.0),
+             C(config.GOLD), spacing=1.0)
+        text(hf, "CHAOS (UNRESTRICTED)", col3, hy, fit_size(hf, "CHAOS (UNRESTRICTED)", 13.5 * sc, c3_w, 1.0),
+             C(config.CYAN_ACCENT), spacing=1.0)
 
-        meta_skills = SHOWCASE_META[kind]["skills"]
         rows = [
-            ("LMB BASIC", config.CYAN_ACCENT, meta_skills[0]["title"], meta_skills[0]["metrics"], meta_skills[0]["desc"]),
-            ("E SPECIAL", config.GOLD, meta_skills[1]["title"], meta_skills[1]["metrics"], meta_skills[1]["desc"]),
-            ("Q ULTIMATE", config.RED_ACCENT, meta_skills[2]["title"], meta_skills[2]["metrics"], meta_skills[2]["desc"]),
-            ("AIR / PASSIVE", (195, 120, 255), kit.air_attack, f"{kit.air_damage} DMG | +{kit.hover_ext:.1f}s HOVER",
-             f"{kit.air_effect} {kit.launch}"),
+            ("GENERAL", Kind.GENERAL, "Locked inside the 3x3 palace.", "Moves 1 step orthogonally anywhere."),
+            ("ADVISOR", Kind.ADVISOR, "Locked inside the 3x3 palace.", "Moves diagonally across the entire board."),
+            ("ELEPHANT", Kind.ELEPHANT, "Cannot cross the river.", "Crosses the river freely (eye still blocks)."),
+            ("SOLDIER", Kind.SOLDIER, "No promotion at enemy baseline.", "Promotes to Dragon, moving all 8 ways."),
+            ("FLYING GENERAL", Kind.GENERAL, "Facing Generals on an open file is forbidden.", "Pulses red - capture across to force a duel."),
         ]
+        row_top = hy + 34 * sc
+        row_h = (tbl.height - (row_top - tbl.y) - 14 * sc) / len(rows)
+        fs = 14.5 * sc if c2_w >= 210 else 12.0 * sc
+        disc_r = min(19.0 * sc, (c1_w - 18.0 * sc) / 8.5, (row_h - 46.0 * sc) * 0.45)
+        disc_r = max(11.0, disc_r)
+        disc_step = disc_r * 2.22
 
-        row_h = (table_h - th_h) / len(rows)
-        # largest text size at which every row (title / metrics / description) fits its row without overlap
-        body = 15.0 * sc
-        while True:
-            need = 0.0
-            for _slot, _c, s_title, s_metrics, s_desc in rows:
-                n_lines = (len(_wrap(f, s_title.upper(), body + 1 * sc, desc_w))
-                           + len(_wrap(f, s_metrics, body - 2 * sc, desc_w))
-                           + len(_wrap(f, s_desc, body - 2 * sc, desc_w)))
-                need = max(need, n_lines * (body - 1 * sc) * 1.45 + 16 * sc)
-            if need <= row_h or body <= 9 * sc:
-                break
-            body -= 1.0
-        t_size, m_size, d_size = body + 1 * sc, body - 2 * sc, body - 2 * sc
-        for i, (slot_lbl, scol, s_title, s_metrics, s_desc) in enumerate(rows):
-            ry = table_y + th_h + i * row_h
-            pill_h = pill_size + 12 * sc
-            pill_rect = rl.Rectangle(col1_x, ry + 8 * sc, badge_col_w - 8 * sc, pill_h)
-            rl.draw_rectangle_rounded(pill_rect, 0.25, 4, C((*scol[:3], int(38 * a))))
-            rl.draw_rectangle_rounded_lines_ex(pill_rect, 0.25, 4, 1.0, C(scol, 0.75 * a))
-            text(f, slot_lbl, pill_rect.x + pill_rect.width / 2, pill_rect.y + (pill_h - pill_size) / 2,
-                 pill_size, C(scol, a), spacing=1, align="center")
+        for i, (piece_lbl, kind, std_txt, chaos_txt) in enumerate(rows):
+            ry = row_top + i * row_h
+            rl.draw_line(int(col1), int(ry), int(tbl.x + left_w - pad), int(ry), C(INLAY_BRASS, 0.24))
+            psz = fit_size(hf, piece_lbl, 14.5 * sc, c1_w, 1.0)
+            text(hf, piece_lbl, col1, ry + 14 * sc, psz, C(config.TEXT), spacing=1.0)
 
-            ty = ry + 8 * sc
-            for ln in _wrap(f, s_title.upper(), t_size, desc_w):
-                text(f, ln, col2_x, ty, t_size, C(config.TEXT, a), spacing=1)
-                ty += t_size * 1.45
-            for ln in _wrap(f, s_metrics, m_size, desc_w):
-                text(f, ln, col2_x, ty, m_size, C(scol, a), spacing=1)
-                ty += m_size * 1.45
-            for ln in _wrap(f, s_desc, d_size, desc_w):
-                text(f, ln, col2_x, ty, d_size, C(config.TEXT_DIM, a), spacing=1)
-                ty += d_size * 1.45
+            # Circular piece badges: BOTH Chinese text discs (Red/Black) AND iconified discs (Red/Black)
+            rg, bg = GLYPHS[kind]
+            ico = self._ui_icon(kind)
+            dcy = ry + 14 * sc + psz + disc_r + 12 * sc
+            badges = [
+                (True, rg, None),
+                (False, bg, None),
+                (True, "", ico),
+                (False, "", ico),
+            ]
+            for bi, (is_red, gl, itex) in enumerate(badges):
+                dcx = col1 + disc_r + bi * disc_step
+                if dcx + disc_r <= col2 - 8 * sc:
+                    draw_piece_disc_badge(dcx, dcy, disc_r, is_red, glyph=gl, icon_tex=itex)
 
-            if i < len(rows) - 1:
-                sep_y = int(ry + row_h)
-                rl.draw_line(int(left + 10 * sc), sep_y, int(left + card_w - 10 * sc), sep_y,
-                             C((28, 36, 54, int(190 * a))))
+            std_lines = wrap_text(bf, std_txt, fs, c2_w, 0.9)
+            for j, ln in enumerate(std_lines):
+                text(bf, ln, col2, ry + 16 * sc + j * fs * 1.58, fs, C(config.TEXT_DIM), spacing=0.9)
 
-        # Hint bar below the table
-        hint_y = table_y + table_h + 8 * sc
-        hint = "NEXT PAGE: 3D SKILL SHOWCASE (LMB / E / Q)"
-        text(f, hint, left + card_w / 2, hint_y, fit_size(f, hint, hint_size, card_w, 1.0),
-             C(config.CYAN_ACCENT, 0.9 * a), spacing=1, align="center")
+            chaos_lines = wrap_text(bf, chaos_txt, fs, c3_w, 0.9)
+            for j, ln in enumerate(chaos_lines):
+                text(bf, ln, col3, ry + 16 * sc + j * fs * 1.58, fs, C(config.TEXT), spacing=0.9)
+            # Show Dragon's Chinese + Icon circles right beneath the Soldier promotion line!
+            if kind is Kind.SOLDIER:
+                dr_r = max(11.0, disc_r * 0.88)
+                dr_y = ry + 16 * sc + len(chaos_lines) * fs * 1.58 + dr_r + 6 * sc
+                if dr_y + dr_r < ry + row_h - 4 * sc:
+                    q_ico = self._ui_icon(Kind.QUEEN)
+                    q_rg, q_bg = GLYPHS[Kind.QUEEN]
+                    for bi, (is_red, gl, itex) in enumerate((
+                        (True, q_rg, None), (False, q_bg, None), (True, "", q_ico), (False, "", q_ico),
+                    )):
+                        draw_piece_disc_badge(col3 + dr_r + bi * (dr_r * 2.24), dr_y, dr_r, is_red,
+                                              glyph=gl, icon_tex=itex)
 
-        # 4. Right Side: Live Movement Board Graphic
-        rect = rl.Rectangle(board_x, board_y, bw, bh)
-        b, focus = _demo(kind)
-        targets = rules.piece_targets(b, *focus)
-        moves = [t for t in targets if b.get(*t) is None]
-        caps = [t for t in targets if b.get(*t) is not None]
-        draw_mini_board(f, rect, b, moves, caps, focus=focus, alpha=a)
+        # Right panel: Large Flying General Duel diagram
+        rp = rl.Rectangle(stage.x + left_w + gap, stage.y, right_w, stage.height)
+        draw_aero_panel(rp, alpha=0.90, accent=config.RED_ACCENT, tint="aqua", roundness=0.05)
+        fg_sz = fit_size(hf, "FLYING GENERAL", 17 * sc, rp.width - 24 * sc, 1.0)
+        text(hf, "FLYING GENERAL", rp.x + rp.width * 0.5, rp.y + 18 * sc, fg_sz,
+             C(config.RED_ACCENT), spacing=1.0, align="center")
+        avail_bh = max(120.0, rp.height - 170 * sc)
+        bw = min(rp.width - 28 * sc, avail_bh / board_height(1.0))
+        bh = board_height(bw)
+        brect = rl.Rectangle(rp.x + (rp.width - bw) * 0.5, rp.y + 52 * sc, bw, bh)
+        moves = [t for t in game_rules.piece_targets(self._duel_board, 4, 1) if self._duel_board.get(*t) is None]
+        draw_mini_board(self.app.font, brect, self._duel_board, moves, [(4, 8)], focus=(4, 1))
+        cx = brect.x + brect.width * 0.5
+        _C.DrawLineEx((cx, brect.y + brect.height * 0.16), (cx, brect.y + brect.height * 0.84),
+                      3.5, (255, 110, 60, 165))
 
-        # Legend under the board, laid out sequentially so the two entries never overlap
-        leg_size = fit_size(f, ["LEGAL MOVE", "CAPTURE"], 11 * sc, bw * 0.40, 1.0)
-        leg_y = rect.y + rect.height + 14 * sc
-        cy_dot = leg_y + leg_size / 2
-        w1 = measure(f, "LEGAL MOVE", leg_size, 1.0).x
-        w2 = measure(f, "CAPTURE", leg_size, 1.0).x
-        icon = 14 * sc
-        gap = 22 * sc
-        total = icon + w1 + gap + icon + w2
-        x0 = rect.x + (rect.width - total) / 2
-        rl.draw_circle_v(rl.Vector2(x0 + 6 * sc, cy_dot), 6.5 * sc, C(config.GOLD, 0.22 * a))
-        rl.draw_circle_v(rl.Vector2(x0 + 6 * sc, cy_dot), 3.2 * sc, C(config.GOLD, 0.95 * a))
-        text(f, "LEGAL MOVE", x0 + icon, leg_y, leg_size, C(config.GOLD, a), spacing=1)
-        x1 = x0 + icon + w1 + gap
-        rl.draw_ring(rl.Vector2(x1 + 6 * sc, cy_dot), 4.2 * sc, 6.2 * sc, 0, 360, 24, C(config.RED_ACCENT, a))
-        text(f, "CAPTURE", x1 + icon, leg_y, leg_size, C(config.RED_ACCENT, a), spacing=1)
+        ny = brect.y + brect.height + 16 * sc
+        note_fs = 14.5 * sc
+        note = "Facing Generals pulse red. Capture across to force a duel."
+        for j, ln in enumerate(wrap_text(bf, note, note_fs, rp.width - 28 * sc, 0.9)):
+            text(bf, ln, rp.x + 14 * sc, ny + j * note_fs * 1.55, note_fs, C(config.TEXT), spacing=0.9)
 
-    # -------------------------------------------------------------------------
-    # 3. Piece 3D Skill Showcase Page (vertical 3-split)
-    # -------------------------------------------------------------------------
-    def _draw_piece_showcase(self, kind: Kind, a: float) -> None:
-        self._bar = None
-        f = self.app.font
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        sc = ui_scale()
-        red_g, black_g = GLYPHS[kind]
+    # -- Tab 2: BATTLEFIELDS (SEA / SKY / LAVA) -----------------------------
+    def _draw_battlefields_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
+        gap = 18 * sc
+        cw = (stage.width - gap * 2) / 3.0
+        cards = [
+            (Env.SEA, "SEA", config.CYAN_ACCENT, [
+                "Stormlit dark ocean with drifting rain.",
+                "Overboard pieces splash, ripple, and sink.",
+                "Cool aquatic light reflects across wood and gel.",
+            ]),
+            (Env.SKY, "SKY", (185, 224, 255, 255), [
+                "High above a sunlit cloud sea.",
+                "Overboard pieces plummet through billowing cloud rings.",
+                "Bright, crisp visibility across all three arenas.",
+            ]),
+            (Env.LAVA, "LAVA", (255, 118, 42, 255), [
+                "Churning molten crust and rising embers.",
+                "Overboard pieces ignite, throw sparks, and char.",
+                "Riverside and Scarred Land gain live magma hazards.",
+            ]),
+        ]
+        self._bf_card_rects = []
+        gen_ico = self._ui_icon(Kind.GENERAL)
+        for i, (ev, title, col, bullets) in enumerate(cards):
+            cr = rl.Rectangle(stage.x + i * (cw + gap), stage.y, cw, stage.height)
+            self._bf_card_rects.append((cr, ev))
+            active = ev is self.app.env
+            draw_aero_panel(cr, alpha=0.92, accent=col, tint="aqua" if ev is Env.SEA else "wood",
+                            roundness=0.05, glow=0.75 if active else 0.0, corners=active)
 
-        glyphs = red_g if red_g == black_g else f"{red_g} / {black_g}"
-        self._header(f"{NAMES[kind].upper()}   {glyphs}   -   3D SKILL SHOWCASE",
-                     "LIVE ARENA SIMULATION  |  NORMAL [LMB]  /  SPECIAL [E]  /  ULTIMATE [Q]", a,
-                     glow=config.CYAN_ACCENT, sub_col=config.TEXT_DIM)
+            pad = 22 * sc
+            text(hf, title, cr.x + pad, cr.y + 24 * sc, 28 * sc, C(col), spacing=2.0, shadow=False)
+            if active:
+                text(hf, "ACTIVE", cr.x + cr.width - pad, cr.y + 30 * sc, 13 * sc,
+                     C(config.GOLD), spacing=1.5, shadow=False, align="right")
+            glow_line(cr.x + cr.width * 0.5, cr.y + 66 * sc, cr.width - pad * 2, col, INLAY_BRASS, 0.7)
 
-        lanes = self.showcase.lanes
-        if len(lanes) < 3:
-            return
-
-        margin, gap, pw, py, head_h, vh = self._showcase_panel_metrics()
-        text_size, text_lines = self._showcase_text_layout(pw)
-        accent_cols = [config.CYAN_ACCENT, config.GOLD, config.RED_ACCENT]
-
-        for i, lane in enumerate(lanes):
-            px = margin + i * (pw + gap)
-            bcol = accent_cols[i]
-            info = lane.info
-
-            # 1. Header Card (Slot Badge, Skill Name, and Phase Pill)
-            head_rect = rl.Rectangle(px, py, pw, head_h)
-            rl.draw_rectangle_rounded(head_rect, 0.14, 4, C((16, 20, 32, int(230 * a))))
-            rl.draw_rectangle_rounded_lines_ex(head_rect, 0.14, 4, 1.2, C(bcol, 0.75 * a))
-
-            if lane.phase == "wait":
-                rem = max(0.0, WAIT_AFTER_ROUND - lane.phase_t)
-                status_str = f"RESET {rem:.1f}S"
-                status_col = config.TEXT_DIM
+            # Visual emblem preview box (shows BOTH Chinese piece disc & Icon piece disc)
+            art = rl.Rectangle(cr.x + pad, cr.y + 84 * sc, cr.width - pad * 2, 165 * sc)
+            rl.draw_rectangle_rounded(art, 0.08, 6, C((8, 12, 18), 0.72))
+            rl.draw_rectangle_rounded_lines_ex(art, 0.08, 6, 1.0, C(col, 0.45))
+            ax, ay = art.x + art.width * 0.5, art.y + art.height * 0.5
+            if ev is Env.SEA:
+                for k in range(3):
+                    wy = ay + 26 * sc + k * 14 * sc
+                    _C.DrawLineEx((art.x + 24 * sc, wy), (art.x + art.width - 24 * sc, wy), 2.0,
+                                  (0, 229, 255, int(130 - k * 30)))
+            elif ev is Env.SKY:
+                for ox, oy, rr in ((-46, 32, 26), (0, 26, 34), (46, 34, 24)):
+                    _C.DrawCircleV((ax + ox * sc, ay + oy * sc), rr * sc, (185, 224, 255, 58))
             else:
-                status_str = "ACTIVE"
-                status_col = bcol
-            small = 11 * sc
-            text(f, info["badge"], px + 12 * sc, py + 8 * sc, small, C(bcol, a), spacing=1)
-            text(f, status_str, px + pw - 12 * sc, py + 8 * sc, small, C(status_col, 0.9 * a), spacing=1, align="right")
-            t_str = info["title"].upper()
-            t_size = fit_size(f, t_str, 14 * sc, pw - 24 * sc, 1.0)
-            text(f, t_str, px + 12 * sc, py + 8 * sc + small + 6 * sc, t_size, C(config.TEXT, a), spacing=1)
+                for k in range(4):
+                    wy = ay + 22 * sc + k * 12 * sc
+                    _C.DrawLineEx((art.x + 28 * sc, wy), (art.x + art.width - 28 * sc, wy), 2.4,
+                                  (255, 110, 30, int(165 - k * 32)))
+            pr = min(30.0 * sc, art.width * 0.16)
+            draw_piece_disc_badge(ax - pr * 1.35, ay - 16 * sc, pr, True, glyph="帥", glow=True)
+            draw_piece_disc_badge(ax + pr * 1.35, ay - 16 * sc, pr, False, icon_tex=gen_ico, glow=True)
 
-            # 2. 3D Viewport Area (RenderTexture2D)
-            vy = py + head_h + 5 * sc
-            vp_rect = rl.Rectangle(px, vy, pw, vh)
-            if lane.rt is not None:
-                rw, rh = lane.rt_size
-                rl.draw_texture_rec(
-                    lane.rt.texture,
-                    rl.Rectangle(0, 0, rw, -rh),
-                    rl.Vector2(px, vy),
-                    rl.Color(255, 255, 255, int(255 * a)),
-                )
+            by = art.y + art.height + 24 * sc
+            fs = 14.5 * sc
+            for b in bullets:
+                lines = wrap_text(bf, b, fs, cr.width - pad * 2 - 20 * sc, 0.9)
+                _C.DrawCircleV((cr.x + pad + 4 * sc, by + fs * 0.55), 3.6 * sc, C(col))
+                for ln in lines:
+                    text(bf, ln, cr.x + pad + 18 * sc, by, fs, C(config.TEXT), spacing=0.9)
+                    by += fs * 1.60
+                by += 12 * sc
 
-                rl.begin_scissor_mode(int(px), int(vy), int(pw), int(vh))
+            text(bf, "CLICK TO PREVIEW", cr.x + cr.width * 0.5, cr.y + cr.height - 32 * sc,
+                 12 * sc, C(col if active else config.TEXT_FAINT), spacing=1.0, align="center")
 
-                # Top-right Enemy Dummy HUD Bar inside the viewport
-                hs = 10 * sc
-                hud_w = min(pw - 20 * sc, 230 * sc)
-                hud_x = px + pw - hud_w - 10 * sc
-                hud_y = vy + 10 * sc
-                text(f, "DUMMY", hud_x, hud_y, hs, C(config.CYAN_ACCENT, 0.9 * a), spacing=1)
-                hp_val = int(round(lane.state.fighters[lane.dummy.rig.side].hp))
-                text(f, f"{hp_val}/200 HP", hud_x + hud_w, hud_y, hs, C(config.TEXT, 0.9 * a),
-                     spacing=1, align="right")
+    # -- Tab 3: REMOTE PLAY -------------------------------------------------
+    def _draw_remote_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
+        gap = 18 * sc
+        top_h = min(230.0 * sc, stage.height * 0.35)
+        diag = rl.Rectangle(stage.x, stage.y, stage.width, top_h)
+        draw_aero_panel(diag, alpha=0.90, accent=config.CYAN_ACCENT, tint="aqua", roundness=0.06)
 
-                bar_rect = rl.Rectangle(hud_x, hud_y + hs + 5 * sc, hud_w, max(5.0, 7.0 * sc))
-                rl.draw_rectangle_rec(bar_rect, C((24, 28, 40, int(220 * a))))
-                if lane.trail_hp_ratio > lane.dummy_hp_ratio:
-                    rl.draw_rectangle(
-                        int(bar_rect.x),
-                        int(bar_rect.y),
-                        int(bar_rect.width * lane.trail_hp_ratio),
-                        int(bar_rect.height),
-                        C((255, 255, 255, int(180 * a))),
-                    )
-                rl.draw_rectangle(
-                    int(bar_rect.x),
-                    int(bar_rect.y),
-                    int(bar_rect.width * lane.dummy_hp_ratio),
-                    int(bar_rect.height),
-                    C(config.CYAN_ACCENT, a),
-                )
-                rl.draw_rectangle_lines_ex(bar_rect, 1.0, C((60, 85, 115, int(200 * a))))
+        cy = diag.y + diag.height * 0.44
+        r = min(44.0 * sc, diag.width * 0.065)
+        hx = diag.x + max(r + 54 * sc, diag.width * 0.15)
+        gx = diag.x + diag.width - max(r + 54 * sc, diag.width * 0.15)
+        mid_x = (hx + gx) * 0.5
+        mid_w = max(120.0, (gx - hx) - r * 2.8)
 
-                # Active status pills on the dummy or attacker
-                tags: list[tuple[str, tuple]] = []
-                if lane.dummy.state == State.STUN or lane.dummy.stun_t > 0.05:
-                    tags.append(("STUNNED", config.GOLD))
-                if lane.dummy.burn_t > 0.05:
-                    tags.append(("BURNING", (255, 110, 30)))
-                if lane.dummy.airborne:
-                    tags.append(("AIRBORNE", config.CYAN_ACCENT))
-                if lane.attacker.flying:
-                    tags.append(("SKY FLIGHT", config.GOLD))
-                elif lane.attacker.mounted:
-                    tags.append(("WARHORSE", config.GOLD))
-                elif lane.attacker.blades_left > 0:
-                    tags.append((f"BLADES x{lane.attacker.blades_left}", config.CYAN_ACCENT))
-                elif lane.attacker.state == State.ULT_TARGET:
-                    tags.append(("TARGETING NUKE", config.RED_ACCENT))
+        # Connecting glowing beam (bounded strictly between HOST & GUEST circles)
+        glow_line(mid_x, cy, max(40.0, mid_w - 16 * sc), config.RED_ACCENT, config.CYAN_ACCENT, 0.9)
+        port_txt = f"UDP {config.DISCOVERY_PORT} LAN  ·  UDP {config.GAME_PORT} GAME"
+        port_sz = fit_size(hf, port_txt, 14.5 * sc, mid_w, 1.0)
+        text(hf, port_txt, mid_x, cy - 34 * sc, port_sz, C(config.GOLD), spacing=1.0, align="center", shadow=False)
 
-                for ti, (t_lbl, t_col) in enumerate(tags[:2]):
-                    ty_tag = bar_rect.y + bar_rect.height + 8 * sc + ti * (hs + 6 * sc)
-                    text(f, t_lbl, hud_x + hud_w, ty_tag, hs, C(t_col, a), spacing=1, align="right")
+        sync_txt = "Host-authoritative rules, physics, and live cursor sync"
+        sync_fs = fit_size(bf, sync_txt, 14.0 * sc, mid_w, 0.8, min_size=11.0)
+        sync_lines = wrap_text(bf, sync_txt, sync_fs, mid_w, 0.8)
+        for si, sln in enumerate(sync_lines[:2]):
+            text(bf, sln, mid_x, cy + 16 * sc + si * sync_fs * 1.5, sync_fs,
+                 C(config.TEXT), spacing=0.8, align="center", shadow=False)
 
-                # Floating Damage Numbers over the dummy in 3D screen space
-                for pop in lane.dmg_pops:
-                    wpos = rl.Vector3(pop[0], pop[1], pop[2])
-                    spos = rl.get_world_to_screen_ex(wpos, lane.cam, rw, rh)
-                    dx = px + spos.x
-                    dy = vy + spos.y - pop[5] * sc
-                    text(f, f"-{pop[3]}", dx, dy, 18 * sc, C(bcol, pop[4] * a), spacing=1, align="center")
+        for cx, col, title, sub in (
+            (hx, config.RED_ACCENT, "HOST", "START LOBBY"),
+            (gx, config.CYAN_ACCENT, "GUEST", "JOIN LOBBY"),
+        ):
+            _C.DrawCircleV((cx, cy), r, (18, 16, 18, 220))
+            _C.DrawRing((cx, cy), r - 2.6 * sc, r, 0, 360, 40, C(col, 0.95))
+            tsz = fit_size(hf, title, 16 * sc, r * 1.75, 1.0)
+            tm = measure(hf, title, tsz, 1.0)
+            text(hf, title, cx, cy - tm.y * 0.5, tsz, C(col), spacing=1.0, align="center", shadow=False)
+            ssz = fit_size(bf, sub, 12.5 * sc, r * 3.2, 0.8)
+            text(bf, sub, cx, cy + r + 12 * sc, ssz, C(config.TEXT_DIM), spacing=0.8, align="center", shadow=False)
 
-                rl.end_scissor_mode()
+        # Bottom 3 explanation cards (auto-fitted headers + much larger readable body copy)
+        cards_y = diag.y + diag.height + gap
+        cards_h = stage.height - top_h - gap
+        cw = (stage.width - gap * 2) / 3.0
+        blocks = [
+            ("SAME NETWORK (LAN)", config.RED_ACCENT,
+             "The host opens START LOBBY and broadcasts automatically. Guests on the same Wi-Fi or LAN see the match immediately in JOIN LOBBY."),
+            ("REMOTE PLAY (DIRECT IP)", config.CYAN_ACCENT,
+             f"Playing across routers, VPN, Tailscale, or ZeroTier? Enter the host's IP address (port {config.GAME_PORT}) into Direct Address and press Enter."),
+            ("MATCH SETTINGS", config.GOLD,
+             "The host picks Battlefield, Ruleset (Chaos or Standard), Side, and Piece Style. After a match, either player can trigger an instant rematch."),
+        ]
+        for i, (hdr, col, body) in enumerate(blocks):
+            cr = rl.Rectangle(stage.x + i * (cw + gap), cards_y, cw, cards_h)
+            draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", roundness=0.06)
+            pad = 22 * sc
+            inner_w = max(80.0, cr.width - pad * 2)
+            hsz = fit_size(hf, hdr, 17 * sc, inner_w, 1.0)
+            text(hf, hdr, cr.x + pad, cr.y + 22 * sc, hsz, C(col), spacing=1.0, shadow=False)
+            glow_line(cr.x + cr.width * 0.5, cr.y + 54 * sc, inner_w, col, INLAY_BRASS, 0.5)
+            fs = 14.5 * sc
+            by = cr.y + 70 * sc
+            for ln in wrap_text(bf, body, fs, inner_w, 0.9):
+                text(bf, ln, cr.x + pad, by, fs, C(config.TEXT), spacing=0.9)
+                by += fs * 1.62
 
-            rl.draw_rectangle_rounded_lines_ex(vp_rect, 0.03, 4, 1.2, C(bcol, 0.55 * a))
+    # -- Tab 4: BASICS & CONTROLS -------------------------------------------
+    def _draw_controls_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
+        gap = 18 * sc
+        top_h = min(232.0 * sc, stage.height * 0.34)
+        cw = (stage.width - gap * 2) / 3.0
+        steps = [
+            ("1. COMMAND", config.GOLD, "Move pieces by clicking or drag-and-drop. In Chaos, drop outside the board to cast overboard."),
+            ("2. 3D DUEL", config.RED_ACCENT, "Every capture opens a 3-minute 3D arena duel. Simultaneous strikes trigger a Perfect Parry."),
+            ("3. PICKUPS", config.CYAN_ACCENT, "Green Heal Pills (+35 HP) and Blue Boost Cans (+30% DMG) spawn during duels. Defeated pieces shatter."),
+        ]
+        for i, (hdr, col, body) in enumerate(steps):
+            cr = rl.Rectangle(stage.x + i * (cw + gap), stage.y, cw, top_h)
+            draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", roundness=0.07)
+            pad = 20 * sc
+            inner_w = max(80.0, cr.width - pad * 2)
+            hsz = fit_size(hf, hdr, 17 * sc, inner_w, 1.2)
+            text(hf, hdr, cr.x + pad, cr.y + 18 * sc, hsz, C(col), spacing=1.2, shadow=False)
+            fs = 14.0 * sc
+            by = cr.y + 50 * sc
+            for ln in wrap_text(bf, body, fs, inner_w, 0.9):
+                text(bf, ln, cr.x + pad, by, fs, C(config.TEXT), spacing=0.9)
+                by += fs * 1.58
 
-            # 3. Footer Details Card (Metrics & Description, wrapped to the panel width)
-            fy = vy + vh + 6 * sc
-            m_lines, d_lines = text_lines[i]
-            lh = text_size * 1.5
-            fh = (max(len(m) + len(d) for m, d in text_lines)) * lh + 30 * sc
-            foot_rect = rl.Rectangle(px, fy, pw, fh)
-            rl.draw_rectangle_rounded(foot_rect, 0.08, 4, C((15, 19, 30, int(225 * a))))
-            rl.draw_rectangle_rounded_lines_ex(foot_rect, 0.08, 4, 1.0, C((38, 50, 74, int(210 * a))))
+        # Bottom two-column controls cards
+        bot_y = stage.y + top_h + gap
+        bot_h = stage.height - top_h - gap
+        half_w = (stage.width - gap) * 0.5
 
-            ty = fy + 10 * sc
-            for ln in m_lines:
-                text(f, ln, px + 12 * sc, ty, text_size, C(bcol, a), spacing=1)
-                ty += lh
-            ty += 6 * sc
-            rl.draw_line(int(px + 8 * sc), int(ty - 4 * sc), int(px + pw - 8 * sc), int(ty - 4 * sc),
-                         C((32, 42, 62, int(190 * a))))
-            for ln in d_lines:
-                text(f, ln, px + 12 * sc, ty, text_size, C(config.TEXT, 0.92 * a), spacing=1)
-                ty += lh
+        board_binds = [
+            ("LMB", "Select, move, or drag piece"),
+            ("DROP OUT", "Cast piece overboard (loses turn)"),
+            ("RMB DRAG", "Orbit board camera"),
+            ("WHEEL", "Zoom camera in / out"),
+            ("V  /  R", "Flip side view / reset camera"),
+            ("ESC", "Open match menu"),
+        ]
+        combat_binds = [
+            ("W A S D", "Move relative to camera"),
+            ("MOUSE", "Aim & turn fighter"),
+            ("LMB", "Basic combo (Bow: hold to charge)"),
+            ("E  /  Q", "Special skill / Ultimate skill"),
+            ("SHIFT", "Combat dash (50% damage reduction)"),
+            ("SPACE x2", "Jump & double-jump / climb walls"),
+            ("RMB / TAB", "Toggle soft target lock-on"),
+        ]
+        for idx, (title, col, binds) in enumerate((
+            ("BOARD CONTROLS", config.GOLD, board_binds),
+            ("COMBAT CONTROLS", config.CYAN_ACCENT, combat_binds),
+        )):
+            pr = rl.Rectangle(stage.x + idx * (half_w + gap), bot_y, half_w, bot_h)
+            draw_aero_panel(pr, alpha=0.90, accent=col, tint="aqua" if idx else "wood", roundness=0.05)
+            pad = 22 * sc
+            text(hf, title, pr.x + pad, pr.y + 18 * sc, 18 * sc, C(col), spacing=1.4, shadow=False)
+            glow_line(pr.x + pr.width * 0.5, pr.y + 48 * sc, pr.width - pad * 2, col, INLAY_BRASS, 0.55)
+            ry0 = pr.y + 60 * sc
+            rh = (pr.height - 74 * sc) / len(binds)
+            for j, (key, desc) in enumerate(binds):
+                ry = ry0 + j * rh
+                kcap = rl.Rectangle(pr.x + pad, ry + (rh - 30 * sc) * 0.5, 128 * sc, 30 * sc)
+                rl.draw_rectangle_rounded(kcap, 0.25, 6, C((10, 14, 20), 0.85))
+                rl.draw_rectangle_rounded_lines_ex(kcap, 0.25, 6, 1.0, C(col, 0.65))
+                ksz = fit_size(hf, key, 12 * sc, kcap.width - 10 * sc, 1.0)
+                km = measure(hf, key, ksz, 1.0)
+                text(hf, key, kcap.x + kcap.width * 0.5, kcap.y + (kcap.height - km.y) * 0.5,
+                     ksz, C(col), spacing=1.0, shadow=False, align="center")
+                dsz = fit_size(bf, desc, 14.0 * sc, pr.width - pad * 2 - kcap.width - 16 * sc, 0.9)
+                dm = measure(bf, desc, dsz, 0.9)
+                text(bf, desc, kcap.x + kcap.width + 14 * sc, ry + (rh - dm.y) * 0.5,
+                     dsz, C(config.TEXT), spacing=0.9)

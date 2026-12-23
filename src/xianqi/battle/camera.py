@@ -127,6 +127,65 @@ class ThirdPersonCamera:
         self.cam.up = rl.Vector3(0.0, 1.0, 0.0)
         self.cam.fovy = 58.0 - 14.0 * ease
 
+    def apply_pause_orbit(self, pause_t: float, fighter_pos, fighter_yaw: float, fighter_scale: float) -> None:
+        """Spin around to the front of the local fighter, lower, and zoom close so
+        the character faces the screen large on the right half while the pause slate
+        occupies the left half."""
+        u = max(0.0, min(1.0, float(pause_t)))
+        if u <= 1e-4:
+            return
+        self.fp_t = 0.0
+        ease = u * u * (3.0 - 2.0 * u)
+        fx, fy, fz = fighter_pos
+        s = max(0.7, float(fighter_scale))
+
+        # Orbit smoothly from behind the fighter's back (fighter_yaw + pi) around to a
+        # heroic 3/4 front angle (fighter_yaw - 0.24 rad) so the fighter faces the screen.
+        start_pos = (self.cam.position.x, self.cam.position.y, self.cam.position.z)
+        start_tgt = (self.cam.target.x, self.cam.target.y, self.cam.target.z)
+        start_fov = float(self.cam.fovy)
+
+        # Polar arc around fighter center for a genuine cinematic spin + descent + zoom
+        cur_dx = start_pos[0] - fx
+        cur_dz = start_pos[2] - fz
+        start_ang = math.atan2(cur_dx, cur_dz)
+        start_rad = max(1.0, math.hypot(cur_dx, cur_dz))
+        goal_ang = fighter_yaw - 0.24
+        # Always spin cleanly the shortest-plus-heroic direction around the right shoulder
+        dang = (goal_ang - start_ang + math.pi) % (2.0 * math.pi) - math.pi
+        if abs(dang) < 0.8:
+            dang += math.copysign(2.0 * math.pi, dang if dang != 0.0 else 1.0)
+        ang = start_ang + dang * ease
+
+        goal_rad = 2.24 * s
+        rad = start_rad + (goal_rad - start_rad) * ease
+        goal_y = fy + 1.12 * s
+        cam_y = start_pos[1] + (goal_y - start_pos[1]) * ease
+
+        # Screen-right vector when looking from front toward fighter: (cos(ang), 0, -sin(ang))
+        # Shift look target to camera-left so the fighter sits prominently on the RIGHT half.
+        cam_right = (math.cos(ang), 0.0, -math.sin(ang))
+        goal_tgt = (
+            fx - cam_right[0] * 0.62 * s,
+            fy + 1.24 * s,
+            fz - cam_right[2] * 0.62 * s,
+        )
+        cx = fx + math.sin(ang) * rad
+        cz = fz + math.cos(ang) * rad
+        floor_y = self.terrain.surface_y(cx, cz) if self.terrain is not None else 0.0
+        cam_pos = (cx, max(floor_y + 0.35, cam_y), cz)
+        if self.terrain is not None:
+            pivot = (fx, fy + 1.25 * s, fz)
+            hit = self.terrain.segment_hit(pivot, cam_pos, WALL_PAD)
+            if hit < 1.0:
+                cam_pos = tuple(pivot[i] + (cam_pos[i] - pivot[i]) * max(0.45, hit) for i in range(3))
+
+        tgt = tuple(start_tgt[i] + (goal_tgt[i] - start_tgt[i]) * ease for i in range(3))
+        self.cam.position = rl.Vector3(*cam_pos)
+        self.cam.target = rl.Vector3(*tgt)
+        self.cam.up = rl.Vector3(0.0, 1.0, 0.0)
+        self.cam.fovy = start_fov + (42.0 - start_fov) * ease
+
     @property
     def first_person(self) -> bool:
         """Hide the local fighter's own model once the view is mostly first person."""

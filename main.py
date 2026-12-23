@@ -33,7 +33,8 @@ elif sys.platform.startswith("linux") and not os.environ.get("XQ_NO_PRIME") and 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="XIANQI: CHAOS")
-    parser.add_argument("--rules", action="store_true", help="open the rules & tutorial")
+    parser.add_argument("--rules", action="store_true", help="open the rules screen")
+    parser.add_argument("--fighters", action="store_true", help="open the fighters screen")
     parser.add_argument("--host", action="store_true", help="open START LOBBY directly")
     parser.add_argument("--join", action="store_true", help="open JOIN LOBBY directly")
     parser.add_argument("--name", help="player name for this session")
@@ -92,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
         from xianqi.scenes.rules import RulesScene
 
         first = RulesScene(app)
+    elif args.fighters:
+        from xianqi.scenes.fighters import FightersScene
+
+        first = FightersScene(app)
     elif args.host:
         from xianqi.scenes.host_lobby import HostLobbyScene
 
