@@ -73,6 +73,17 @@ def load_clips_cpu(manifest: dict) -> list[tuple[str, str, object, int]]:
         return list(ex.map(_load_clip, clip_tasks))
 
 
+def load_showcase_clips_piece_cpu(piece_key: str, table: dict) -> tuple[str, list[tuple[str, object, int, dict]]]:
+    """Load per-piece cinematic showcase clips (Anim_Intro, Anim_Idle) on CPU (no GL calls)."""
+    entries: list[tuple[str, object, int, dict]] = []
+    for name, meta in table.items():
+        cnt = ffi.new("int *")
+        arr = C.LoadModelAnimations(_p(meta["file"]), cnt)
+        if cnt[0] > 0:
+            entries.append((name, arr, cnt[0], meta))
+    return piece_key, entries
+
+
 def prepare_character_cpu(pk: str, rel_path: str) -> tuple[bytes | None, list[dict], list[tuple], dict[str, bytes]]:
     """Parse character GLB, extract PNG blobs, and compact geometry into a small GLB buffer (no GL calls)."""
     full_path = os.path.join(config.ASSET_DIR, rel_path)
@@ -230,21 +241,35 @@ class CombatAssets:
     def clip_meta(self, family: str, name: str) -> dict:
         return self.manifest["clips"][family][name]
 
-    def showcase_clips(self, piece_key: str) -> dict[str, tuple[object, dict]]:
-        """Lazily load per-piece cinematic showcase clips (Anim_Intro, Anim_Idle)."""
+    def install_showcase_clips(self, piece_key: str, entries: list[tuple[str, object, int, dict]]) -> dict[str, tuple[object, dict]]:
+        """Register CPU-preloaded showcase clips for a piece (safe against duplicates)."""
         cached = self._showcase_clips.get(piece_key)
         if cached is not None:
+            for _name, arr, cnt, _meta in entries:
+                if cnt > 0:
+                    C.UnloadModelAnimations(arr, cnt)
             return cached
-        table = self.manifest.get("showcase_clips", {}).get(piece_key, {})
         loaded: dict[str, tuple[object, dict]] = {}
-        for name, meta in table.items():
-            cnt = ffi.new("int *")
-            arr = C.LoadModelAnimations(_p(meta["file"]), cnt)
-            if cnt[0] > 0:
-                self._showcase_clip_arrays.append((arr, cnt[0]))
+        for name, arr, cnt, meta in entries:
+            if cnt > 0:
+                self._showcase_clip_arrays.append((arr, cnt))
                 loaded[name] = (arr[0], meta)
         self._showcase_clips[piece_key] = loaded
         return loaded
+
+    def showcase_clips(self, piece_key: str) -> dict[str, tuple[object, dict]]:
+        """Return per-piece cinematic showcase clips (Anim_Intro, Anim_Idle), using preloaded data if ready."""
+        cached = self._showcase_clips.get(piece_key)
+        if cached is not None:
+            return cached
+        preloader = getattr(self.render, "_preloader", None)
+        if preloader is not None and hasattr(preloader, "pop_showcase_clips_cpu"):
+            entries = preloader.pop_showcase_clips_cpu(piece_key)
+            if entries is not None:
+                return self.install_showcase_clips(piece_key, entries)
+        table = self.manifest.get("showcase_clips", {}).get(piece_key, {})
+        _, entries = load_showcase_clips_piece_cpu(piece_key, table)
+        return self.install_showcase_clips(piece_key, entries)
 
     def weapon_model(self, file: str):
         if file not in self._weapon_models:
@@ -318,8 +343,10 @@ class CombatAssets:
             C.UnloadImage(img)
             return
         tex = C.LoadTextureFromImage(img)
+        rl.gen_texture_mipmaps(tex)
         C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-        C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+        C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
+        C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
         self._char_textures[name] = tex
         C.UnloadImage(img)
 

@@ -23,6 +23,7 @@ from ..ui.widgets import (
     TextInput,
     _ui_sfx,
     draw_aero_panel,
+    draw_lobby_title_bar,
     draw_tooltip_for,
     ellipsize,
     fit_size,
@@ -332,7 +333,8 @@ class JoinLobbyScene(BackdropScene):
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
         left, right, lw, rw = page_columns(w, sc)
-        top = h * 0.21
+        bar = self._title_bar_rect(w, h, sc, left, right, rw)
+        top = max(bar.y + bar.height + 24.0 * sc, h * 0.21)
         rows = self._lobby_rows(self.app.font, left, top, lw, sc)
         self.row_rects = [(r, lob) for r, lob, *_ in rows]
         self.connect_btn.layout(right + rw, top + 208 * sc)
@@ -368,20 +370,26 @@ class JoinLobbyScene(BackdropScene):
         self.connect_btn.update(self.app.font, dt, mouse, clicked)
         self.back_btn.update(self.app.font, dt, mouse, clicked)
 
+    def _title_bar_rect(self, w: float, h: float, sc: float, left: float, right: float, rw: float) -> rl.Rectangle:
+        bar_w = (right + rw) - left
+        bar_h = max(58.0, 70.0 * sc)
+        bar_y = max(14.0 * sc, h * 0.055)
+        return rl.Rectangle(left, bar_y, bar_w, bar_h)
+
     def draw_ui(self) -> None:
         f = self.app.font
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
         left, right, lw, rw = page_columns(w, sc)
-        top = h * 0.21
+        bar = self._title_bar_rect(w, h, sc, left, right, rw)
+        top = max(bar.y + bar.height + 24.0 * sc, h * 0.21)
         mouse, _ = self.mouse()
 
         accent = config.CYAN_ACCENT
         if self.session is not None and self.session.state == "joined":
             accent = config.RED_ACCENT if getattr(self.session, "side", 1) == 0 else config.CYAN_ACCENT
 
-        glow_text(f, "JOIN LOBBY", w / 2, h * 0.08, 34 * sc, C(config.TEXT), C(accent), spacing=3.0)
-        glow_line(w / 2, h * 0.08 + 48 * sc, min(380 * sc, w - 40.0), config.RED_ACCENT, config.CYAN_ACCENT, 0.78)
+        draw_lobby_title_bar(bar, "JOIN LOBBY", f, accent, sc)
 
         # -- Left column: LAN Lobby Cards -----------------------------------
         lw_h, lh_h = text(f, "LAN LOBBIES", left, top, 13 * sc, C(config.TEXT_DIM), spacing=1.5)
@@ -392,11 +400,11 @@ class JoinLobbyScene(BackdropScene):
         self.row_rects = [(r, lob) for r, lob, *_ in rows]
         if not self.lobbies:
             empty_card = rl.Rectangle(left, top + 34 * sc, lw, 118 * sc)
-            draw_aero_panel(empty_card, alpha=0.78, accent=INLAY_BRASS, tint="wood", roundness=0.08)
+            draw_aero_panel(empty_card, alpha=0.78, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
             dots = "." * (int(self.t * 2) % 4)
             text(f, f"NO LOBBIES FOUND{dots}", left + 20 * sc, empty_card.y + 26 * sc, 15 * sc,
                  C(config.TEXT_DIM), spacing=1.0)
-            for j, ln in enumerate(wrap_text(f, "Open Start Lobby on LAN or use Direct Address.", 11 * sc, lw - 40 * sc, 1.0)):
+            for j, ln in enumerate(wrap_text(f, "Open Host Lobby on LAN or use Direct Address.", 11 * sc, lw - 40 * sc, 1.0)):
                 text(f, ln, left + 20 * sc, empty_card.y + 58 * sc + j * 18 * sc, 11 * sc,
                      C(config.TEXT_FAINT), spacing=1.0)
 
@@ -412,7 +420,7 @@ class JoinLobbyScene(BackdropScene):
                 alpha=0.94 if (is_cur or lobby.joinable) else 0.55,
                 accent=side_col if is_cur else config.CYAN_ACCENT,
                 tint="aqua" if is_cur else "wood",
-                roundness=0.12,
+                radius_px=12.0 * sc,
                 glow=0.85 if is_cur else (0.65 * g if lobby.joinable else 0.0),
             )
 
@@ -479,7 +487,7 @@ class JoinLobbyScene(BackdropScene):
         sy = top + 254 * sc
         st_card = rl.Rectangle(right, sy, rw, 134 * sc)
         st_acc = accent if (self.session is not None and self.session.state == "joined") else INLAY_BRASS
-        draw_aero_panel(st_card, alpha=0.86, accent=st_acc, tint="wood", roundness=0.09)
+        draw_aero_panel(st_card, alpha=0.86, accent=st_acc, tint="wood", radius_px=12.0 * sc)
         pad = 18 * sc
         text(f, "STATUS", right + pad, sy + 16 * sc, 11 * sc, C(config.TEXT_DIM), spacing=1.5)
         if self.session is not None and self.session.state == "joined":

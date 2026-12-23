@@ -18,10 +18,10 @@ Two-player LAN only (no single-player mode). Keys: LMB click-to-select or drag &
 it returns; dropping or clicking off the board casts the piece overboard — the General too, which loses the game) · RMB-drag orbit · wheel zoom · V flip view · R reset view · Esc menu ·
 F2 FXAA · F3 FPS · F11 borderless fullscreen.
 
-Battlefields: the host picks **SEA / SKY / LAVA** in START LOBBY (main menu backdrop: click the footer or press B);
+Battlefields: the host picks **SEA / SKY / LAVA** in HOST LOBBY (main menu backdrop: click the footer or press B);
 each has its own fall animation. Shatter residue stays on the plateaus for the whole round.
 
-LAN: **START LOBBY** hosts as Red on UDP 47800 and broadcasts beacons on UDP 47777;
+LAN: **HOST LOBBY** hosts as Red on UDP 47800 and broadcasts beacons on UDP 47777;
 **JOIN LOBBY** lists lobbies found on the network (or type `ip[:port]`). Allow both ports through the firewall.
 
 Every capture becomes a third-person 3D arena duel (CLAUDE.md 15): mouse aim · WASD move · Space jump · LMB basic ·

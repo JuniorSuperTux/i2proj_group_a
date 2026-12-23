@@ -63,6 +63,18 @@ def _load_single_backdrop(path: str, sh) -> dict | None:
         for i in range(m.materialCount):
             orig_shaders.append((i, m.materials[i].shader))
             m.materials[i].shader = sh.shader
+    # Enable mipmaps + trilinear + 16x anisotropic filtering on embedded backdrop/light textures
+    # so distant architecture and horizon silhouettes never shimmer.
+    seen_tex: set[int] = set()
+    for mi in range(m.materialCount):
+        for slot in (C.MATERIAL_MAP_ALBEDO, C.MATERIAL_MAP_METALNESS, C.MATERIAL_MAP_NORMAL, C.MATERIAL_MAP_EMISSION):
+            tex = m.materials[mi].maps[slot].texture
+            if tex.id > 1 and tex.id not in seen_tex:
+                seen_tex.add(tex.id)
+                rl.gen_texture_mipmaps(tex)
+                C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+                C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
+                C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
     mesh_order = sorted(range(m.meshCount), key=lambda i: m.meshMaterial[i])
     return {
         "model": m,

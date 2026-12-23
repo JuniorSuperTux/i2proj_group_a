@@ -724,14 +724,16 @@ class ShowcaseLane:
         self.cam.target = rl.Vector3(mid_x, mid_y, 0.0)
         self.cam.position = rl.Vector3(mid_x, mid_y + dist * 0.34, dist)
 
-    def ensure_rt(self, w: int, h: int) -> rl.RenderTexture2D:
-        w = max(64, int(w))
-        h = max(64, int(h))
-        if self.rt is None or self.rt_size != (w, h):
+    def ensure_rt(self, w: int, h: int, ss: float = 2.0) -> rl.RenderTexture2D:
+        rw = max(64, min(1600, int(round(max(64, int(w)) * ss))))
+        rh = max(64, min(1600, int(round(max(64, int(h)) * ss))))
+        if self.rt is None or self.rt_size != (rw, rh):
             if self.rt is not None:
                 rl.unload_render_texture(self.rt)
-            self.rt = rl.load_render_texture(w, h)
-            self.rt_size = (w, h)
+            self.rt = rl.load_render_texture(rw, rh)
+            rl.set_texture_filter(self.rt.texture, rl.TEXTURE_FILTER_BILINEAR)
+            rl.set_texture_wrap(self.rt.texture, rl.TEXTURE_WRAP_CLAMP)
+            self.rt_size = (rw, rh)
         return self.rt
 
     def _layers(self):
@@ -751,7 +753,8 @@ class ShowcaseLane:
         assets.light.set_center(0.0, 0.0, 18.0)
         shadow_pass(assets, self._layers())
 
-        rt = self.ensure_rt(w, h)
+        ss = 2.0 if getattr(assets, "quality_tier", 2) >= 2 else 1.5
+        rt = self.ensure_rt(w, h, ss=ss)
         rl.begin_texture_mode(rt)
         rl.clear_background(rl.Color(*config.VOID_BG))
         draw_void(assets, t)
@@ -948,6 +951,16 @@ class CharacterProfileShowcase:
         self.cam.fovy = 36.0
         self.cam.projection = rl.CAMERA_PERSPECTIVE
 
+    def warm_kind(self, kind: Kind, ca: CombatAssets, side: Optional[Side] = None) -> None:
+        """Pre-create a fighter rig without changing the currently displayed fighter."""
+        want_side = self.side if side is None else side
+        key = (kind, want_side)
+        if key not in self._rigs:
+            rig = CharacterRig(ca, kind, want_side, data.PIECE_KEY[kind], stretch_weapons=False)
+            rig.use_showcase_clips()
+            rig.set_transform((0.0, 0.0, 0.0), 0.0)
+            self._rigs[key] = rig
+
     def ensure_kind(self, kind: Kind, assets, ca: CombatAssets,
                     side: Optional[Side] = None, replay: bool = False) -> None:
         if self.ground is None:
@@ -1038,14 +1051,16 @@ class CharacterProfileShowcase:
         self.cam.target = rl.Vector3(0.0, target_y, 0.0)
         self.cam.position = rl.Vector3(math.sin(yaw) * dist, cam_y, math.cos(yaw) * dist)
 
-    def ensure_rt(self, w: int, h: int) -> rl.RenderTexture2D:
-        w = max(64, int(w))
-        h = max(64, int(h))
-        if self.rt is None or self.rt_size != (w, h):
+    def ensure_rt(self, w: int, h: int, ss: float = 2.0) -> rl.RenderTexture2D:
+        rw = max(128, min(2048, int(round(max(64, int(w)) * ss))))
+        rh = max(128, min(2048, int(round(max(64, int(h)) * ss))))
+        if self.rt is None or self.rt_size != (rw, rh):
             if self.rt is not None:
                 rl.unload_render_texture(self.rt)
-            self.rt = rl.load_render_texture(w, h)
-            self.rt_size = (w, h)
+            self.rt = rl.load_render_texture(rw, rh)
+            rl.set_texture_filter(self.rt.texture, rl.TEXTURE_FILTER_BILINEAR)
+            rl.set_texture_wrap(self.rt.texture, rl.TEXTURE_WRAP_CLAMP)
+            self.rt_size = (rw, rh)
         return self.rt
 
     def _setup_overhead_light(self, assets, team_col) -> None:
@@ -1085,7 +1100,8 @@ class CharacterProfileShowcase:
         self._setup_overhead_light(assets, team_col)
         shadow_pass(assets, [_SoloLayer()])
 
-        rt = self.ensure_rt(w, h)
+        ss = 2.0 if getattr(assets, "quality_tier", 2) >= 1 else 1.5
+        rt = self.ensure_rt(w, h, ss=ss)
         rl.begin_texture_mode(rt)
         rl.clear_background(rl.BLANK)
 

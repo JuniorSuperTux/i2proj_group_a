@@ -1,4 +1,4 @@
-"""START LOBBY (Layout A: Balanced Two-Column Frameless Ledger).
+"""HOST LOBBY (Layout A: Balanced Two-Column Frameless Ledger).
 
 Fixed-width wood-glass selectors, zero inline blurbs, and circular (?) hover
 tooltips for every option.
@@ -25,6 +25,7 @@ from ..ui.widgets import (
     TextInput,
     _ui_sfx,
     draw_aero_panel,
+    draw_lobby_title_bar,
     draw_tooltip_for,
     fit_size,
     get_body_font,
@@ -204,11 +205,18 @@ class HostLobbyScene(BackdropScene):
             return True
         return False
 
-    def _layout_pickers(self, right: float, rw: float) -> None:
-        h = float(rl.get_screen_height())
+    def _title_bar_rect(self, w: float, h: float, sc: float, left: float, right: float, rw: float) -> rl.Rectangle:
+        bar_w = (right + rw) - left
+        bar_h = max(58.0, 70.0 * sc)
+        bar_y = max(14.0 * sc, h * 0.055)
+        return rl.Rectangle(left, bar_y, bar_w, bar_h)
+
+    def _layout_pickers(self, left: float, right: float, rw: float) -> None:
+        w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
         f = self.app.font
-        top = h * 0.21
+        bar = self._title_bar_rect(w, h, sc, left, right, rw)
+        top = max(bar.y + bar.height + 24.0 * sc, h * 0.21)
         self.env_sel.value = self.app.env.title
         self.env_sel.color = ENV_ACCENT[self.app.env]
         self.rules_sel.value = "CHAOS (UNRESTRICTED)" if self.unrestricted else "STANDARD (XIANGQI)"
@@ -243,7 +251,7 @@ class HostLobbyScene(BackdropScene):
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
         left, right, lw, rw = page_columns(w, sc)
-        self._layout_pickers(right, rw)
+        self._layout_pickers(left, right, rw)
         btn_f = rl.get_font_default()
         gap = 24.0 * sc
         bw_est = max(self.begin_btn.fixed_width * sc, measure(btn_f, "BEGIN MATCH", self.begin_btn.size * sc, 3.0).x + 52.0 * sc)
@@ -284,17 +292,17 @@ class HostLobbyScene(BackdropScene):
         left, right, lw, rw = page_columns(w, sc)
         accent = config.RED_ACCENT if self.side is Side.RED else config.CYAN_ACCENT
 
-        glow_text(f, "START LOBBY", w / 2, h * 0.08, 34 * sc, C(config.TEXT), C(accent), spacing=3.0)
-        glow_line(w / 2, h * 0.08 + 48 * sc, min(380 * sc, w - 40.0), config.RED_ACCENT, config.CYAN_ACCENT, 0.78)
+        bar = self._title_bar_rect(w, h, sc, left, right, rw)
+        draw_lobby_title_bar(bar, "HOST LOBBY", f, accent, sc)
 
-        top = h * 0.21
+        top = max(bar.y + bar.height + 24.0 * sc, h * 0.21)
         # -- Left column: Lobby Name & Network / Challenger Panel -----------
         self.name_input.draw(f, left, top, lw)
 
         card_y = top + 98 * sc
         card_h = 264 * sc
         card = rl.Rectangle(left, card_y, lw, card_h)
-        draw_aero_panel(card, alpha=0.88, accent=accent, tint="wood", roundness=0.07, corners=True)
+        draw_aero_panel(card, alpha=0.88, accent=accent, tint="wood", radius_px=12.0 * sc, corners=True)
 
         pad = 22 * sc
         cy = card_y + 20 * sc

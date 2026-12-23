@@ -136,7 +136,7 @@ def _draw_edge_arrow(rect: rl.Rectangle, direction: int, hover: float, sc: float
         alpha=0.92,
         accent=accent,
         tint="aqua" if hover > 0.2 else "wood",
-        roundness=0.28,
+        radius_px=12.0 * sc,
         glow=min(1.0, 0.32 + 0.22 * pulse + 0.46 * hover),
     )
 
@@ -222,6 +222,7 @@ class FightersScene(BackdropScene):
         self.combat_assets: Optional[CombatAssets] = None
         self.profile = CharacterProfileShowcase()
         self.showcase = ShowcaseManager()
+        self._warm_cursor = 0
 
     @property
     def current_kind(self) -> Kind:
@@ -287,6 +288,9 @@ class FightersScene(BackdropScene):
         self.slide_elapsed = SLIDE_DURATION
         self.replay_alpha = 0.0
         self._dragging_orbit = False
+        self._warm_cursor = 0
+        if hasattr(self.app, "start_background_preload") and getattr(self.app, "preloader", None) is None:
+            self.app.start_background_preload()
         self._sync_active_page(replay_intro=True, reset_lanes=True)
 
     def exit(self) -> None:
@@ -433,6 +437,10 @@ class FightersScene(BackdropScene):
             self.profile.update(dt)
             want_replay = 1.0 if self.profile.phase == "idle" else 0.0
             self.replay_alpha = damp(self.replay_alpha, want_replay, 9.0, dt)
+            # Amortize rig warm-up for already-decoded fighters (<= 1 per idle frame, ~1 ms)
+            # so clicking any fighter on the left rail switches instantaneously with zero hitch.
+            if not self.is_sliding and not self.app.scenes.transitioning:
+                self._warm_next_fighter_rig(ca)
         else:
             arrow_p1 = replay_rect = side_btn_rect = vp = rl.Rectangle(0, 0, 0, 0)
 
@@ -551,6 +559,20 @@ class FightersScene(BackdropScene):
             _ui_sfx("ui_click")
             self._set_page(0)
 
+    def _warm_next_fighter_rig(self, ca: CombatAssets) -> None:
+        """Pre-instantiate at most one already-preloaded fighter rig per frame for instant switching."""
+        n = len(ROSTER)
+        for _ in range(n):
+            k = ROSTER[self._warm_cursor % n]
+            self._warm_cursor = (self._warm_cursor + 1) % n
+            key = (k, self.preview_side)
+            if key in self.profile._rigs:
+                continue
+            pk = data.PIECE_KEY[k]
+            if pk in ca._char_models and pk in ca._showcase_clips:
+                self.profile.warm_kind(k, ca, side=self.preview_side)
+                return
+
     def _draw_fighter_header(self, rect: rl.Rectangle, head_h: float, sc: float,
                              right_reserve: float = 0.0, pad_x: float = 18.0) -> None:
         """Draws fighter title, 4 circular piece medallions (Chinese + icon), and weapon name."""
@@ -602,7 +624,7 @@ class FightersScene(BackdropScene):
         ui_icons = getattr(self.app.assets, "ui_icon_tex", None) or {}
 
         # 1. Left Vertical 8-Fighter Roster Rail
-        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", roundness=0.05, corners=True)
+        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
         glow_text(hf, "FIGHTERS", side.x + 20 * sc, side.y + 22 * sc, 21 * sc,
                   C(config.TEXT), C(config.GOLD), spacing=1.5, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 62 * sc, side.width - 34 * sc,
@@ -618,7 +640,7 @@ class FightersScene(BackdropScene):
                     alpha=0.95 if active else 0.50 * g,
                     accent=config.RED_ACCENT if active else config.GOLD,
                     tint="aqua" if active else "wood",
-                    roundness=0.22,
+                    radius_px=8.0 * sc,
                     glow=0.75 if active else 0.30 * g,
                 )
             if active:
@@ -659,14 +681,16 @@ class FightersScene(BackdropScene):
             config.RED_ACCENT, config.CYAN_ACCENT, 0.65,
         )
 
-        # Composite transparent 3D character + shadow-catcher ground seamlessly over the backdrop
+        # Composite 2x supersampled transparent 3D character + shadow-catcher ground smoothly over backdrop
         if self.profile.rt is not None:
             rw, rh = self.profile.rt_size
             rl.begin_blend_mode(rl.BLEND_ALPHA_PREMULTIPLY)
-            rl.draw_texture_rec(
+            rl.draw_texture_pro(
                 self.profile.rt.texture,
                 rl.Rectangle(0, 0, float(rw), -float(rh)),
-                rl.Vector2(vp.x, vp.y),
+                vp,
+                rl.Vector2(0, 0),
+                0.0,
                 rl.WHITE,
             )
             rl.end_blend_mode()
@@ -686,7 +710,7 @@ class FightersScene(BackdropScene):
                 alpha=0.86 * ra,
                 accent=config.GOLD if self.replay_hover > 0.15 else INLAY_BRASS,
                 tint="aqua" if self.replay_hover > 0.15 else "wood",
-                roundness=0.28,
+                radius_px=8.0 * sc,
                 glow=0.55 * self.replay_hover * ra,
             )
             rep_str = "REPLAY"
@@ -705,7 +729,7 @@ class FightersScene(BackdropScene):
             alpha=0.84,
             accent=side_col,
             tint="aqua" if self.side_hover > 0.15 else "wood",
-            roundness=0.28,
+            radius_px=8.0 * sc,
             glow=0.30 + 0.50 * self.side_hover,
         )
         sb_fs = fit_size(hf, side_lbl, 11.0 * sc, side_btn_rect.width - 14 * sc, 0.9)
@@ -715,7 +739,7 @@ class FightersScene(BackdropScene):
              sb_fs, C(side_col), spacing=0.9, shadow=False, align="center")
 
         # 3. Stats Card BELOW Character Animation (clean 2x2 grid)
-        draw_aero_panel(stats_rect, alpha=0.88, accent=INLAY_BRASS, tint="wood", roundness=0.14)
+        draw_aero_panel(stats_rect, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
         s_pad = 16.0 * sc
         dmg_txt = "12-48" if kind is Kind.ELEPHANT else f"{int(dkit.damage)}"
         dmg_frac = (48.0 if kind is Kind.ELEPHANT else float(dkit.damage)) / 50.0
@@ -746,7 +770,7 @@ class FightersScene(BackdropScene):
             )
 
         # 4. Right Full-Height Panel Dedicated 100% to Board Movements
-        draw_aero_panel(right, alpha=0.90, accent=INLAY_BRASS, tint="wood", roundness=0.05)
+        draw_aero_panel(right, alpha=0.90, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
         pad = 16.0 * sc
         rb_w = right.width - pad * 2.0
         sy = right.y + 16.0 * sc
@@ -814,7 +838,7 @@ class FightersScene(BackdropScene):
                          sc, hf, self.app.time, label="INFO")
 
         # 2. Top Fighter Header Strip
-        draw_aero_panel(top_rect, alpha=0.92, accent=INLAY_BRASS, tint="wood", roundness=0.14)
+        draw_aero_panel(top_rect, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
         back_reserve = self.back_btn_p2.rect.width + 26.0 * sc
         self._draw_fighter_header(top_rect, top_rect.height, sc, right_reserve=back_reserve)
         self.back_btn_p2.draw(self.app.font)
@@ -828,7 +852,7 @@ class FightersScene(BackdropScene):
             bcol = SLOT_COLORS[i]
             sk = meta_skills[i]
 
-            draw_aero_panel(cr, alpha=0.90, accent=bcol, tint="wood", roundness=0.04, glow=0.22)
+            draw_aero_panel(cr, alpha=0.90, accent=bcol, tint="wood", radius_px=12.0 * sc, glow=0.22)
 
             inner_w = max(60.0, cr.width - 24.0 * sc)
             tag_str = SLOT_TAGS[i]
@@ -841,17 +865,26 @@ class FightersScene(BackdropScene):
                 stitle = ellipsize(hf, stitle, tsz, inner_w, 0.9)
             text(hf, stitle, cr.x + 12.0 * sc, cr.y + 34.0 * sc, tsz, C(config.TEXT), spacing=0.9)
 
-            # Live 3D Showcase Viewport (clamped scissor rect so sliding off-screen stays crisp)
+            # Live 3D Showcase Viewport (supersampled + FXAA 3.11 + clamped scissor rect)
             if i < len(lanes):
                 lane = lanes[i]
                 if lane.rt is not None:
                     rw, rh = lane.rt_size
-                    rl.draw_texture_rec(
+                    fxaa_sh = getattr(self.app.assets, "fxaa", None)
+                    use_fxaa = fxaa_sh is not None and fxaa_sh.valid
+                    if use_fxaa:
+                        fxaa_sh.set_vec("u_resolution", (float(rw), float(rh)))
+                        rl.begin_shader_mode(fxaa_sh.shader)
+                    rl.draw_texture_pro(
                         lane.rt.texture,
                         rl.Rectangle(0, 0, float(rw), -float(rh)),
-                        rl.Vector2(vp.x, vp.y),
+                        vp,
+                        rl.Vector2(0, 0),
+                        0.0,
                         rl.WHITE,
                     )
+                    if use_fxaa:
+                        rl.end_shader_mode()
                     sx0 = max(0, int(vp.x))
                     sx1 = min(scr_w, int(vp.x + vp.width))
                     if sx1 > sx0:

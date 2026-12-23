@@ -115,17 +115,31 @@ def get_heading_font():
     return _HEADING_FONT or _UI_FONT or rl.get_font_default()
 
 
+def _is_default_bitmap(font) -> bool:
+    if font is None or font.texture.id == 0:
+        return False
+    df = rl.get_font_default()
+    return font.texture.id == df.texture.id
+
+
 def _is_pixel(font) -> bool:
-    return _UI_FONT is not None and font is not None and font.texture.id == _UI_FONT.texture.id
+    if font is None or font.texture.id == 0:
+        return False
+    if _UI_FONT is not None and font.texture.id == _UI_FONT.texture.id:
+        return True
+    return _is_default_bitmap(font)
 
 
 def _px(font, size: float) -> float:
     """Pixel font: whole-pixel sizes, snapped to the 8 px design grid when close, so
-    every design pixel covers the same number of screen pixels (no blur)."""
+    every design pixel covers the same number of screen pixels (no blur or shimmer)."""
     if not _is_pixel(font):
         return size
-    g = round(size / 8.0) * 8.0
-    return g if g >= 8 and abs(g - size) <= 1.6 else float(max(6, round(size)))
+    if _UI_FONT is not None and font.texture.id == _UI_FONT.texture.id:
+        g = round(size / 8.0) * 8.0
+        return g if g >= 8 and abs(g - size) <= 1.6 else float(max(6, round(size)))
+    # Raylib built-in default font (10 px POINT-filtered bitmap): lock to whole pixels
+    return float(max(10, round(size)))
 
 
 def _split_runs(s: str) -> list[tuple[str, bool]]:
@@ -154,7 +168,8 @@ def _layout_runs(font, s: str, size: float, spacing: float) -> tuple[_TextSize, 
         return _ZERO_SIZE, False, size, ()
     fid = font.texture.id if font is not None else 0
     cid = _CJK_FONT.texture.id if _CJK_FONT is not None else 0
-    snap = _UI_FONT is not None and fid != 0 and fid == _UI_FONT.texture.id
+    is_ui_px = _UI_FONT is not None and fid != 0 and fid == _UI_FONT.texture.id
+    snap = is_ui_px or _is_default_bitmap(font)
     key = (fid, cid, snap, s, size, spacing)
     cached = _LAYOUT_CACHE.get(key)
     if cached is not None:
@@ -162,7 +177,7 @@ def _layout_runs(font, s: str, size: float, spacing: float) -> tuple[_TextSize, 
 
     px_size = _px(font, size)
     cjk = _CJK_FONT
-    cjk_mul = CJK_SCALE if snap else 1.16
+    cjk_mul = CJK_SCALE if is_ui_px else 1.16
     if cjk is not None and font is not None and fid != cid and any(ord(c) > 127 for c in s):
         raw_runs = _split_runs(s)
         total_w = 0.0
@@ -363,6 +378,14 @@ def _ui_sfx(name: str, volume: float = 1.0) -> None:
     sfx(name, volume)
 
 
+def panel_roundness(rect: rl.Rectangle, radius_px: float) -> float:
+    """Convert a physical pixel corner radius into Raylib's normalized [0..1] roundness."""
+    short = min(rect.width, rect.height)
+    if short <= 1.0 or radius_px <= 0.0:
+        return 0.0
+    return max(0.0, min(1.0, (2.0 * radius_px) / short))
+
+
 def draw_aero_panel(
     rect: rl.Rectangle,
     *,
@@ -370,6 +393,7 @@ def draw_aero_panel(
     accent=None,
     tint: str = "wood",
     roundness: float = 0.14,
+    radius_px: float | None = None,
     glow: float = 0.0,
     corners: bool = False,
     border_thick: float = 1.3,
@@ -379,19 +403,24 @@ def draw_aero_panel(
     glow = max(0.0, min(1.0, float(glow)))
     if alpha <= 0.005 or rect.width < 2 or rect.height < 2:
         return
+    if radius_px is not None:
+        roundness = panel_roundness(rect, radius_px)
+    else:
+        roundness = max(0.0, min(1.0, float(roundness)))
+    rad_px = min(rect.width, rect.height) * 0.5 * roundness
     base = AERO_GLASS if tint == "aqua" else WOOD_GLASS
     base_a = int((168 + 26 * glow) * alpha)
     if glow > 0.02 and accent is not None:
         _C.BeginBlendMode(_C.BLEND_ADDITIVE)
         _C.DrawRectangleRounded(
             (rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6),
-            roundness, 8,
+            roundness, 10,
             (int(accent[0]), int(accent[1]), int(accent[2]), int(36 * glow * alpha)),
         )
         _C.EndBlendMode()
 
     # Main translucent body
-    rl.draw_rectangle_rounded(rect, roundness, 8, rl.Color(base[0], base[1], base[2], base_a))
+    rl.draw_rectangle_rounded(rect, roundness, 10, rl.Color(base[0], base[1], base[2], base_a))
 
     # Frutiger Aero translucent aqua-ivory upper specular sheen:
     # Compact controls (pills/selectors/buttons) use a crisp glossy dome; tall panels
@@ -399,11 +428,12 @@ def draw_aero_panel(
     if rect.height <= 90.0:
         sheen_h = max(3.0, rect.height * 0.44)
         sheen_r = rl.Rectangle(rect.x + 2.0, rect.y + 1.5, max(1.0, rect.width - 4.0), sheen_h)
-        rl.draw_rectangle_rounded(sheen_r, min(0.5, roundness * 1.1), 6,
+        sheen_rnd = panel_roundness(sheen_r, max(2.0, rad_px - 2.0)) if radius_px is not None else min(0.5, roundness * 1.1)
+        rl.draw_rectangle_rounded(sheen_r, sheen_rnd, 8,
                                   rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int((26 + 20 * glow) * alpha)))
     else:
         sheen_h = int(min(130.0, rect.height * 0.34))
-        pad_s = max(2, int(rect.height * roundness * 0.12))
+        pad_s = max(2, int(rad_px * 0.60))
         rl.draw_rectangle_gradient_v(
             int(rect.x + pad_s), int(rect.y + 2),
             max(1, int(rect.width - pad_s * 2)), sheen_h,
@@ -411,8 +441,8 @@ def draw_aero_panel(
             rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], 0),
         )
 
-    # Crisp glass specular hairline near top edge
-    line_pad = max(6.0, rect.height * roundness * 0.45)
+    # Crisp glass specular hairline near top edge (inset cleanly past corner curves)
+    line_pad = max(6.0, rad_px + 2.0)
     if rect.width > line_pad * 2 + 4:
         _C.DrawLineEx(
             (rect.x + line_pad, rect.y + 2.0),
@@ -424,15 +454,15 @@ def draw_aero_panel(
     # Bottom subtle inner lacquer shadow (compact controls only; tall panels fade smoothly)
     if rect.height <= 90.0:
         bot_h = max(2.0, rect.height * 0.22)
-        rl.draw_rectangle_rounded(
-            rl.Rectangle(rect.x + 2.0, rect.y + rect.height - bot_h - 1.0, max(1.0, rect.width - 4.0), bot_h),
-            min(0.45, roundness), 6, rl.Color(4, 3, 5, int(72 * alpha)),
-        )
+        bot_r = rl.Rectangle(rect.x + 2.0, rect.y + rect.height - bot_h - 1.0, max(1.0, rect.width - 4.0), bot_h)
+        bot_rnd = panel_roundness(bot_r, max(2.0, rad_px - 2.0)) if radius_px is not None else min(0.45, roundness)
+        rl.draw_rectangle_rounded(bot_r, bot_rnd, 6, rl.Color(4, 3, 5, int(72 * alpha)))
     else:
         bot_h = int(min(90.0, rect.height * 0.20))
+        pad_b = max(2, int(rad_px * 0.60))
         rl.draw_rectangle_gradient_v(
-            int(rect.x + 2), int(rect.y + rect.height - bot_h - 2),
-            max(1, int(rect.width - 4)), bot_h,
+            int(rect.x + pad_b), int(rect.y + rect.height - bot_h - 2),
+            max(1, int(rect.width - pad_b * 2)), bot_h,
             rl.Color(4, 3, 5, 0),
             rl.Color(4, 3, 5, int(72 * alpha)),
         )
@@ -446,20 +476,164 @@ def draw_aero_panel(
     else:
         r, g, b = INLAY_BRASS
         ba = max(0, min(255, int((118 + 80 * glow) * alpha)))
-    rl.draw_rectangle_rounded_lines_ex(rect, roundness, 8, max(1.0, border_thick), rl.Color(r, g, b, ba))
+    rl.draw_rectangle_rounded_lines_ex(rect, roundness, 10, max(1.0, border_thick), rl.Color(r, g, b, ba))
 
     if corners and rect.width >= 32 and rect.height >= 32:
-        tk = min(12.0, rect.width * 0.12, rect.height * 0.16)
+        # Concentric curved brass corner brackets inset cleanly inside the rounded border
+        # so the bracket curve matches the panel's exact radius and never clips the outer rim.
+        inset = max(4.0, border_thick + 3.0)
+        ir = max(0.0, rad_px - inset)
+        leg = max(4.0, min(10.0, rect.width * 0.09, rect.height * 0.14))
         cc = (r, g, b, int(225 * alpha))
-        x0, y0, x1, y1 = rect.x + 3, rect.y + 3, rect.x + rect.width - 3, rect.y + rect.height - 3
-        for (ax, ay, bx, by, cx_, cy_) in (
-            (x0, y0 + tk, x0, y0, x0 + tk, y0),
-            (x1 - tk, y0, x1, y0, x1, y0 + tk),
-            (x0, y1 - tk, x0, y1, x0 + tk, y1),
-            (x1 - tk, y1, x1, y1, x1, y1 - tk),
-        ):
-            _C.DrawLineEx((ax, ay), (bx, by), 1.6, cc)
-            _C.DrawLineEx((bx, by), (cx_, cy_), 1.6, cc)
+        thick = 1.6
+        # Arc centers are concentric with the outer rounded corners (shifted inward by max(rad_px, inset))
+        c_off = max(rad_px, inset)
+        corners_spec = (
+            # (arc_cx, arc_cy, start_deg, end_deg, leg_a_dir, leg_b_dir)
+            (rect.x + c_off, rect.y + c_off, 180.0, 270.0, (0.0, 1.0), (1.0, 0.0)),           # Top-Left
+            (rect.x + rect.width - c_off, rect.y + c_off, 270.0, 360.0, (-1.0, 0.0), (0.0, 1.0)),  # Top-Right
+            (rect.x + rect.width - c_off, rect.y + rect.height - c_off, 0.0, 90.0, (0.0, -1.0), (-1.0, 0.0)),  # Bot-Right
+            (rect.x + c_off, rect.y + rect.height - c_off, 90.0, 180.0, (1.0, 0.0), (0.0, -1.0)),  # Bot-Left
+        )
+        segs = 8
+        for acx, acy, a0, a1, d0, d1 in corners_spec:
+            pts: list[tuple[float, float]] = []
+            if ir > 0.75:
+                for si in range(segs + 1):
+                    ang = math.radians(a0 + (a1 - a0) * (si / segs))
+                    pts.append((acx + math.cos(ang) * ir, acy + math.sin(ang) * ir))
+                p_start = pts[0]
+                p_end = pts[-1]
+                pts.insert(0, (p_start[0] + d0[0] * leg, p_start[1] + d0[1] * leg))
+                pts.append((p_end[0] + d1[0] * leg, p_end[1] + d1[1] * leg))
+            else:
+                pts = [
+                    (acx + d0[0] * leg, acy + d0[1] * leg),
+                    (acx, acy),
+                    (acx + d1[0] * leg, acy + d1[1] * leg),
+                ]
+            for pi in range(len(pts) - 1):
+                _C.DrawLineEx(pts[pi], pts[pi + 1], thick, cc)
+
+
+def draw_aero_scrollbar(
+    track: rl.Rectangle,
+    thumb: rl.Rectangle | None,
+    hover: float = 0.0,
+    sc: float = 1.0,
+    accent=None,
+) -> None:
+    """Theme-fitting wood-lacquer groove + Frutiger Aero glass thumb with carved brass rim & grip."""
+    if thumb is None or track.height < 12.0:
+        return
+    h_mix = max(0.0, min(1.0, float(hover)))
+    acc = accent or config.CYAN_ACCENT
+    # Recessed dark lacquered-wood groove track with fine brass inlay rim
+    rl.draw_rectangle_rounded(track, 1.0, 8, rl.Color(8, 10, 14, 175))
+    rl.draw_rectangle_rounded_lines_ex(
+        track, 1.0, 8, 1.0,
+        rl.Color(INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(85 + 65 * h_mix)),
+    )
+    # Subtle brass end-cap pips on the groove
+    pip_r = max(1.5, track.width * 0.24)
+    pip_c = (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(115 + 60 * h_mix))
+    _C.DrawCircleV((track.x + track.width * 0.5, track.y + track.width * 0.5), pip_r, pip_c)
+    _C.DrawCircleV((track.x + track.width * 0.5, track.y + track.height - track.width * 0.5), pip_r, pip_c)
+
+    # Outer hover aura on the thumb
+    if h_mix > 0.03:
+        _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+        _C.DrawRectangleRounded(
+            (thumb.x - 2.5, thumb.y - 2.0, thumb.width + 5.0, thumb.height + 4.0),
+            1.0, 8,
+            (int(acc[0]), int(acc[1]), int(acc[2]), int(42 * h_mix)),
+        )
+        _C.EndBlendMode()
+
+    # Glossy translucent aqua-glass thumb body blending toward warm gold/accent on hover/drag
+    tr = int((AERO_GLASS[0] * 0.45 + acc[0] * 0.55) * (1.0 - h_mix * 0.35) + config.GOLD[0] * (h_mix * 0.35))
+    tg = int((AERO_GLASS[1] * 0.45 + acc[1] * 0.55) * (1.0 - h_mix * 0.35) + config.GOLD[1] * (h_mix * 0.35))
+    tb = int((AERO_GLASS[2] * 0.45 + acc[2] * 0.55) * (1.0 - h_mix * 0.35) + config.GOLD[2] * (h_mix * 0.35))
+    rl.draw_rectangle_rounded(thumb, 1.0, 8, rl.Color(tr, tg, tb, int(190 + 55 * h_mix)))
+
+    # Vertical Frutiger Aero glass specular highlight strip along left half of thumb
+    if thumb.width >= 5.0 and thumb.height >= 14.0:
+        sheen = rl.Rectangle(
+            thumb.x + 1.5,
+            thumb.y + 3.0,
+            max(1.5, thumb.width * 0.36),
+            max(4.0, thumb.height - 6.0),
+        )
+        rl.draw_rectangle_rounded(
+            sheen, 1.0, 6,
+            rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int(85 + 60 * h_mix)),
+        )
+
+    # Carved brass / glowing rim
+    br = int(INLAY_BRASS[0] * (1.0 - h_mix) + config.GOLD[0] * h_mix)
+    bg = int(INLAY_BRASS[1] * (1.0 - h_mix) + config.GOLD[1] * h_mix)
+    bb = int(INLAY_BRASS[2] * (1.0 - h_mix) + config.GOLD[2] * h_mix)
+    rl.draw_rectangle_rounded_lines_ex(thumb, 1.0, 8, 1.2, rl.Color(br, bg, bb, int(175 + 75 * h_mix)))
+
+    # Three tiny engraved horizontal grip grooves at thumb center
+    if thumb.height >= 34.0 * sc:
+        gx0 = thumb.x + thumb.width * 0.25
+        gx1 = thumb.x + thumb.width * 0.75
+        gcy = thumb.y + thumb.height * 0.5
+        gstep = max(3.5, 4.2 * sc)
+        gcol = (240, 248, 255, int(130 + 70 * h_mix))
+        for off in (-gstep, 0.0, gstep):
+            _C.DrawLineEx((gx0, gcy + off), (gx1, gcy + off), 1.0, gcol)
+
+
+def draw_lobby_title_bar(
+    rect: rl.Rectangle,
+    title: str,
+    font,
+    accent,
+    sc: float,
+) -> None:
+    """Frutiger Aero translucent aqua-wood encapsulated title bar for Host / Join Lobby."""
+    draw_aero_panel(
+        rect,
+        alpha=0.92,
+        accent=accent,
+        tint="aqua",
+        radius_px=12.0 * sc,
+        glow=0.38,
+        corners=True,
+        border_thick=1.5,
+    )
+    max_tw = max(100.0, rect.width - 68.0 * sc)
+    tsz = fit_size(font, title, 30.0 * sc, max_tw, 2.8)
+    tm = measure(font, title, tsz, 2.8)
+    cx = rect.x + rect.width * 0.5
+    ty = rect.y + (rect.height - tm.y) * 0.44
+    glow_text(font, title, cx, ty, tsz, C(config.TEXT), C(accent), spacing=2.8, align="center", strength=0.72)
+
+    # Flanking carved brass diamond filigree accents when wide enough
+    if rect.width >= tm.x + 120.0 * sc:
+        d_r = max(3.5, 4.8 * sc)
+        d_cy = rect.y + rect.height * 0.46
+        d_gap = tm.x * 0.5 + 26.0 * sc
+        for side_s in (-1.0, 1.0):
+            dx = cx + side_s * d_gap
+            _C.DrawPoly((dx, d_cy), 4, d_r, 0.0, (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], 210))
+            _C.DrawLineEx(
+                (dx + side_s * (d_r + 6.0 * sc), d_cy),
+                (dx + side_s * min(54.0 * sc, (rect.width * 0.5 - d_gap - 22.0 * sc)), d_cy),
+                1.2,
+                (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], 125),
+            )
+
+    glow_line(
+        cx,
+        rect.y + rect.height - 9.0 * sc,
+        min(rect.width - 48.0 * sc, max(160.0 * sc, tm.x + 96.0 * sc)),
+        config.RED_ACCENT,
+        config.CYAN_ACCENT,
+        0.78,
+    )
 
 
 def draw_slanted_panel(
@@ -514,8 +688,8 @@ class HelpBadge:
 
     def __init__(self, tip: str | Callable[[], str]) -> None:
         self.tip = tip
-        self.cx = 0.0
-        self.cy = 0.0
+        self.cx = -9999.0
+        self.cy = -9999.0
         self.r = 9.0
         self.hover = 0.0
         self.hovered = False
@@ -1093,7 +1267,7 @@ class Toasts:
 
 
 # ---------------------------------------------------------------------------
-# Shared page layout + text helpers (start lobby / join lobby / settings)
+# Shared page layout + text helpers (host lobby / join lobby / settings)
 # ---------------------------------------------------------------------------
 
 def page_columns(w: float, sc: float) -> tuple[float, float, float, float]:
@@ -1171,7 +1345,7 @@ class Selector:
     """Standardized fixed-width '<  option  >' wood-glass picker.
 
     Always fills the full `width` passed to `layout()`, so every option row across
-    Start Lobby, Join Lobby, and Settings aligns to the exact same left and right edges.
+    Host Lobby, Join Lobby, and Settings aligns to the exact same left and right edges.
     """
 
     def __init__(self, on_step: Callable[[int], None], options: list[str]) -> None:

@@ -44,6 +44,8 @@ class CombatPreloader:
         self._clips_future: Future | None = None
         self._clips_pending: list | None = None
         self._clips_consumed = False
+        self._showcase_futures: dict[str, Future] = {}
+        self._showcase_pending: dict[str, list] = {}
         self._char_futures: dict[str, Future] = {}
         self._char_cpu: dict[str, tuple] = {}
         self._char_png_futures: dict[str, Future] = {}
@@ -51,10 +53,15 @@ class CombatPreloader:
         self._char_reqs: dict[str, list[str]] = {}
         self._queued_char_models: set[str] = set()
         self._arena_futures: dict[tuple[str, str], Future] = {}
+        self._discard_arena_futures: list[Future] = []
         self._arena_cpu: dict[tuple[str, str], dict] = {}
         self._arena_tex_imgs: dict[str, object] = {}
         self._queued_arena_models: set[tuple[str, str]] = set()
+        self._queued_backdrops: set[tuple[str, str]] = set()
+        self._queued_arena_lights: set[tuple[str, str]] = set()
+        self._queued_sky_panos: set[str] = set()
         self._gpu_tasks: deque[tuple[str, object]] = deque()
+        self._show_hud: bool = True
         self.alpha: float = 0.0
         self.progress: float = 0.0
         self._peak_work: int = 1
@@ -68,6 +75,7 @@ class CombatPreloader:
         return (
             len(self._gpu_tasks)
             + (4 if (self._clips_future is not None or self._clips_pending is not None) else 0)
+            + len(self._showcase_futures)
             + len(self._char_futures) * 3
             + len(self._char_png_futures)
             + len(self._char_cpu)
@@ -78,10 +86,16 @@ class CombatPreloader:
     def start(self) -> None:
         if self._started:
             return
-        from ..render.characters import MANIFEST_PATH, load_clips_cpu, prepare_character_cpu
+        from ..render.characters import (
+            MANIFEST_PATH,
+            load_clips_cpu,
+            load_showcase_clips_piece_cpu,
+            prepare_character_cpu,
+        )
 
         self._started = True
         self._done = False
+        self._show_hud = True
         self._hold_done = 0.25
         with open(MANIFEST_PATH, encoding="utf-8") as f:
             manifest = json.load(f)
@@ -89,6 +103,9 @@ class CombatPreloader:
         self._clips_future = self._ex.submit(load_clips_cpu, manifest)
         for pk, pinfo in manifest.get("pieces", {}).items():
             self._char_futures[pk] = self._ex.submit(prepare_character_cpu, pk, pinfo["model"])
+        for pk, table in manifest.get("showcase_clips", {}).items():
+            if table:
+                self._showcase_futures[pk] = self._ex.submit(load_showcase_clips_piece_cpu, pk, table)
         self.queue_env(self.app.env.value)
         for wmeta in manifest.get("weapons", {}).values():
             if "file" in wmeta:
@@ -100,7 +117,7 @@ class CombatPreloader:
         if self.tick not in self.app.frame_hooks:
             self.app.frame_hooks.append(self.tick)
 
-    def queue_env(self, env_val: str) -> None:
+    def queue_env(self, env_val: str, priority_slug: str | None = None, silent: bool = False) -> None:
         if not self._started or self._ex is None:
             return
         from ..battle.arena_view import prepare_arena_cpu
@@ -109,29 +126,109 @@ class CombatPreloader:
         bundles = self.app.assets._arena_bundles
         was_done = self._done
         added = False
-        for slug in ("imperial_palace", "riverside", "scarred_land"):
+        slugs = ["imperial_palace", "riverside", "scarred_land"]
+        if priority_slug in slugs:
+            slugs.remove(priority_slug)
+            slugs.insert(0, priority_slug)
+        for slug in slugs:
             key = (slug, env_val)
             if key in bundles or key in self._arena_futures or key in self._arena_cpu:
                 continue
             self._arena_futures[key] = self._ex.submit(prepare_arena_cpu, slug, env_val, existing_tex, False)
             added = True
-        if env_val not in self.app.assets.sky_panos:
+        if env_val not in self.app.assets.sky_panos and env_val not in self._queued_sky_panos:
+            self._queued_sky_panos.add(env_val)
             self._gpu_tasks.append(("sky_pano", env_val))
             added = True
-        for slug in ("imperial_palace", "riverside", "scarred_land"):
-            if (slug, env_val) not in getattr(self.app.assets, "_backdrop_bundles", {}):
-                self._gpu_tasks.append(("backdrop", (slug, env_val)))
+        for slug in slugs:
+            bkey = (slug, env_val)
+            if bkey not in getattr(self.app.assets, "_backdrop_bundles", {}) and bkey not in self._queued_backdrops:
+                self._queued_backdrops.add(bkey)
+                self._gpu_tasks.append(("backdrop", bkey))
                 added = True
-            if env_val == "lava" and (slug, env_val) not in getattr(self.app.assets, "_arena_light_models", {}):
-                self._gpu_tasks.append(("arena_lights", (slug, env_val)))
+            if (
+                env_val == "lava"
+                and bkey not in getattr(self.app.assets, "_arena_light_models", {})
+                and bkey not in self._queued_arena_lights
+            ):
+                self._queued_arena_lights.add(bkey)
+                self._gpu_tasks.append(("arena_lights", bkey))
                 added = True
         if added:
+            if not silent:
+                self._show_hud = True
+            elif was_done:
+                self._show_hud = False
             self._done = False
             self._hold_done = 0.25
             if was_done:
                 self._peak_work = 1
                 self.progress = 0.0
             self._peak_work = max(self._peak_work, self._pending_units(), 1)
+
+    def cancel_env(self, env_val: str) -> None:
+        """Cancel pending background preload tasks for a preview-only environment without leaking images."""
+        for key in [k for k in list(self._arena_futures) if k[1] == env_val]:
+            fut = self._arena_futures.pop(key)
+            if fut.cancel():
+                continue
+            if fut.done():
+                d = fut.result()
+                if d:
+                    for _, img in d["decoded_images"]:
+                        C.UnloadImage(img)
+                    d["decoded_images"].clear()
+            else:
+                self._discard_arena_futures.append(fut)
+
+        dropped_tex: set[str] = set()
+        for key in [k for k in list(self._arena_cpu) if k[1] == env_val]:
+            d = self._arena_cpu.pop(key)
+            for _, img in d["decoded_images"]:
+                C.UnloadImage(img)
+            d["decoded_images"].clear()
+            for tk in d.get("mat_albedo_keys", ()):
+                if tk is not None:
+                    dropped_tex.add(tk)
+            self._queued_arena_models.discard(key)
+
+        still_needed_tex: set[str] = set()
+        for d in self._arena_cpu.values():
+            for tk in d.get("mat_albedo_keys", ()):
+                if tk is not None:
+                    still_needed_tex.add(tk)
+        unload_tex_keys = dropped_tex - still_needed_tex
+        for tk in unload_tex_keys:
+            img = self._arena_tex_imgs.pop(tk, None)
+            if img is not None:
+                C.UnloadImage(img)
+
+        kept_tasks: deque[tuple[str, object]] = deque()
+        for kind, payload in self._gpu_tasks:
+            if kind == "arena_model" and isinstance(payload, tuple) and payload[1] == env_val:
+                self._queued_arena_models.discard(payload)
+                continue
+            if kind == "backdrop" and isinstance(payload, tuple) and payload[1] == env_val:
+                self._queued_backdrops.discard(payload)
+                continue
+            if kind == "arena_lights" and isinstance(payload, tuple) and payload[1] == env_val:
+                self._queued_arena_lights.discard(payload)
+                continue
+            if kind == "sky_pano" and payload == env_val:
+                self._queued_sky_panos.discard(env_val)
+                continue
+            if kind == "arena_tex" and payload in unload_tex_keys:
+                continue
+            kept_tasks.append((kind, payload))
+        self._gpu_tasks = kept_tasks
+
+    def pop_showcase_clips_cpu(self, pk: str):
+        if pk in self._showcase_pending:
+            return self._showcase_pending.pop(pk)
+        if pk in self._showcase_futures:
+            _, entries = self._showcase_futures.pop(pk).result()
+            return entries
+        return None
 
     def pop_clips_cpu(self):
         if self._clips_consumed:
@@ -188,6 +285,28 @@ class CombatPreloader:
             if not self._clips_consumed:
                 self._clips_pending = fut.result()
                 self._gpu_tasks.appendleft(("clips", None))
+
+        for pk in list(self._showcase_futures):
+            fut = self._showcase_futures[pk]
+            if not fut.done():
+                continue
+            del self._showcase_futures[pk]
+            _, entries = fut.result()
+            ca.install_showcase_clips(pk, entries)
+
+        if self._discard_arena_futures:
+            still_running: list[Future] = []
+            for fut in self._discard_arena_futures:
+                if fut.done():
+                    if not fut.cancelled():
+                        d = fut.result()
+                        if d:
+                            for _, img in d["decoded_images"]:
+                                C.UnloadImage(img)
+                            d["decoded_images"].clear()
+                else:
+                    still_running.append(fut)
+            self._discard_arena_futures = still_running
 
         for pk in list(self._char_futures):
             fut = self._char_futures[pk]
@@ -280,18 +399,22 @@ class CombatPreloader:
                 if img is not None:
                     upload_arena_texture(app.assets, payload, img)
             elif kind == "arena_model":
+                self._queued_arena_models.discard(payload)
                 cpu_data = self._arena_cpu.pop(payload, None)
                 if cpu_data is not None:
                     finalize_arena_model(app.assets, cpu_data)
             elif kind == "sky_pano":
+                self._queued_sky_panos.discard(payload)
                 app.assets.get_sky_pano(payload)
             elif kind == "backdrop":
+                self._queued_backdrops.discard(payload)
                 from ..battle.backdrop_world import load_backdrop_bundle
                 from ..game.arena import Arena
                 slug, env_val = payload if isinstance(payload, tuple) else (payload, None)
                 ar = Arena.BATTLE_SCARRED_LAND if slug == "scarred_land" else Arena(slug)
                 load_backdrop_bundle(app.assets, ar, env=env_val)
             elif kind == "arena_lights":
+                self._queued_arena_lights.discard(payload)
                 from ..battle.backdrop_world import load_arena_lights_model
                 from ..game.arena import Arena
                 slug, env_val = payload
@@ -303,9 +426,12 @@ class CombatPreloader:
             not self._gpu_tasks
             and self._clips_future is None
             and self._clips_pending is None
+            and not self._showcase_futures
+            and not self._showcase_pending
             and not self._char_futures
             and not self._char_png_futures
             and not self._arena_futures
+            and not self._discard_arena_futures
             and not self._char_cpu
             and not self._arena_cpu
         ):
@@ -319,7 +445,9 @@ class CombatPreloader:
             self._peak_work = rem
         tgt = 1.0 if self._done else max(0.05, min(0.99, 1.0 - rem / max(1, self._peak_work)))
         self.progress = damp(self.progress, tgt, 10.0, dt)
-        if not self._done:
+        if not self._show_hud:
+            self.alpha = max(0.0, self.alpha - dt / 0.20)
+        elif not self._done:
             self._hold_done = 0.25
             self.alpha = min(1.0, self.alpha + dt / 0.16)
         elif self._hold_done > 0.0:
@@ -380,6 +508,18 @@ class CombatPreloader:
                     if cnt > 0:
                         C.UnloadModelAnimations(arr, cnt)
         self._clips_future = None
+        for entries in self._showcase_pending.values():
+            for _nm, arr, cnt, _meta in entries:
+                if cnt > 0:
+                    C.UnloadModelAnimations(arr, cnt)
+        self._showcase_pending.clear()
+        for fut in self._showcase_futures.values():
+            if fut.done() and not fut.cancelled():
+                _, entries = fut.result()
+                for _nm, arr, cnt, _meta in entries:
+                    if cnt > 0:
+                        C.UnloadModelAnimations(arr, cnt)
+        self._showcase_futures.clear()
         for fut in self._char_png_futures.values():
             if fut.done() and not fut.cancelled():
                 _, img = fut.result()
@@ -388,7 +528,7 @@ class CombatPreloader:
         for img in self._char_png_imgs.values():
             C.UnloadImage(img)
         self._char_png_imgs.clear()
-        for fut in self._arena_futures.values():
+        for fut in list(self._arena_futures.values()) + self._discard_arena_futures:
             if fut.done() and not fut.cancelled():
                 d = fut.result()
                 if d:
@@ -396,6 +536,7 @@ class CombatPreloader:
                         C.UnloadImage(img)
                     d["decoded_images"].clear()
         self._arena_futures.clear()
+        self._discard_arena_futures.clear()
         for d in self._arena_cpu.values():
             for _, img in d["decoded_images"]:
                 C.UnloadImage(img)
@@ -645,10 +786,10 @@ class App:
             self.preloader = CombatPreloader(self)
         self.preloader.start()
 
-    def queue_env_preload(self, env) -> None:
+    def queue_env_preload(self, env, priority_slug: str | None = None, silent: bool = False) -> None:
         if self.preloader is not None:
             val = env.value if hasattr(env, "value") else str(env)
-            self.preloader.queue_env(val)
+            self.preloader.queue_env(val, priority_slug=priority_slug, silent=silent)
 
     def shutdown_preload(self) -> None:
         if self.preloader is not None:
@@ -780,7 +921,7 @@ class App:
             sh.set_vec("u_viewPos", self.assets.cam_view_pos)
             sh.set_vec("u_lightPos", self.assets.light.pos)
             sh.set_int("u_rayTracing", 1)
-            sh.set_int("u_fxaa", 1 if (full_rt and preset.tier >= 3 and self.fxaa) else 0)
+            sh.set_int("u_fxaa", 0)
             sh.set_int("u_rtFull", 1 if full_rt else 0)
             sh.set_int("u_quality", preset.tier)
             if half_rt:
@@ -897,8 +1038,7 @@ class App:
         cpost.set_float("u_vignetteStrength", mood.vignette_strength)
         cpost.set_float("u_letterbox", self.cinematic_letterbox)
         cpost.set_int("u_hdrMode", 1 if self.hdr else 0)
-        fxaa_already_ran = full_rt and preset.tier >= 3 and self.fxaa
-        cpost.set_int("u_fxaa", 1 if (self.fxaa and not fxaa_already_ran) else 0)
+        cpost.set_int("u_fxaa", 1 if self.fxaa else 0)
         cpost.set_int("u_useRtHalf", 1 if (rt_half is not None) else 0)
         cpost.set_int("u_quality", preset.tier)
         dream_blur = float(getattr(mood, "dream_blur", 0.0))

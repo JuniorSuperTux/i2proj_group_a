@@ -1044,6 +1044,12 @@ class RenderAssets:
         for tex in self._arena_textures.values():
             C.UnloadTexture(tex)
         self._arena_textures.clear()
+        if getattr(self, "_barrier_holo_shared", None) is not None:
+            bsh, btex = self._barrier_holo_shared
+            bsh.unload()
+            if btex is not None:
+                rl.unload_texture(btex)
+            self._barrier_holo_shared = None
         if getattr(self, "_void_rt", None) is not None:
             rl.unload_render_texture(self._void_rt)
             self._void_rt = None

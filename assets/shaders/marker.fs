@@ -32,12 +32,18 @@ void main() {
         float corners = step(0.22, min(q.x, q.y));
         a = frame * (0.25 + 0.75 * corners);
     } else if (u_style == 5) {
-        // Drag landing reticle (CLAUDE.md 12.3): spinning brackets + pulsing core.
+        // Drag landing reticle (CLAUDE.md 12.3): spinning brackets + pulsing core (fwidth-antialiased).
+        float dr = max(fwidth(r), 1e-4);
+        vec2 duv = max(fwidth(uv), vec2(1e-4));
         float ang = atan(uv.y, uv.x) + u_time * 2.5;
-        float ring = smoothstep(0.34, 0.37, r) * (1.0 - smoothstep(0.41, 0.44, r));
-        float brackets = step(0.0, sin(ang * 4.0)) * ring;
+        float aaR = max(0.025, dr * 1.1);
+        float ring = smoothstep(0.36 - aaR, 0.36 + aaR * 0.5, r) * (1.0 - smoothstep(0.42 - aaR * 0.5, 0.42 + aaR, r));
+        float brackets = smoothstep(-0.08, 0.08, sin(ang * 4.0)) * ring;
         float core = (1.0 - smoothstep(0.0, 0.12 + 0.04 * pulse, r)) * 0.9;
-        float cross = (step(abs(uv.x), 0.012) + step(abs(uv.y), 0.012)) * step(r, 0.3) * step(0.16, r) * 0.7;
+        float cx = 1.0 - smoothstep(max(0.012, duv.x * 0.65) - duv.x * 0.5, max(0.012, duv.x * 0.65) + duv.x * 0.5, abs(uv.x));
+        float cy = 1.0 - smoothstep(max(0.012, duv.y * 0.65) - duv.y * 0.5, max(0.012, duv.y * 0.65) + duv.y * 0.5, abs(uv.y));
+        float crossMask = smoothstep(0.15, 0.17, r) * (1.0 - smoothstep(0.29, 0.31, r));
+        float cross = clamp(cx + cy, 0.0, 1.0) * crossMask * 0.7;
         a = brackets + core + cross + exp(-r * 6.0) * 0.25;
     } else {
         a = smoothstep(0.40, 0.43, r) * (1.0 - smoothstep(0.46, 0.49, r)) * 0.9 + exp(-r * 5.0) * 0.08;

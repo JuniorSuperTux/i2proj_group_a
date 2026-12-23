@@ -43,12 +43,15 @@ void main() {
     vec3 warmPool = vec3(1.00, 0.91, 0.74) * (pool * 0.16);
     vec3 teamWhisper = u_teamColor * (exp(-r * r * 1.15) * outerFade * litMask * 0.08);
 
-    // Subtle concentric golden filigree rings (rotating shimmer, zero hard edges)
+    // Subtle concentric golden filigree rings (fwidth-filtered so grazing angles never alias)
+    float dr = max(fwidth(r), 1e-4);
     float ang = atan(fragPosition.z, fragPosition.x);
     float shimmer1 = 0.72 + 0.28 * sin(ang * 4.0 - u_time * 1.1);
     float shimmer2 = 0.60 + 0.40 * sin(ang * 8.0 + u_time * 0.7);
-    float ringInner = exp(-pow((r - 1.04) / 0.020, 2.0)) * shimmer1 * outerFade;
-    float ringOuter = exp(-pow((r - 1.52) / 0.015, 2.0)) * shimmer2 * outerFade * 0.40;
+    float wIn = max(0.020, dr * 0.85);
+    float wOut = max(0.015, dr * 0.85);
+    float ringInner = exp(-pow((r - 1.04) / wIn, 2.0)) * clamp(0.020 / wIn, 0.35, 1.0) * shimmer1 * outerFade;
+    float ringOuter = exp(-pow((r - 1.52) / wOut, 2.0)) * clamp(0.015 / wOut, 0.35, 1.0) * shimmer2 * outerFade * 0.40;
     vec3 goldCol = vec3(0.96, 0.80, 0.46);
     vec3 ringCol = mix(goldCol, mix(goldCol, u_teamColor, 0.35), 0.28) * (ringInner * 0.46 + ringOuter * 0.32);
 

@@ -443,9 +443,68 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
         glow_sh=getattr(assets, "glow_trans", None),
         lava_sh=getattr(assets, "lava_pit", None),
     )
+    bundle["tex_keys"] = frozenset(k for k in cpu_data.get("mat_albedo_keys", ()) if k is not None)
     if bundle_cache is not None:
         bundle_cache[key] = bundle
     return bundle
+
+
+def unload_env_arena_resources(
+    assets,
+    env_val: str,
+    keep_arena_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+    keep_backdrop_keys: set | frozenset = frozenset(),
+    keep_light_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+) -> None:
+    """Release arena models, backdrops, lights, and unreferenced textures for a preview-only environment."""
+    bundle_cache = getattr(assets, "_arena_bundles", None)
+    if bundle_cache:
+        drop_keys = [k for k in list(bundle_cache) if k[1] == env_val and k not in keep_arena_keys]
+        for k in drop_keys:
+            bundle = bundle_cache.pop(k)
+            m = bundle["model"]
+            for idx, orig_sh in bundle.get("orig_shaders", ()):
+                m.materials[idx].shader = orig_sh
+            for i in range(m.materialCount):
+                for mslot in (
+                    rl.MATERIAL_MAP_ALBEDO,
+                    rl.MATERIAL_MAP_METALNESS,
+                    rl.MATERIAL_MAP_NORMAL,
+                    rl.MATERIAL_MAP_EMISSION,
+                ):
+                    if m.materials[i].maps[mslot].texture.id > 1:
+                        m.materials[i].maps[mslot].texture.id = 0
+            C.UnloadModel(m)
+        if drop_keys:
+            tex_cache = getattr(assets, "_arena_textures", None)
+            if tex_cache:
+                still_used: set[str] = set()
+                for b in bundle_cache.values():
+                    still_used.update(b.get("tex_keys", ()))
+                # Only drop textures when every remaining bundle tracks its tex_keys cleanly
+                if all("tex_keys" in b for b in bundle_cache.values()):
+                    for tk in [t for t in list(tex_cache) if t not in still_used]:
+                        C.UnloadTexture(tex_cache.pop(tk))
+
+    bd_cache = getattr(assets, "_backdrop_bundles", None)
+    if bd_cache:
+        for k in [k for k in list(bd_cache) if isinstance(k, tuple) and len(k) == 2 and k[0] != "board" and k[1] == env_val and k not in keep_backdrop_keys]:
+            bdl = bd_cache.pop(k)
+            for part_key in ("static", "rot"):
+                bm = bdl.get(part_key)
+                if bm is not None:
+                    for idx, orig_sh in bm.get("orig_shaders", ()):
+                        bm["model"].materials[idx].shader = orig_sh
+                    C.UnloadModel(bm["model"])
+
+    lt_cache = getattr(assets, "_arena_light_models", None)
+    if lt_cache:
+        for k in [k for k in list(lt_cache) if isinstance(k, tuple) and len(k) == 2 and k[1] == env_val and k not in keep_light_keys]:
+            part = lt_cache.pop(k)
+            if part is not None:
+                for idx, orig_sh in part.get("orig_shaders", ()):
+                    part["model"].materials[idx].shader = orig_sh
+                C.UnloadModel(part["model"])
 
 
 def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
@@ -534,7 +593,7 @@ class ArenaView:
                 if self._owns_custom_model:
                     self._swapped_shaders = list(bundle["orig_shaders"])
 
-        self.barrier_band = BarrierHoloBand(fonts, profile=barrier_profile, color=barrier_color)
+        self.barrier_band = BarrierHoloBand(fonts, profile=barrier_profile, color=barrier_color, assets=assets)
 
         self.meshes = []
         self.walls = []

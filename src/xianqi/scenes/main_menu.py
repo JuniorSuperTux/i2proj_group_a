@@ -25,6 +25,7 @@ from ..ui.widgets import (
     TextButton,
     _ui_sfx,
     draw_aero_panel,
+    fit_size,
     get_heading_font,
     glow_line,
     glow_text,
@@ -130,9 +131,9 @@ class MainMenuScene(BackdropScene):
             self.dim = 1.0
             BackdropScene.shared_dim = 1.0
 
-        # Size hierarchy: Title (biggest) > Start/Join Lobby > Settings > Rules/Fighters/Quit
+        # Size hierarchy: Title (biggest) > Host/Join Lobby > Settings > Rules/Fighters/Quit
         self.nodes: list[MenuNode] = [
-            MenuNode("start", "START LOBBY", 0.56, 0.43, config.RED_ACCENT, self.start_lobby,
+            MenuNode("start", "HOST LOBBY", 0.56, 0.43, config.RED_ACCENT, self.start_lobby,
                      radius=58.0, label_size=34.0, phase=0.0),
             MenuNode("join", "JOIN LOBBY", 0.79, 0.48, config.CYAN_ACCENT, self.join_lobby,
                      radius=58.0, label_size=34.0, phase=1.4),
@@ -161,6 +162,8 @@ class MainMenuScene(BackdropScene):
             TextButton("STAY", self._cancel_quit, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT, width=220),
         ], spacing=62)
         self.env_hover = 0.0
+        self.lic_hover = 0.0
+        self.lic_hot = False
         self.t = 0.0
 
     def enter(self) -> None:
@@ -193,6 +196,11 @@ class MainMenuScene(BackdropScene):
         from .settings import SettingsScene
 
         self.app.go(SettingsScene(self.app))
+
+    def licenses(self) -> None:
+        from .licenses import LicensesScene
+
+        self.app.go(LicensesScene(self.app))
 
     def ask_quit(self) -> None:
         was_launching = self._launching is not None
@@ -260,6 +268,12 @@ class MainMenuScene(BackdropScene):
             nx, ny = narrow_pos[node.key] if narrow else (node.nx, node.ny)
             node.cx = w * nx
             node.cy = h * ny + bob
+
+    def _licenses_rect(self, w: float, sc: float) -> rl.Rectangle:
+        bw = max(124.0, 152.0 * sc)
+        bh = max(32.0, 38.0 * sc)
+        pad = max(18.0, 32.0 * sc)
+        return rl.Rectangle(w - pad - bw, max(20.0, 34.0 * sc), bw, bh)
 
     def _quit_panel_rect(self, w: float, h: float, sc: float) -> rl.Rectangle:
         pw = min(w - 36.0, 480.0 * sc)
@@ -346,13 +360,31 @@ class MainMenuScene(BackdropScene):
                 self.focus_idx = i
             active = node.hovered or (self.focus_idx == i)
             node.hover = damp(node.hover, 1.0 if active else 0.0, 14.0, dt)
+            if node.hover < 0.003:
+                node.hover = 0.0
+            elif node.hover > 0.997:
+                node.hover = 1.0
             node.scale = damp(node.scale, 1.12 if active else 1.0, 14.0, dt)
+            if abs(node.scale - (1.12 if active else 1.0)) < 0.001:
+                node.scale = 1.12 if active else 1.0
             if node.hovered and clicked:
                 self._trigger_node(node)
                 return
 
         if self.focus_idx >= 0 and (rl.is_key_pressed(rl.KEY_ENTER) or rl.is_key_pressed(rl.KEY_KP_ENTER)):
             self._trigger_node(self.nodes[self.focus_idx])
+            return
+
+        # Top-right LICENSES pill button
+        lic_rect = self._licenses_rect(w, sc)
+        lic_hot = rl.check_collision_point_rec(mouse, lic_rect)
+        if lic_hot and not self.lic_hot:
+            _ui_sfx("ui_hover")
+        self.lic_hot = lic_hot
+        self.lic_hover = damp(self.lic_hover, 1.0 if lic_hot else 0.0, 14.0, dt)
+        if clicked and lic_hot:
+            _ui_sfx("ui_click")
+            self.licenses()
             return
 
         # Bottom-center world switcher pill
@@ -452,18 +484,22 @@ class MainMenuScene(BackdropScene):
 
                 _draw_node_emblem(node.key, node.cx, node.cy, r, acc, n_alpha * (0.85 + 0.15 * flare), spin=spin)
 
-                # Retro default-font label directly beneath the medallion (matching tier hierarchy)
+                # Retro default-font label directly beneath the medallion (matching tier hierarchy).
+                # Snap position, size, and letter spacing to exact integer pixels so the POINT-filtered
+                # 10 px bitmap font never shimmers/flickers while bobbing vertically.
                 btn_f = rl.get_font_default()
-                lsz = node.label_size * sc * (0.96 + 0.08 * flare)
-                ly = node.cy + r + 10 * sc
+                lsz = float(max(10, round(node.label_size * sc * (0.96 + 0.08 * flare))))
+                lsp = float(max(2, round(2.5 * sc)))
+                lx = float(round(node.cx))
+                ly = float(round(node.cy + r + 10.0 * sc))
                 lcol = C(config.TEXT, n_alpha) if flare < 0.05 else C((255, 248, 232), n_alpha)
                 if flare > 0.05:
-                    glow_text(btn_f, node.label, node.cx, ly, lsz, lcol, C(acc, n_alpha),
-                              spacing=2.5, align="center", strength=0.7 * flare * n_alpha)
+                    glow_text(btn_f, node.label, lx, ly, lsz, lcol, C(acc, n_alpha),
+                              spacing=lsp, align="center", strength=0.7 * flare * n_alpha)
                 else:
-                    text(btn_f, node.label, node.cx, ly, lsz, lcol, spacing=2.5, align="center")
-                lw = measure(btn_f, node.label, lsz, 2.5).x
-                glow_line(node.cx, ly + lsz + 5 * sc, (lw + 20 * sc) * (0.30 + 0.70 * flare),
+                    text(btn_f, node.label, lx, ly, lsz, lcol, spacing=lsp, align="center")
+                lw = measure(btn_f, node.label, lsz, lsp).x
+                glow_line(lx, float(round(ly + lsz + 5.0 * sc)), (lw + 20.0 * sc) * (0.30 + 0.70 * flare),
                           acc, INLAY_BRASS, (0.28 + 0.72 * flare) * n_alpha)
 
             # Click radial shockwave rings
@@ -480,9 +516,33 @@ class MainMenuScene(BackdropScene):
                             (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(180 * sa)))
                 _C.EndBlendMode()
 
-            # Minimal bottom bar (version | world pill | player name) in crisp PressStart2P
+            # Minimal bottom bar (version | world pill | player name) + top-right LICENSES pill
             bar_a = menu_alpha * (1.0 - launch_u)
             if bar_a > 0.01:
+                lic_r = self._licenses_rect(w, sc)
+                draw_aero_panel(
+                    lic_r,
+                    alpha=bar_a * 0.90,
+                    accent=config.GOLD if self.lic_hover > 0.1 else INLAY_BRASS,
+                    tint="aqua" if self.lic_hover > 0.15 else "wood",
+                    radius_px=8.0 * sc,
+                    glow=0.22 + 0.65 * self.lic_hover,
+                )
+                # Mini carved scroll emblem on left of LICENSES label
+                ix = lic_r.x + 15.0 * sc
+                iy = lic_r.y + lic_r.height * 0.5
+                iw, ih = 11.0 * sc, 13.0 * sc
+                ic = C(config.GOLD if self.lic_hover > 0.15 else INLAY_BRASS, bar_a * 0.95)
+                _C.DrawRectangleLinesEx((ix - iw * 0.5, iy - ih * 0.5, iw, ih), max(1.1, 1.3 * sc), ic)
+                _C.DrawLineEx((ix - iw * 0.28, iy - ih * 0.16), (ix + iw * 0.28, iy - ih * 0.16), 1.0, ic)
+                _C.DrawLineEx((ix - iw * 0.28, iy + ih * 0.14), (ix + iw * 0.22, iy + ih * 0.14), 1.0, ic)
+                l_fs = fit_size(f, "LICENSES", 12.0 * sc, lic_r.width - 34.0 * sc, 1.0)
+                l_m = measure(f, "LICENSES", l_fs, 1.0)
+                text(f, "LICENSES", lic_r.x + 27.0 * sc + (lic_r.width - 32.0 * sc) * 0.5,
+                     lic_r.y + (lic_r.height - l_m.y) * 0.5, l_fs,
+                     C(config.GOLD if self.lic_hover > 0.15 else config.TEXT, bar_a),
+                     spacing=1.0, shadow=False, align="center")
+
                 text(f, f"v{__version__}", 32 * sc, h - 34 * sc, 12 * sc, C(config.TEXT_FAINT, bar_a), spacing=1)
                 pill = rl.Rectangle(w * 0.5 - 105 * sc, h - 54 * sc, 210 * sc, 36 * sc)
                 draw_aero_panel(pill, alpha=bar_a * 0.9, accent=config.CYAN_ACCENT, tint="aqua",
@@ -499,7 +559,7 @@ class MainMenuScene(BackdropScene):
             panel = self._quit_panel_rect(w, h, sc)
             self.quit_column.layout(w * 0.5, panel.y + 166.0 * sc)
             draw_aero_panel(panel, alpha=quit_alpha * 0.95, accent=config.RED_ACCENT, tint="wood",
-                            roundness=0.14, glow=0.35 * quit_alpha, corners=True)
+                            radius_px=12.0 * sc, glow=0.35 * quit_alpha, corners=True)
             glow_text(f, "QUIT GAME?", w * 0.5, panel.y + 38.0 * sc, 28 * sc,
                       C(config.TEXT, quit_alpha), C(config.RED_ACCENT, quit_alpha), spacing=3)
             glow_line(w * 0.5, panel.y + 106.0 * sc, min(320 * sc, panel.width - 48 * sc),

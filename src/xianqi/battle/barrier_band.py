@@ -158,13 +158,24 @@ class BarrierHoloBand:
         profile: list[tuple[float, float, float, float]] | None = None,
         color: tuple[float, float, float] = DEFAULT_BARRIER_COLOR,
         scroll_speed: float = SCROLL_SPEED,
+        assets=None,
     ) -> None:
         self.fonts = fonts
         self.color = color
         self.scroll_speed = scroll_speed
-        self.shader = ShaderProgram("lit.vs", "barrier_holo.fs")
+        shared = getattr(assets, "_barrier_holo_shared", None) if assets is not None else None
+        if shared is not None:
+            self.shader, self.texture = shared
+            self._owns_shared = False
+        else:
+            self.shader = ShaderProgram("lit.vs", "barrier_holo.fs")
+            self.texture = self._build_strip_texture(fonts)
+            if assets is not None:
+                assets._barrier_holo_shared = (self.shader, self.texture)
+                self._owns_shared = False
+            else:
+                self._owns_shared = True
         self.mesh = build_barrier_band_mesh(profile or default_barrier_profile())
-        self.texture = self._build_strip_texture(fonts)
         self.mat = rl.load_material_default()
         self.mat.shader = self.shader.shader
         self.mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = self.texture
@@ -231,7 +242,8 @@ class BarrierHoloBand:
 
     def unload(self) -> None:
         self.mesh.unload()
-        self.shader.unload()
-        if self.texture is not None:
-            rl.unload_texture(self.texture)
-            self.texture = None
+        if self._owns_shared:
+            self.shader.unload()
+            if self.texture is not None:
+                rl.unload_texture(self.texture)
+        self.texture = None
