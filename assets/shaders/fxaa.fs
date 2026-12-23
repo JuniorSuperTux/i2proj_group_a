@@ -1,9 +1,12 @@
 #version 330
-// FXAA 3.11 Quality post pass (perceptual luma + bidirectional edge-end search + subpixel AA).
+// FXAA 3.11 Quality post pass with optional anti-aliased rounded-corner viewport masking.
 in vec2 fragTexCoord;
 out vec4 finalColor;
 uniform sampler2D texture0;
 uniform vec2 u_resolution;
+uniform int u_fxaa;            // 1 = FXAA 3.11 Quality, 0 = direct sample
+uniform vec2 u_dstSize;        // destination viewport size in screen pixels
+uniform float u_cornerRadius;  // rounded corner radius in screen pixels (<= 0 disables clip)
 
 float fxaaLuma(vec3 c) {
     vec3 t = max(c, vec3(0.0));
@@ -11,11 +14,28 @@ float fxaaLuma(vec3 c) {
     return sqrt(dot(t, vec3(0.299, 0.587, 0.114)));
 }
 
-void main() {
-    vec2 px = 1.0 / max(u_resolution, vec2(1.0));
-    vec2 uv = fragTexCoord;
+float roundedMask(vec2 uv, vec2 size, float radius) {
+    if (radius <= 0.0 || size.x <= 1.0 || size.y <= 1.0) return 1.0;
+    float r = min(radius, min(size.x, size.y) * 0.5);
+    vec2 p = (uv - 0.5) * size;
+    vec2 q = abs(p) - (size * 0.5 - vec2(r));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float aa = max(fwidth(d), 0.75);
+    return 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+}
 
+void main() {
+    float maskA = roundedMask(fragTexCoord, u_dstSize, u_cornerRadius);
+    if (maskA <= 0.002) discard;
+
+    vec2 uv = fragTexCoord;
     vec3 rgbM = texture(texture0, uv).rgb;
+    if (u_fxaa == 0) {
+        finalColor = vec4(rgbM, maskA);
+        return;
+    }
+
+    vec2 px = 1.0 / max(u_resolution, vec2(1.0));
     float lumaM  = fxaaLuma(rgbM);
     float lumaN  = fxaaLuma(texture(texture0, uv + vec2( 0.0, -1.0) * px).rgb);
     float lumaS  = fxaaLuma(texture(texture0, uv + vec2( 0.0,  1.0) * px).rgb);
@@ -26,7 +46,7 @@ void main() {
     float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
     float lumaRange = lumaMax - lumaMin;
     if (lumaRange < max(0.0312, lumaMax * 0.125)) {
-        finalColor = vec4(rgbM, 1.0);
+        finalColor = vec4(rgbM, maskA);
         return;
     }
 
@@ -111,5 +131,5 @@ void main() {
     if (isHorz) finalUv.y += finalBlend * stepLen;
     else        finalUv.x += finalBlend * stepLen;
 
-    finalColor = vec4(texture(texture0, finalUv).rgb, 1.0);
+    finalColor = vec4(texture(texture0, finalUv).rgb, maskA);
 }

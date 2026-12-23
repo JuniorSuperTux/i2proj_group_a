@@ -36,11 +36,10 @@ from ..ui.widgets import (
     C,
     TextButton,
     _ui_sfx,
+    blit_preview_rt,
     draw_aero_panel,
     draw_piece_disc_badge,
     fit_size,
-    get_body_font,
-    get_heading_font,
     glow_line,
     glow_text,
     measure,
@@ -151,11 +150,13 @@ class ArenaOrbitPreview:
         if self.arena_view is None or self.key is None:
             return
         arena, env = self.key
-        tier = getattr(assets, "quality_tier", 2)
-        ss = 2.0 if tier >= 2 else (1.5 if tier == 1 else 1.0)
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+        ss = (1.0, 1.25, 1.5, 2.0)[tier]
         rt = self._ensure_rt(w, h, ss=ss)
+        rw, rh = self.rt_size
 
         prev_env = assets.env
+        prev_hdr = getattr(assets, "hdr_mode", False)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         ty = 1.6
         px = math.sin(self.yaw) * self.dist * cp
@@ -166,6 +167,7 @@ class ArenaOrbitPreview:
         view_pos = (px, py, pz)
 
         assets.set_env(env)
+        assets.hdr_mode = False
         assets.set_calm_rects([(-18.5, 18.5, -18.5, 18.5)] if getattr(self.arena_view, "custom_model", None) is not None
                               else [(-HALF, HALF, -HALF, HALF)])
         if self.mood is not None:
@@ -185,7 +187,7 @@ class ArenaOrbitPreview:
 
         has_sky = self.mood is not None and getattr(assets, "cinematic_sky", None) is not None and assets.cinematic_sky.valid
         if not has_sky:
-            draw_void(assets, t)
+            draw_void(assets, t, size=(rw, rh))
 
         progs = [assets.wood, assets.water, assets.arena_water, assets.sky_clouds, assets.lava]
         if getattr(assets, "arena_pbr", None) is not None and assets.arena_pbr.valid:
@@ -193,12 +195,16 @@ class ArenaOrbitPreview:
         for prog in progs:
             assets.light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
+            prog.set_int("u_quality", tier)
+            prog.set_int("u_hdrMode", 0)
         assets.water.set_float("u_rainStrength", 0.0)
         assets.water.set_float("u_lightning", 0.0)
         assets.arena_water.set_float("u_rainStrength", 0.0)
         assets.arena_water.set_float("u_lightning", 0.0)
         assets.wood.set_float("u_rainStrength", 0.0)
         assets.wood.set_float("u_lightning", 0.0)
+        q_preset = getattr(assets, "quality_preset", None)
+        max_ar_l = min(14, q_preset.max_arena_lights) if q_preset is not None else 14
         if self.mood is not None and getattr(assets, "arena_pbr", None) is not None and assets.arena_pbr.valid:
             assets.arena_pbr.set_vec("u_fogColor", self.mood.fog_color)
             assets.arena_pbr.set_vec("u_fogSunColor", self.mood.fog_sun_color)
@@ -206,12 +212,13 @@ class ArenaOrbitPreview:
                 "u_fogParams",
                 (self.mood.fog_density, self.mood.fog_height_falloff, self.mood.fog_base_y, self.mood.fog_max_opacity),
             )
-            assets.arena_pbr.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
             assets.arena_pbr.set_float("u_time", t)
             assets.arena_pbr.set_float("u_rainStrength", 0.0)
             assets.arena_pbr.set_float("u_lightning", 0.0)
+            assets.arena_pbr.set_int("u_casterCount", 0)
+            assets.arena_pbr.set_int("u_ptShadowCount", 0)
             al_pos, al_col = get_arena_lights(env, arena, t)
-            al_pos, al_col = al_pos[:14], al_col[:14]
+            al_pos, al_col = al_pos[:max_ar_l], al_col[:max_ar_l]
             assets.arena_pbr.set_int("u_arenaLightCount", len(al_pos))
             if al_pos:
                 assets.arena_pbr.set_vec4_array("u_arenaLightPos", al_pos, 14)
@@ -239,7 +246,8 @@ class ArenaOrbitPreview:
         _C.rlSetClipPlanes(0.05, 1000.0)
         rl.end_texture_mode()
 
-        # Restore backdrop environment & board light state cleanly
+        # Restore backdrop environment, HDR flag & board light state cleanly
+        assets.hdr_mode = prev_hdr
         assets.set_env(prev_env)
         assets.set_calm_rects([])
         assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
@@ -383,12 +391,13 @@ class RulesScene(BackdropScene):
         return left_panel, board_rect, vp
 
     def prepare_world(self) -> None:
-        super().prepare_world()
         if self.tab == 0:
             _, _, sc, _, stage = self._layout_metrics()
             _, _, vp = self._compute_arena_rects(stage, sc)
             self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
             self.preview.render(self.app.assets, self.app.time, int(vp.width), int(vp.height))
+        # Render backdrop shadow pass AFTER the offscreen preview so the shared shadow map stays valid for draw_world()
+        super().prepare_world()
 
     def update(self, dt: float) -> None:
         super().update(dt)
@@ -423,9 +432,13 @@ class RulesScene(BackdropScene):
         if rl.is_key_pressed(rl.KEY_DOWN):
             _ui_sfx("ui_click")
             self.tab = (self.tab + 1) % len(self.TABS)
+            if self.tab == 0:
+                self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
         elif rl.is_key_pressed(rl.KEY_UP):
             _ui_sfx("ui_click")
             self.tab = (self.tab - 1) % len(self.TABS)
+            if self.tab == 0:
+                self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
 
         want_hand = False
         if self.tab == 0:
@@ -590,25 +603,11 @@ class RulesScene(BackdropScene):
             text(hf, ">", r.x + r.width - 12.0 * sc, r.y + (r.height - ch_m.y) * 0.50, ch_sz,
                  ch_col, spacing=0.5, shadow=False, align="right")
 
-        # Right viewport: live revolving 3D RenderTexture (supersampled + FXAA 3.11)
+        # Right viewport: live revolving 3D RenderTexture (supersampled + optional FXAA + rounded clip)
+        vp_rad = 12.0 * sc
         if self.preview.rt is not None:
-            rw, rh = self.preview.rt_size
-            fxaa_sh = getattr(self.app.assets, "fxaa", None)
-            use_fxaa = fxaa_sh is not None and fxaa_sh.valid
-            if use_fxaa:
-                fxaa_sh.set_vec("u_resolution", (float(rw), float(rh)))
-                rl.begin_shader_mode(fxaa_sh.shader)
-            rl.draw_texture_pro(
-                self.preview.rt.texture,
-                rl.Rectangle(0, 0, float(rw), -float(rh)),
-                vp,
-                rl.Vector2(0, 0),
-                0.0,
-                rl.WHITE,
-            )
-            if use_fxaa:
-                rl.end_shader_mode()
-        rl.draw_rectangle_rounded_lines_ex(vp, panel_roundness(vp, 12.0 * sc), 10, 1.5, C(INLAY_BRASS, 0.72))
+            blit_preview_rt(self.preview.rt, self.preview.rt_size, vp, self.app, radius_px=vp_rad)
+        rl.draw_rectangle_rounded_lines_ex(vp, panel_roundness(vp, vp_rad), 12, 1.5, C(INLAY_BRASS, 0.72))
 
         # Top-left arena plate inside viewport
         zone_lbl, desc_txt = ARENA_DESC[self.arena_kind]

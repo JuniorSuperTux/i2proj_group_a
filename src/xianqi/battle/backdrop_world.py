@@ -145,18 +145,6 @@ def load_board_sanctuary_model(assets, env) -> dict | None:
         return cache[env_val]
     path = os.path.join(config.ASSET_DIR, "models", "board", f"board_sanctuary_{env_val}.glb")
     part = _load_single_backdrop(path, getattr(assets, "arena_pbr", None))
-    if part is not None:
-        m = part["model"]
-        seen_tex: set[int] = set()
-        for mi in range(m.materialCount):
-            for slot in (C.MATERIAL_MAP_ALBEDO, C.MATERIAL_MAP_METALNESS, C.MATERIAL_MAP_NORMAL, C.MATERIAL_MAP_EMISSION):
-                tex = m.materials[mi].maps[slot].texture
-                if tex.id > 1 and tex.id not in seen_tex:
-                    seen_tex.add(tex.id)
-                    rl.gen_texture_mipmaps(tex)
-                    C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-                    C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
-                    C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
     cache[env_val] = part
     return part
 
@@ -229,7 +217,7 @@ def load_arena_lights_model(assets, env, arena: Arena) -> dict | None:
     return part
 
 
-def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False, t: float = 0.0) -> None:
+def draw_arena_lights_model(assets, part: dict | None, depth_only: bool = False) -> None:
     """Draw opaque themed 3D light fixtures using arena_pbr (3D fire tongues render in transparent pass)."""
     if part is None:
         return
@@ -278,6 +266,7 @@ def draw_arena_lights_flames(assets, part: dict | None, view_pos, t: float = 0.0
     flame_sh.set_float("u_time", t)
     flame_sh.set_vec("u_viewPos", view_pos)
     flame_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+    flame_sh.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
     rl.rl_draw_render_batch_active()
     rl.rl_disable_depth_mask()
     rl.rl_disable_backface_culling()
@@ -288,6 +277,7 @@ def draw_arena_lights_flames(assets, part: dict | None, view_pos, t: float = 0.0
             C.DrawMesh(m.meshes[i], m.materials[m_idx], xform)
     rl.end_blend_mode()
     rl.rl_enable_backface_culling()
+    rl.rl_enable_depth_mask()
 
 
 def draw_sky_pillar_beams(assets, t: float = 0.0, fade: float = 1.0) -> None:
@@ -300,6 +290,7 @@ def draw_sky_pillar_beams(assets, t: float = 0.0, fade: float = 1.0) -> None:
     mat = getattr(assets, "sky_beam_mat", None)
     if sh is None or not sh.valid or mesh is None or mat is None:
         return
+    q_tier = int(getattr(assets, "quality_tier", 2))
     sh.set_vec("u_viewPos", assets.cam_view_pos)
     sh.set_float("u_time", t)
     sh.set_float("u_yMin", 5.60)
@@ -313,25 +304,30 @@ def draw_sky_pillar_beams(assets, t: float = 0.0, fade: float = 1.0) -> None:
     # Layer 1: Wide soft cyan-azure celestial light shaft
     sh.set_vec("u_beamColor", (0.24, 0.76, 1.00))
     sh.set_vec("u_coreColor", (0.86, 0.95, 1.00))
-    sh.set_float("u_beamIntensity", 0.56 * fade)
+    sh.set_float("u_beamIntensity", (0.56 if q_tier >= 2 else 0.78) * fade)
     for px, py, pz in SKY_PALACE_PILLAR_TOPS:
         xf = rl.matrix_multiply(rl.matrix_scale(0.92, 1.0, 0.92), rl.matrix_translate(px, py - 0.05, pz))
         mesh.draw(mat, xf)
-    # Layer 2: Tight blazing white-gold-cyan inner laser core
-    sh.set_vec("u_beamColor", (0.52, 0.90, 1.00))
-    sh.set_vec("u_coreColor", (1.00, 0.94, 0.74))
-    sh.set_float("u_beamIntensity", 0.92 * fade)
-    for px, py, pz in SKY_PALACE_PILLAR_TOPS:
-        xf = rl.matrix_multiply(rl.matrix_scale(0.40, 1.0, 0.40), rl.matrix_translate(px, py - 0.05, pz))
-        mesh.draw(mat, xf)
+    # Layer 2: Tight blazing white-gold-cyan inner laser core (HIGH/ULTRA)
+    if q_tier >= 2:
+        sh.set_vec("u_beamColor", (0.52, 0.90, 1.00))
+        sh.set_vec("u_coreColor", (1.00, 0.94, 0.74))
+        sh.set_float("u_beamIntensity", 0.92 * fade)
+        for px, py, pz in SKY_PALACE_PILLAR_TOPS:
+            xf = rl.matrix_multiply(rl.matrix_scale(0.40, 1.0, 0.40), rl.matrix_translate(px, py - 0.05, pz))
+            mesh.draw(mat, xf)
     rl.rl_enable_backface_culling()
     rl.end_blend_mode()
+    rl.rl_enable_depth_mask()
 
 
 def draw_sea_board_light_rays(assets, light_pos, light_col, t: float = 0.0, fade: float = 1.0) -> None:
-    """Cast luminous volumetric light rays inward across the Sea chessboard from the 8 corner shrine lanterns."""
+    """Cast luminous volumetric light rays inward across the Sea chessboard from the corner shrine lanterns."""
     fade = max(0.0, min(1.0, float(fade)))
     if not light_pos or fade <= 0.005:
+        return
+    q_tier = int(getattr(assets, "quality_tier", 2))
+    if q_tier <= 0:
         return
     sh = getattr(assets, "board_ray", None)
     mesh = getattr(assets, "board_ray_mesh", None)
@@ -348,14 +344,12 @@ def draw_sea_board_light_rays(assets, light_pos, light_col, t: float = 0.0, fade
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     rl.rl_disable_backface_culling()
     for idx, ((lx, ly, lz, _rad), (r, g, b, inten)) in enumerate(zip(light_pos, light_col)):
-        # Aim each corner lantern's volumetric ray inward across its plateau's squares & pieces
         tgt_x = 4.0
         tgt_z = -1.85 if idx < 4 else -8.15
         tgt_y = 0.04
         dx, dy, dz = tgt_x - lx, tgt_y - ly, tgt_z - lz
         L_dir = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
         dx, dy, dz = dx / L_dir, dy / L_dir, dz / L_dir
-        # Orient +Y cone axis onto (dx, dy, dz): axis = (0,1,0) x D = (dz, 0, -dx)
         ax_len = math.hypot(dz, dx)
         if ax_len > 1e-5:
             ang = math.acos(max(-1.0, min(1.0, dy)))
@@ -365,25 +359,24 @@ def draw_sea_board_light_rays(assets, light_pos, light_col, t: float = 0.0, fade
         trans_m = rl.matrix_translate(lx, ly, lz)
         rt_m = rl.matrix_multiply(rot_m, trans_m)
 
-        # Warm yellowish lantern rays illuminating the Sea board corners without washing out the board
         core_col = (1.00, 0.93, 0.68)
         strength = fade * min(1.15, 0.42 + 0.38 * inten)
         sh.set_vec("u_rayColor", (r, g, b))
         sh.set_vec("u_coreColor", core_col)
         sh.set_float("u_phase", idx * 1.37)
 
-        # Layer 1: Soft warm-yellowish haze cone skimming across the corner squares
-        sh.set_float("u_rayIntensity", 0.095 * strength)
+        sh.set_float("u_rayIntensity", (0.095 if q_tier >= 2 else 0.14) * strength)
         xf_wide = rl.matrix_multiply(rl.matrix_scale(0.92, 3.65, 0.92), rt_m)
         mesh.draw(mat, xf_wide)
 
-        # Layer 2: Delicate warm inner light shaft beaming from the lantern bulb
-        sh.set_float("u_rayIntensity", 0.155 * strength)
-        xf_core = rl.matrix_multiply(rl.matrix_scale(0.34, 2.80, 0.34), rt_m)
-        mesh.draw(mat, xf_core)
+        if q_tier >= 2:
+            sh.set_float("u_rayIntensity", 0.155 * strength)
+            xf_core = rl.matrix_multiply(rl.matrix_scale(0.34, 2.80, 0.34), rt_m)
+            mesh.draw(mat, xf_core)
 
     rl.rl_enable_backface_culling()
     rl.end_blend_mode()
+    rl.rl_enable_depth_mask()
 
 
 def draw_arena_light_halos(cam, puff_tex, light_pos, light_col, fade: float = 1.0) -> None:
@@ -421,6 +414,7 @@ def draw_arena_light_halos(cam, puff_tex, light_pos, light_col, fade: float = 1.
         rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), glow_sz, col)
     rl.rl_draw_render_batch_active()
     rl.end_blend_mode()
+    rl.rl_enable_depth_mask()
 
 
 def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = False) -> None:
@@ -556,12 +550,15 @@ class AmbientMotes:
                 rng.uniform(0.6, 1.45),                         # speed scale
             ])
 
-    def update(self, dt: float, mood: AtmospherePreset) -> None:
+    def update(self, dt: float, mood: AtmospherePreset, ratio: float = 1.0) -> None:
+        n = max(0, min(len(self.items), int(round(len(self.items) * ratio))))
+        if n <= 0:
+            return
         rise = mood.mote_rise
         x_lo, x_hi = self.cx - self.span - 0.5, self.cx + self.span + 0.5
         z_lo, z_hi = self.cz - self.span - 0.5, self.cz + self.span + 0.5
         y_lo, y_hi = self.cy + self.y_min - 0.1, self.cy + self.y_max + 0.6
-        for p in self.items:
+        for p in self.items[:n]:
             p[4] += dt * p[5]
             p[0] += math.sin(p[4] * 0.8) * 0.35 * dt
             p[2] += math.cos(p[4] * 0.65) * 0.35 * dt

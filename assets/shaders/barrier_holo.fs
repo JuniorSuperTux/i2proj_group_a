@@ -13,6 +13,7 @@ uniform float u_time;
 uniform float u_scrollSpeed;   // horizontal scroll speed in texture repeats / sec
 uniform vec3 u_color;          // arena-matched barrier holographic tint
 uniform int u_hdrMode;
+uniform int u_quality;
 
 float sampleText(vec2 uv) {
     if (uv.y < 0.03 || uv.y > 0.97) return 0.0;
@@ -53,16 +54,18 @@ void main() {
     float linePulse = 0.84 + 0.16 * sin(u * 18.849556 - u_time * 3.2);
     float lines = clamp(lineCore + lineGlow, 0.0, 1.0) * linePulse;
 
-    // Main warning text + soft holographic aura spread
+    // Main warning text + soft holographic aura spread (skipped on LOW for fillrate savings)
     vec2 textUv = vec2(u, v);
     float textCore = sampleText(textUv);
     float textGlow = 0.0;
-    vec2 spread = vec2(0.0024, 0.018);
-    textGlow += sampleText(textUv + vec2( spread.x,  0.0));
-    textGlow += sampleText(textUv + vec2(-spread.x,  0.0));
-    textGlow += sampleText(textUv + vec2( 0.0,  spread.y));
-    textGlow += sampleText(textUv + vec2( 0.0, -spread.y));
-    textGlow *= 0.25;
+    if (u_quality > 0) {
+        vec2 spread = vec2(0.0024, 0.018);
+        textGlow += sampleText(textUv + vec2( spread.x,  0.0));
+        textGlow += sampleText(textUv + vec2(-spread.x,  0.0));
+        textGlow += sampleText(textUv + vec2( 0.0,  spread.y));
+        textGlow += sampleText(textUv + vec2( 0.0, -spread.y));
+        textGlow *= 0.25;
+    }
 
     // Fine holographic scanlines (smoothly attenuated before they Moire-alias at distance) + traveling shimmer
     float scanFade = 1.0 - smoothstep(0.014, 0.042, dv);

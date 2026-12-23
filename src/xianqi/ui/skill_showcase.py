@@ -454,7 +454,6 @@ class ShowcaseLane:
         self.engine._waves.clear()
         self.engine._timers.clear()
         self.engine._once.clear()
-        self.engine._chain_burns.clear()
 
         for side, f in ((Side.RED, self.attacker), (Side.BLACK, self.dummy)):
             sx = -self.spawn_x if side is Side.RED else self.spawn_x
@@ -563,7 +562,7 @@ class ShowcaseLane:
                 it.special = True
                 self.step_idx = 1
                 return it
-            # Elephant Watchtower follow-up: shoot down from the raised watchtower
+            # Elephant Snare Net follow-up: shoot while the opponent is netted
             if self.kind is Kind.ELEPHANT and self.step_idx == 1:
                 if 0.55 <= t < 1.35:
                     it.light_held = True
@@ -753,18 +752,23 @@ class ShowcaseLane:
         assets.light.set_center(0.0, 0.0, 18.0)
         shadow_pass(assets, self._layers())
 
-        ss = 2.0 if getattr(assets, "quality_tier", 2) >= 2 else 1.5
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+        ss = (1.0, 1.25, 1.5, 2.0)[tier]
         rt = self.ensure_rt(w, h, ss=ss)
+        rw, rh = self.rt_size
+        prev_hdr = getattr(assets, "hdr_mode", False)
+        assets.hdr_mode = False
         rl.begin_texture_mode(rt)
         rl.clear_background(rl.Color(*config.VOID_BG))
-        draw_void(assets, t)
+        draw_void(assets, t, size=(rw, rh))
 
         cpos = self.cam.position
         view_pos = (cpos.x, cpos.y, cpos.z)
         assets.camera = self.cam
-        for prog in (assets.wood, assets.water, assets.sky_clouds, assets.lava):
-            assets.light.apply(prog)
-            prog.set_vec("u_viewPos", view_pos)
+        assets.light.apply(assets.wood)
+        assets.wood.set_vec("u_viewPos", view_pos)
+        assets.wood.set_int("u_quality", tier)
+        assets.wood.set_int("u_hdrMode", 0)
 
         boxes = [
             ((b.x0, 0.0, b.z0, 0.0), (b.x1, b.top, b.z1, 1.0 if (b.x0 + b.x1) < 0 else -1.0))
@@ -788,8 +792,6 @@ class ShowcaseLane:
         rl.begin_mode_3d(self.cam)
         assets.capture_camera(view_pos)
         assets.light.bind()
-        from ..render.characters import bind_armor_env
-        bind_armor_env(assets, None, self.ca)       # no arena sky here: graded gradient only
         self.slab.draw_opaque(assets)
         self.skill_fx.draw_opaque(self.engine, self.terrain)
         for f in fighter_list:
@@ -804,6 +806,7 @@ class ShowcaseLane:
         rl.end_blend_mode()
         rl.end_mode_3d()
         rl.end_texture_mode()
+        assets.hdr_mode = prev_hdr
 
     def unload(self) -> None:
         if self.rt is not None:
@@ -853,10 +856,6 @@ class ShowcaseManager:
         for lane in self.lanes:
             lane.update(dt)
 
-    def update_lane(self, dt: float, idx: int) -> None:
-        if 0 <= idx < len(self.lanes):
-            self.lanes[idx].update(dt)
-
     def reset_lane(self, idx: int) -> None:
         if 0 <= idx < len(self.lanes):
             self.lanes[idx].reset_round()
@@ -867,14 +866,6 @@ class ShowcaseManager:
         for lane in self.lanes:
             lane.render_3d(assets, t, pw, vh)
         # Restore spotlight center & SDF scene for the menu backdrop
-        assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
-        assets.set_calm_rects([])
-        assets.set_sdf_scene()
-
-    def render_lane_3d(self, assets, t: float, idx: int, pw: int, vh: int) -> None:
-        if not (0 <= idx < len(self.lanes)):
-            return
-        self.lanes[idx].render_3d(assets, t, pw, vh)
         assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         assets.set_calm_rects([])
         assets.set_sdf_scene()
@@ -919,6 +910,7 @@ class TransparentShowcaseGround:
         self.prog.set_mat("u_lightVP", assets.light.light_vp)
         self.prog.set_vec("u_teamColor", team_col)
         self.prog.set_float("u_time", t)
+        self.prog.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
         rl.rl_disable_depth_mask()
         self.mesh.draw(self.mat, rl.matrix_identity())
         rl.rl_enable_depth_mask()
@@ -1100,8 +1092,11 @@ class CharacterProfileShowcase:
         self._setup_overhead_light(assets, team_col)
         shadow_pass(assets, [_SoloLayer()])
 
-        ss = 2.0 if getattr(assets, "quality_tier", 2) >= 1 else 1.5
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+        ss = (1.0, 1.25, 1.5, 2.0)[tier]
         rt = self.ensure_rt(w, h, ss=ss)
+        prev_hdr = getattr(assets, "hdr_mode", False)
+        assets.hdr_mode = False
         rl.begin_texture_mode(rt)
         rl.clear_background(rl.BLANK)
 
@@ -1125,8 +1120,6 @@ class CharacterProfileShowcase:
         rl.begin_mode_3d(self.cam)
         assets.capture_camera(view_pos)
         assets.light.bind()
-        from ..render.characters import bind_armor_env
-        bind_armor_env(assets, None, ca)
 
         # Premultiplied-ready separate alpha blend so shadows, glow rings, and gel body
         # composite cleanly onto the living backdrop with zero dark halo!
@@ -1137,7 +1130,8 @@ class CharacterProfileShowcase:
         rl.end_mode_3d()
         rl.end_texture_mode()
 
-        # Restore backdrop spotlight & scene uniforms
+        # Restore backdrop spotlight, HDR flag & scene uniforms
+        assets.hdr_mode = prev_hdr
         assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         assets.set_calm_rects([])
         assets.set_sdf_scene()

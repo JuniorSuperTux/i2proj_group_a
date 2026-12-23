@@ -14,6 +14,7 @@ uniform float u_time;
 uniform vec3 u_viewPos;
 uniform int u_flowMode;   // 0 = Riverside winding river flow, 1 = Crater convective swirl, 2 = Palace channel flow
 uniform int u_hdrMode;
+uniform int u_quality;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -125,8 +126,12 @@ vec4 lavaBubbles(vec2 w, vec2 vel, float t, float moltenMask) {
     float domeHeat = 0.0;
     float popRing = 0.0;
 
+    int lo = (u_quality >= 2) ? -1 : 0;
+    int hi = 1;
     for (int y = -1; y <= 1; ++y) {
+        if (y < lo || y > hi) continue;
         for (int x = -1; x <= 1; ++x) {
+            if (x < lo || x > hi) continue;
             vec2 g = vec2(float(x), float(y));
             vec2 id = ip + g;
             float rnd3 = hash21(id + vec2(19.3, 7.1));
@@ -192,28 +197,35 @@ void main() {
         fbm2(p0 * 0.62 + vec2(-t * 0.04 + 4.1, t * 0.06 + 2.3))
     ) - 0.5) * 1.9;
 
-    // Fast 3-step parallax occlusion into deep glowing red magma cracks beneath dark basalt crust
+    // Parallax occlusion into deep glowing red magma cracks (quality-scaled: 0 LOW, 1 MED, 2 HIGH, 3 ULTRA)
     vec2 parallaxDir = -V.xz / max(V.y, 0.30) * 0.075;
     vec2 w = w0;
-    float curLayer = 1.0;
-    float stepLayer = 1.0 / 3.0;
-    for (int i = 0; i < 3; ++i) {
-        float hEst = sampleCrustHeightFast(w, vel, t, warpOff);
-        if (curLayer <= hEst) break;
-        w += parallaxDir * stepLayer;
-        curLayer -= stepLayer;
+    int pSteps = clamp(u_quality, 0, 3);
+    if (pSteps > 0) {
+        float curLayer = 1.0;
+        float stepLayer = 1.0 / float(pSteps);
+        for (int i = 0; i < 3; ++i) {
+            if (i >= pSteps) break;
+            float hEst = sampleCrustHeightFast(w, vel, t, warpOff);
+            if (curLayer <= hEst) break;
+            w += parallaxDir * stepLayer;
+            curLayer -= stepLayer;
+        }
     }
 
     vec2 field = sampleLavaField(w, vel, t, warpOff);
     float molten = field.x;
     float crustH = field.y;
 
-    // Prominent surface-deforming lava bubbles & expanding pop ripples
-    vec4 bub = lavaBubbles(w, vel, t, molten);
+    // Prominent surface-deforming lava bubbles & expanding pop ripples (skipped on LOW)
+    vec4 bub = (u_quality > 0) ? lavaBubbles(w, vel, t, molten) : vec4(0.0);
 
-    // Sub-surface molten magma glow peeking from deeper parallax layer (single fast fbm2)
-    float subN = fbm2((w0 + parallaxDir * 0.85) - vel * t + warpOff);
-    float subMagma = clamp((1.0 - smoothstep(0.0, 0.11, abs(subN - 0.50))) * 0.90 + smoothstep(0.50, 0.74, subN) * 0.62, 0.0, 1.0);
+    // Sub-surface molten magma glow peeking from deeper parallax layer (skipped on LOW)
+    float subMagma = 0.0;
+    if (u_quality > 0) {
+        float subN = fbm2((w0 + parallaxDir * 0.85) - vel * t + warpOff);
+        subMagma = clamp((1.0 - smoothstep(0.0, 0.11, abs(subN - 0.50))) * 0.90 + smoothstep(0.50, 0.74, subN) * 0.62, 0.0, 1.0);
+    }
 
     float heat = clamp(molten * (1.06 - 0.30 * edgeCool) + subMagma * 0.22 + bub.z * 0.58 + bub.w * 0.85, 0.0, 1.0);
     heat *= 0.84 + 0.16 * sin(t * 2.1 + w.x * 1.6 + w.y * 1.4);

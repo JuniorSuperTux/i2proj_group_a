@@ -16,8 +16,6 @@ from ..net import HostLink, HostSession, LobbyBeacon, local_ipv4_addresses
 from ..render.environment import Env
 from ..render.environment import spec as env_spec
 from ..ui.widgets import (
-    INLAY_BRASS,
-    ButtonColumn,
     C,
     HelpBadge,
     Selector,
@@ -28,8 +26,6 @@ from ..ui.widgets import (
     draw_lobby_title_bar,
     draw_tooltip_for,
     fit_size,
-    get_body_font,
-    get_heading_font,
     glow_line,
     glow_text,
     measure,
@@ -87,9 +83,7 @@ class HostLobbyScene(BackdropScene):
             HelpBadge("Choose your faction. Red commands the near plateau and always moves first; Black moves second."),
             HelpBadge("Switch between traditional engraved Chinese characters and carved emblem icons on pieces and HUD."),
         ]
-        self.column = ButtonColumn([self.begin_btn, self.back_btn], spacing=60)
         self.t = 0.0
-        self.log: list[str] = []
 
     def _toggle_side(self) -> None:
         from ..net import protocol as P
@@ -138,7 +132,6 @@ class HostLobbyScene(BackdropScene):
                                       piece_style=self.piece_style)
             self.beacon.env = self.app.env.value
             self.beacon.update(force=True)
-            self.log.append(f"Lobby open on UDP port {self.session.port}")
         except OSError as exc:
             self.error = f"Could not open lobby: {exc}"
             log.error(self.error)
@@ -199,11 +192,12 @@ class HostLobbyScene(BackdropScene):
         self.app.go_menu()
 
     def handle_escape(self) -> bool:
-        if not self.name_input.active:
-            _ui_sfx("menu_boom")
-            self.back()
+        if self.name_input.active:
+            self.name_input.active = False
             return True
-        return False
+        _ui_sfx("menu_boom")
+        self.back()
+        return True
 
     def _title_bar_rect(self, w: float, h: float, sc: float, left: float, right: float, rw: float) -> rl.Rectangle:
         bar_w = (right + rw) - left
@@ -234,12 +228,7 @@ class HostLobbyScene(BackdropScene):
         super().update(dt)
         self.t += dt
         if self.session is not None and not self.handed_off:
-            for ev in self.session.poll():
-                if ev.kind == "connect":
-                    self.log.append(f"{ev.msg.get('name')} joined from {ev.address.split(':')[0]}")
-                elif ev.kind == "disconnect":
-                    self.log.append(f"{ev.msg.get('name') or 'Challenger'} left")
-            self.log = self.log[-5:]
+            self.session.poll()
             if self.beacon is not None:
                 self.beacon.players = 2 if self.session.has_guest else 1
                 self.beacon.state = "full" if self.session.has_guest else "open"

@@ -843,7 +843,7 @@ class DuelNetcodeTests(unittest.TestCase):
                 pos=(i * 0.1, 0.0, 0.0), vel=(6.0, 0.0, 0.0),
                 yaw=math.pi - 0.05 if i < 5 else -math.pi + 0.05,
                 state=State.RUN, state_time=ts, clip_time=ts,
-                hover=0.0, hitstop=0.0, stun=0.0, flash=0.0, aim=None,
+                hitstop=0.0, stun=0.0, flash=0.0, aim=None,
                 suspend_t=0.0,
             )
             # Inject alternating +/- 6 ms jitter to verify adaptive delay widens cleanly.
@@ -863,7 +863,7 @@ class DuelNetcodeTests(unittest.TestCase):
         buf2 = SnapshotBuffer()
         buf2.push(0.0, dict(pos=(ARENA_HALF - 0.1, 2.0, 0.0), vel=(10.0, 4.0, 0.0), yaw=0.0,
                             state=State.AIRBORNE, state_time=0.1, clip_time=0.1,
-                            hover=0.0, hitstop=0.0, stun=0.0, flash=0.0, aim=None, suspend_t=0.0), 0.0)
+                            hitstop=0.0, stun=0.0, flash=0.0, aim=None, suspend_t=0.0), 0.0)
         # Advance far past latest_ts -> capped at MAX_EXTRAP_SEC, clamped inside ARENA_HALF, pulled by gravity.
         out = buf2.sample(0.5)
         self.assertLessEqual(out["pos"][0], ARENA_HALF)

@@ -50,33 +50,34 @@ def _np_smoothstep(e0: float, e1: float, x):
 
 # ---------------------------------------------------------------------------
 # Continuous terrain heightfields (Blender (X, Y) -> Raylib (X, -Z))
+# Each raw heightfield works with both scalar `math` and vectorized `numpy`.
 # ---------------------------------------------------------------------------
-def _riverside_raw_height(rx: float, rz: float) -> float:
+def _riverside_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Riverside Lava canyon mesh at Raylib (rx, rz)."""
     x, y = rx, -rz
-    ry = 1.35 * math.sin(x * 0.22)
+    ry = 1.35 * m.sin(x * 0.22)
     dist_river = abs(y - ry)
     n = (
-        0.55 * math.sin(x * 0.28 + math.cos(y * 0.24))
-        + 0.35 * math.cos(y * 0.35 - math.sin(x * 0.31))
-        + 0.20 * math.sin((x + y) * 0.55)
-        + 0.12 * math.cos((x - y) * 0.85)
+        0.55 * m.sin(x * 0.28 + m.cos(y * 0.24))
+        + 0.35 * m.cos(y * 0.35 - m.sin(x * 0.31))
+        + 0.20 * m.sin((x + y) * 0.55)
+        + 0.12 * m.cos((x - y) * 0.85)
     )
-    edge_y = _smoothstep(8.5, 15.8, abs(y))
-    edge_x = _smoothstep(11.0, 15.8, abs(x))
+    edge_y = _sm(8.5, 15.8, abs(y))
+    edge_x = _sm(11.0, 15.8, abs(x))
     mountain = (edge_y * 2.8 + edge_x * 1.4) * (0.65 + 0.55 * (n * 0.5 + 0.5))
-    mid_hills = _smoothstep(3.2, 9.0, dist_river) * (0.45 + 0.55 * n)
+    mid_hills = _sm(3.2, 9.0, dist_river) * (0.45 + 0.55 * n)
     h = mountain + mid_hills
-    river_carve = 1.0 - _smoothstep(1.4, 3.4, dist_river)
+    river_carve = 1.0 - _sm(1.4, 3.4, dist_river)
     h = h * (1.0 - river_carve) + (-0.65) * river_carve
     for bx, bw in ((0.0, 4.0), (-10.0, 1.6), (10.0, 1.6)):
-        bx_mask = 1.0 - _smoothstep(bw - 0.8, bw + 0.8, abs(x - bx))
-        by_mask = 1.0 - _smoothstep(2.2, 4.2, dist_river)
+        bx_mask = 1.0 - _sm(bw - 0.8, bw + 0.8, abs(x - bx))
+        by_mask = 1.0 - _sm(2.2, 4.2, dist_river)
         bridge_mask = bx_mask * by_mask
         h = h * (1.0 - bridge_mask) + 0.05 * bridge_mask
     for sx in (-2.2, 2.2):
-        d_spawn = math.hypot(x - sx, y)
-        sp_mask = 1.0 - _smoothstep(1.2, 2.8, d_spawn)
+        d_spawn = m.hypot(x - sx, y)
+        sp_mask = 1.0 - _sm(1.2, 2.8, d_spawn)
         h = h * (1.0 - sp_mask)
     return h
 
@@ -102,27 +103,27 @@ LAVA_RIVERSIDE_PITS: tuple[tuple[float, float, float], ...] = (
 )
 
 
-def _scarred_raw_height(rx: float, rz: float) -> float:
+def _scarred_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Scarred Land Lava mountain mesh at Raylib (rx, rz)."""
     x, y = rx, -rz
     craters = ((-9.5, 9.0, 3.0), (9.5, -9.0, 3.0))
     n = (
-        0.65 * math.sin(x * 0.25 + math.cos(y * 0.28))
-        + 0.45 * math.cos(y * 0.32 - math.sin(x * 0.22))
-        + 0.25 * math.sin((x - y) * 0.50)
-        + 0.15 * math.cos((x + y) * 0.75)
+        0.65 * m.sin(x * 0.25 + m.cos(y * 0.28))
+        + 0.45 * m.cos(y * 0.32 - m.sin(x * 0.22))
+        + 0.25 * m.sin((x - y) * 0.50)
+        + 0.15 * m.cos((x + y) * 0.75)
     )
-    r_edge = max(abs(x), abs(y))
-    mountain = _smoothstep(9.0, 15.8, r_edge) * (2.6 + 1.4 * (n * 0.5 + 0.5))
-    r_center = math.hypot(x, y)
-    hills = _smoothstep(3.2, 10.5, r_center) * (0.55 + 0.55 * n)
+    r_edge = _max(abs(x), abs(y))
+    mountain = _sm(9.0, 15.8, r_edge) * (2.6 + 1.4 * (n * 0.5 + 0.5))
+    r_center = m.hypot(x, y)
+    hills = _sm(3.2, 10.5, r_center) * (0.55 + 0.55 * n)
     h = mountain + hills
     for cx, cy, cr in craters:
-        d = math.hypot(x - cx, y - cy)
-        rim = math.exp(-((d - cr) ** 2) / 1.1) * 0.85
-        bowl = 1.0 - _smoothstep(cr * 0.45, cr * 0.95, d)
+        d = m.hypot(x - cx, y - cy)
+        rim = m.exp(-((d - cr) ** 2) / 1.1) * 0.85
+        bowl = 1.0 - _sm(cr * 0.45, cr * 0.95, d)
         h = (h + rim) * (1.0 - bowl) + (-0.45) * bowl
-    sp_mask = 1.0 - _smoothstep(2.6, 4.8, r_center)
+    sp_mask = 1.0 - _sm(2.6, 4.8, r_center)
     return h * (1.0 - sp_mask)
 
 
@@ -145,23 +146,23 @@ LAVA_SCARRED_PITS: tuple[tuple[float, float, float], ...] = (
 )
 
 
-def _riverside_sea_raw_height(rx: float, rz: float) -> float:
+def _riverside_sea_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Riverside Sea sandbar delta mesh at Raylib (rx, rz)."""
-    c_main = -2.2 + 2.6 * math.sin(rx * 0.14)
+    c_main = -2.2 + 2.6 * m.sin(rx * 0.14)
     d_main = abs(rz - c_main)
-    trench_main = -0.78 * math.exp(-(d_main / 2.2) ** 2)
-    c_fork = 3.2 - 0.38 * rx + 0.9 * math.cos(rx * 0.18)
-    fork_mask = _smoothstep(2.0, -5.0, rx)
+    trench_main = -0.78 * m.exp(-((d_main / 2.2) ** 2))
+    c_fork = 3.2 - 0.38 * rx + 0.9 * m.cos(rx * 0.18)
+    fork_mask = _sm(2.0, -5.0, rx)
     d_fork = abs(rz - c_fork)
-    trench_fork = -0.68 * fork_mask * math.exp(-(d_fork / 1.85) ** 2)
-    r_isle = math.hypot(rx * 0.82, (rz - 0.1) * 1.15)
-    crescent = 0.62 * math.exp(-(r_isle / 4.2) ** 2)
-    nw_dune = 2.35 * math.exp(-((rx + 11.2) ** 2 + (rz + 10.5) ** 2) / 30.0)
-    se_dune = 2.15 * math.exp(-((rx - 11.5) ** 2 + (rz - 10.2) ** 2) / 28.0)
-    ripples = 0.06 * math.sin(rx * 0.7) * math.cos(rz * 0.65)
+    trench_fork = -0.68 * fork_mask * m.exp(-((d_fork / 1.85) ** 2))
+    r_isle = m.hypot(rx * 0.82, (rz - 0.1) * 1.15)
+    crescent = 0.62 * m.exp(-((r_isle / 4.2) ** 2))
+    nw_dune = 2.35 * m.exp(-(((rx + 11.2) ** 2 + (rz + 10.5) ** 2) / 30.0))
+    se_dune = 2.15 * m.exp(-(((rx - 11.5) ** 2 + (rz - 10.2) ** 2) / 28.0))
+    ripples = 0.06 * m.sin(rx * 0.7) * m.cos(rz * 0.65)
     h = trench_main + trench_fork + crescent + nw_dune + se_dune + ripples
     for sx in (-2.2, 2.2):
-        sp = 1.0 - _smoothstep(1.1, 2.4, math.hypot(rx - sx, rz))
+        sp = 1.0 - _sm(1.1, 2.4, m.hypot(rx - sx, rz))
         h = h * (1.0 - sp) + 0.10 * sp
     return h
 
@@ -178,19 +179,19 @@ def riverside_sea_water(rx: float, rz: float) -> float | None:
     return None
 
 
-def _scarred_sea_raw_height(rx: float, rz: float) -> float:
+def _scarred_sea_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Scarred Land Sea sunken-reef mesh at Raylib (rx, rz)."""
     d_trench = (rx - rz) * 0.7071
-    trench = -0.78 * math.exp(-(d_trench / 2.6) ** 2)
-    bridge_head = 0.92 * math.exp(-(rx * rx + rz * rz) / 14.0)
-    nw_plat = 2.45 * _smoothstep(9.5, 4.5, math.hypot(rx + 10.5, rz + 9.5))
-    se_plat = 2.25 * _smoothstep(9.0, 4.2, math.hypot(rx - 10.5, rz - 9.5))
-    r_m = math.hypot(rx + 9.5, rz - 6.2)
-    maelstrom = -1.25 * math.exp(-(r_m / 2.8) ** 2) + 0.58 * math.exp(-((r_m - 3.9) / 1.15) ** 2)
-    cobble_undul = 0.08 * math.sin(rx * 0.55) * math.cos(rz * 0.55)
+    trench = -0.78 * m.exp(-((d_trench / 2.6) ** 2))
+    bridge_head = 0.92 * m.exp(-(rx * rx + rz * rz) / 14.0)
+    nw_plat = 2.45 * _sm(9.5, 4.5, m.hypot(rx + 10.5, rz + 9.5))
+    se_plat = 2.25 * _sm(9.0, 4.2, m.hypot(rx - 10.5, rz - 9.5))
+    r_m = m.hypot(rx + 9.5, rz - 6.2)
+    maelstrom = -1.25 * m.exp(-((r_m / 2.8) ** 2)) + 0.58 * m.exp(-(((r_m - 3.9) / 1.15) ** 2))
+    cobble_undul = 0.08 * m.sin(rx * 0.55) * m.cos(rz * 0.55)
     h = trench + bridge_head + nw_plat + se_plat + maelstrom + cobble_undul
     for sx in (-2.2, 2.2):
-        sp = 1.0 - _smoothstep(1.1, 2.4, math.hypot(rx - sx, rz))
+        sp = 1.0 - _sm(1.1, 2.4, m.hypot(rx - sx, rz))
         h = h * (1.0 - sp) + 0.10 * sp
     return h
 
@@ -214,19 +215,19 @@ def imperial_palace_sea_water(rx: float, rz: float) -> float | None:
     return None
 
 
-def _riverside_sky_raw_height(rx: float, rz: float) -> float:
+def _riverside_sky_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Riverside Sky glacial-fjord mesh at Raylib (rx, rz)."""
-    c_fj = 1.8 * math.cos(rx * 0.18) - 0.15 * rx
+    c_fj = 1.8 * m.cos(rx * 0.18) - 0.15 * rx
     d_fj = abs(rz - c_fj)
-    fjord_carve = -0.85 * math.exp(-(d_fj / 2.35) ** 2)
-    north_ridge = 2.85 * _smoothstep(-3.0, -14.5, rz)
-    south_hills = 1.65 * _smoothstep(4.5, 14.8, rz) * (0.65 + 0.35 * math.sin(rx * 0.28))
-    snow_drift = 0.09 * math.sin(rx * 0.45 + math.cos(rz * 0.40))
-    bridge_mask = (1.0 - _smoothstep(2.0, 3.4, abs(rx))) * (1.0 - _smoothstep(2.0, 3.6, d_fj))
+    fjord_carve = -0.85 * m.exp(-((d_fj / 2.35) ** 2))
+    north_ridge = 2.85 * _sm(-3.0, -14.5, rz)
+    south_hills = 1.65 * _sm(4.5, 14.8, rz) * (0.65 + 0.35 * m.sin(rx * 0.28))
+    snow_drift = 0.09 * m.sin(rx * 0.45 + m.cos(rz * 0.40))
+    bridge_mask = (1.0 - _sm(2.0, 3.4, abs(rx))) * (1.0 - _sm(2.0, 3.6, d_fj))
     h = fjord_carve + north_ridge + south_hills + snow_drift
     h = h * (1.0 - bridge_mask) + 0.22 * bridge_mask
     for sx in (-2.2, 2.2):
-        sp = 1.0 - _smoothstep(1.1, 2.3, math.hypot(rx - sx, rz))
+        sp = 1.0 - _sm(1.1, 2.3, m.hypot(rx - sx, rz))
         h = h * (1.0 - sp) + 0.10 * sp
     return h
 
@@ -236,17 +237,17 @@ def riverside_sky_height(rx: float, rz: float) -> float:
     return max(_riverside_sky_raw_height(rx, rz), -0.14)
 
 
-def _scarred_sky_raw_height(rx: float, rz: float) -> float:
+def _scarred_sky_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Scarred Land Sky shattered-mesa mesh at Raylib (rx, rz)."""
-    nw_bluff = 2.75 * _smoothstep(9.2, 4.2, math.hypot(rx + 9.5, rz + 9.0))
-    sw_spur = 1.35 * _smoothstep(7.5, 3.2, math.hypot(rx + 10.0, rz - 9.5))
-    r_cr = math.hypot(rx - 7.2, rz - 5.8)
-    crater_bowl = -1.25 * math.exp(-(r_cr / 2.7) ** 2)
-    crater_rim = 0.85 * math.exp(-((r_cr - 4.1) / 1.15) ** 2)
-    mesa_wave = 0.28 * math.sin(rx * 0.22 + math.cos(rz * 0.18)) + 0.16 * math.cos(rz * 0.30)
+    nw_bluff = 2.75 * _sm(9.2, 4.2, m.hypot(rx + 9.5, rz + 9.0))
+    sw_spur = 1.35 * _sm(7.5, 3.2, m.hypot(rx + 10.0, rz - 9.5))
+    r_cr = m.hypot(rx - 7.2, rz - 5.8)
+    crater_bowl = -1.25 * m.exp(-((r_cr / 2.7) ** 2))
+    crater_rim = 0.85 * m.exp(-(((r_cr - 4.1) / 1.15) ** 2))
+    mesa_wave = 0.28 * m.sin(rx * 0.22 + m.cos(rz * 0.18)) + 0.16 * m.cos(rz * 0.30)
     h = nw_bluff + sw_spur + crater_bowl + crater_rim + mesa_wave
     for sx in (-2.2, 2.2):
-        sp = 1.0 - _smoothstep(1.1, 2.5, math.hypot(rx - sx, rz))
+        sp = 1.0 - _sm(1.1, 2.5, m.hypot(rx - sx, rz))
         h = h * (1.0 - sp) + 0.10 * sp
     return h
 
@@ -261,144 +262,25 @@ def scarred_land_sky_height(rx: float, rz: float) -> float:
 # ---------------------------------------------------------------------------
 _BASE_HEIGHT_LATTICES: dict[object, list[float]] = {}
 
+_HEIGHT_SPEC: dict[object, tuple[Callable, float]] = {
+    riverside_lava_height: (_riverside_raw_height, -0.22),
+    scarred_land_lava_height: (_scarred_raw_height, -0.15),
+    riverside_sea_height: (_riverside_sea_raw_height, -0.10),
+    scarred_land_sea_height: (_scarred_sea_raw_height, -0.42),
+    riverside_sky_height: (_riverside_sky_raw_height, -0.14),
+    scarred_land_sky_height: (_scarred_sky_raw_height, -0.35),
+}
 
-def _np_lattice_coords():
+
+def _build_np_lattice(raw_fn: Callable, floor: float):
     xs = (_DECAL_GRID_MIN + np.arange(_DECAL_GRID_N, dtype=np.float64) * _DECAL_GRID_STEP)[:, None]
     zs = (_DECAL_GRID_MIN + np.arange(_DECAL_GRID_N, dtype=np.float64) * _DECAL_GRID_STEP)[None, :]
-    return xs, zs
+    return np.maximum(raw_fn(xs, zs, np, _np_smoothstep, np.maximum), floor)
 
 
-def _np_riverside_lava_lattice():
-    rx, rz = _np_lattice_coords()
-    x, y = rx, -rz
-    ry = 1.35 * np.sin(x * 0.22)
-    dist_river = np.abs(y - ry)
-    n = (
-        0.55 * np.sin(x * 0.28 + np.cos(y * 0.24))
-        + 0.35 * np.cos(y * 0.35 - np.sin(x * 0.31))
-        + 0.20 * np.sin((x + y) * 0.55)
-        + 0.12 * np.cos((x - y) * 0.85)
-    )
-    edge_y = _np_smoothstep(8.5, 15.8, np.abs(y))
-    edge_x = _np_smoothstep(11.0, 15.8, np.abs(x))
-    mountain = (edge_y * 2.8 + edge_x * 1.4) * (0.65 + 0.55 * (n * 0.5 + 0.5))
-    mid_hills = _np_smoothstep(3.2, 9.0, dist_river) * (0.45 + 0.55 * n)
-    h = mountain + mid_hills
-    river_carve = 1.0 - _np_smoothstep(1.4, 3.4, dist_river)
-    h = h * (1.0 - river_carve) + (-0.65) * river_carve
-    for bx, bw in ((0.0, 4.0), (-10.0, 1.6), (10.0, 1.6)):
-        bx_mask = 1.0 - _np_smoothstep(bw - 0.8, bw + 0.8, np.abs(x - bx))
-        by_mask = 1.0 - _np_smoothstep(2.2, 4.2, dist_river)
-        bridge_mask = bx_mask * by_mask
-        h = h * (1.0 - bridge_mask) + 0.05 * bridge_mask
-    for sx in (-2.2, 2.2):
-        d_spawn = np.hypot(x - sx, y)
-        sp_mask = 1.0 - _np_smoothstep(1.2, 2.8, d_spawn)
-        h = h * (1.0 - sp_mask)
-    return np.maximum(h, -0.22)
-
-
-def _np_scarred_lava_lattice():
-    rx, rz = _np_lattice_coords()
-    x, y = rx, -rz
-    n = (
-        0.65 * np.sin(x * 0.25 + np.cos(y * 0.28))
-        + 0.45 * np.cos(y * 0.32 - np.sin(x * 0.22))
-        + 0.25 * np.sin((x - y) * 0.50)
-        + 0.15 * np.cos((x + y) * 0.75)
-    )
-    r_edge = np.maximum(np.abs(x), np.abs(y))
-    mountain = _np_smoothstep(9.0, 15.8, r_edge) * (2.6 + 1.4 * (n * 0.5 + 0.5))
-    r_center = np.hypot(x, y)
-    hills = _np_smoothstep(3.2, 10.5, r_center) * (0.55 + 0.55 * n)
-    h = mountain + hills
-    for cx, cy, cr in ((-9.5, 9.0, 3.0), (9.5, -9.0, 3.0)):
-        d = np.hypot(x - cx, y - cy)
-        rim = np.exp(-((d - cr) ** 2) / 1.1) * 0.85
-        bowl = 1.0 - _np_smoothstep(cr * 0.45, cr * 0.95, d)
-        h = (h + rim) * (1.0 - bowl) + (-0.45) * bowl
-    sp_mask = 1.0 - _np_smoothstep(2.6, 4.8, r_center)
-    h = h * (1.0 - sp_mask)
-    return np.maximum(h, -0.15)
-
-
-def _np_riverside_sea_lattice():
-    rx, rz = _np_lattice_coords()
-    c_main = -2.2 + 2.6 * np.sin(rx * 0.14)
-    d_main = np.abs(rz - c_main)
-    trench_main = -0.78 * np.exp(-((d_main / 2.2) ** 2))
-    c_fork = 3.2 - 0.38 * rx + 0.9 * np.cos(rx * 0.18)
-    fork_mask = _np_smoothstep(2.0, -5.0, rx)
-    d_fork = np.abs(rz - c_fork)
-    trench_fork = -0.68 * fork_mask * np.exp(-((d_fork / 1.85) ** 2))
-    r_isle = np.hypot(rx * 0.82, (rz - 0.1) * 1.15)
-    crescent = 0.62 * np.exp(-((r_isle / 4.2) ** 2))
-    nw_dune = 2.35 * np.exp(-(((rx + 11.2) ** 2 + (rz + 10.5) ** 2) / 30.0))
-    se_dune = 2.15 * np.exp(-(((rx - 11.5) ** 2 + (rz - 10.2) ** 2) / 28.0))
-    ripples = 0.06 * np.sin(rx * 0.7) * np.cos(rz * 0.65)
-    h = trench_main + trench_fork + crescent + nw_dune + se_dune + ripples
-    for sx in (-2.2, 2.2):
-        sp = 1.0 - _np_smoothstep(1.1, 2.4, np.hypot(rx - sx, rz))
-        h = h * (1.0 - sp) + 0.10 * sp
-    return np.maximum(h, -0.10)
-
-
-def _np_scarred_sea_lattice():
-    rx, rz = _np_lattice_coords()
-    d_trench = (rx - rz) * 0.7071
-    trench = -0.78 * np.exp(-((d_trench / 2.6) ** 2))
-    bridge_head = 0.92 * np.exp(-(rx * rx + rz * rz) / 14.0)
-    nw_plat = 2.45 * _np_smoothstep(9.5, 4.5, np.hypot(rx + 10.5, rz + 9.5))
-    se_plat = 2.25 * _np_smoothstep(9.0, 4.2, np.hypot(rx - 10.5, rz - 9.5))
-    r_m = np.hypot(rx + 9.5, rz - 6.2)
-    maelstrom = -1.25 * np.exp(-((r_m / 2.8) ** 2)) + 0.58 * np.exp(-(((r_m - 3.9) / 1.15) ** 2))
-    cobble_undul = 0.08 * np.sin(rx * 0.55) * np.cos(rz * 0.55)
-    h = trench + bridge_head + nw_plat + se_plat + maelstrom + cobble_undul
-    for sx in (-2.2, 2.2):
-        sp = 1.0 - _np_smoothstep(1.1, 2.4, np.hypot(rx - sx, rz))
-        h = h * (1.0 - sp) + 0.10 * sp
-    return np.maximum(h, -0.42)
-
-
-def _np_riverside_sky_lattice():
-    rx, rz = _np_lattice_coords()
-    c_fj = 1.8 * np.cos(rx * 0.18) - 0.15 * rx
-    d_fj = np.abs(rz - c_fj)
-    fjord_carve = -0.85 * np.exp(-((d_fj / 2.35) ** 2))
-    north_ridge = 2.85 * _np_smoothstep(-3.0, -14.5, rz)
-    south_hills = 1.65 * _np_smoothstep(4.5, 14.8, rz) * (0.65 + 0.35 * np.sin(rx * 0.28))
-    snow_drift = 0.09 * np.sin(rx * 0.45 + np.cos(rz * 0.40))
-    bridge_mask = (1.0 - _np_smoothstep(2.0, 3.4, np.abs(rx))) * (1.0 - _np_smoothstep(2.0, 3.6, d_fj))
-    h = fjord_carve + north_ridge + south_hills + snow_drift
-    h = h * (1.0 - bridge_mask) + 0.22 * bridge_mask
-    for sx in (-2.2, 2.2):
-        sp = 1.0 - _np_smoothstep(1.1, 2.3, np.hypot(rx - sx, rz))
-        h = h * (1.0 - sp) + 0.10 * sp
-    return np.maximum(h, -0.14)
-
-
-def _np_scarred_sky_lattice():
-    rx, rz = _np_lattice_coords()
-    nw_bluff = 2.75 * _np_smoothstep(9.2, 4.2, np.hypot(rx + 9.5, rz + 9.0))
-    sw_spur = 1.35 * _np_smoothstep(7.5, 3.2, np.hypot(rx + 10.0, rz - 9.5))
-    r_cr = np.hypot(rx - 7.2, rz - 5.8)
-    crater_bowl = -1.25 * np.exp(-((r_cr / 2.7) ** 2))
-    crater_rim = 0.85 * np.exp(-(((r_cr - 4.1) / 1.15) ** 2))
-    mesa_wave = 0.28 * np.sin(rx * 0.22 + np.cos(rz * 0.18)) + 0.16 * np.cos(rz * 0.30)
-    h = nw_bluff + sw_spur + crater_bowl + crater_rim + mesa_wave
-    for sx in (-2.2, 2.2):
-        sp = 1.0 - _np_smoothstep(1.1, 2.5, np.hypot(rx - sx, rz))
-        h = h * (1.0 - sp) + 0.10 * sp
-    return np.maximum(h, -0.35)
-
-
-_NP_HEIGHT_BUILDERS = {
-    riverside_lava_height: _np_riverside_lava_lattice,
-    scarred_land_lava_height: _np_scarred_lava_lattice,
-    riverside_sea_height: _np_riverside_sea_lattice,
-    scarred_land_sea_height: _np_scarred_sea_lattice,
-    riverside_sky_height: _np_riverside_sky_lattice,
-    scarred_land_sky_height: _np_scarred_sky_lattice,
+_NP_HEIGHT_BUILDERS: dict[object, Callable] = {
+    fn: (lambda raw=raw_fn, fl=floor: _build_np_lattice(raw, fl))
+    for fn, (raw_fn, floor) in _HEIGHT_SPEC.items()
 }
 
 
@@ -524,7 +406,7 @@ class Box:
                 nx, nz, di = best_in
                 return (x - di * nx, z - di * nz, nx, nz, di)
             best_d2 = float("inf")
-            best_out = (x, z, 1.0, 0.0)
+            best_out = (x, z, 0.0, 0.0, 1.0, 0.0)
             for ax, az, _bx, _bz, ex, ez, len2, enx, enz in self._edges:
                 t = max(0.0, min(1.0, ((x - ax) * ex + (z - az) * ez) / len2))
                 px, pz = ax + t * ex, az + t * ez

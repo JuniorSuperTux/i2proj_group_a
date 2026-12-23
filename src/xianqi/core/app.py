@@ -682,19 +682,34 @@ class App:
         self.profile.save()
         self.queue_env_preload(self.env)
 
+    def _prune_unused_targets(self) -> None:
+        if not (self.ray_tracing and self.rt_half_res) and self._rt_half is not None:
+            rl.unload_render_texture(self._rt_half)
+            self._rt_half = None
+            self._rt_half_size = (0, 0)
+        if not (self.ray_tracing and not self.rt_half_res) and self._hdr_lit_rt is not None:
+            unload_hdr_color_target(self._hdr_lit_rt)
+            self._hdr_lit_rt = None
+        if (not self.fxaa and not self.ray_tracing
+                and self.quality_preset.render_scale >= 0.999 and self._post_rt is not None):
+            unload_post_target(self._post_rt)
+            self._post_rt = None
+            self._post_size = (0, 0)
+
     def set_fxaa(self, enabled: bool) -> None:
         self.fxaa = bool(enabled)
         self.profile.fxaa = self.fxaa
+        self._prune_unused_targets()
         self.profile.save()
 
     def set_ray_tracing(self, enabled: bool) -> None:
         self.ray_tracing = bool(enabled)
         self.profile.ray_tracing = self.ray_tracing
         self.assets.set_ray_tracing(self.ray_tracing)
+        self._prune_unused_targets()
         self.profile.save()
 
     def _window_handle(self):
-        import sys
         if sys.platform != "win32":
             return None
         try:
@@ -705,7 +720,7 @@ class App:
     def set_hdr(self, enabled: bool) -> None:
         self.hdr = bool(enabled)
         self.profile.hdr = self.hdr
-        self.assets.hdr_mode = self.hdr
+        self.assets.set_hdr_mode(self.hdr)
         self.profile.save()
         self.hdr_ctrl.apply(self.hdr, hwnd=self._window_handle())
 
@@ -725,20 +740,14 @@ class App:
             self.profile.rt_half_res = self.rt_half_res
             self.profile.fxaa = self.fxaa
             self.assets.set_ray_tracing(self.ray_tracing)
-            if not self.rt_half_res and self._rt_half is not None:
-                rl.unload_render_texture(self._rt_half)
-                self._rt_half = None
-                self._rt_half_size = (0, 0)
+        self._prune_unused_targets()
         self.profile.save()
 
     def set_rt_half_res(self, enabled: bool) -> None:
         """Half-res (True) or full-res (False) RT; only takes effect while global illumination is on."""
         self.rt_half_res = bool(enabled)
         self.profile.rt_half_res = self.rt_half_res
-        if not self.rt_half_res and self._rt_half is not None:
-            rl.unload_render_texture(self._rt_half)    # free the half-res buffer when it is no longer used
-            self._rt_half = None
-            self._rt_half_size = (0, 0)
+        self._prune_unused_targets()
         self.profile.save()
 
     @property
@@ -760,13 +769,6 @@ class App:
 
         self.profile.default_side = "black" if side is Side.BLACK else "red"
         self.profile.save()
-
-    @property
-    def preferred_side(self):
-        return self.default_side
-
-    def set_preferred_side(self, side) -> None:
-        self.set_default_side(side)
 
     @property
     def default_piece_style(self) -> str:
@@ -835,7 +837,10 @@ class App:
         return self._ui_rt
 
     def _post_target(self):
-        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sw, sh = rl.get_screen_width(), rl.get_screen_height()
+        scale = self.quality_preset.render_scale
+        w = max(320, int(round(sw * scale)))
+        h = max(180, int(round(sh * scale)))
         if self._post_rt is None or self._post_size != (w, h):
             if self._post_rt is not None:
                 unload_post_target(self._post_rt)
@@ -1041,14 +1046,15 @@ class App:
         cpost.set_int("u_fxaa", 1 if self.fxaa else 0)
         cpost.set_int("u_useRtHalf", 1 if (rt_half is not None) else 0)
         cpost.set_int("u_quality", preset.tier)
-        dream_blur = float(getattr(mood, "dream_blur", 0.0))
-        lens_flare = float(getattr(mood, "lens_flare", 0.95))
+        fx_scale = 0.0 if preset.tier <= 0 else (0.65 if preset.tier == 1 else 1.0)
+        dream_blur = float(getattr(mood, "dream_blur", 0.0)) * fx_scale
+        lens_flare = float(getattr(mood, "lens_flare", 0.95)) * (1.0 if preset.tier >= 2 else (0.65 if preset.tier == 1 else 0.0))
         cpost.set_float("u_dreamBlur", dream_blur)
         cpost.set_float("u_lensFlare", lens_flare)
         cpost.set_vec("u_sunScreenUV", sun_uv)
         cpost.set_float("u_sunVisible", sun_vis)
         cpost.set_vec("u_sunColor", mood.sun_color)
-        cpost.set_float("u_rainLens", float(getattr(mood, "rain_lens", 0.0)))
+        cpost.set_float("u_rainLens", float(getattr(mood, "rain_lens", 0.0)) * fx_scale)
         cpost.set_float("u_time", self.time)
         cpost.set_mat("u_invVP", self.assets.cam_inv_vp)
         cpost.set_vec("u_viewPos", self.assets.cam_view_pos)
@@ -1101,16 +1107,21 @@ class App:
         return self._rt_half
 
     def check_escape(self) -> bool:
-        """Rising-edge ESC detection combining pressed, queued, and key-down edge."""
+        """Rising-edge ESC detection combining IsKeyPressed, IsKeyDown edge, and key queue.
+
+        Always drains Raylib's keyPressedQueue each frame so an ESC press already caught
+        by IsKeyPressed/IsKeyDown never lingers in the queue and double-fires after release.
+        """
         esc_down = rl.is_key_down(rl.KEY_ESCAPE)
         pressed = rl.is_key_pressed(rl.KEY_ESCAPE) or (esc_down and not self._esc_prev)
-        if not pressed and not self._esc_prev:
+        queued_esc = False
+        k = rl.get_key_pressed()
+        while k != 0:
+            if k == rl.KEY_ESCAPE:
+                queued_esc = True
             k = rl.get_key_pressed()
-            while k != 0:
-                if k == rl.KEY_ESCAPE:
-                    pressed = True
-                    break
-                k = rl.get_key_pressed()
+        if queued_esc and not self._esc_prev:
+            pressed = True
         self._esc_prev = esc_down
         return pressed
 
@@ -1154,7 +1165,7 @@ class App:
             self.set_hdr(not self.hdr)
         if rl.is_key_pressed(rl.KEY_F11):
             self.toggle_fullscreen()
-        if self.check_escape():
+        if self.check_escape() and not self.scenes.transitioning:
             scene = self.scenes.current
             if scene is not None:
                 scene.handle_escape()
@@ -1175,58 +1186,76 @@ class App:
             scene.prepare_world()
             if self.cinematic_mood is not None and self.assets.ready and getattr(self.assets, "cinematic_post", None) is not None and self.assets.cinematic_post.valid:
                 self._draw_cinematic_world(scene)
-            elif (self.fxaa or self.ray_tracing) and self.assets.ready:
+            elif (self.fxaa or self.ray_tracing or self.quality_preset.render_scale < 0.999) and self.assets.ready:
+                sw, sh_scr = rl.get_screen_width(), rl.get_screen_height()
                 rt = self._post_target()
                 rl.begin_texture_mode(rt[0])
                 rl.clear_background(rl.Color(*config.VOID_BG))
                 scene.draw_world()
                 rl.end_texture_mode()
                 w, h = rt.texture.width, rt.texture.height
-                sh = self.assets.raytrace
-                sh.set_vec("u_resolution", (float(w), float(h)))
-                sh.set_mat("u_vp", self.assets.cam_vp)
-                sh.set_mat("u_invVP", self.assets.cam_inv_vp)
-                sh.set_vec("u_viewPos", self.assets.cam_view_pos)
-                sh.set_vec("u_lightPos", self.assets.light.pos)
-                sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
-                sh.set_int("u_fxaa", 1 if self.fxaa else 0)
-                sh.set_int("u_quality", self.quality_preset.tier)
-                half_rt = self.ray_tracing and self.rt_half_res
-                sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
-                if half_rt:
-                    rt_half = self._rt_half_target(w, h)
-                    hw, hh = rt_half.texture.width, rt_half.texture.height
-                    sh.set_vec("u_halfRes", (float(hw), float(hh)))
-                    sh.set_int("u_pass", 1)
-                    rl.begin_texture_mode(rt_half)
-                    rl.clear_background(rl.Color(0, 0, 0, 255))
+                if self.fxaa or self.ray_tracing:
+                    sh = self.assets.raytrace
+                    sh.set_vec("u_resolution", (float(w), float(h)))
+                    sh.set_mat("u_vp", self.assets.cam_vp)
+                    sh.set_mat("u_invVP", self.assets.cam_inv_vp)
+                    sh.set_vec("u_viewPos", self.assets.cam_view_pos)
+                    sh.set_vec("u_lightPos", self.assets.light.pos)
+                    sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
+                    sh.set_int("u_fxaa", 1 if self.fxaa else 0)
+                    sh.set_int("u_quality", self.quality_preset.tier)
+                    half_rt = self.ray_tracing and self.rt_half_res
+                    sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
+                    if half_rt:
+                        rt_half = self._rt_half_target(w, h)
+                        hw, hh = rt_half.texture.width, rt_half.texture.height
+                        sh.set_vec("u_halfRes", (float(hw), float(hh)))
+                        sh.set_int("u_pass", 1)
+                        rl.begin_texture_mode(rt_half)
+                        rl.clear_background(rl.Color(0, 0, 0, 255))
+                        rl.rl_active_texture_slot(DEPTH_SLOT)
+                        rl.rl_enable_texture(rt.depth.id)
+                        rl.rl_active_texture_slot(0)
+                        C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+                        rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+                        rl.begin_shader_mode(sh.shader)
+                        rl.draw_texture_pro(
+                            rt.texture,
+                            rl.Rectangle(0, 0, float(w), -float(h)),
+                            rl.Rectangle(0, 0, float(hw), float(hh)),
+                            rl.Vector2(0, 0),
+                            0.0,
+                            rl.WHITE,
+                        )
+                        rl.end_shader_mode()
+                        rl.end_blend_mode()
+                        rl.end_texture_mode()
+                        rl.rl_active_texture_slot(RT_HALF_SLOT)
+                        rl.rl_enable_texture(rt_half.texture.id)
+                    # u_pass 2 = composite half-res RT over the full-res scene; 0 = single-pass full-res RT
+                    sh.set_int("u_pass", 2 if half_rt else 0)
                     rl.rl_active_texture_slot(DEPTH_SLOT)
                     rl.rl_enable_texture(rt.depth.id)
                     rl.rl_active_texture_slot(0)
-                    C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
-                    rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
                     rl.begin_shader_mode(sh.shader)
                     rl.draw_texture_pro(
                         rt.texture,
                         rl.Rectangle(0, 0, float(w), -float(h)),
-                        rl.Rectangle(0, 0, float(hw), float(hh)),
+                        rl.Rectangle(0, 0, float(sw), float(sh_scr)),
                         rl.Vector2(0, 0),
                         0.0,
                         rl.WHITE,
                     )
                     rl.end_shader_mode()
-                    rl.end_blend_mode()
-                    rl.end_texture_mode()
-                    rl.rl_active_texture_slot(RT_HALF_SLOT)
-                    rl.rl_enable_texture(rt_half.texture.id)
-                # u_pass 2 = composite half-res RT over the full-res scene; 0 = single-pass full-res RT
-                sh.set_int("u_pass", 2 if half_rt else 0)
-                rl.rl_active_texture_slot(DEPTH_SLOT)
-                rl.rl_enable_texture(rt.depth.id)
-                rl.rl_active_texture_slot(0)
-                rl.begin_shader_mode(sh.shader)
-                rl.draw_texture_rec(rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
-                rl.end_shader_mode()
+                else:
+                    rl.draw_texture_pro(
+                        rt.texture,
+                        rl.Rectangle(0, 0, float(w), -float(h)),
+                        rl.Rectangle(0, 0, float(sw), float(sh_scr)),
+                        rl.Vector2(0, 0),
+                        0.0,
+                        rl.WHITE,
+                    )
             else:
                 scene.draw_world()
 

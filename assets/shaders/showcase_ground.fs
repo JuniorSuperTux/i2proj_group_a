@@ -12,25 +12,38 @@ out vec4 finalColor;
 uniform sampler2D u_shadowMap;
 uniform vec3 u_teamColor;
 uniform float u_time;
+uniform int u_quality;
 
 void main() {
     float r = length(fragPosition.xz);
     float outerFade = 1.0 - smoothstep(1.25, 2.75, r);
     if (outerFade <= 0.001) discard;
 
-    // 9-tap PCF cast shadow from overhead spotlight
+    // Quality-scaled cast shadow from overhead spotlight (1-tap LOW, 4-tap MED, 9-tap HIGH/ULTRA)
     vec3 proj = fragPosLightSpace.xyz / max(fragPosLightSpace.w, 1e-5);
     proj = proj * 0.5 + 0.5;
     float shadow = 0.0;
     if (proj.x > 0.01 && proj.x < 0.99 && proj.y > 0.01 && proj.y < 0.99 && proj.z <= 1.0) {
-        vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                float d = texture(u_shadowMap, proj.xy + vec2(dx, dy) * texel * 1.8).r;
-                shadow += (proj.z - 0.0018 > d) ? 1.0 : 0.0;
+        if (u_quality <= 0) {
+            shadow = (proj.z - 0.0018 > texture(u_shadowMap, proj.xy).r) ? 1.0 : 0.0;
+        } else {
+            vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
+            if (u_quality == 1) {
+                shadow += (proj.z - 0.0018 > texture(u_shadowMap, proj.xy + vec2(-0.9, -0.9) * texel).r) ? 1.0 : 0.0;
+                shadow += (proj.z - 0.0018 > texture(u_shadowMap, proj.xy + vec2( 0.9, -0.9) * texel).r) ? 1.0 : 0.0;
+                shadow += (proj.z - 0.0018 > texture(u_shadowMap, proj.xy + vec2(-0.9,  0.9) * texel).r) ? 1.0 : 0.0;
+                shadow += (proj.z - 0.0018 > texture(u_shadowMap, proj.xy + vec2( 0.9,  0.9) * texel).r) ? 1.0 : 0.0;
+                shadow *= 0.25;
+            } else {
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dy = -1; dy <= 1; dy++) {
+                        float d = texture(u_shadowMap, proj.xy + vec2(dx, dy) * texel * 1.8).r;
+                        shadow += (proj.z - 0.0018 > d) ? 1.0 : 0.0;
+                    }
+                }
+                shadow /= 9.0;
             }
         }
-        shadow /= 9.0;
     }
 
     // Soft grounding AO directly under feet + real overhead PCF cast shadow

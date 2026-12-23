@@ -28,12 +28,6 @@ def _load_rgba(folder: str, filename: str, size: int) -> Image.Image:
         return rgba
 
 
-def icon_mask(kind: Kind, size: int = 512) -> Image.Image:
-    """Return the grayscale alpha mask for `kind` at `size` x `size`."""
-    slug = kind.name.lower()
-    return _load_rgba("masks", f"{slug}.png", size).getchannel("A")
-
-
 def build_piece_icon_image(kind: Kind, side: Side, size: int = 512) -> Image.Image:
     """Load the RGBA double-ring inlay overlay image for a piece disc in icon mode."""
     slug = kind.name.lower()

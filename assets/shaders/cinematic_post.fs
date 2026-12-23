@@ -397,15 +397,15 @@ void main() {
         hdr += u_hitPulseColor * (ringMask * 0.24);
     }
 
-    // Subtle peripheral camera-lens rainwater droplets in Sea combat (center combat area stays 100% clear!)
-    if (u_rainLens > 0.005) {
+    // Subtle peripheral camera-lens rainwater droplets in Sea combat (quality-scaled: off on LOW, 1 layer MED, 2 HIGH/ULTRA)
+    if (u_quality > 0 && u_rainLens > 0.005) {
         float aspectL = u_resolution.x / max(u_resolution.y, 1.0);
         float edgeR = length(centered * vec2(aspectL, 1.0));
         float edgeMask = smoothstep(0.42, 0.78, edgeR) * clamp(u_rainLens, 0.0, 1.0);
         if (edgeMask > 0.005) {
             vec2 luv = vec2(fragTexCoord.x * aspectL, fragTexCoord.y);
             vec3 d1 = _lensDropLayer(luv, u_time, vec2(6.5, 4.2));
-            vec3 d2 = _lensDropLayer(luv + vec2(2.7, 1.4), u_time * 1.15, vec2(10.5, 6.8));
+            vec3 d2 = (u_quality >= 2) ? _lensDropLayer(luv + vec2(2.7, 1.4), u_time * 1.15, vec2(10.5, 6.8)) : vec3(0.0);
             vec2 refractOff = (d1.xy * 0.015 + d2.xy * 0.009) * edgeMask;
             float dropCov = clamp((length(d1.xy) + length(d2.xy) * 0.75) * edgeMask, 0.0, 1.0);
             if (dropCov > 0.008) {
@@ -421,9 +421,9 @@ void main() {
     vec3 bloom = texture(u_bloomTex, fragTexCoord).rgb;
     vec3 anam = texture(u_anamorphicTex, fragTexCoord).rgb;
 
-    // 1. Subtle Cinematic Sunlight Blur & Pro-Mist Highlight Diffusion (toned down to preserve vivid original colors)
+    // 1. Subtle Cinematic Sunlight Blur & Pro-Mist Highlight Diffusion (quality-scaled: off LOW, 4-tap MED, 8-tap HIGH/ULTRA)
     vec3 sunVeil = vec3(0.0);
-    if (u_dreamBlur > 0.005) {
+    if (u_quality > 0 && u_dreamBlur > 0.005) {
         float db = clamp(u_dreamBlur, 0.0, 1.2);
         float dCenter = dScene;
         float invD = 1.0 / max(1.0 - dCenter, 1e-5);
@@ -441,7 +441,8 @@ void main() {
         vec3 glareAcc = vec3(0.0);
         float glareW = 0.0;
 
-        for (int i = 0; i < 8; ++i) {
+        int bokehStep = (u_quality >= 2) ? 1 : 2;
+        for (int i = 0; i < 8; i += bokehStep) {
             vec2 dir = rot * BOKEH8[i];
             float r = ((i & 1) == 0) ? radInner : radOuter;
             vec2 suv = clamp(fragTexCoord + dir * r * px, vec2(0.002), vec2(0.998));
@@ -471,23 +472,25 @@ void main() {
         sunVeil += bloom * (0.12 * db);
     }
 
-    // 2. Universal Physical Camera Lens Sunlight Artifacts (active across ALL battlefields & arenas!)
-    if (u_lensFlare > 0.005 && u_sunVisible > 0.01) {
+    // 2. Universal Physical Camera Lens Sunlight Artifacts (quality-scaled: off LOW, streamlined MED, full HIGH/ULTRA)
+    if (u_quality > 0 && u_lensFlare > 0.005 && u_sunVisible > 0.01) {
         float lf = clamp(u_lensFlare, 0.0, 1.2);
         float aspect = u_resolution.x / max(u_resolution.y, 1.0);
         vec2 asp = vec2(aspect, 1.0);
         vec2 dSun = (fragTexCoord - u_sunScreenUV) * asp;
         float sunDist = length(dSun);
 
-        // 5-tap sun occlusion check against depth buffer so flare dims naturally behind arches/cliffs
-        float sunOpen = 0.0;
+        // Sun occlusion check against depth buffer (1-tap MED, 5-tap HIGH/ULTRA)
         vec2 sUVc = clamp(u_sunScreenUV, vec2(0.01), vec2(0.99));
-        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, sUVc).r);
-        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.018,  0.0), vec2(0.01), vec2(0.99))).r);
-        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2(-0.018,  0.0), vec2(0.01), vec2(0.99))).r);
-        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.0,  0.024), vec2(0.01), vec2(0.99))).r);
-        sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.0, -0.024), vec2(0.01), vec2(0.99))).r);
-        sunOpen = clamp(sunOpen * 0.2, 0.0, 1.0);
+        float sunOpen = smoothstep(0.9965, 0.9992, texture(u_depthTex, sUVc).r);
+        if (u_quality >= 2) {
+            sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.018,  0.0), vec2(0.01), vec2(0.99))).r);
+            sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2(-0.018,  0.0), vec2(0.01), vec2(0.99))).r);
+            sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.0,  0.024), vec2(0.01), vec2(0.99))).r);
+            sunOpen += smoothstep(0.9965, 0.9992, texture(u_depthTex, clamp(sUVc + vec2( 0.0, -0.024), vec2(0.01), vec2(0.99))).r);
+            sunOpen *= 0.2;
+        }
+        sunOpen = clamp(sunOpen, 0.0, 1.0);
         float onScreen = smoothstep(-0.35, 0.08, u_sunScreenUV.x) * (1.0 - smoothstep(0.92, 1.35, u_sunScreenUV.x))
                        * smoothstep(-0.35, 0.08, u_sunScreenUV.y) * (1.0 - smoothstep(0.92, 1.35, u_sunScreenUV.y));
         float flareGain = u_sunVisible * onScreen * mix(0.18, 1.0, sunOpen) * lf;
@@ -510,39 +513,41 @@ void main() {
         float anamLine = exp(-abs(dSun.y) * 54.0) * exp(-abs(dSun.x) * 2.2);
         sunVeil += mix(sunTint, vec3(0.92, 0.96, 1.18), 0.35) * anamLine * 0.24 * flareGain * sunOpen;
 
-        // Iridescent circular lens-coating rainbow halo ring around the sun
-        float haloR = smoothstep(0.052, 0.0, abs(sunDist - 0.31));
-        float haloG = smoothstep(0.052, 0.0, abs(sunDist - 0.325));
-        float haloB = smoothstep(0.052, 0.0, abs(sunDist - 0.342));
-        sunVeil += vec3(haloR * 1.05, haloG * 0.94, haloB * 1.16) * 0.068 * flareGain * sunOpen;
+        if (u_quality >= 2) {
+            // Iridescent circular lens-coating rainbow halo ring around the sun
+            float haloR = smoothstep(0.052, 0.0, abs(sunDist - 0.31));
+            float haloG = smoothstep(0.052, 0.0, abs(sunDist - 0.325));
+            float haloB = smoothstep(0.052, 0.0, abs(sunDist - 0.342));
+            sunVeil += vec3(haloR * 1.05, haloG * 0.94, haloB * 1.16) * 0.068 * flareGain * sunOpen;
 
-        // Multi-element optical-axis hexagonal lens ghosts with real chromatic dispersion
-        vec2 axis = vec2(0.5) - u_sunScreenUV;
-        vec2 pA = (fragTexCoord - (u_sunScreenUV + axis * 0.58)) * asp;
-        float gAr = hexBokeh(pA + axis * 0.006, 0.052, 0.018);
-        float gAg = hexBokeh(pA,                0.050, 0.018);
-        float gAb = hexBokeh(pA - axis * 0.006, 0.048, 0.018);
-        sunVeil += vec3(gAr * 1.10, gAg * 0.86, gAb * 0.98) * sunTint * 0.072 * flareGain * sunOpen;
+            // Multi-element optical-axis hexagonal lens ghosts with real chromatic dispersion
+            vec2 axis = vec2(0.5) - u_sunScreenUV;
+            vec2 pA = (fragTexCoord - (u_sunScreenUV + axis * 0.58)) * asp;
+            float gAr = hexBokeh(pA + axis * 0.006, 0.052, 0.018);
+            float gAg = hexBokeh(pA,                0.050, 0.018);
+            float gAb = hexBokeh(pA - axis * 0.006, 0.048, 0.018);
+            sunVeil += vec3(gAr * 1.10, gAg * 0.86, gAb * 0.98) * sunTint * 0.072 * flareGain * sunOpen;
 
-        vec2 pB = (fragTexCoord - (u_sunScreenUV + axis * 1.18)) * asp;
-        float gBr = hexBokeh(pB + axis * 0.008, 0.032, 0.008);
-        float gBg = hexBokeh(pB,                0.030, 0.008);
-        float gBb = hexBokeh(pB - axis * 0.008, 0.028, 0.008);
-        sunVeil += vec3(gBr * 0.72, gBg * 1.00, gBb * 1.22) * 0.095 * flareGain * sunOpen;
+            vec2 pB = (fragTexCoord - (u_sunScreenUV + axis * 1.18)) * asp;
+            float gBr = hexBokeh(pB + axis * 0.008, 0.032, 0.008);
+            float gBg = hexBokeh(pB,                0.030, 0.008);
+            float gBb = hexBokeh(pB - axis * 0.008, 0.028, 0.008);
+            sunVeil += vec3(gBr * 0.72, gBg * 1.00, gBb * 1.22) * 0.095 * flareGain * sunOpen;
 
-        vec2 pC = (fragTexCoord - (u_sunScreenUV + axis * 1.65)) * asp;
-        float rC = length(pC);
-        float ringC = smoothstep(0.022, 0.0, abs(rC - 0.095)) + hexBokeh(pC, 0.092, 0.026) * 0.36;
-        vec3 colC = vec3(
-            smoothstep(0.024, 0.0, abs(rC - 0.092)) * 1.05,
-            smoothstep(0.024, 0.0, abs(rC - 0.097)) * 0.86,
-            smoothstep(0.024, 0.0, abs(rC - 0.103)) * 1.18
-        );
-        sunVeil += (colC * 0.078 + sunTint * ringC * 0.032) * flareGain * sunOpen;
+            vec2 pC = (fragTexCoord - (u_sunScreenUV + axis * 1.65)) * asp;
+            float rC = length(pC);
+            float ringC = smoothstep(0.022, 0.0, abs(rC - 0.095)) + hexBokeh(pC, 0.092, 0.026) * 0.36;
+            vec3 colC = vec3(
+                smoothstep(0.024, 0.0, abs(rC - 0.092)) * 1.05,
+                smoothstep(0.024, 0.0, abs(rC - 0.097)) * 0.86,
+                smoothstep(0.024, 0.0, abs(rC - 0.103)) * 1.18
+            );
+            sunVeil += (colC * 0.078 + sunTint * ringC * 0.032) * flareGain * sunOpen;
 
-        vec2 pD = (fragTexCoord - (u_sunScreenUV + axis * 2.08)) * asp;
-        float gD = hexBokeh(pD, 0.018, 0.006);
-        sunVeil += sunTint * vec3(1.12, 0.96, 0.88) * gD * 0.11 * flareGain * sunOpen;
+            vec2 pD = (fragTexCoord - (u_sunScreenUV + axis * 2.08)) * asp;
+            float gD = hexBokeh(pD, 0.018, 0.006);
+            sunVeil += sunTint * vec3(1.12, 0.96, 0.88) * gD * 0.11 * flareGain * sunOpen;
+        }
     }
 
     // Subtle dreamy Frutiger Aero crystalline sheen on luminous speculars & sunlit edges
@@ -553,31 +558,23 @@ void main() {
         sunVeil += (bloom * iris * 0.16 + hdr * iris * 0.055) * hlLift;
     }
 
+    vec3 col;
+    float contrastAmt;
+    float satAmt;
     if (u_hdrMode != 0) {
-        vec3 col = hdr
-                 + sunVeil
-                 + bloom * u_bloomIntensity
-                 + anam * u_anamorphicTint * u_anamorphicStrength;
-        col *= u_exposure;
+        col = (hdr + sunVeil + bloom * u_bloomIntensity + anam * u_anamorphicTint * u_anamorphicStrength) * u_exposure;
         col = acesFilm(col);
-        col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
-        float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(l), col, 1.08 + 0.06 * clamp(u_dreamBlur, 0.0, 1.0));
-        float vig = 1.0 - smoothstep(0.22, 0.86, r2) * u_vignetteStrength;
-        col *= vig;
-        finalColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        contrastAmt = 0.16;
+        satAmt = 1.08 + 0.06 * clamp(u_dreamBlur, 0.0, 1.0);
     } else {
-        vec3 col = hdr
-                 + sunVeil * 0.88
-                 + bloom * (u_bloomIntensity * 0.85)
-                 + anam * u_anamorphicTint * (u_anamorphicStrength * 0.75);
-        col *= u_exposure * 1.12;
+        col = (hdr + sunVeil * 0.88 + bloom * (u_bloomIntensity * 0.85) + anam * u_anamorphicTint * (u_anamorphicStrength * 0.75)) * (u_exposure * 1.12);
         col = col / (vec3(1.0) + max(col - vec3(0.65), vec3(0.0)) * 0.55);
-        col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
-        float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(l), col, 1.06 + 0.07 * clamp(u_dreamBlur, 0.0, 1.0));
-        float vig = 1.0 - smoothstep(0.22, 0.86, r2) * u_vignetteStrength;
-        col *= vig;
-        finalColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        contrastAmt = 0.14;
+        satAmt = 1.06 + 0.07 * clamp(u_dreamBlur, 0.0, 1.0);
     }
+    col = mix(col, col * col * (3.0 - 2.0 * col), contrastAmt);
+    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(l), col, satAmt);
+    col *= 1.0 - smoothstep(0.22, 0.86, r2) * u_vignetteStrength;
+    finalColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

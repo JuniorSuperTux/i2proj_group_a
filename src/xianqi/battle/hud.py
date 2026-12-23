@@ -18,7 +18,9 @@ arena.
 from __future__ import annotations
 
 import math
+import random
 
+import pyray as rl
 from raylib import rl as _C
 
 from .. import config
@@ -33,7 +35,6 @@ from ..ui.widgets import (
     Toasts,
     draw_aero_panel,
     draw_piece_icon,
-    get_body_font,
     get_heading_font,
     glow_line,
     glow_text,
@@ -236,7 +237,6 @@ class BattleHUD:
     def push_damage_number(self, world_pos, amount: float, *, heavy: bool = False,
                            crit: bool = False, burn: bool = False) -> None:
         """Spawn a sleek glassy floating 3D damage number above the strike point."""
-        import random
         self._dmg_nums.append({
             "pos": (world_pos[0] + random.uniform(-0.22, 0.22),
                     world_pos[1] + random.uniform(0.18, 0.42),
@@ -326,8 +326,9 @@ class BattleHUD:
         top_alpha, hp_u, hp_surge, ult_u, slot_us = self.intro_timings(
             phase, phase_t, intro_skip, len(state.abilities)
         )
-        self._draw_vignette(w, h, t)
-        self._draw_overhead_emblems(sc, t, ov.get("emblems"))
+        q_tier = int(ov.get("quality_tier", 2))
+        self._draw_vignette(w, h, t, quality_tier=q_tier)
+        self._draw_overhead_emblems(sc, t, ov.get("emblems"), quality_tier=q_tier)
         cam3d = ov.get("camera")
         if cam3d is not None:
             self._draw_damage_numbers(w, h, sc, cam3d)
@@ -416,7 +417,7 @@ class BattleHUD:
                 mw = measure(hf, txt, 12 * sc, 1.0).x
                 pw = mw + 22 * sc
                 ph = 24 * sc
-                draw_aero_panel((bx, by, pw, ph) if False else __import__("pyray").Rectangle(bx, by, pw, ph),
+                draw_aero_panel(rl.Rectangle(bx, by, pw, ph),
                                 alpha=0.88, accent=col, tint="aqua", roundness=0.45, glow=0.45)
                 text(hf, txt, bx + 11 * sc, by + 5 * sc, 12 * sc, C(col), spacing=1.0, shadow=False)
                 bx += pw + 8 * sc
@@ -557,11 +558,12 @@ class BattleHUD:
         self._warning_tex_obj = _pil_to_texture(out, mipmaps=False)
         return self._warning_tex_obj
 
-    def _draw_overhead_emblems(self, sc: float, t: float, emblems) -> None:
+    def _draw_overhead_emblems(self, sc: float, t: float, emblems, quality_tier: int = 2) -> None:
         if not emblems:
             return
         sh = self.emblem_sh
         sh.set_float("u_time", t)
+        sh.set_int("u_quality", int(quality_tier))
         for em in emblems:
             a = em["alpha"]
             if a <= 0.01:
@@ -604,12 +606,13 @@ class BattleHUD:
             _C.DrawTexturePro(tex, src, dst, origin, rot, (255, 255, 255, 255))
             _C.EndShaderMode()
 
-    def _draw_vignette(self, w: int, h: int, t: float) -> None:
+    def _draw_vignette(self, w: int, h: int, t: float, quality_tier: int = 2) -> None:
         if self._vig < 0.005:
             return
         p = self.vignette
         p.set_float("u_time", t)
         p.set_float("u_intensity", self._vig)
+        p.set_int("u_quality", int(quality_tier))
         p.set_vec("u_resolution", (float(_C.GetRenderWidth()), float(_C.GetRenderHeight())))
         _C.BeginShaderMode(p.shader)
         draw_fullscreen_quad(w, h)
@@ -820,7 +823,6 @@ class BattleHUD:
         _C.DrawRectangleRoundedLinesEx(r, rnd, seg, max(1.2, 1.6 * sc), _rgba(INLAY_GOLD, (210 + 45 * pulse) * alpha))
 
     def _timer(self, state: BattleState, cx: float, y: float, sc: float, t: float, alpha: float = 1.0) -> None:
-        import pyray as rl
         secs = int(math.ceil(state.time_remaining))
         label = f"{secs // 60:02d}:{secs % 60:02d}"
         glow = config.GOLD
@@ -885,7 +887,7 @@ class BattleHUD:
         for i, slot in enumerate(state.abilities):
             su = slot_us[i] if slot_us is not None else 1.0
             if su > 0.01:
-                self._ability(slot, i, cx0 + i * (2 * r + gap), cy, r, sc, t, accent, reveal=su)
+                self._ability(slot, cx0 + i * (2 * r + gap), cy, r, sc, accent, reveal=su)
 
     def _rings(self, cx: float, cy: float, r: float, sc: float, alpha: float) -> None:
         c = (cx, cy)
@@ -963,7 +965,7 @@ class BattleHUD:
         kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
         self._keybind(ult.keybind, cx, cy_eff, sc, dim=not ult.full, alpha=kb_a)
 
-    def _ability(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float, t: float, accent,
+    def _ability(self, slot: AbilitySlot, cx: float, cy: float, r: float, sc: float, accent,
                  reveal: float = 1.0) -> None:
         e = ease_out_cubic(reveal)
         dy = (1.0 - e) * 26.0 * sc
@@ -1101,7 +1103,6 @@ class BattleHUD:
     def _draw_damage_numbers(self, w: int, h: int, sc: float, cam3d) -> None:
         if not self._dmg_nums:
             return
-        import pyray as rl
         cp, ct = cam3d.position, cam3d.target
         fx, fy, fz = ct.x - cp.x, ct.y - cp.y, ct.z - cp.z
         for item in self._dmg_nums:
@@ -1117,12 +1118,7 @@ class BattleHUD:
             alpha = min(1.0, u / 0.08) * (1.0 - max(0.0, (u - 0.58) / 0.42) ** 1.6)
             if alpha <= 0.01:
                 continue
-            is_parry = bool(item.get("parry"))
-            if is_parry:
-                base_sz = 26.0 * sc * pop
-                col = (242, 254, 255)
-                glow = (120, 240, 255)
-            elif item["crit"]:
+            if item["crit"]:
                 base_sz = 30.0 * sc * pop
                 col = (255, 252, 224)
                 glow = (125, 242, 255)
@@ -1139,8 +1135,8 @@ class BattleHUD:
                 col = (242, 249, 255)
                 glow = (145, 215, 255)
             glow_text(self.fonts.ui, item["text"], sp.x, sp.y, base_sz, C(col, alpha),
-                      C(glow, alpha), spacing=2 if is_parry else 1, align="center",
-                      strength=(0.95 if (item["crit"] or is_parry) else 0.55) * alpha)
+                      C(glow, alpha), spacing=1, align="center",
+                      strength=(0.95 if item["crit"] else 0.55) * alpha)
             if item.get("sub"):
                 text(self.fonts.ui, item["sub"], sp.x, sp.y + base_sz * 0.92, 10.5 * sc,
                      C((180, 248, 255), alpha * 0.92), spacing=3, align="center")
@@ -1169,7 +1165,6 @@ class BattleHUD:
 
     def _draw_lock_reticle(self, w: int, h: int, sc: float, t: float, cam3d, lock_pos) -> None:
         """Sleek translucent aqua-glass Frutiger Aero target lock-on ring on the locked opponent."""
-        import pyray as rl
         cp, ct = cam3d.position, cam3d.target
         if ((lock_pos[0] - cp.x) * (ct.x - cp.x) + (lock_pos[1] - cp.y) * (ct.y - cp.y)
                 + (lock_pos[2] - cp.z) * (ct.z - cp.z)) <= 0.3:

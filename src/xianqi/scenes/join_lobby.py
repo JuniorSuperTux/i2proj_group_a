@@ -27,9 +27,6 @@ from ..ui.widgets import (
     draw_tooltip_for,
     ellipsize,
     fit_size,
-    get_body_font,
-    get_heading_font,
-    glow_line,
     glow_text,
     measure,
     page_columns,
@@ -196,12 +193,13 @@ class JoinLobbyScene(BackdropScene):
         self.app.go_menu()
 
     def handle_escape(self) -> bool:
-        typing = self.name_input.active or self.addr_input.active
-        if not typing:
-            _ui_sfx("menu_boom")
-            self.back()
+        if self.name_input.active or self.addr_input.active:
+            self.name_input.active = False
+            self.addr_input.active = False
             return True
-        return False
+        _ui_sfx("menu_boom")
+        self.back()
+        return True
 
     def _start_game(self, start_msg: dict, rest) -> None:
         guest_side = Side(int(start_msg.get("side", getattr(self.session, "side", Side.BLACK.value))))

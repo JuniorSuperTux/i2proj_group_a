@@ -186,7 +186,7 @@ class LobbyBrowser:
             last_seen=now,
             env=P.clean_env(msg.get("env")),
             unrestricted=bool(msg.get("unrestricted", True)),
-            host_side=int(msg.get("host_side", 0)),
+            host_side=int(msg.get("host_side", 0)) if str(msg.get("host_side", 0)).isdigit() else 0,
             piece_style=P.clean_piece_style(msg.get("piece_style")),
         )
 

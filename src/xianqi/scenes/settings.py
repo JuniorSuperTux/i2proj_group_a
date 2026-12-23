@@ -21,7 +21,6 @@ from ..ui.widgets import (
     draw_aero_scrollbar,
     draw_tooltip_for,
     fit_size,
-    get_heading_font,
     glow_line,
     glow_text,
     measure,
@@ -52,8 +51,10 @@ class Row:
 class SettingsScene(BackdropScene):
     TABS = ("GRAPHICS", "DISPLAY", "AUDIO", "DEFAULTS")
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, on_back: Callable[[], None] | None = None, embedded: bool = False) -> None:
         super().__init__(app)
+        self._on_back = on_back
+        self._embedded = bool(embedded)
         self.dim = 0.48
         self.tab = 0
         self.tab_hover = [0.0] * len(self.TABS)
@@ -244,7 +245,15 @@ class SettingsScene(BackdropScene):
         self.app.toggle_fullscreen()
 
     def back(self) -> None:
-        self.app.go_menu()
+        if self._on_back is not None:
+            self._on_back()
+        else:
+            self.app.go_menu()
+
+    def mouse(self):
+        if self._embedded:
+            return rl.get_mouse_position(), rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)
+        return super().mouse()
 
     def handle_escape(self) -> bool:
         _ui_sfx("menu_boom")
@@ -306,7 +315,8 @@ class SettingsScene(BackdropScene):
         self.back_btn.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc)
 
     def update(self, dt: float) -> None:
-        super().update(dt)
+        if not self._embedded:
+            super().update(dt)
         w, h, sc, side, stage, ox, ow, top, row_step, view_h, content_h, max_scroll = self._metrics()
         self.scroll_goal[self.tab] = max(0.0, min(max_scroll, self.scroll_goal[self.tab]))
         self.scroll[self.tab] = damp(self.scroll[self.tab], self.scroll_goal[self.tab], 16.0, dt)
@@ -318,7 +328,7 @@ class SettingsScene(BackdropScene):
         for i in range(len(self.TABS)):
             self.tab_rects[i] = rl.Rectangle(side.x + 14 * sc, tab_y0 + i * (tab_h + tab_gap),
                                              side.width - 28 * sc, tab_h)
-        if self.app.scenes.transitioning:
+        if not self._embedded and self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
         for i, r in enumerate(self.tab_rects):
@@ -378,7 +388,6 @@ class SettingsScene(BackdropScene):
 
     def draw_ui(self) -> None:
         f = self.app.font
-        hf = get_heading_font()
         w, h, sc, side, stage, ox, ow, top, row_step, view_h, content_h, max_scroll = self._metrics()
 
         # Left sidebar rail (shared silhouette with Rules, Fighters & Licenses)

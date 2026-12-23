@@ -13,6 +13,8 @@ uniform float u_time;
 uniform float u_progress;   // 0..1 expansion phase
 uniform float u_fade;       // 1..0 lifetime fade
 uniform int u_mode;         // 0 = atomic mushroom cloud, 1 = RPG blast fireball
+uniform int u_quality;
+uniform int u_hdrMode;
 
 float hash3(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -35,16 +37,6 @@ float fbm2(vec3 p) {
     p = p * 2.03 + vec3(1.7, -2.3, 1.1);
     v += 0.30 * noise3d(p);
     return v * 1.136;
-}
-
-float fbm3(vec3 p) {
-    float v = 0.0, a = 0.54;
-    for (int i = 0; i < 3; ++i) {
-        v += a * noise3d(p);
-        p = p * 2.03 + vec3(1.7, -2.3, 1.1);
-        a *= 0.5;
-    }
-    return v * 1.058;
 }
 
 float smin(float a, float b, float k) {
@@ -96,7 +88,7 @@ float sdAtomicCloud(vec3 p, float prog, out float heatOut, out float vaporOut, o
     float collarR = 0.30 + 0.28 * riseEase;
     float dCollar = sdTorus((p - vec3(0.0, collarY, 0.0)) * vec3(1.0, 4.2, 1.0), vec2(collarR, 0.055)) * 0.36;
     vaporOut = 0.0;
-    if (dCollar < 0.055 && rise > 0.12) {
+    if (u_quality > 0 && dCollar < 0.055 && rise > 0.12) {
         float vNoise = fbm2(p * 5.2 + vec3(u_time * 0.4, 0.0, -u_time * 0.3));
         vaporOut = smoothstep(0.05, -0.02, dCollar) * smoothstep(0.28, 0.72, vNoise)
                  * smoothstep(0.12, 0.40, rise) * smoothstep(0.0, 0.45, u_fade);
@@ -109,10 +101,10 @@ float sdAtomicCloud(vec3 p, float prog, out float heatOut, out float vaporOut, o
         return d - 0.16;
     }
 
-    // Deep billowing cauliflower lobes (2-octave base + gated 3rd-octave pyroclastic folds)
+    // Deep billowing cauliflower lobes (quality-scaled octaves)
     vec3 adv = p * 3.4 - vec3(0.0, u_time * 1.45, 0.0);
-    float bigLobes = fbm2(adv);
-    float fineFolds = (d < 0.12) ? noise3d(adv * 2.35 + vec3(2.9, -u_time * 1.1, 1.7)) : 0.5;
+    float bigLobes = (u_quality > 0) ? fbm2(adv) : noise3d(adv);
+    float fineFolds = (u_quality >= 2 && d < 0.12) ? noise3d(adv * 2.35 + vec3(2.9, -u_time * 1.1, 1.7)) : 0.5;
     float billow = (bigLobes - 0.46) * 0.28 + (fineFolds - 0.5) * 0.10;
     lobeOut = clamp(bigLobes * 0.75 + fineFolds * 0.25, 0.0, 1.0);
     float dFinal = d - billow;
@@ -160,8 +152,8 @@ float sdBlastBall(vec3 p, float prog, out float heatOut, out float lobeOut) {
 
     // 3. Deep multi-octave upward-advected turbulent flame tendrils carving torn voids
     vec3 adv = p * 3.1 - vec3(0.0, u_time * 3.8 + expn * 1.6, 0.0);
-    float nBig = fbm2(adv);
-    float nFine = (d < 0.20) ? noise3d(adv * 2.45 + vec3(3.1, -u_time * 2.5, -1.9)) : 0.5;
+    float nBig = (u_quality > 0) ? fbm2(adv) : noise3d(adv);
+    float nFine = (u_quality >= 2 && d < 0.20) ? noise3d(adv * 2.45 + vec3(3.1, -u_time * 2.5, -1.9)) : 0.5;
     float turb = nBig * 0.65 + nFine * 0.35;
     lobeOut = turb;
 
@@ -197,13 +189,15 @@ void main() {
     float sphereHalf = sqrt(max(0.0, 1.18 - uvLen * uvLen));
     float t = max(0.32, 1.65 - sphereHalf);
     float tMax = min(2.95, 1.65 + sphereHalf);
-    const int STEPS = 14;
+    int maxSteps = (u_quality >= 3) ? 14 : ((u_quality == 2) ? 11 : ((u_quality == 1) ? 9 : 6));
+    float stepScale = 14.0 / float(maxSteps);
     vec3 accumCol = vec3(0.0);
     float trans = 1.0;
 
     vec3 sunDir = normalize(vec3(-0.45, 0.80, -0.40));
 
-    for (int i = 0; i < STEPS; ++i) {
+    for (int i = 0; i < 14; ++i) {
+        if (i >= maxSteps) break;
         vec3 p = ro + rd * t;
         float heat = 0.0;
         float vapor = 0.0;
@@ -233,12 +227,12 @@ void main() {
                                                             : (1.15 + 1.55 * pow(heat, 2.0)));
             vec3 voxelCol = mix(smokeCol, fireCol, fireMask);
 
-            float stepAlpha = 1.0 - exp(-dens * (u_mode == 0 ? 1.55 : 0.72));
+            float stepAlpha = 1.0 - exp(-dens * (u_mode == 0 ? 1.55 : 0.72) * stepScale);
             accumCol += trans * voxelCol * stepAlpha;
             trans *= (1.0 - stepAlpha * (u_mode == 0 ? 0.94 : 0.78));
             if (trans < 0.025) break;
         }
-        t += (sd > 0.14) ? max(0.13, sd * 0.76) : max(0.082, sd * 0.54 + 0.062);
+        t += ((sd > 0.14) ? max(0.13, sd * 0.76) : max(0.082, sd * 0.54 + 0.062)) * stepScale;
         if (t > tMax) break;
     }
 
@@ -248,5 +242,8 @@ void main() {
     float alpha = clamp((1.0 - trans) * u_fade * edgeFade, 0.0, 1.0);
     if (alpha < 0.01) discard;
     vec3 outRgb = accumCol / max(1.0 - trans, 0.08);
+    if (u_hdrMode == 0) {
+        outRgb = outRgb / (vec3(1.0) + max(outRgb - vec3(0.80), vec3(0.0)) * 0.42);
+    }
     finalColor = vec4(outRgb, alpha);
 }

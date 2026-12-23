@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..combat.engine import CameraShake, CombatEngine
-from ..combat.fighter import ARENA_HALF, G, G_AIR, INPUT_BUFFER
+from ..combat.fighter import ARENA_HALF, G, INPUT_BUFFER
 from ..combat.fighter import (Fighter, Intent, State, apply_state, pack_fighter, puppet_step,
                               unpack_fighter)
 from ..combat.mathx import add, length, sub
@@ -49,7 +49,6 @@ from .arena_view import SPAWN_OFFSET
 from .state import BattleResult, BattleState, Pickup
 from .terrain import Terrain
 
-SIM_HZ = 60.0
 SNAP_HZ = 60.0                # 60 Hz host snapshots (~35 KB/s)
 COUNTDOWN_SEC = 2.8
 KO_SLOWMO_SEC = 0.85          # cinematic slow-mo finisher before verdict overlay fades in
@@ -60,7 +59,6 @@ RECONCILE_EPS = 0.05          # m: ignore sub-5cm reconciliation noise
 RECONCILE_RATE = 14.0         # /s: own-fighter error bleeds off frame-rate independently
 RECONCILE_SNAP = 1.5          # m: errors this large are applied at once
 PUPPET_RATE = 28.0            # /s: remote fighter tracks its interpolated snapshot tightly
-ORB_PICKUP_RADIUS = 0.9
 PRESS_HOLD = 0.35             # s a guest attack press is retried on the host before it lapses
 HEAVY_HOLD = 0.25             # s a guest ultimate press is retried before it lapses
 INPUT_SEND_DT = 1.0 / 60.0    # steady guest input send rate (60 Hz)
@@ -464,9 +462,8 @@ class SnapshotBuffer:
         g_y = terrain.ground_y(x, z, p[1]) if terrain is not None else 0.0
         airborne = p[1] > g_y + 0.05 or v[1] > 0.1
         if airborne and d.get("suspend_t", 0.0) <= 0.0:
-            grav = G_AIR if (d["hover"] > 0.0 and v[1] < 2.0) else G
-            y = p[1] + v[1] * ex - 0.5 * grav * ex * ex
-            vy = v[1] - grav * ex
+            y = p[1] + v[1] * ex - 0.5 * G * ex * ex
+            vy = v[1] - G * ex
             if y <= g_y:
                 y, vy = g_y, 0.0
         else:
@@ -505,8 +502,6 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
             # Free, or late in a combo swing (queues the next step, 19.4).
             it.light = (f.free() or f.can_buffer() or f.dash_cancel()) and basic.try_trigger()
             f.buf_light = 0.0 if it.light else (INPUT_BUFFER if pressed else f.buf_light)
-            if it.light and f.flying:
-                basic.remaining *= 0.35                             # elephant ult: rapid split shots (20.4)
             if it.light and f.piece in data.BASIC_CD_OVERRIDE:
                 basic.remaining = min(basic.remaining, data.BASIC_CD_OVERRIDE[f.piece])   # Advisor: snappier (22)
             if it.light and f.blades_left > 0 and f.ult_left > 0.0:
@@ -649,7 +644,6 @@ class HostDriver(DuelDriver):
         self._silent_since: Optional[float] = None
         self._silent_snap_at = 0.0
         self.phase = "connecting"
-        self._last_ready_kick = time.monotonic()
         self.epoch = 0                    # bumped whenever the host shoves / overrides the guest's fighter
         self._calm = AUTH_HOLD            # s since the last shove
         self.trusting = False             # the guest's own movement is being adopted
@@ -804,10 +798,10 @@ class HostDriver(DuelDriver):
         if f.state == State.DASH:
             return 34.0
         if f.state == State.MISSILE:
-            return 26.0
+            return max(34.0, data.MISSILE_SPEED + 4.0)
         if f.state == State.PLUNGE:
             return 24.0
-        if f.state in (State.AIRBORNE, State.AIR_ATTACK, State.HELI):
+        if f.state in (State.AIRBORNE, State.AIR_ATTACK):
             return 18.0
         return 12.0
 
@@ -946,7 +940,6 @@ class ClientDriver(DuelDriver):
         self._sent_at: dict[int, float] = {}           # seq -> monotonic send time (for RTT)
         self._correction = (0.0, 0.0, 0.0)
         self._interp = SnapshotBuffer()
-        self._remote_target: Optional[dict] = None
         self._last_tick = -1
         self._last_rx = time.monotonic()
         self._silent_since: Optional[float] = None
@@ -1149,8 +1142,6 @@ class ClientDriver(DuelDriver):
         """Remote fighter follows the jitter-buffered Hermite-interpolated snapshot stream."""
         sim = self.sim
         t = self._interp.sample(dt, terrain=sim.terrain)
-        if t is not None:
-            self._remote_target = t
         puppet_step(sim.remote, dt, t, sim.local, 1.0 - math.exp(-PUPPET_RATE * dt))
         if self.phase in ("result", "done"):
             puppet_step(sim.local, dt, None, sim.remote)
@@ -1193,7 +1184,6 @@ class ClientDriver(DuelDriver):
         theirs = unpack_fighter(f[sides.index(ls.opponent)])
         if theirs is not None:
             self._interp.push(self._snap_ts(snap), theirs, now)
-            self._remote_target = theirs
         if mine is None:
             return
         me = sim.local

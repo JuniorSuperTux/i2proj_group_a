@@ -33,9 +33,9 @@ from ..battle.data import WEAPON_GIRTH, WEAPON_REACH
 from ..combat.mathx import (add, compose, cross, dot, invert, length, mul, norm, rot_axis, rot_y, scale, sub,
                             transform_to_matrix, translate, v3, xform_dir, xform_point)
 from ..combat.obb import OBB
-from ..combat.verlet import ChainBehavior, VerletChain
+from ..combat.verlet import VerletChain
 from ..game.pieces import Kind, Side
-from .assets import PT_SHADOW_SLOT, ENV_SLOT, SHADOW_SLOT
+from .assets import PT_SHADOW_SLOT, SHADOW_SLOT
 from .gl import ShaderProgram
 
 MANIFEST_PATH = os.path.join(config.ASSET_DIR, "models", "manifest.json")
@@ -215,10 +215,6 @@ class CombatAssets:
         for p in (self.gel, self.armor, self.cloth, self.metal):
             p.set_int("u_shadowMap", SHADOW_SLOT)
             p.set_int("u_ptShadowAtlas", PT_SHADOW_SLOT)
-        for p in (self.armor, self.metal):
-            p.set_int("u_envPano", ENV_SLOT)
-            p.set_int("u_hasEnvPano", 0)
-            p.set_float("u_envExposure", 1.0)
         for p in (self.armor, self.cloth, self.metal):
             p.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
             p.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")
@@ -231,8 +227,6 @@ class CombatAssets:
         self._vfx_resources: dict | None = None
         self._skill_shaders: tuple | None = None
         self._vignette_shader: ShaderProgram | None = None
-        self._refraction_rt = None
-        self._refraction_rt_size: tuple[int, int] = (0, 0)
 
     @property
     def lit_programs(self):
@@ -345,8 +339,14 @@ class CombatAssets:
         tex = C.LoadTextureFromImage(img)
         rl.gen_texture_mipmaps(tex)
         C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-        C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
-        C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
+        tier = max(0, min(3, int(getattr(self.render, "quality_tier", 2))))
+        filt = (
+            C.TEXTURE_FILTER_TRILINEAR,
+            C.TEXTURE_FILTER_ANISOTROPIC_4X,
+            C.TEXTURE_FILTER_ANISOTROPIC_8X,
+            C.TEXTURE_FILTER_ANISOTROPIC_16X,
+        )[tier]
+        C.SetTextureFilter(tex, filt)
         self._char_textures[name] = tex
         C.UnloadImage(img)
 
@@ -359,7 +359,9 @@ class CombatAssets:
             full_path = os.path.join(config.ASSET_DIR, rel_path)
             m = C.LoadModel(_p(rel_path))
             orig_mats = CharacterRig._parse_glb_materials(full_path)
-            self._char_models[pk] = self._build_char_entry(m, orig_mats)
+            entry = self._build_char_entry(m, orig_mats)
+            entry["shared_tex"] = False
+            self._char_models[pk] = entry
             return
         # Windows can't reopen a NamedTemporaryFile that is still open: close it first and let
         # the context manager delete it afterwards (delete_on_close=False, Python 3.12).
@@ -378,7 +380,9 @@ class CombatAssets:
                 maps[rl.MATERIAL_MAP_ROUGHNESS].texture = self._char_textures[mr]
             if nrm and nrm in self._char_textures:
                 maps[rl.MATERIAL_MAP_NORMAL].texture = self._char_textures[nrm]
-        self._char_models[pk] = self._build_char_entry(m, orig_mats)
+        entry = self._build_char_entry(m, orig_mats)
+        entry["shared_tex"] = True
+        self._char_models[pk] = entry
 
     def _load_characters(self, piece_keys: list[str]) -> None:
         missing = [pk for pk in piece_keys if pk not in self._char_models]
@@ -434,14 +438,6 @@ class CombatAssets:
             self._vignette_shader = ShaderProgram(None, "low_hp_vignette.fs")
         return self._vignette_shader
 
-    def get_refraction_rt(self, w: int, h: int):
-        if self._refraction_rt is None or self._refraction_rt_size != (w, h):
-            if self._refraction_rt is not None:
-                rl.unload_render_texture(self._refraction_rt)
-            self._refraction_rt = rl.load_render_texture(w, h)
-            self._refraction_rt_size = (w, h)
-        return self._refraction_rt
-
     def ensure_duel_ready(self, kinds=()) -> None:
         """Ensure clips, requested fighters' models/weapons, props, and shared FX are ready."""
         from ..battle import data
@@ -474,10 +470,12 @@ class CombatAssets:
         self.get_skill_shaders()
         self.get_vignette_shader()
 
-    def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=(), gels=(), emitters=()) -> None:
-        """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light, gel capsules."""
+    def apply_frame(self, view_pos, t: float, flash: FlashLight, gels=(), emitters=()) -> None:
+        """Per-frame uniforms: spotlight + bounce, view, flash light, gel capsules, quality & HDR."""
         light = self.render.light
         rt_flag = 1 if getattr(self.render, "ray_tracing", True) else 0
+        q_tier = int(getattr(self.render, "quality_tier", 2))
+        hdr_flag = 1 if getattr(self.render, "hdr_mode", False) else 0
         gels = list(gels)[:2]
         emits = list(emitters)[:16]
         for prog in self.lit_programs:
@@ -488,8 +486,13 @@ class CombatAssets:
             prog.set_vec("u_flashColor", flash.color)
             prog.set_float("u_flashIntensity", flash.intensity)
             prog.set_int("u_rayTracing", rt_flag)
+            prog.set_int("u_quality", q_tier)
+            prog.set_int("u_hdrMode", hdr_flag)
+            prog.set_int("u_arenaLightCount", 0)
+            prog.set_int("u_ptShadowCount", 0)
         self.glow.set_vec("u_viewPos", view_pos)
         self.glow.set_float("u_time", t)
+        self.glow.set_int("u_hdrMode", hdr_flag)
         self.armor.set_float("u_roughness", 0.48)
         self.armor.set_int("u_isWeapon", 0)
         self.metal.set_float("u_roughness", 0.12)
@@ -514,15 +517,16 @@ class CombatAssets:
         self._showcase_clips.clear()
         for entry in self._char_models.values():
             m = entry["base_model"]
-            for i in range(m.materialCount):
-                for k in (
-                    rl.MATERIAL_MAP_ALBEDO,
-                    rl.MATERIAL_MAP_METALNESS,
-                    rl.MATERIAL_MAP_ROUGHNESS,
-                    rl.MATERIAL_MAP_NORMAL,
-                ):
-                    if m.materials[i].maps[k].texture.id > 1:
-                        m.materials[i].maps[k].texture.id = 0
+            if entry.get("shared_tex", True):
+                for i in range(m.materialCount):
+                    for k in (
+                        rl.MATERIAL_MAP_ALBEDO,
+                        rl.MATERIAL_MAP_METALNESS,
+                        rl.MATERIAL_MAP_ROUGHNESS,
+                        rl.MATERIAL_MAP_NORMAL,
+                    ):
+                        if m.materials[i].maps[k].texture.id > 1:
+                            m.materials[i].maps[k].texture.id = 0
             C.UnloadModel(m)
         self._char_models.clear()
         for tex in self._char_textures.values():
@@ -546,10 +550,6 @@ class CombatAssets:
         if self._vignette_shader is not None:
             self._vignette_shader.unload()
             self._vignette_shader = None
-        if self._refraction_rt is not None:
-            rl.unload_render_texture(self._refraction_rt)
-            self._refraction_rt = None
-            self._refraction_rt_size = (0, 0)
         for p in (self.gel, self.armor, self.cloth, self.glow, self.metal, self.depth_skinned):
             p.unload()
 
@@ -643,7 +643,6 @@ class CharacterRig:
         self.leg_time = 0.0
         self.leg_speed = 1.0
         self.rest = assets.manifest["bone_rest"]
-        self._glb_path = os.path.join(config.ASSET_DIR, info["model"])
         self._assign_materials()
         self._sub_model = ffi.new("Model *")
         self._sub_model[0] = self.model
@@ -692,7 +691,7 @@ class CharacterRig:
                 steps = [scale(reach)] + steps
             local = compose(*steps, translate(add(tuple(head), tuple(meta["offset"]))))
             part = WeaponPart(key, meta, model, local, self.bone_index[meta["attach_bone"]], reach=reach)
-            w_glb = os.path.join(config.ASSET_DIR, "models", meta["file"])
+            w_glb = os.path.join(config.ASSET_DIR, meta["file"])
             glb_mats = self._parse_glb_materials(w_glb) if os.path.exists(w_glb) else []
             for i in range(model.materialCount):
                 if i < len(glb_mats) and "emissive" in glb_mats[i]:
@@ -708,9 +707,6 @@ class CharacterRig:
         self.weapon_target = 1.0
         self.weapon_alpha = 1.0
         self.special_pose = False
-        self.speed_scale = 1.0
-        # The General's two burning chains, simulated from the hands (19.5).
-        self.chain_mode = "idle"
         self.bow_drawn = False
         self.bow_draw_t = 0.0
         self.bow_charge = 0.0
@@ -720,9 +716,6 @@ class CharacterRig:
         self.bow_tip_world = None
         self.bow_combo_step = -1
         self.bow_combo_nocked = False
-        self.bow_vfx_t = 0.0
-        self.war_chains: list[VerletChain] = []
-        self._war_chains = False             # the General now fights with a spear (23)
         self.update_pose(0.0)
 
     # -- setup -------------------------------------------------------------------
@@ -774,7 +767,6 @@ class CharacterRig:
                 "glow_col": (1.0, 0.55, 0.15),
                 "glow_int": 2.5,
                 "glow_mode": 0,
-                "polish": 0.0,
             }
 
             if name == "XQ_Armor_Core" or (dragon and c.g > 240 and c.r < 120 and c.b < 200):
@@ -839,8 +831,6 @@ class CharacterRig:
                     met = float(met_f) if met_f is not None else 0.86
                     rgh = float(rgh_f) if rgh_f is not None else (0.28 if has_mr else 0.44)
                 params.update(metallic=met, roughness=rgh)
-                # silver armour plate shades exactly like the Dragon's gold (same metal / roughness,
-                # no mirror polish); u_polish stays available in metal_aniso.fs but is unused
 
             mat.shader = prog.shader
             self._mat_progs.append(prog)
@@ -1242,9 +1232,6 @@ class CharacterRig:
         self.clip_time = phase * self.clip_length()
         self.speed = speed
 
-    def register_custom_clip(self, name: str, anim, meta: dict) -> None:
-        self._custom_clips[name] = (anim, meta)
-
     def use_showcase_clips(self) -> bool:
         """Bind per-piece cinematic Anim_Intro and Anim_Idle clips to this rig."""
         clips = self.assets.showcase_clips(self.piece_key)
@@ -1553,8 +1540,6 @@ class CharacterRig:
     def update_attachments(self, dt: float) -> None:
         a = self.weapon_alpha
         self.weapon_alpha = min(1.0, a + dt * 4.0) if self.weapon_target > a else max(0.0, a - dt * 3.5)
-        if self._war_chains:
-            self._step_war_chains(dt)
         for part in self.weapons:
             if part.dropped is not None:
                 self._update_dropped(part, dt)
@@ -1633,7 +1618,9 @@ class CharacterRig:
                 C.DrawMesh(seg.model.meshes[i], mat, m)
             if prev is not None and math.dist(prev, root) > 0.03:     # glowing cable between plates
                 C.DrawCylinderEx(prev, root, 0.016, 0.016, 6, (255, 215, 110, 255))
+                C.rlDisableDepthMask()
                 C.DrawCylinderEx(prev, root, 0.04, 0.04, 6, (255, 150, 40, 60))
+                C.rlEnableDepthMask()
             prev = tip
 
     def _init_chains(self) -> None:
@@ -1647,47 +1634,6 @@ class CharacterRig:
             rest = [xform_point(m, n) for n in meta["nodes"]]
             self.body_chains.append(BodyChain(meta, idx, VerletChain(rest, meta["behavior"])))
         self._chains_ready = True
-
-    # -- the General's war chains -------------------------------------------------------
-    CHAIN_NODES, CHAIN_SEG = 15, 0.26
-    CHAIN_MODES = {
-        "idle": ChainBehavior(gravity=1.0, damping=0.05, stiffness=0.0, iterations=6),
-        "swing": ChainBehavior(gravity=0.5, damping=0.03, stiffness=0.14, iterations=6),
-        "whirl": ChainBehavior(gravity=0.15, damping=0.03, stiffness=0.22, iterations=6),
-    }
-
-    def _chain_rest(self, side: str):
-        hand = self.bone_world("Hand_" + side)
-        chest = self.bone_world("Chest")
-        out = sub(hand, chest)
-        out = norm((out[0], 0.0, out[2])) if abs(out[0]) + abs(out[2]) > 1e-4 else self.forward()
-        if self.chain_mode == "swing":                     # lash forward through the front arc (20.1)
-            f = self.forward()
-            out = norm((out[0] * 0.6 + f[0], 0.0, out[2] * 0.6 + f[2]))
-        drop = {"whirl": -0.12, "swing": -0.28}.get(self.chain_mode, -0.55)
-        d = norm((out[0], drop, out[2]))
-        return [add(hand, mul(d, self.CHAIN_SEG * i)) for i in range(self.CHAIN_NODES)]
-
-    def _step_war_chains(self, dt: float) -> None:
-        if not self.war_chains:
-            self.war_chains = [VerletChain(self._chain_rest(s), "pendulum") for s in ("R", "L")]
-        b = self.CHAIN_MODES.get(self.chain_mode, self.CHAIN_MODES["idle"])
-        for sim, s in zip(self.war_chains, ("R", "L")):
-            sim.b = b
-            rest = self._chain_rest(s)
-            vel = sub(rest[0], sim.pos[0])
-            sim.step(dt, rest, mul(vel, 1.0 / max(dt, 1e-4)))
-
-    def chain_spheres(self):
-        """Hit volume of the war chains: the outer two thirds of each chain."""
-        out = []
-        for sim in self.war_chains:
-            for p in sim.pos[4:]:
-                out.append((p, 0.2))
-        return out
-
-    def chain_tips(self):
-        return [sim.pos[-1] for sim in self.war_chains]
 
     def weapon_obbs(self, hit_scale: float = 1.0) -> list[tuple[WeaponPart, OBB]]:
         """Weapon hit boxes. The part matrix already carries the blade stretch, so
@@ -1774,8 +1720,9 @@ class CharacterRig:
             return
         a = self.assets
         team_col = TEAM_RGB[self.side]
-        for prog in (a.gel, a.armor, a.cloth, a.glow):
+        for prog in (a.gel, a.armor, a.glow):
             prog.set_vec("u_teamColor", team_col)
+        for prog in (a.gel, a.armor, a.cloth, a.glow):
             prog.set_float("u_hitFlash", self.hit_flash)
         for prog in (a.gel, a.armor, a.cloth):
             prog.set_float("u_burn", self.burn_fx)
@@ -1787,7 +1734,6 @@ class CharacterRig:
         a.armor.set_int("u_isWeapon", 0)
         a.armor.set_float("u_parryGlow", 0.0)
         a.armor.set_float("u_emissive", 0.0)
-        a.armor.set_float("u_polish", 0.0)
         if opp_gel is not None:
             a.gel.set_vec("u_oppGelBase", opp_gel[0])
             a.gel.set_vec("u_oppGelTop", opp_gel[1])
@@ -1810,7 +1756,6 @@ class CharacterRig:
                 p.set_int("u_hasMRMap", mp["has_mr"])
                 p.set_float("u_metallic", mp["metallic"])
                 p.set_float("u_roughness", mp["roughness"])
-                p.set_float("u_polish", mp.get("polish", 0.0))
             elif kind == "cloth":
                 p = a.cloth
                 p.set_int("u_hasAlbedoMap", mp["has_alb"])
@@ -1835,13 +1780,10 @@ class CharacterRig:
         self.draw_weapons()
         self._draw_extension()
         self.draw_chains()
-        if self.war_chains and self.weapon_alpha > 0.3:
-            _draw_war_chains(self.war_chains, self.weapon_alpha)
         self._draw_bow_string()
 
     def _draw_bow_string(self) -> None:
         """3D bowstring + nocked arrow(s). Charge ring/emblem sigil is rendered by VFXSystem."""
-        self.bow_vfx_t += 1.0 / 60.0
         self.bow_tip_world = None
         for part in self.weapons:
             tips = part.meta.get("bow_tips")
@@ -2016,35 +1958,6 @@ class CharacterRig:
         pass
 
 
-def _draw_war_chains(chains, alpha: float) -> None:
-    """Iron chains glowing red-hot toward the ends (19.5, 20.1): each segment is split
-    into short alternating links (a flat oval and a thin cross bar), with a molten
-    core that brightens toward the tip."""
-    for sim in chains:
-        pts = sim.pos
-        n = len(pts)
-        for i in range(n - 1):
-            a, b = pts[i], pts[i + 1]
-            for k in range(3):                             # three links per simulated segment
-                u0, u1 = k / 3.0, (k + 0.82) / 3.0
-                p0 = add(mul(a, 1 - u0), mul(b, u0))
-                p1 = add(mul(a, 1 - u1), mul(b, u1))
-                heat = i / n
-                col = (int(70 + 120 * heat), int(52 + 30 * heat), int(46 - 10 * heat), 255)
-                if k % 2 == 0:
-                    C.DrawCylinderEx(p0, p1, 0.028, 0.028, 5, col)
-                else:
-                    C.DrawCylinderEx(p0, p1, 0.016, 0.016, 4, col)
-                    C.DrawSphere(p0, 0.034, col)
-        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-        for i in range(3, n - 1):
-            heat = (i - 3) / max(1, n - 4)
-            C.DrawCylinderEx(pts[i], pts[i + 1], 0.05, 0.05, 6,
-                             (255, int(70 + 110 * heat), 20, int((25 + 70 * heat) * alpha)))
-        C.DrawSphere(pts[-1], 0.09, (255, 170, 60, int(120 * alpha)))
-        rl.end_blend_mode()
-
-
 # ---------------------------------------------------------------------------
 # Chain rendering
 # ---------------------------------------------------------------------------
@@ -2071,12 +1984,14 @@ def _draw_chain(sim: VerletChain, meta: dict, color, part: WeaponPart) -> None:
         return
     if b == "flame":
         t = sim.time
+        C.rlDisableDepthMask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         for i, p in enumerate(pts[1:], start=1):
             flick = 0.6 + 0.4 * math.sin(t * 23.0 + i * 1.7)
             C.DrawSphere(p, 0.045 * flick, (255, 120, 20, 140))
             C.DrawSphere(add(p, (0, 0.04, 0)), 0.028 * flick, (255, 220, 120, 160))
         rl.end_blend_mode()
+        C.rlEnableDepthMask()
         return
     for i in range(len(pts) - 1):
         if b == "ring_clatter":
@@ -2091,42 +2006,10 @@ def _draw_chain(sim: VerletChain, meta: dict, color, part: WeaponPart) -> None:
     if b in ("spring_damper", "pendulum"):
         C.DrawSphere(tip, 0.035 if b == "spring_damper" else 0.028, color)
     elif b == "fuse_wiggle":
+        C.rlDisableDepthMask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         flick = 0.5 + 0.5 * math.sin(sim.time * 40.0)
         C.DrawSphere(tip, 0.02 + 0.015 * flick, (255, 200, 80, 255))
         C.DrawSphere(tip, 0.05, (255, 120, 20, 60))
         rl.end_blend_mode()
-
-
-def bind_armor_env(assets, mood, combat=None) -> None:
-    """Give the character metal shaders the sky they should reflect (image-based lighting on the
-    polished silver armour): the arena's panorama on ENV_SLOT plus its grading colours. With no
-    mood (board, rules page) the shaders fall back to the graded gradient only."""
-    ca = combat
-    progs = []
-    for owner in (ca, assets):
-        for name in ("armor", "metal"):
-            p = getattr(owner, name, None) if owner is not None else None
-            if p is not None and hasattr(p, "set_int") and p not in progs:
-                progs.append(p)
-    tex = assets.get_env_pano(mood.sky_tex_key) if (mood is not None and hasattr(assets, "get_env_pano")) else None
-    if tex is not None:
-        rl.rl_active_texture_slot(ENV_SLOT)
-        rl.rl_enable_texture(tex.id)
-        rl.rl_active_texture_slot(0)
-    for p in progs:
-        p.set_int("u_hasEnvPano", 1 if tex is not None else 0)
-        if mood is not None:
-            sx, _sy, sz = mood.sun_dir
-            p.set_float("u_envAz", math.atan2(sz, sx) - 0.35)
-            p.set_vec("u_envZenith", mood.sky_zenith)
-            p.set_vec("u_envMid", mood.sky_mid)
-            p.set_vec("u_envHorizon", mood.sky_horizon)
-            p.set_vec("u_envCloud", mood.sky_cloud_lit)
-            p.set_float("u_envExposure", max(0.6, float(getattr(mood, "sky_exposure", 1.0))))
-        else:
-            p.set_vec("u_envZenith", (0.30, 0.38, 0.50))
-            p.set_vec("u_envMid", (0.55, 0.60, 0.68))
-            p.set_vec("u_envHorizon", (0.80, 0.80, 0.82))
-            p.set_vec("u_envCloud", (0.90, 0.90, 0.92))
-            p.set_float("u_envExposure", 1.0)
+        C.rlEnableDepthMask()

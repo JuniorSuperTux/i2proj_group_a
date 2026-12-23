@@ -42,7 +42,6 @@ WOOD_TILING = 4.0           # wood grain repeats across the 32 m slab
 PPU = 64.0                  # inlay texture pixels per metre
 
 TEAM_RING = {Side.RED: (255, 42, 75), Side.BLACK: (0, 229, 255)}
-JADE = (32, 220, 130)
 
 WATER_STYLES = {
     "Trans_Hydro_Pool": {"color": (0.06, 0.54, 0.78), "alpha": 0.56, "fade": (90.0, 100.0), "full": False},
@@ -545,14 +544,6 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
     return finalize_arena_model(assets, cpu_data)
 
 
-def preload_arena(assets, env: Env | str, arena: Arena | str) -> None:
-    """Preload a single arena GLB into RenderAssets._arena_bundles."""
-    e = Env.parse(env)
-    a = Arena(arena) if isinstance(arena, str) else arena
-    slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
-    load_arena_bundle(assets, slug, e.value)
-
-
 class ArenaView:
     def __init__(self, assets, fonts, title: str, player_side: Side, glyphs: tuple[str, str] = ("", ""),
                  env: Env | str | None = None, arena: Arena | str | None = None) -> None:
@@ -613,8 +604,6 @@ class ArenaView:
             build_box(d, x0, x1, -HALF, HALF, -THICKNESS, 0.0, config.PLATEAU_BEVEL, uv_rect=rect)
             self.meshes.append((d.upload(), side))
         self.inlay = self._markings(fonts, title, left_side, glyphs)
-        self.walls = []                       # (GpuMesh, side) for terrain walls / pillars (19.2)
-        self.materials = {}
         for _mesh, side in self.meshes:
             wood = "plateau_red" if side is Side.RED else "plateau_black"
             m = rl.load_material_default()
@@ -623,7 +612,6 @@ class ArenaView:
             m.maps[rl.MATERIAL_MAP_METALNESS].texture = self.inlay
             m.maps[rl.MATERIAL_MAP_NORMAL].texture = assets.wood_nrm[wood]
             self.materials[side] = m
-        self.wall_mat = {}
         for _mesh, side in self.meshes:          # walls: same wood, without the floor inlay
             wood = "plateau_red" if side is Side.RED else "plateau_black"
             m = rl.load_material_default()
@@ -728,6 +716,7 @@ class ArenaView:
                 lava_sh.set_float("u_time", t)
                 lava_sh.set_vec("u_viewPos", assets.cam_view_pos)
                 lava_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+                lava_sh.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
             glow_sh = getattr(assets, "glow_trans", None)
             glow_props = getattr(self, "_glow_props", {})
             use_glow = glow_sh is not None and glow_sh.valid and bool(glow_props)
@@ -767,9 +756,6 @@ class ArenaView:
                             pbr_sh.set_float("u_roughness", 0.68)
                             pbr_sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
                 C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
-            assets.wood.set_vec("u_uvScale", (1.0, 1.0))
-            for mesh, side in self.walls:
-                mesh.draw(self.wall_mat[side], rl.matrix_identity())
             return
         assets.wood.set_vec("u_uvScale", (WOOD_TILING, WOOD_TILING))
         for mesh, side in self.meshes:
@@ -780,14 +766,18 @@ class ArenaView:
 
     def draw_transparent(self, assets, state: BattleState | None = None, water=None, t: float = 0.0) -> None:
         """Draw translucent custom arena elements (water, jellyfish, orrery sun, rings, barrier)."""
+        q_tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
         if self.custom_model is not None and self._trans_meshes:
             aw = getattr(assets, "arena_water", None)
             if self._water_style is not None and aw is not None and aw.valid:
                 aw.set_vec("u_waterColor", self._water_style["color"])
                 aw.set_float("u_waterAlpha", self._water_style["alpha"])
                 aw.set_vec("u_fadeRange", self._water_style["fade"])
+                aw.set_int("u_quality", q_tier)
+                aw.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
                 if water is not None:
-                    wa, wb = water.shader_payload()
+                    max_w = (8, 14, 24, 24)[q_tier]
+                    wa, wb = water.shader_payload(max_waves=max_w)
                     aw.set_float("u_time", water.time)
                     aw.set_int("u_waveCount", len(wa))
                     if wa:
@@ -828,9 +818,10 @@ class ArenaView:
                 C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
             rl.rl_enable_backface_culling()
             rl.end_blend_mode()
+            rl.rl_enable_depth_mask()
 
         if getattr(self, "barrier_band", None) is not None:
-            self.barrier_band.draw(t, hdr_mode=bool(getattr(assets, "hdr_mode", False)))
+            self.barrier_band.draw(t, hdr_mode=bool(getattr(assets, "hdr_mode", False)), quality_tier=q_tier)
 
     def unload(self) -> None:
         if getattr(self, "barrier_band", None) is not None:

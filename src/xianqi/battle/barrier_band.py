@@ -224,13 +224,14 @@ class BarrierHoloBand:
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
         return tex
 
-    def draw(self, t: float, hdr_mode: bool = False) -> None:
+    def draw(self, t: float, hdr_mode: bool = False, quality_tier: int = 2) -> None:
         if not self.shader.valid:
             return
         self.shader.set_float("u_time", t)
         self.shader.set_float("u_scrollSpeed", self.scroll_speed)
         self.shader.set_vec("u_color", self.color)
         self.shader.set_int("u_hdrMode", 1 if hdr_mode else 0)
+        self.shader.set_int("u_quality", int(quality_tier))
 
         C.rlDrawRenderBatchActive()
         C.rlDisableDepthMask()
@@ -239,6 +240,7 @@ class BarrierHoloBand:
         self.mesh.draw(self.mat, rl.matrix_identity())
         rl.end_blend_mode()
         C.rlEnableBackfaceCulling()
+        C.rlEnableDepthMask()
 
     def unload(self) -> None:
         self.mesh.unload()

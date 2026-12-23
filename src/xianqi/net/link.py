@@ -39,7 +39,6 @@ from .session import ClientSession, HostSession
 log = logging.getLogger("xianqi.link")
 
 # Mid-duel disconnects (CLAUDE.md 15.4)
-DUEL_GRACE_SEC = 10.0          # after this the side that dropped loses
 RECONNECT_INTERVAL_SEC = 1.0   # client re-dial period while reconnecting
 
 
@@ -286,8 +285,6 @@ class _NetLink(MatchLink):
             if not self.match.over:
                 self.match.resign(peer_side)
                 self._emit("resigned", side=peer_side)
-        elif t == P.T.CHAT:
-            self._emit("notice", text=f"{self.names[self.local_side.opponent]}: {str(msg.get('text', ''))[:120]}")
         elif t in (P.T.DUEL_READY, P.T.DUEL_GO, P.T.DUEL_IN, P.T.DUEL_SNAP, P.T.DUEL_EV, P.T.DUEL_END):
             if self.duel is not None and msg.get("id") == self.duel.duel_id:
                 self.duel_inbox.append(msg)
@@ -391,11 +388,14 @@ class HostLink(_NetLink):
     def _start_new_game(self) -> None:
         self.match = Match(unrestricted=self.unrestricted)
         self.duel = None
+        self.duel_inbox.clear()
+        self.duel_peer_lost_at = None
         self.rematch_offered_by_peer = self.rematch_requested = False
         guest_side = self.local_side.opponent
         self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
                                   unrestricted=self.unrestricted, guest_side=guest_side.value,
                                   piece_style=self.piece_style))
+        self.session.flush()
         self._emit("new_game")
 
     def _sync_payload(self) -> tuple[str, list[str]]:
@@ -441,7 +441,7 @@ class HostLink(_NetLink):
         if t == P.T.MOVE_REQ:
             reason = ""
             code = msg.get("mv")
-            if not isinstance(code, str) or len(code) > 8:
+            if not isinstance(code, str) or len(code) > 8 or code.endswith(DUEL_LOST_SUFFIX):
                 reason = "malformed move"
             if not reason and msg.get("ply") != self.match.ply:
                 reason = "out of turn"
@@ -473,7 +473,8 @@ class HostLink(_NetLink):
                 self.rematch_offered_by_peer = True
                 self._emit("rematch_offer")
         elif t == P.T.REMATCH_ACCEPT:
-            self._start_new_game()
+            if self.rematch_requested:
+                self._start_new_game()
 
     def close(self) -> None:
         if hasattr(self.session, "resume_token"):
@@ -552,6 +553,8 @@ class ClientLink(_NetLink):
         """Mid-duel reconnect: re-dial the host with the resume token (15.4)."""
         if self.duel_peer_lost_at is None or self.session.connected:
             return
+        if getattr(self.session, "state", "failed") in ("connecting", "handshaking"):
+            return
         now = time.monotonic()
         if now < self._next_dial:
             return
@@ -563,7 +566,7 @@ class ClientLink(_NetLink):
             old = self.session
             self.session = ClientSession(old.name, host, port, resume=self.token)
             old.close()
-        except OSError as exc:  # pragma: no cover
+        except (IOError, OSError, MemoryError) as exc:  # pragma: no cover
             log.warning("redial failed: %s", exc)
 
     def _resync(self, start_fen: str, moves: list[str], why: str) -> None:
@@ -618,6 +621,8 @@ class ClientLink(_NetLink):
         elif t == P.T.START:
             self._pending.clear()
             self.duel = None
+            self.duel_inbox.clear()
+            self.duel_peer_lost_at = None
             self.awaiting_duel = False
             self.rematch_offered_by_peer = self.rematch_requested = False
             if isinstance(msg.get("token"), str):
@@ -625,8 +630,11 @@ class ClientLink(_NetLink):
             if "unrestricted" in msg:
                 self.unrestricted = bool(msg["unrestricted"])
             if "side" in msg:
-                self.local_side = Side(int(msg["side"]))
-                self.local_sides = frozenset({self.local_side})
+                try:
+                    self.local_side = Side(int(msg["side"]))
+                    self.local_sides = frozenset({self.local_side})
+                except (ValueError, TypeError):
+                    pass
             if "piece_style" in msg:
                 self.piece_style = P.clean_piece_style(msg["piece_style"])
             self._reset(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])))

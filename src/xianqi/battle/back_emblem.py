@@ -98,10 +98,21 @@ def _cubic_bezier_tangent(p0, p1, p2, p3, s: float):
 class BackEmblemRenderer:
     """Renders the glowing circular piece emblem floating on each fighter's back."""
 
-    def __init__(self, fonts) -> None:
+    def __init__(self, fonts, assets=None) -> None:
         self.fonts = fonts
-        self.shader = ShaderProgram("lit.vs", "back_emblem.fs")
-        self.whoosh_sh = ShaderProgram(None, "weapon_trail.fs")
+        self._assets = assets
+        cached = getattr(assets, "_back_emblem_shaders", None) if assets is not None else None
+        if cached is not None:
+            self.shader, self.whoosh_sh = cached
+            self._owns_shaders = False
+        else:
+            self.shader = ShaderProgram("lit.vs", "back_emblem.fs")
+            self.whoosh_sh = ShaderProgram(None, "weapon_trail.fs")
+            if assets is not None:
+                assets._back_emblem_shaders = (self.shader, self.whoosh_sh)
+                self._owns_shaders = False
+            else:
+                self._owns_shaders = True
         self.mesh = _build_emblem_quad()
         self.mat = rl.load_material_default()
         self.mat.shader = self.shader.shader
@@ -109,10 +120,17 @@ class BackEmblemRenderer:
         self._sand_accum: float = 0.0
         self._orbit_accum: float = 0.0
 
+    def _q_scale(self) -> float:
+        assets = getattr(self, "_assets", None)
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2)))) if assets is not None else 2
+        return (0.40, 0.70, 1.00, 1.10)[tier]
+
     def unload(self) -> None:
         self.mesh.unload()
-        self.shader.unload()
-        self.whoosh_sh.unload()
+        if self._owns_shaders:
+            self.shader.unload()
+            self.whoosh_sh.unload()
+            self._owns_shaders = False
         # Material only borrows the shader and cached texture albedo; do not unload_material().
         for tex in self._textures.values():
             rl.unload_texture(tex)
@@ -336,9 +354,10 @@ class BackEmblemRenderer:
             if hasattr(fighter, "hit_flash"):
                 fighter.hit_flash = max(float(fighter.hit_flash), 0.72)
 
-            # Radial sand-spark burst in the emblem plane
-            for i in range(24):
-                ang = (2.0 * math.pi * i / 24.0) + random.uniform(-0.14, 0.14)
+            # Radial sand-spark burst in the emblem plane (quality-scaled)
+            burst_n = max(8, int(round(24 * self._q_scale())))
+            for i in range(burst_n):
+                ang = (2.0 * math.pi * i / burst_n) + random.uniform(-0.14, 0.14)
                 ca, sa = math.cos(ang), math.sin(ang)
                 rad_dir = add(mul(right, ca), mul(up, sa))
                 r0 = random.uniform(0.10, 0.24) * sc
@@ -362,7 +381,7 @@ class BackEmblemRenderer:
         if len(vfx.particles) >= 880:
             return
         strength = min(1.0, (form - 0.25) / 0.75)
-        self._orbit_accum += dt * 20.0 * strength
+        self._orbit_accum += dt * 20.0 * strength * self._q_scale()
         orbit_n = int(self._orbit_accum)
         self._orbit_accum -= orbit_n
         if orbit_n <= 0:
@@ -445,7 +464,7 @@ class BackEmblemRenderer:
         C.EndBlendMode()
 
     def draw(self, state, fighters: dict, t: float, form: float, view_pos=None, flash: float = 0.0,
-             piece_style: str = "text") -> None:
+             piece_style: str = "text", quality_tier: int = 2, hdr_mode: bool = False) -> None:
         if form <= 0.005:
             return
         active = {
@@ -455,6 +474,7 @@ class BackEmblemRenderer:
         if not active:
             return
 
+        C.rlDisableDepthMask()
         C.rlDisableBackfaceCulling()
         if view_pos is not None:
             self._draw_whoosh_ribbons(active, view_pos, form)
@@ -463,6 +483,8 @@ class BackEmblemRenderer:
         sh.set_float("u_time", t)
         sh.set_float("u_form", form)
         sh.set_float("u_flash", max(0.0, min(1.0, float(flash))))
+        sh.set_int("u_quality", int(quality_tier))
+        sh.set_int("u_hdrMode", 1 if hdr_mode else 0)
         alpha = min(1.0, form * 2.4)
 
         use_icon = str(piece_style).lower() == "icon"
@@ -483,6 +505,7 @@ class BackEmblemRenderer:
 
         if not entries:
             C.rlEnableBackfaceCulling()
+            C.rlEnableDepthMask()
             return
 
         def _draw_entries() -> None:
@@ -517,3 +540,4 @@ class BackEmblemRenderer:
         # Additive orbiting sand-spark glints circling the emblem halo.
         self._draw_orbiting_sparks(entries, view_pos, t, form, max(0.0, min(1.0, float(flash))))
         C.rlEnableBackfaceCulling()
+        C.rlEnableDepthMask()

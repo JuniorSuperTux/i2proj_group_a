@@ -7,7 +7,6 @@ import random
 from dataclasses import dataclass
 
 import pyray as rl
-from raylib import rl as C
 
 from ..render.combat_vfx import Particle
 from ..render.gl import GpuMesh, MeshData, ShaderProgram
@@ -56,10 +55,12 @@ class _LavaBubble:
 class LavaBubbleSystem:
     """Manages real 3D inflating/bursting molten lava bubble domes and airborne lava splatters."""
 
-    def __init__(self, terrain, bubbles_per_site: int = 4) -> None:
+    def __init__(self, terrain, bubbles_per_site: int = 4, quality_tier: int = 2) -> None:
         self.terrain = terrain
+        self.quality_tier = max(0, min(3, int(quality_tier)))
         self.sites = list(terrain.lava_hazard_sites()) if terrain is not None else []
-        self.mesh = _build_bubble_dome_mesh() if self.sites else None
+        sl, st = ((10, 5), (12, 6), (16, 8), (16, 8))[self.quality_tier]
+        self.mesh = _build_bubble_dome_mesh(slices=sl, stacks=st) if self.sites else None
         self.shader = ShaderProgram("lit.vs", "lava_bubble.fs") if self.sites else None
         self.mat = rl.load_material_default() if self.sites else None
         if self.mat is not None and self.shader is not None and self.shader.valid:
@@ -106,7 +107,7 @@ class LavaBubbleSystem:
         )
 
     @staticmethod
-    def _emit_pop_burst(vfx, b: _LavaBubble) -> None:
+    def _emit_pop_burst(vfx, b: _LavaBubble, quality_tier: int = 2) -> None:
         """Spawn prominent arcing molten splatters, rising buoyant lava sparks, and a hot pop flare."""
         if vfx is None:
             return
@@ -115,11 +116,11 @@ class LavaBubbleSystem:
             return
         bx, by, bz = b.x, b.y + 0.06, b.z
         scale = max(0.75, b.max_r / 0.36)
-        # Keep dramatic full-size bursts when headroom is open; smoothly thin when combat VFX are dense
+        qs = (0.45, 0.72, 1.00, 1.15)[max(0, min(3, int(quality_tier)))]
         busy = cur_n >= 220
 
         # 1. Prominent ballistic molten lava splatters arching high into the air and falling back down
-        glob_n = random.randint(4, 6) if busy else random.randint(8, 11)
+        glob_n = max(3, int(round((random.randint(4, 6) if busy else random.randint(8, 11)) * qs)))
         for i in range(glob_n):
             ang = (2.0 * math.pi * i / glob_n) + random.uniform(-0.28, 0.28)
             horiz = random.uniform(0.45, 1.75) * scale
@@ -141,7 +142,7 @@ class LavaBubbleSystem:
             )
 
         # 2. Prominent buoyant molten embers/sparks floating lazily high up into the air above the pit
-        float_n = random.randint(3, 5) if busy else random.randint(6, 8)
+        float_n = max(2, int(round((random.randint(3, 5) if busy else random.randint(6, 8)) * qs)))
         for _ in range(float_n):
             ang = random.uniform(0.0, 2.0 * math.pi)
             r0 = random.uniform(0.0, b.max_r * 0.8)
@@ -188,7 +189,7 @@ class LavaBubbleSystem:
                 continue
             b.age += dt
             if b.age >= b.life:
-                self._emit_pop_burst(vfx, b)
+                self._emit_pop_burst(vfx, b, self.quality_tier)
                 self.bubbles[idx] = self._spawn_bubble(b.site_idx)
 
     def draw(self, view_pos, t: float, hdr_mode: bool = False, cam_fwd=None) -> None:

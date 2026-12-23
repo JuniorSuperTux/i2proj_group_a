@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 from . import rules
 from .arena import Arena, select_arena
-from .board import START_FEN, Board, Move, square_name
+from .board import START_FEN, Board, Move, in_bounds, square_name
 from .pieces import Kind, Piece, Side
 
 # A ply count without any capture after which the game is drawn.
@@ -173,7 +173,7 @@ class Match:
             captured, promoted = rules.apply_unchecked(b, move, unrestricted=self.unrestricted)
 
         mover = piece.side
-        self.plies_since_capture = 0 if captured else self.plies_since_capture + 1
+        self.plies_since_capture = 0 if (captured or duel_lost) else self.plies_since_capture + 1
         rec = MoveRecord(
             ply=self.ply,
             move=move,
@@ -199,7 +199,7 @@ class Match:
     def can_drown(self, x: int, y: int) -> bool:
         if not self.unrestricted:
             return False
-        p = self.board.get(x, y) if 0 <= x < 9 and 0 <= y < 10 else None
+        p = self.board.get(x, y) if in_bounds(x, y) else None
         return not self.over and p is not None and p.side is self.turn
 
     def drown(self, x: int, y: int) -> MoveRecord:

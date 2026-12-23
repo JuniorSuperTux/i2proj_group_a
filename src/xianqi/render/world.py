@@ -10,7 +10,6 @@ from typing import Callable, Iterable, Protocol
 import pyray as rl
 from raylib import rl as C
 
-from .. import config
 from ..core.tween import damp
 from . import layout
 from .assets import GL_FUNC_ADD, GL_ONE, RenderAssets
@@ -68,6 +67,7 @@ class OrbitCamera:
                                ty + self.dist * math.sin(self.pitch) + sy,
                                tz + self.dist * cp * math.cos(self.yaw))
         self.cam.target = v3(tx + sx * 0.5, ty + sy * 0.5, tz)
+        self.cam.up = v3(0, 1, 0)
         self.cam.fovy = self.fovy
 
     @property
@@ -93,14 +93,17 @@ class Layer(Protocol):
 
 
 def update_void_cache(assets: RenderAssets, t: float) -> None:
-    """Render the slowly drifting nebula at 1/3 resolution at 24 Hz (must run on FBO 0)."""
+    """Render the slowly drifting nebula at quality-scaled resolution & cadence (must run on FBO 0)."""
     if env_spec(assets.env).sky_backdrop:
         return
     neb_prog = getattr(assets, "void_nebula", None)
     if neb_prog is None or not neb_prog.valid:
         return
-    rw = max(320, rl.get_screen_width() // 3)
-    rh = max(180, rl.get_screen_height() // 3)
+    tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+    div = (5, 4, 3, 3)[tier]
+    interval = (1.0 / 12.0, 1.0 / 18.0, 1.0 / 24.0, 1.0 / 24.0)[tier]
+    rw = max(240, rl.get_screen_width() // div)
+    rh = max(135, rl.get_screen_height() // div)
     rt = getattr(assets, "_void_rt", None)
     if rt is None or getattr(assets, "_void_rt_size", (0, 0)) != (rw, rh):
         if rt is not None:
@@ -111,12 +114,13 @@ def update_void_cache(assets: RenderAssets, t: float) -> None:
         assets._void_rt = rt
         assets._void_rt_size = (rw, rh)
         assets._void_cache_env = None
-    if getattr(assets, "_void_cache_env", None) == assets.env and abs(t - getattr(assets, "_void_cache_t", -1e9)) < (1.0 / 24.0):
+    if getattr(assets, "_void_cache_env", None) == assets.env and abs(t - getattr(assets, "_void_cache_t", -1e9)) < interval:
         return
     assets._void_cache_env = assets.env
     assets._void_cache_t = t
     neb_prog.set_float("u_time", t)
     neb_prog.set_vec("u_resolution", (float(rw), float(rh)))
+    neb_prog.set_int("u_quality", tier)
     rl.begin_texture_mode(rt)
     rl.clear_background(rl.Color(0, 0, 0, 0))
     C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
@@ -128,13 +132,18 @@ def update_void_cache(assets: RenderAssets, t: float) -> None:
     rl.end_texture_mode()
 
 
-def draw_void(assets: RenderAssets, t: float) -> None:
+def draw_void(assets: RenderAssets, t: float, size: tuple[int, int] | None = None) -> None:
     """Backdrop: dark void tinted per battlefield, or the bright sky for SKY."""
-    w, h = rl.get_screen_width(), rl.get_screen_height()
+    if size is not None:
+        w, h = int(size[0]), int(size[1])
+        res_w, res_h = float(w), float(h)
+    else:
+        w, h = rl.get_screen_width(), rl.get_screen_height()
+        res_w, res_h = float(rl.get_render_width()), float(rl.get_render_height())
     if env_spec(assets.env).sky_backdrop:
         prog = assets.sky_bg
         prog.set_float("u_time", t)
-        prog.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
+        prog.set_vec("u_resolution", (res_w, res_h))
         rl.rl_disable_depth_mask()
         rl.begin_shader_mode(prog.shader)
         draw_fullscreen_quad(w, h)
@@ -144,7 +153,8 @@ def draw_void(assets: RenderAssets, t: float) -> None:
 
     prog = assets.void
     prog.set_float("u_time", t)
-    prog.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
+    prog.set_vec("u_resolution", (res_w, res_h))
+    prog.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
     rt = getattr(assets, "_void_rt", None)
     rl.rl_disable_depth_mask()
     if rt is not None:
@@ -200,9 +210,12 @@ def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: It
 
     view_pos = camera.position
     assets.camera = camera.cam
-    for prog in (assets.wood, assets.water, assets.sky_clouds, assets.lava):
+    tier = int(getattr(assets, "quality_tier", 2))
+    surf_prog = assets.surface_prog[assets.env]
+    for prog in (assets.wood, surf_prog):
         light.apply(prog)
         prog.set_vec("u_viewPos", view_pos)
+        prog.set_int("u_quality", tier)
     for prog in (assets.marker, assets.ring, assets.decal):
         prog.set_float("u_time", t)
     assets.droplet.set_vec("u_viewPos", view_pos)
@@ -221,5 +234,4 @@ def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: It
     if extra_transparent:
         extra_transparent()
     rl.rl_enable_depth_mask()
-    rl.end_blend_mode()
     rl.end_mode_3d()

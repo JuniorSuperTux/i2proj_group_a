@@ -69,6 +69,7 @@ class Markers:
 class BoardView:
     def __init__(self, env: Env = Env.SEA) -> None:
         self.env = env
+        self.quality_tier = 2
         self.visuals: list[PieceVisual] = []
         self.debris = DebrisSystem(env)
         self.splash = SplashSystem(env)
@@ -120,13 +121,6 @@ class BoardView:
     def busy(self) -> bool:
         return self._active is not None or bool(self._pending_records) or bool(self.splash.fallers)
 
-    def _finish_active(self) -> None:
-        if self._active is None:
-            return
-        v, rec = self._active
-        v.anim_t = v.anim_dur
-        self._step_anim(v, rec, 0.0)
-
     def _start(self, rec: MoveRecord, drop=None) -> None:
         mover = self.visual_at(rec.move.src)
         if mover is None:
@@ -172,7 +166,8 @@ class BoardView:
             dx, dz = b[0] - a[0], b[2] - a[2]
             L = math.hypot(dx, dz) or 1.0
             loser = v.victim if rec.captured is not None else v
-            self.debris.shatter(loser.pos, (dx / L * 3.0, 0.0, dz / L * 3.0), loser.piece.side)
+            self.debris.shatter(loser.pos, (dx / L * 3.0, 0.0, dz / L * 3.0), loser.piece.side,
+                                quality_tier=self.quality_tier)
             if rec.captured is not None:
                 self.visuals.remove(v.victim)
             self.events.append(("impact", rec))
@@ -285,62 +280,67 @@ class BoardView:
 
     def draw_opaque(self, assets) -> None:
         r = config.PIECE_RADIUS
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
         discs = [
             (v.pos[0], v.pos[1] + v.lift, v.pos[2], r if v.piece.side is Side.RED else -r)
             for v in self.visuals
         ]
         mk = self.markers
         lc, pc = mk.local_color, mk.peer_color
-        pulse = 0.72 + 0.28 * math.sin(self.time * 4.5)
         emitters: list[tuple[tuple[float, float, float, float], tuple[float, float, float, float]]] = []
-
-        for v in self.visuals:
-            if v.glow > 0.02 or v.flash > 0.02:
-                str_g = max(v.glow * pulse * 1.45, v.flash * 1.8)
-                emitters.append((
-                    (v.pos[0], v.pos[1] + v.lift + H * 0.55, v.pos[2], 0.44),
-                    (lc[0], lc[1], lc[2], str_g),
-                ))
-        if mk.peer_selected:
-            px, pz = layout.world_xz(*mk.peer_selected)
-            emitters.append((
-                (px, layout.BOARD_TOP + H * 0.65, pz, 0.44),
-                (pc[0], pc[1], pc[2], 1.15 * pulse),
-            ))
-        if mk.landing is not None and not mk.landing_return:
-            lx, lz = layout.world_xz(*mk.landing)
-            emitters.append((
-                (lx, layout.BOARD_TOP + 0.06, lz, 0.34),
-                (lc[0], lc[1], lc[2], 1.40 * pulse),
-            ))
-        for sq in mk.captures:
-            cx, cz = layout.world_xz(*sq)
-            emitters.append((
-                (cx, layout.BOARD_TOP + 0.08, cz, 0.36),
-                (1.0, 0.20, 0.28, 1.35 * pulse),
-            ))
-        if mk.check:
-            kx, kz = layout.world_xz(*mk.check)
-            emitters.append((
-                (kx, layout.BOARD_TOP + 0.08, kz, 0.38),
-                (1.0, 0.14, 0.22, 1.50 * pulse),
-            ))
-        if mk.duel_target:
-            dx, dz = layout.world_xz(*mk.duel_target)
-            emitters.append((
-                (dx, layout.BOARD_TOP + 0.10, dz, 0.38),
-                (1.0, 0.14, 0.22, 1.45 * pulse),
-            ))
-        for sq in mk.moves:
-            mx, mz = layout.world_xz(*sq)
-            emitters.append((
-                (mx, layout.BOARD_TOP + 0.035, mz, 0.16),
-                (lc[0], lc[1], lc[2], 1.30 * pulse),
-            ))
-
         fade_alpha, duel_sqs = self._intro_state()
-        assets.set_sdf_scene(discs=[] if fade_alpha <= 0.02 else discs,
-                             emitters=[] if duel_sqs is not None else emitters)
+
+        if getattr(assets, "ray_tracing", False) and duel_sqs is None:
+            pulse = 0.72 + 0.28 * math.sin(self.time * 4.5)
+            emit_cap = (12, 18, 32, 32)[tier]
+            for v in self.visuals:
+                if v.glow > 0.02 or v.flash > 0.02:
+                    str_g = max(v.glow * pulse * 1.45, v.flash * 1.8)
+                    emitters.append((
+                        (v.pos[0], v.pos[1] + v.lift + H * 0.55, v.pos[2], 0.44),
+                        (lc[0], lc[1], lc[2], str_g),
+                    ))
+            if mk.peer_selected:
+                px, pz = layout.world_xz(*mk.peer_selected)
+                emitters.append((
+                    (px, layout.BOARD_TOP + H * 0.65, pz, 0.44),
+                    (pc[0], pc[1], pc[2], 1.15 * pulse),
+                ))
+            if mk.landing is not None and not mk.landing_return:
+                lx, lz = layout.world_xz(*mk.landing)
+                emitters.append((
+                    (lx, layout.BOARD_TOP + 0.06, lz, 0.34),
+                    (lc[0], lc[1], lc[2], 1.40 * pulse),
+                ))
+            for sq in mk.captures:
+                cx, cz = layout.world_xz(*sq)
+                emitters.append((
+                    (cx, layout.BOARD_TOP + 0.08, cz, 0.36),
+                    (1.0, 0.20, 0.28, 1.35 * pulse),
+                ))
+            if mk.check:
+                kx, kz = layout.world_xz(*mk.check)
+                emitters.append((
+                    (kx, layout.BOARD_TOP + 0.08, kz, 0.38),
+                    (1.0, 0.14, 0.22, 1.50 * pulse),
+                ))
+            if mk.duel_target:
+                dx, dz = layout.world_xz(*mk.duel_target)
+                emitters.append((
+                    (dx, layout.BOARD_TOP + 0.10, dz, 0.38),
+                    (1.0, 0.14, 0.22, 1.45 * pulse),
+                ))
+            for sq in mk.moves:
+                if len(emitters) >= emit_cap:
+                    break
+                mx, mz = layout.world_xz(*sq)
+                emitters.append((
+                    (mx, layout.BOARD_TOP + 0.035, mz, 0.16),
+                    (lc[0], lc[1], lc[2], 1.30 * pulse),
+                ))
+            emitters = emitters[:emit_cap]
+
+        assets.set_sdf_scene(discs=[] if fade_alpha <= 0.02 else discs, emitters=emitters)
         w = assets.wood
         ident = rl.matrix_identity()
         w.set_float("u_overlayEmissive", 0.30)
@@ -372,6 +372,7 @@ class BoardView:
                 w.set_float("u_alpha", 1.0)
 
         if duel_sqs is not None:
+            w.set_float("u_boardFocusStrength", 0.0)
             p = float(self.duel_intro["progress"])
             charge = p * p
             for v in self.visuals:

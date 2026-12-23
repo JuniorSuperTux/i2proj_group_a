@@ -38,6 +38,7 @@ from ..ui.widgets import (
     C,
     TextButton,
     _ui_sfx,
+    blit_preview_rt,
     draw_aero_panel,
     draw_piece_disc_badge,
     ellipsize,
@@ -45,6 +46,7 @@ from ..ui.widgets import (
     glow_line,
     glow_text,
     measure,
+    panel_roundness,
     text,
     ui_scale,
     wrap_text,
@@ -305,6 +307,10 @@ class FightersScene(BackdropScene):
         self.app.go_menu()
 
     def handle_escape(self) -> bool:
+        if self.page == 1:
+            _ui_sfx("ui_click")
+            self._set_page(0)
+            return True
         _ui_sfx("menu_boom")
         self.back()
         return True
@@ -392,7 +398,6 @@ class FightersScene(BackdropScene):
         return w, h, sc, arrow_rect, top_rect, col_rects, vp_rects
 
     def prepare_world(self) -> None:
-        super().prepare_world()
         ca = self._get_combat_assets()
         if self.slide_pos < 0.999:
             _, _, _, _, _, vp, _, _, _, _, _ = self._layout_page1()
@@ -402,6 +407,8 @@ class FightersScene(BackdropScene):
             _, _, _, _, _, _, vps = self._layout_page2()
             self.showcase.ensure_kind(self.current_kind, self.app.assets, ca)
             self.showcase.render_3d(self.app.assets, self.app.time, int(vps[0].width), int(vps[0].height))
+        # Render backdrop shadow pass AFTER offscreen character/lane previews so the shared shadow map stays valid
+        super().prepare_world()
 
     def update(self, dt: float) -> None:
         super().update(dt)
@@ -865,26 +872,12 @@ class FightersScene(BackdropScene):
                 stitle = ellipsize(hf, stitle, tsz, inner_w, 0.9)
             text(hf, stitle, cr.x + 12.0 * sc, cr.y + 34.0 * sc, tsz, C(config.TEXT), spacing=0.9)
 
-            # Live 3D Showcase Viewport (supersampled + FXAA 3.11 + clamped scissor rect)
+            # Live 3D Showcase Viewport (supersampled + optional FXAA + rounded clip)
+            vp_rad = 8.0 * sc
             if i < len(lanes):
                 lane = lanes[i]
                 if lane.rt is not None:
-                    rw, rh = lane.rt_size
-                    fxaa_sh = getattr(self.app.assets, "fxaa", None)
-                    use_fxaa = fxaa_sh is not None and fxaa_sh.valid
-                    if use_fxaa:
-                        fxaa_sh.set_vec("u_resolution", (float(rw), float(rh)))
-                        rl.begin_shader_mode(fxaa_sh.shader)
-                    rl.draw_texture_pro(
-                        lane.rt.texture,
-                        rl.Rectangle(0, 0, float(rw), -float(rh)),
-                        vp,
-                        rl.Vector2(0, 0),
-                        0.0,
-                        rl.WHITE,
-                    )
-                    if use_fxaa:
-                        rl.end_shader_mode()
+                    blit_preview_rt(lane.rt, lane.rt_size, vp, self.app, radius_px=vp_rad)
                     sx0 = max(0, int(vp.x))
                     sx1 = min(scr_w, int(vp.x + vp.width))
                     if sx1 > sx0:
@@ -921,14 +914,15 @@ class FightersScene(BackdropScene):
                             text(hf, tl, hx + hud_w, bar.y + 12.0 * sc + ti * 16.0 * sc,
                                  10.0 * sc, C(tc), spacing=0.8, shadow=False, align="right")
 
+                        vpw, vph = max(1, int(vp.width)), max(1, int(vp.height))
                         for pop in lane.dmg_pops:
-                            spos = rl.get_world_to_screen_ex(rl.Vector3(pop[0], pop[1], pop[2]), lane.cam, rw, rh)
+                            spos = rl.get_world_to_screen_ex(rl.Vector3(pop[0], pop[1], pop[2]), lane.cam, vpw, vph)
                             text(hf, f"-{pop[3]}", vp.x + spos.x, vp.y + spos.y - pop[5] * sc,
                                  18.0 * sc, C(bcol, pop[4]), spacing=1.0, align="center")
 
                         rl.end_scissor_mode()
 
-            rl.draw_rectangle_rounded_lines_ex(vp, 0.03, 6, 1.4, C(bcol, 0.75))
+            rl.draw_rectangle_rounded_lines_ex(vp, panel_roundness(vp, vp_rad), 12, 1.4, C(bcol, 0.75))
 
             foot_y = vp.y + vp.height + 10.0 * sc
             foot_bot = cr.y + cr.height - 10.0 * sc

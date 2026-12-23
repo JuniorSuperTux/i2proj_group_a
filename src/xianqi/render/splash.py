@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import pyray as rl
 
+from ..combat.audio import sfx
 from ..game.pieces import Piece, Side
 from . import layout
 from .environment import Env
@@ -89,6 +90,7 @@ class Puff:
 class SplashSystem:
     def __init__(self, env: Env = Env.SEA) -> None:
         self.env = env
+        self.quality_tier: int = 2
         self.fallers: list[Faller] = []
         self.droplets: list[Droplet] = []
         self.ripples: list[Ripple] = []
@@ -127,18 +129,25 @@ class SplashSystem:
     def splash(self, x: float, z: float, strength: float = 1.0) -> None:
         self.impact(x, z, strength)
 
+    def _q_scale(self) -> float:
+        return (0.45, 0.70, 0.90, 1.00)[max(0, min(3, int(self.quality_tier)))]
+
     def _splash_sea(self, x, z, strength) -> None:
         r = self.rng
         y = self.level
-        for _ in range(int(r.randint(24, 36) * strength)):
-            if len(self.droplets) >= MAX_DROPLETS:
+        qs = self._q_scale()
+        max_d = max(60, int(MAX_DROPLETS * qs))
+        for _ in range(max(6, int(r.randint(24, 36) * strength * qs))):
+            if len(self.droplets) >= max_d:
                 break
             a = r.uniform(0, 2 * math.pi)
             out = r.uniform(0.6, 2.6) * strength
             self.droplets.append(Droplet(pos=[x + math.cos(a) * 0.15, y + 0.02, z + math.sin(a) * 0.15],
                                          vel=[math.cos(a) * out, r.uniform(2.2, 5.5) * strength, math.sin(a) * out],
                                          size=r.uniform(0.025, 0.06), life=r.uniform(1.0, 2.0)))
-        for _ in range(int(10 * strength)):
+        for _ in range(max(3, int(10 * strength * qs))):
+            if len(self.droplets) >= max_d:
+                break
             self.droplets.append(Droplet(pos=[x, y + 0.05, z],
                                          vel=[r.uniform(-0.4, 0.4), r.uniform(4.5, 7.0) * strength, r.uniform(-0.4, 0.4)],
                                          size=r.uniform(0.02, 0.04), life=1.6))
@@ -148,8 +157,12 @@ class SplashSystem:
     def _burst_clouds(self, x, z, strength) -> None:
         r = self.rng
         y = self.level + 0.3
-        n = r.randint(14, 20)
+        qs = self._q_scale()
+        max_p = max(32, int(MAX_PUFFS * qs))
+        n = max(6, int(r.randint(14, 20) * qs))
         for i in range(n):
+            if len(self.puffs) >= max_p:
+                break
             a = 2 * math.pi * i / n + r.uniform(-0.2, 0.2)
             out = r.uniform(1.0, 2.4)
             life = r.uniform(1.4, 2.2)
@@ -157,7 +170,9 @@ class SplashSystem:
                                    vel=[math.cos(a) * out, r.uniform(0.3, 1.2), math.sin(a) * out],
                                    size=r.uniform(0.7, 1.2), grow=r.uniform(1.0, 1.8), life=life, max_life=life,
                                    color=(255, 255, 255, 235)))
-        for _ in range(6):  # puffs dragged up through the hole
+        for _ in range(max(2, int(6 * qs))):  # puffs dragged up through the hole
+            if len(self.puffs) >= max_p:
+                break
             life = r.uniform(1.0, 1.6)
             self.puffs.append(Puff(pos=[x + r.uniform(-0.3, 0.3), y, z + r.uniform(-0.3, 0.3)],
                                    vel=[r.uniform(-0.3, 0.3), r.uniform(1.5, 2.6), r.uniform(-0.3, 0.3)],
@@ -169,15 +184,20 @@ class SplashSystem:
     def _flare_lava(self, x, z, strength) -> None:
         r = self.rng
         y = self.level
-        for _ in range(int(r.randint(20, 30) * strength)):
-            if len(self.droplets) >= MAX_DROPLETS:
+        qs = self._q_scale()
+        max_d = max(60, int(MAX_DROPLETS * qs))
+        max_p = max(32, int(MAX_PUFFS * qs))
+        for _ in range(max(6, int(r.randint(20, 30) * strength * qs))):
+            if len(self.droplets) >= max_d:
                 break
             a = r.uniform(0, 2 * math.pi)
             out = r.uniform(0.4, 2.0)
             self.droplets.append(Droplet(pos=[x, y + 0.05, z],
                                          vel=[math.cos(a) * out, r.uniform(2.5, 6.0), math.sin(a) * out],
                                          size=r.uniform(0.02, 0.05), life=r.uniform(0.9, 1.8), ember=True))
-        for _ in range(r.randint(8, 12)):
+        for _ in range(max(3, int(r.randint(8, 12) * qs))):
+            if len(self.puffs) >= max_p:
+                break
             life = r.uniform(2.0, 3.2)
             self.puffs.append(Puff(pos=[x + r.uniform(-0.3, 0.3), y + 0.2, z + r.uniform(-0.3, 0.3)],
                                    vel=[r.uniform(-0.25, 0.25), r.uniform(0.6, 1.3), r.uniform(-0.25, 0.25)],
@@ -202,7 +222,6 @@ class SplashSystem:
                 if f.pos[1] <= level + 0.05:
                     f.splashed = True
                     self.impact(f.pos[0], f.pos[2], min(1.3, 0.7 + abs(f.vel[1]) * 0.08))
-                    from ..combat.audio import sfx                 # (31) the battlefield answers
                     if env is Env.SEA:
                         sfx("splash", 0.8 + 0.2 * random.random())
                         f.sounds = 1
@@ -219,7 +238,6 @@ class SplashSystem:
             else:
                 f.under += dt
                 if env is Env.SEA and 0 < f.sounds < 3:
-                    from ..combat.audio import sfx
                     if f.sounds == 1 and f.under > 0.16:
                         sfx("plop", 0.5 + 0.4 * random.random())   # (34) droplets falling back
                         f.sounds = 2

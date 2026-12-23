@@ -31,6 +31,7 @@ uniform float u_causticStrength;
 uniform float u_boardRimStrength; // >0: subtle Red crimson-gold / Black cyan-jade territory rim glow
 uniform float u_boardFocusStrength; // >0: overhead hero spotlight focus illuminating the chessboard plateaus & pieces
 uniform int u_hdrMode;
+uniform int u_quality;
 uniform vec3 u_viewPos;
 uniform vec3 u_tintColor;        // red lacquer / dark walnut tint
 uniform vec2 u_uvScale;
@@ -88,6 +89,17 @@ float ign(vec2 p) {
 }
 
 float CalculateShadowPCF(vec3 projCoords, float bias, vec2 texelSize) {
+    if (u_quality <= 0) {
+        return projCoords.z - bias > texture(u_shadowMap, projCoords.xy).r ? 1.0 : 0.0;
+    }
+    if (u_quality == 1) {
+        float s = 0.0;
+        s += projCoords.z - bias > texture(u_shadowMap, projCoords.xy + vec2(-0.5, -0.5) * texelSize).r ? 1.0 : 0.0;
+        s += projCoords.z - bias > texture(u_shadowMap, projCoords.xy + vec2( 0.5, -0.5) * texelSize).r ? 1.0 : 0.0;
+        s += projCoords.z - bias > texture(u_shadowMap, projCoords.xy + vec2(-0.5,  0.5) * texelSize).r ? 1.0 : 0.0;
+        s += projCoords.z - bias > texture(u_shadowMap, projCoords.xy + vec2( 0.5,  0.5) * texelSize).r ? 1.0 : 0.0;
+        return s * 0.25;
+    }
     float shadow = 0.0;
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
@@ -108,13 +120,23 @@ float CalculateShadow(vec4 fragPosLS, vec3 N, vec3 L) {
     float bias = max(0.0012 * (1.0 - dot(N, L)), 0.00035);
     vec2 texelSize = 1.0 / vec2(textureSize(u_shadowMap, 0));
 
-    if (u_rayTracing == 0) {
+    if (u_rayTracing == 0 || u_quality < 2) {
         return CalculateShadowPCF(projCoords, bias, texelSize);
     }
 
     float ang = ign(gl_FragCoord.xy) * 6.2831853;
     float ca = cos(ang), sa = sin(ang);
     mat2 rot = mat2(ca, -sa, sa, ca);
+
+    if (u_quality == 2) {
+        float shadow = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            vec2 off = rot * POISSON[i * 2] * texelSize * 1.45;
+            float pcfDepth = texture(u_shadowMap, projCoords.xy + off).r;
+            shadow += currentDepth - bias > pcfDepth ? 1.0 : 0.0;
+        }
+        return shadow * 0.25;
+    }
 
     float blockerSum = 0.0;
     int blockers = 0;
@@ -356,20 +378,25 @@ vec3 _shallowRippleLayer(vec2 p, float t, float rate, float seedOff) {
 }
 
 vec3 evaluateBoardPuddleRipples(vec2 worldXZ, float t) {
-    // 3 irrationally rotated fine layers -> natural super-shallow puddle capillary rings proportional to board squares
+    // 1..3 irrationally rotated fine layers scaled by u_quality
     const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
     const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
     const mat2 R3 = mat2( 0.6428,  0.7660, -0.7660,  0.6428);
 
     vec3 l1 = _shallowRippleLayer(R1 * worldXZ * 1.48, t, 1.05, 11.7);
-    vec3 l2 = _shallowRippleLayer(R2 * worldXZ * 2.28, t, 1.32, 37.3);
-    vec3 l3 = _shallowRippleLayer(R3 * worldXZ * 3.35, t, 1.62, 73.9);
-
-    vec2 g1 = transpose(R1) * l1.xy * 1.00;
-    vec2 g2 = transpose(R2) * l2.xy * 0.82;
-    vec2 g3 = transpose(R3) * l3.xy * 0.58;
-    float en = l1.z * 0.95 + l2.z * 0.75 + l3.z * 0.50;
-    return vec3(g1 + g2 + g3, clamp(en, 0.0, 1.6));
+    vec2 grad = transpose(R1) * l1.xy * 1.00;
+    float en = l1.z * 0.95;
+    if (u_quality >= 1) {
+        vec3 l2 = _shallowRippleLayer(R2 * worldXZ * 2.28, t, 1.32, 37.3);
+        grad += transpose(R2) * l2.xy * 0.82;
+        en += l2.z * 0.75;
+    }
+    if (u_quality >= 2) {
+        vec3 l3 = _shallowRippleLayer(R3 * worldXZ * 3.35, t, 1.62, 73.9);
+        grad += transpose(R3) * l3.xy * 0.58;
+        en += l3.z * 0.50;
+    }
+    return vec3(grad, clamp(en, 0.0, 1.6));
 }
 
 void main() {
@@ -593,7 +620,7 @@ void main() {
 
             // Fast analytic soft piece shadow cast inward across the board away from the corner lantern
             float lOcc = 1.0;
-            if (onBoardTop && u_discCount > 0 && att > 0.03) {
+            if (u_quality > 0 && onBoardTop && u_discCount > 0 && att > 0.03) {
                 vec2 seg = lpos.xz - fragPosition.xz;
                 float segLen = length(seg);
                 if (segLen > 0.35) {
@@ -761,5 +788,9 @@ void main() {
     // neon: the glyph replaces the lit wood with its own light, so reflections can't wash
     // the team colour out to pink / white
     lighting = mix(lighting, ov.rgb * u_neon, clamp(ov.a * topMask * step(0.001, u_neon), 0.0, 1.0));
+    if (u_hdrMode == 0) {
+        // Gentle SDR soft-shoulder above 0.75 so highlights stay vibrant without harsh clipping
+        lighting = lighting / (vec3(1.0) + max(lighting - vec3(0.75), vec3(0.0)) * 0.45);
+    }
     finalColor = vec4(lighting, u_alpha);
 }

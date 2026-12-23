@@ -66,6 +66,7 @@ _CJK_FONT = None
 _UI_FONT = None          # Press Start 2P: pixel font, drawn on whole pixels with an outline (21.3)
 _BODY_FONT = None        # Noto Sans Medium: clean readable prose & tooltips
 _HEADING_FONT = None     # Noto Serif Bold: carved martial-arts display & buttons
+_AERO_PANEL_SHADER = None
 OUTLINE_RGB = (6, 5, 10)
 
 # Tactile Wood-Lacquer + Frutiger Aero Translucent Glass palette
@@ -77,6 +78,11 @@ AERO_SHEEN = (224, 248, 255)
 # CJK glyphs in Noto Serif CJK have ~25% internal padding in the em-square.
 # Scale them up so they appear slightly larger than the adjacent Latin text.
 CJK_SCALE = 2.00
+
+
+def set_aero_panel_shader(prog) -> None:
+    global _AERO_PANEL_SHADER
+    _AERO_PANEL_SHADER = prog
 
 
 def set_cjk_font(font) -> None:
@@ -170,7 +176,7 @@ def _layout_runs(font, s: str, size: float, spacing: float) -> tuple[_TextSize, 
     cid = _CJK_FONT.texture.id if _CJK_FONT is not None else 0
     is_ui_px = _UI_FONT is not None and fid != 0 and fid == _UI_FONT.texture.id
     snap = is_ui_px or _is_default_bitmap(font)
-    key = (fid, cid, snap, s, size, spacing)
+    key = (fid, cid, snap, s, round(size, 2), round(spacing, 2))
     cached = _LAYOUT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -220,53 +226,32 @@ def _layout_runs(font, s: str, size: float, spacing: float) -> tuple[_TextSize, 
     return res
 
 
-def _draw_runs(groups: tuple, snap: bool, x: float, y: float, spacing: float, col: tuple[int, int, int, int]) -> None:
-    if not groups:
-        return
-    if snap:
-        x, y = round(x), round(y)
-    draw_fn = _DrawTextEx
-    for f, runs in groups:
-        for b, dx, dy, sz in runs:
-            draw_fn(f, b, (x + dx, y + dy), sz, spacing, col)
-
-
 def measure(font, text: str, size: float, spacing: float = 1.0):
     return _layout_runs(font, text, size, spacing)[0]
 
 
-def _draw_raw(font, s: str, x: float, y: float, size: float, spacing: float, color) -> None:
-    if not s:
-        return
-    _, snap, _, groups = _layout_runs(font, s, size, spacing)
-    if snap:
-        x, y = round(x), round(y)
-    col = _rgba_tuple(color)
-    draw_fn = _DrawTextEx
-    for f, runs in groups:
-        for b, dx, dy, sz in runs:
-            draw_fn(f, b, (x + dx, y + dy), sz, spacing, col)
-
-
-def _outline_px(font, size: float) -> int:
-    return max(1, round(_px(font, size) / 12.0))
-
-
-def outline(font, s: str, x: float, y: float, size: float, spacing: float = 1.0, alpha: float = 1.0) -> None:
-    """Dark border around text (21.3): 8 offset copies under the fill."""
-    if not s:
-        return
-    _, snap, px_size, groups = _layout_runs(font, s, size, spacing)
-    if snap:
-        x, y = round(x), round(y)
-    o = max(1, round(px_size / 12.0))
-    col = (*OUTLINE_RGB, int(235 * max(0.0, min(1.0, alpha))))
-    draw_fn = _DrawTextEx
-    for f, runs in groups:
-        for dx, dy in _OUTLINE_DIRS:
-            ox, oy = x + dx * o, y + dy * o
-            for b, rx, ry, sz in runs:
-                draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, col)
+def blit_preview_rt(rt, rt_size: tuple[int, int], dst: rl.Rectangle, app, radius_px: float = 0.0) -> None:
+    """Blit an offscreen 3D preview render texture with optional FXAA and rounded-corner clipping."""
+    rw, rh = rt_size
+    fxaa_sh = getattr(getattr(app, "assets", None), "fxaa", None)
+    use_fxaa = bool(getattr(app, "fxaa", True))
+    use_shader = fxaa_sh is not None and fxaa_sh.valid and (use_fxaa or radius_px > 0.0)
+    if use_shader:
+        fxaa_sh.set_vec("u_resolution", (float(rw), float(rh)))
+        fxaa_sh.set_int("u_fxaa", 1 if use_fxaa else 0)
+        fxaa_sh.set_vec("u_dstSize", (float(dst.width), float(dst.height)))
+        fxaa_sh.set_float("u_cornerRadius", float(max(0.0, radius_px)))
+        rl.begin_shader_mode(fxaa_sh.shader)
+    rl.draw_texture_pro(
+        rt.texture,
+        rl.Rectangle(0, 0, float(rw), -float(rh)),
+        dst,
+        rl.Vector2(0, 0),
+        0.0,
+        rl.WHITE,
+    )
+    if use_shader:
+        rl.end_shader_mode()
 
 
 def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 1.0, shadow: bool = True,
@@ -419,55 +404,7 @@ def draw_aero_panel(
         )
         _C.EndBlendMode()
 
-    # Main translucent body
-    rl.draw_rectangle_rounded(rect, roundness, 10, rl.Color(base[0], base[1], base[2], base_a))
-
-    # Frutiger Aero translucent aqua-ivory upper specular sheen:
-    # Compact controls (pills/selectors/buttons) use a crisp glossy dome; tall panels
-    # use a smooth vertical fade so there is never a hard horizontal mid-panel seam.
-    if rect.height <= 90.0:
-        sheen_h = max(3.0, rect.height * 0.44)
-        sheen_r = rl.Rectangle(rect.x + 2.0, rect.y + 1.5, max(1.0, rect.width - 4.0), sheen_h)
-        sheen_rnd = panel_roundness(sheen_r, max(2.0, rad_px - 2.0)) if radius_px is not None else min(0.5, roundness * 1.1)
-        rl.draw_rectangle_rounded(sheen_r, sheen_rnd, 8,
-                                  rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int((26 + 20 * glow) * alpha)))
-    else:
-        sheen_h = int(min(130.0, rect.height * 0.34))
-        pad_s = max(2, int(rad_px * 0.60))
-        rl.draw_rectangle_gradient_v(
-            int(rect.x + pad_s), int(rect.y + 2),
-            max(1, int(rect.width - pad_s * 2)), sheen_h,
-            rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int((34 + 18 * glow) * alpha)),
-            rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], 0),
-        )
-
-    # Crisp glass specular hairline near top edge (inset cleanly past corner curves)
-    line_pad = max(6.0, rad_px + 2.0)
-    if rect.width > line_pad * 2 + 4:
-        _C.DrawLineEx(
-            (rect.x + line_pad, rect.y + 2.0),
-            (rect.x + rect.width - line_pad, rect.y + 2.0),
-            1.0,
-            (238, 252, 255, int((62 + 45 * glow) * alpha)),
-        )
-
-    # Bottom subtle inner lacquer shadow (compact controls only; tall panels fade smoothly)
-    if rect.height <= 90.0:
-        bot_h = max(2.0, rect.height * 0.22)
-        bot_r = rl.Rectangle(rect.x + 2.0, rect.y + rect.height - bot_h - 1.0, max(1.0, rect.width - 4.0), bot_h)
-        bot_rnd = panel_roundness(bot_r, max(2.0, rad_px - 2.0)) if radius_px is not None else min(0.45, roundness)
-        rl.draw_rectangle_rounded(bot_r, bot_rnd, 6, rl.Color(4, 3, 5, int(72 * alpha)))
-    else:
-        bot_h = int(min(90.0, rect.height * 0.20))
-        pad_b = max(2, int(rad_px * 0.60))
-        rl.draw_rectangle_gradient_v(
-            int(rect.x + pad_b), int(rect.y + rect.height - bot_h - 2),
-            max(1, int(rect.width - pad_b * 2)), bot_h,
-            rl.Color(4, 3, 5, 0),
-            rl.Color(4, 3, 5, int(72 * alpha)),
-        )
-
-    # Carved brass / antique gold inlay outer border (blends toward accent on hover/active)
+    # Carved brass / antique gold inlay outer border color (blends toward accent on hover/active)
     if accent is not None and glow > 0.01:
         r = max(0, min(255, int(INLAY_BRASS[0] * (1.0 - glow) + accent[0] * glow)))
         g = max(0, min(255, int(INLAY_BRASS[1] * (1.0 - glow) + accent[1] * glow)))
@@ -476,7 +413,38 @@ def draw_aero_panel(
     else:
         r, g, b = INLAY_BRASS
         ba = max(0, min(255, int((118 + 80 * glow) * alpha)))
-    rl.draw_rectangle_rounded_lines_ex(rect, roundness, 10, max(1.0, border_thick), rl.Color(r, g, b, ba))
+
+    sh = _AERO_PANEL_SHADER
+    if sh is not None and sh.valid:
+        from ..render.gl import white_texture
+
+        is_compact = rect.height <= 90.0
+        sheen_a = ((26.0 + 20.0 * glow) if is_compact else (34.0 + 18.0 * glow)) * alpha / 255.0
+        top_a = (62.0 + 45.0 * glow) * alpha / 255.0
+        bot_a = 72.0 * alpha / 255.0
+        sh.set_vec("u_size", (float(rect.width), float(rect.height)))
+        sh.set_float("u_radius", float(rad_px))
+        sh.set_float("u_borderThick", float(max(1.0, border_thick)))
+        sh.set_vec("u_baseColor", (base[0] / 255.0, base[1] / 255.0, base[2] / 255.0, base_a / 255.0))
+        sh.set_vec("u_sheenColor", (AERO_SHEEN[0] / 255.0, AERO_SHEEN[1] / 255.0, AERO_SHEEN[2] / 255.0, sheen_a))
+        sh.set_vec("u_borderColor", (r / 255.0, g / 255.0, b / 255.0, ba / 255.0))
+        sh.set_float("u_botAlpha", float(bot_a))
+        sh.set_float("u_topLineAlpha", float(top_a))
+        sh.set_int("u_compact", 1 if is_compact else 0)
+        rl.begin_shader_mode(sh.shader)
+        rl.draw_texture_pro(
+            white_texture(),
+            rl.Rectangle(0, 0, 1, 1),
+            rect,
+            rl.Vector2(0, 0),
+            0.0,
+            rl.WHITE,
+        )
+        rl.end_shader_mode()
+    else:
+        # Fallback when shader is unavailable (e.g., before boot finishes or headless tests)
+        rl.draw_rectangle_rounded(rect, roundness, 10, rl.Color(base[0], base[1], base[2], base_a))
+        rl.draw_rectangle_rounded_lines_ex(rect, roundness, 10, max(1.0, border_thick), rl.Color(r, g, b, ba))
 
     if corners and rect.width >= 32 and rect.height >= 32:
         # Concentric curved brass corner brackets inset cleanly inside the rounded border

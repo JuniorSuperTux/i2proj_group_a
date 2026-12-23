@@ -9,6 +9,7 @@ uniform float u_time;
 uniform vec2 u_resolution;
 uniform vec3 u_glow;    // per-battlefield glow tint (12.1)
 uniform vec3 u_base;
+uniform int u_quality;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p) {
@@ -17,9 +18,13 @@ float noise(vec2 p) {
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
 }
 float fbm(vec2 p) {
+    int oct = (u_quality >= 3) ? 5 : ((u_quality == 2) ? 4 : ((u_quality == 1) ? 3 : 2));
     float v = 0.0, a = 0.5;
     mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
-    for (int i = 0; i < 5; ++i) { v += a * noise(p); p = r * p * 2.03 + 11.7; a *= 0.5; }
+    for (int i = 0; i < 5; ++i) {
+        if (i >= oct) break;
+        v += a * noise(p); p = r * p * 2.03 + 11.7; a *= 0.5;
+    }
     return v;
 }
 

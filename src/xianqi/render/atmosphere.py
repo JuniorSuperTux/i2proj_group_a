@@ -12,7 +12,7 @@ silhouetted in dramatic backlight during combat and the duel intro.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..game.arena import Arena
 from ..render.environment import Env
@@ -553,7 +553,6 @@ def apply_lightning_mood(
     f = max(0.0, min(1.0, float(flash)))
     if f <= 0.005:
         return base
-    from dataclasses import replace
 
     # Blazing electric storm-light surge dramatically lighting up the entire combat battlefield,
     # fighters, wet board, ocean & monuments while keeping storm-cloud contrast so the bolt pops!

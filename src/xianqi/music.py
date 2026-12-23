@@ -46,14 +46,6 @@ class Bgm:
         self._active_group: Optional[str] = None
         self._last_pick: dict[str, Optional[str]] = {"menu": None, "combat": None}
 
-    @property
-    def master(self) -> float:
-        return volume.state.music
-
-    @master.setter
-    def master(self, value: float) -> None:
-        volume.set_music(value)
-
     def _load(self) -> None:
         if not pr.is_audio_device_ready():
             return

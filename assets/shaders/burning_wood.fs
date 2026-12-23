@@ -14,6 +14,8 @@ uniform vec3 u_viewPos;
 uniform float u_time;
 uniform float u_heat;   // per-piece burn intensity variation (0.70..1.38)
 uniform float u_seed;   // per-piece procedural variation seed
+uniform int u_quality;
+uniform int u_hdrMode;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -33,10 +35,12 @@ float vnoise(vec2 p) {
 }
 
 float fbm4(vec2 p) {
+    int oct = (u_quality >= 2) ? 4 : ((u_quality == 1) ? 3 : 2);
     float v = 0.0;
     float a = 0.52;
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
     for (int i = 0; i < 4; ++i) {
+        if (i >= oct) break;
         v += a * vnoise(p);
         p = rot * p * 2.05 + vec2(5.1, 3.7);
         a *= 0.48;
@@ -100,6 +104,8 @@ void main() {
     vec3 rimGlow = colHotOrange * rim * (0.34 + 0.72 * edgeHeat) * u_heat;
 
     vec3 outCol = mix(litChar, emberCol, emberMask) + rimGlow;
-    outCol = outCol / (vec3(1.0) + outCol * 0.26);
+    if (u_hdrMode == 0) {
+        outCol = outCol / (vec3(1.0) + outCol * 0.26);
+    }
     finalColor = vec4(outCol, 1.0);
 }

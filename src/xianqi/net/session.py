@@ -64,15 +64,6 @@ class _Endpoint:
         except Exception:
             return -1
 
-    @property
-    def rtt_variance_ms(self) -> int:
-        if not self.connected:
-            return 0
-        try:
-            return int(self.peer.roundTripTimeVariance)
-        except Exception:
-            return 0
-
     def _maybe_ping(self) -> None:
         if not self.connected:
             return
@@ -251,13 +242,15 @@ class HostSession(_Endpoint):
                     continue
                 if msg["t"] == P.T.HELLO:
                     if msg.get("ver") != P.PROTOCOL_VERSION:
-                        self.send(P.reject(f"version mismatch (host v{P.PROTOCOL_VERSION})"))
-                        self.flush()
-                        self.peer.disconnect_later()
+                        self._reject_peer(ev.peer, f"version mismatch (host v{P.PROTOCOL_VERSION})")
+                        self.peer = None
+                        continue
+                    resume = msg.get("resume") if isinstance(msg.get("resume"), str) else ""
+                    if self.resume_token and not (resume and secrets.compare_digest(resume, self.resume_token)):
+                        self._reject_peer(ev.peer, "lobby full")
                         self.peer = None
                         continue
                     self.guest_name = P.clean_name(msg.get("name"))
-                    resume = msg.get("resume") if isinstance(msg.get("resume"), str) else ""
                     guest_side = 1 - int(self.host_side)
                     self.send(P.welcome(guest_side, self.name, resumed=bool(resume), env=self.env,
                                         piece_style=self.piece_style))
@@ -302,10 +295,6 @@ class ClientSession(_Endpoint):
         self.host = enet.Host(None, 1, P.CHANNELS, 0, 0)
         self.peer = self.host.connect(enet.Address(address.encode(), port), P.CHANNELS, 0)
 
-    @property
-    def connected(self) -> bool:  # type: ignore[override]
-        return self.peer is not None and self.peer.state == enet.PEER_STATE_CONNECTED
-
     def _fail(self, why: str) -> None:
         self.state = "failed"
         self.error = why
@@ -344,7 +333,11 @@ class ClientSession(_Endpoint):
                 if t == P.T.WELCOME:
                     self.state = "joined"
                     self.host_name = P.clean_name(msg.get("host_name"))
-                    self.side = int(msg.get("side", 1))
+                    try:
+                        side = int(msg.get("side", 1))
+                        self.side = side if side in (0, 1) else 1
+                    except (ValueError, TypeError):
+                        self.side = 1
                     if "env" in msg:
                         self.env = P.clean_env(msg.get("env"))
                     if "piece_style" in msg:

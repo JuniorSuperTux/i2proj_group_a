@@ -7,7 +7,7 @@ from raylib import rl as _C
 from .. import config
 from ..core.tween import damp
 from ..render.assets import INLAY_GOLD
-from .widgets import C, _ui_sfx, draw_aero_panel, get_heading_font, glow_line, measure, text, ui_scale
+from .widgets import C, _ui_sfx, draw_aero_panel, glow_line, measure, text, ui_scale
 
 
 def _clamp(v: float) -> float:

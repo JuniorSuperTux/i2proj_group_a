@@ -18,6 +18,8 @@ uniform float u_flash;         // 0..1 lock-in flash pulse as overhead text fini
 uniform vec3 u_coreColor;
 uniform vec3 u_glowColor;
 uniform vec3 u_accentColor;
+uniform int u_quality;
+uniform int u_hdrMode;
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -84,14 +86,16 @@ void main() {
 
     float auraInner = 0.0;
     float auraOuter = 0.0;
-    for (int i = 0; i < 8; ++i) {
+    int auraStep = (u_quality >= 2) ? 1 : 2;
+    float auraNorm = (u_quality >= 2) ? 0.125 : 0.25;
+    for (int i = 0; i < 8; i += auraStep) {
         float ang = float(i) * 0.78539816 + t * 0.28;
         vec2 dir = vec2(cos(ang), sin(ang));
         auraInner += sampleEmblem(sampleUv + dir * 0.015);
         auraOuter += sampleEmblem(sampleUv + dir * 0.036);
     }
-    auraInner /= 8.0;
-    auraOuter /= 8.0;
+    auraInner *= auraNorm;
+    auraOuter *= auraNorm;
 
     // Subtle rotating dashed outer halo ring just outside the emblem's concentric rings.
     float dashes = 0.40 + 0.60 * max(0.0, sin(angle * 12.0 - t * 1.6));
@@ -126,6 +130,9 @@ void main() {
                          + (shockRing + coreStar) * 0.85, 0.0, 1.0)
                    * circleMask * sideScale * u_alpha;
 
+    if (u_hdrMode == 0) {
+        rgb = rgb / (vec3(1.0) + max(rgb - vec3(0.80), vec3(0.0)) * 0.42);
+    }
     if (outAlpha < 0.005) discard;
     finalColor = vec4(rgb, outAlpha);
 }

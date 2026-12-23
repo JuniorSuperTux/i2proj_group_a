@@ -17,10 +17,12 @@ screenshots so the two sides can be compared.
 
 from __future__ import annotations
 
+import faulthandler
 import json
 import logging
 import math
 import os
+import sys
 
 from ..combat.fighter import Intent
 
@@ -57,6 +59,7 @@ def install(app, role: str, out_dir: str, port: int) -> None:
                "end_reason": link.match.end_reason if link else "", "log": st["log"]}
         with open(os.path.join(out_dir, f"{role}.json"), "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1)
+        faulthandler.cancel_dump_traceback_later()
         st["done"] = True
         app.quit_requested = True
 
@@ -178,9 +181,6 @@ def install(app, role: str, out_dir: str, port: int) -> None:
             note(f"guest prediction duel {n}: {d.stats}")
         if d.phase == "result" and 0.6 < st["phase_t"] and once(f"result{n}"):
             shot(f"duel{n}_result")
-
-    import faulthandler
-    import sys
 
     def hook(app_, dt):
         # Watchdog: if a frame stalls for > 4 s, dump every thread's stack (hang triage).

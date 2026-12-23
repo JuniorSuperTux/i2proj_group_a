@@ -26,7 +26,6 @@ from ..ui.widgets import (
     _ui_sfx,
     draw_aero_panel,
     fit_size,
-    get_heading_font,
     glow_line,
     glow_text,
     measure,
@@ -247,7 +246,7 @@ class MainMenuScene(BackdropScene):
             return True
         if self.confirm_quit:
             _ui_sfx("menu_boom")
-            self._confirm_quit()
+            self._cancel_quit()
             return True
         _ui_sfx("menu_boom")
         self.ask_quit()
@@ -397,7 +396,6 @@ class MainMenuScene(BackdropScene):
 
     def draw_ui(self) -> None:
         f = self.app.font
-        hf = get_heading_font()
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
 
