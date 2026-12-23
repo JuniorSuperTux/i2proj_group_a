@@ -189,6 +189,8 @@ class CombatAssets:
         self._clips: dict[str, dict[str, object]] = {family: {} for family in self.manifest["clips"]}
         self._clip_arrays = []
         self._clips_loaded = False
+        self._showcase_clips: dict[str, dict[str, tuple[object, dict]]] = {}
+        self._showcase_clip_arrays: list[tuple[object, int]] = []
         if not defer_clips:
             self.ensure_clips()
 
@@ -227,6 +229,22 @@ class CombatAssets:
 
     def clip_meta(self, family: str, name: str) -> dict:
         return self.manifest["clips"][family][name]
+
+    def showcase_clips(self, piece_key: str) -> dict[str, tuple[object, dict]]:
+        """Lazily load per-piece cinematic showcase clips (Anim_Intro, Anim_Idle)."""
+        cached = self._showcase_clips.get(piece_key)
+        if cached is not None:
+            return cached
+        table = self.manifest.get("showcase_clips", {}).get(piece_key, {})
+        loaded: dict[str, tuple[object, dict]] = {}
+        for name, meta in table.items():
+            cnt = ffi.new("int *")
+            arr = C.LoadModelAnimations(_p(meta["file"]), cnt)
+            if cnt[0] > 0:
+                self._showcase_clip_arrays.append((arr, cnt[0]))
+                loaded[name] = (arr[0], meta)
+        self._showcase_clips[piece_key] = loaded
+        return loaded
 
     def weapon_model(self, file: str):
         if file not in self._weapon_models:
@@ -463,6 +481,10 @@ class CombatAssets:
     def unload(self) -> None:
         for arr, n in self._clip_arrays:
             C.UnloadModelAnimations(arr, n)
+        for arr, n in self._showcase_clip_arrays:
+            C.UnloadModelAnimations(arr, n)
+        self._showcase_clip_arrays.clear()
+        self._showcase_clips.clear()
         for entry in self._char_models.values():
             m = entry["base_model"]
             for i in range(m.materialCount):
@@ -536,7 +558,8 @@ class BodyChain:
 
 
 class CharacterRig:
-    def __init__(self, assets: CombatAssets, kind: Kind, side: Side, piece_key: str) -> None:
+    def __init__(self, assets: CombatAssets, kind: Kind, side: Side, piece_key: str,
+                 stretch_weapons: bool = True) -> None:
         self.assets = assets
         self.kind = kind
         self.side = side
@@ -616,6 +639,7 @@ class CharacterRig:
         self.pose_hold_t = 0.0       # brief combat follow-through linger before easing back to Idle
         self.speed = 1.0
         self.frozen = False
+        self._custom_clips: dict[str, tuple[object, dict]] = {}
 
         self.hp_ratio = 1.0
         self.hit_flash = 0.0
@@ -634,7 +658,8 @@ class CharacterRig:
             # Melee reach x2.2 (CLAUDE.md 17.2): stretch socket blades along their
             # length (weapon-local +Z, grip at the origin) and thicken them a little.
             # (the Dragon's blade is plates on a cable drawn at real size - never stretched)
-            melee = meta["attach_bone"].startswith("WeaponSocket") and not meta.get("muzzle") and piece_key != "queen"
+            melee = (stretch_weapons and meta["attach_bone"].startswith("WeaponSocket")
+                     and not meta.get("muzzle") and piece_key != "queen")
             reach = (WEAPON_GIRTH, WEAPON_GIRTH, WEAPON_REACH) if melee else (1.0, 1.0, 1.0)
             if melee:
                 steps = [scale(reach)] + steps
@@ -1190,19 +1215,41 @@ class CharacterRig:
         self.clip_time = phase * self.clip_length()
         self.speed = speed
 
+    def register_custom_clip(self, name: str, anim, meta: dict) -> None:
+        self._custom_clips[name] = (anim, meta)
+
+    def use_showcase_clips(self) -> bool:
+        """Bind per-piece cinematic Anim_Intro and Anim_Idle clips to this rig."""
+        clips = self.assets.showcase_clips(self.piece_key)
+        for name, (anim, meta) in clips.items():
+            self._custom_clips[name] = (anim, meta)
+        return bool(clips)
+
+    def _clip_entry(self, clip: str) -> tuple[object, dict]:
+        custom = self._custom_clips.get(clip)
+        if custom is not None:
+            return custom
+        return self.assets.clips[self.family][clip], self.assets.clip_meta(self.family, clip)
+
+    def _clip_meta(self, clip: str) -> dict:
+        custom = self._custom_clips.get(clip)
+        if custom is not None:
+            return custom[1]
+        return self.assets.clip_meta(self.family, clip)
+
     def clip_length(self, clip: str | None = None) -> float:
-        meta = self.assets.clip_meta(self.family, clip or self.clip)
+        meta = self._clip_meta(clip or self.clip)
         return (meta["frames"] - 1) / meta["fps"]
 
     def clip_frame(self) -> float:
         return self.clip_time * self.assets.manifest["fps"]
 
     def clip_done(self) -> bool:
-        meta = self.assets.clip_meta(self.family, self.clip)
+        meta = self._clip_meta(self.clip)
         return not meta["loop"] and self.clip_time >= self.clip_length()
 
     def _frame_of(self, clip: str, t: float) -> float:
-        meta = self.assets.clip_meta(self.family, clip)
+        meta = self._clip_meta(clip)
         n = meta["frames"] - 1
         f = t * meta["fps"]
         return (f % n) if meta["loop"] else min(f, float(n))
@@ -1217,7 +1264,7 @@ class CharacterRig:
             else:
                 self.fade = min(1.0, self.fade + dt / max(1e-3, self.fade_sec))
         clips = self.assets.clips[self.family]
-        cur = clips[self.clip]
+        cur, _ = self._clip_entry(self.clip)
         legs_local = None
         if self.leg_w > 1e-3 and self.leg_clip in clips:
             if not self.frozen:
@@ -1227,7 +1274,7 @@ class CharacterRig:
             hip_inv = invert(transform_to_matrix(pose[self._hips_bone]))
             legs_local = [(b, compose(transform_to_matrix(pose[b]), hip_inv)) for b in self._legs]
         if self.prev_clip and self.fade < 1.0:
-            prev = clips[self.prev_clip]
+            prev, _ = self._clip_entry(self.prev_clip)
             # Cubic smoothstep blend feels much more natural & less robotic than raw linear fade
             f_blend = self.fade * self.fade * (3.0 - 2.0 * self.fade)
             C.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),

@@ -375,6 +375,8 @@ def draw_aero_panel(
     border_thick: float = 1.3,
 ) -> None:
     """Translucent lacquered-wood + Frutiger Aero glass plate with carved brass inlay rim."""
+    alpha = max(0.0, min(1.0, float(alpha)))
+    glow = max(0.0, min(1.0, float(glow)))
     if alpha <= 0.005 or rect.width < 2 or rect.height < 2:
         return
     base = AERO_GLASS if tint == "aqua" else WOOD_GLASS
@@ -437,13 +439,13 @@ def draw_aero_panel(
 
     # Carved brass / antique gold inlay outer border (blends toward accent on hover/active)
     if accent is not None and glow > 0.01:
-        r = int(INLAY_BRASS[0] * (1.0 - glow) + accent[0] * glow)
-        g = int(INLAY_BRASS[1] * (1.0 - glow) + accent[1] * glow)
-        b = int(INLAY_BRASS[2] * (1.0 - glow) + accent[2] * glow)
-        ba = int((135 + 115 * glow) * alpha)
+        r = max(0, min(255, int(INLAY_BRASS[0] * (1.0 - glow) + accent[0] * glow)))
+        g = max(0, min(255, int(INLAY_BRASS[1] * (1.0 - glow) + accent[1] * glow)))
+        b = max(0, min(255, int(INLAY_BRASS[2] * (1.0 - glow) + accent[2] * glow)))
+        ba = max(0, min(255, int((135 + 115 * glow) * alpha)))
     else:
         r, g, b = INLAY_BRASS
-        ba = int((118 + 80 * glow) * alpha)
+        ba = max(0, min(255, int((118 + 80 * glow) * alpha)))
     rl.draw_rectangle_rounded_lines_ex(rect, roundness, 8, max(1.0, border_thick), rl.Color(r, g, b, ba))
 
     if corners and rect.width >= 32 and rect.height >= 32:
@@ -471,6 +473,7 @@ def draw_slanted_panel(
     accent=config.RED_ACCENT,
 ) -> None:
     """Angled translucent wood-glass slate for Combat Pause (Layout B)."""
+    alpha = max(0.0, min(1.0, float(alpha)))
     if alpha <= 0.005:
         return
     p_tl = rl.Vector2(x, y)

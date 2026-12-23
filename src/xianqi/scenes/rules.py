@@ -271,6 +271,10 @@ class RulesScene(BackdropScene):
 
         self.arena_kind = Arena.IMPERIAL_PALACE
         self.arena_env = app.env
+        self.hover_arena: Arena | None = None
+        self._last_hover_arena: Arena | None = None
+        self.arena_btn_hover: dict[Arena, float] = {ar: 0.0 for ar in ARENA_LIST}
+        self._pointing_cursor = False
         self.preview = ArenaOrbitPreview()
         self._vp_rect = rl.Rectangle(0, 0, 400, 300)
         self._board_rect = rl.Rectangle(0, 0, 200, 220)
@@ -288,6 +292,9 @@ class RulesScene(BackdropScene):
 
     def exit(self) -> None:
         super().exit()
+        if self._pointing_cursor:
+            rl.set_mouse_cursor(rl.MOUSE_CURSOR_DEFAULT)
+            self._pointing_cursor = False
         self.preview.unload()
 
     def back(self) -> None:
@@ -321,8 +328,8 @@ class RulesScene(BackdropScene):
         vp = rl.Rectangle(stage.x + left_w + gap, stage.y, max(140.0, stage.width - left_w - gap), stage.height)
 
         # Give the 9x10 capture-zone chessboard maximum room above the 3 compact arena selectors
-        top_pad = 48.0 * sc
-        btns_h = 3 * (34.0 * sc) + 2 * (7.0 * sc) + 28.0 * sc
+        top_pad = 64.0 * sc
+        btns_h = 3 * (36.0 * sc) + 2 * (7.0 * sc) + 24.0 * sc
         avail_h = max(120.0, stage.height - top_pad - btns_h)
         bw = min(left_w - 28.0 * sc, avail_h / board_height(1.0))
         bh = board_height(bw)
@@ -376,10 +383,29 @@ class RulesScene(BackdropScene):
             _ui_sfx("ui_click")
             self.tab = (self.tab - 1) % len(self.TABS)
 
+        want_hand = False
         if self.tab == 0:
             _, board_rect, vp = self._compute_arena_rects(stage, sc)
             self._board_rect = board_rect
             self._vp_rect = vp
+
+            # Hover detection across both the 9x10 capture-zone board and the 3 arena buttons
+            sq_hover = pick_square(board_rect, mouse)
+            board_hover_ar = select_arena(*sq_hover) if sq_hover is not None else None
+            btn_hover_ar: Arena | None = None
+            for r, ar in self._arena_btn_rects:
+                is_hot = rl.check_collision_point_rec(mouse, r)
+                if is_hot:
+                    btn_hover_ar = ar
+                self.arena_btn_hover[ar] = damp(self.arena_btn_hover.get(ar, 0.0), 1.0 if is_hot else 0.0, 14.0, dt)
+            self.hover_arena = board_hover_ar or btn_hover_ar
+            if self.hover_arena is not None and self.hover_arena is not self._last_hover_arena:
+                _ui_sfx("ui_hover")
+            self._last_hover_arena = self.hover_arena
+
+            env_hover = any(rl.check_collision_point_rec(mouse, r) for r, _ev in self._env_pill_rects)
+            want_hand = self.hover_arena is not None or env_hover
+
             # Check env pill clicks BEFORE orbit drag so clicking SEA/SKY/LAVA doesn't drag the camera
             pill_clicked = False
             for r, ev in self._env_pill_rects:
@@ -392,26 +418,31 @@ class RulesScene(BackdropScene):
             if not pill_clicked:
                 self.preview.update(dt, vp, mouse)
             if clicked:
-                sq = pick_square(board_rect, mouse)
-                if sq is not None:
-                    new_ar = select_arena(*sq)
-                    if new_ar is not self.arena_kind:
-                        _ui_sfx("ui_click")
-                        self.arena_kind = new_ar
-                        self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
-                for r, ar in self._arena_btn_rects:
-                    if rl.check_collision_point_rec(mouse, r) and ar is not self.arena_kind:
-                        _ui_sfx("ui_click")
-                        self.arena_kind = ar
-                        self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
-                        break
+                if board_hover_ar is not None and board_hover_ar is not self.arena_kind:
+                    _ui_sfx("ui_click")
+                    self.arena_kind = board_hover_ar
+                    self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+                elif btn_hover_ar is not None and btn_hover_ar is not self.arena_kind:
+                    _ui_sfx("ui_click")
+                    self.arena_kind = btn_hover_ar
+                    self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
         elif self.tab == 2:
+            self.hover_arena = None
+            self._last_hover_arena = None
+            want_hand = any(rl.check_collision_point_rec(mouse, r) for r, _ev in self._bf_card_rects)
             if clicked:
                 for r, ev in self._bf_card_rects:
                     if rl.check_collision_point_rec(mouse, r) and ev is not self.app.env:
                         _ui_sfx("ui_click")
                         self.app.set_env(ev)
                         break
+        else:
+            self.hover_arena = None
+            self._last_hover_arena = None
+
+        if want_hand != self._pointing_cursor:
+            rl.set_mouse_cursor(rl.MOUSE_CURSOR_POINTING_HAND if want_hand else rl.MOUSE_CURSOR_DEFAULT)
+            self._pointing_cursor = want_hand
 
         self.back_btn.update(self.app.font, dt, mouse, clicked)
 
@@ -470,28 +501,50 @@ class RulesScene(BackdropScene):
         # Left panel: interactive 9x10 arena zone map
         draw_aero_panel(left_panel, alpha=0.88, accent=INLAY_BRASS, tint="wood", roundness=0.05)
         cz_sz = fit_size(hf, "CAPTURE ZONES", 17 * sc, left_panel.width - 24 * sc, 1.5)
-        text(hf, "CAPTURE ZONES", left_panel.x + left_panel.width * 0.5, left_panel.y + 16 * sc,
+        text(hf, "CAPTURE ZONES", left_panel.x + left_panel.width * 0.5, left_panel.y + 14 * sc,
              cz_sz, C(config.GOLD), spacing=1.5, align="center", shadow=False)
-        draw_mini_board(self.app.font, board_rect, None, arena_map=True, highlight_arena=self.arena_kind)
+        hint_str = "CLICK A ZONE TO PREVIEW"
+        hint_sz = fit_size(bf, hint_str, 10.5 * sc, left_panel.width - 24 * sc, 0.9)
+        text(bf, hint_str, left_panel.x + left_panel.width * 0.5, left_panel.y + 38 * sc,
+             hint_sz, C(config.CYAN_ACCENT, 0.92), spacing=0.9, align="center", shadow=False)
+        draw_mini_board(self.app.font, board_rect, None, arena_map=True,
+                        highlight_arena=self.arena_kind, hover_arena=self.hover_arena)
 
         self._arena_btn_rects = []
-        btn_h = 34 * sc
+        btn_h = 36 * sc
         btn_gap = 7 * sc
         btn_stack_h = len(ARENA_LIST) * btn_h + (len(ARENA_LIST) - 1) * btn_gap
-        btn_y = max(board_rect.y + board_rect.height + 14 * sc, left_panel.y + left_panel.height - btn_stack_h - 14 * sc)
+        btn_y = max(board_rect.y + board_rect.height + 12 * sc, left_panel.y + left_panel.height - btn_stack_h - 14 * sc)
         btn_w = left_panel.width - 28 * sc
         bx = left_panel.x + 14 * sc
         for i, ar in enumerate(ARENA_LIST):
             r = rl.Rectangle(bx, btn_y + i * (btn_h + btn_gap), btn_w, btn_h)
             self._arena_btn_rects.append((r, ar))
             active = ar is self.arena_kind
+            hov = max(self.arena_btn_hover.get(ar, 0.0), 0.75 if self.hover_arena is ar else 0.0)
             tint = ARENA_TINT[ar]
-            draw_aero_panel(r, alpha=0.95 if active else 0.55, accent=tint, tint="aqua" if active else "wood",
-                            roundness=0.25, glow=0.8 if active else 0.0)
-            sz = fit_size(hf, ar.title, 13.5 * sc, r.width - 16 * sc, 1.0)
-            tm = measure(hf, ar.title, sz, 1.0)
-            text(hf, ar.title, r.x + r.width * 0.5, r.y + (r.height - tm.y) * 0.48, sz,
-                 C(tint if active else config.TEXT_DIM), spacing=1.0, shadow=False, align="center")
+            draw_aero_panel(r, alpha=0.95 if active else (0.64 + 0.28 * hov), accent=tint,
+                            tint="aqua" if (active or hov > 0.25) else "wood",
+                            roundness=0.25, glow=0.85 if active else 0.55 * hov)
+            # Color-coded zone swatch on left so each button visually ties to its board zone
+            sw_s = max(9.0, 12.0 * sc)
+            sw_r = rl.Rectangle(r.x + 11.0 * sc, r.y + (r.height - sw_s) * 0.5, sw_s, sw_s)
+            rl.draw_rectangle_rounded(sw_r, 0.30, 4, C(tint, 0.92 if (active or hov > 0.2) else 0.65))
+            rl.draw_rectangle_rounded_lines_ex(sw_r, 0.30, 4, 1.0, C((255, 255, 255), 0.55 if active else 0.25))
+            # Title centered between swatch and right indicator
+            inner_x = sw_r.x + sw_r.width + 8.0 * sc
+            inner_w = max(60.0, (r.x + r.width - 24.0 * sc) - inner_x)
+            sz = fit_size(hf, ar.title, 13.0 * sc, inner_w, 0.95)
+            tm = measure(hf, ar.title, sz, 0.95)
+            text(hf, ar.title, inner_x, r.y + (r.height - tm.y) * 0.50, sz,
+                 C(tint if active else (config.TEXT if hov > 0.2 else config.TEXT_DIM)),
+                 spacing=0.95, shadow=False)
+            # Subtle clickable chevron on right
+            ch_col = C(tint if active else (config.TEXT if hov > 0.2 else config.TEXT_DIM), 0.95 if (active or hov > 0.2) else 0.45)
+            ch_sz = max(10.0, 12.0 * sc)
+            ch_m = measure(hf, ">", ch_sz, 0.5)
+            text(hf, ">", r.x + r.width - 12.0 * sc, r.y + (r.height - ch_m.y) * 0.50, ch_sz,
+                 ch_col, spacing=0.5, shadow=False, align="right")
 
         # Right viewport: live revolving 3D RenderTexture
         if self.preview.rt is not None:

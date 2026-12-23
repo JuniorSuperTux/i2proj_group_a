@@ -2590,5 +2590,119 @@
    "roughness": 0.4,
    "emissive": false
   }
+ },
+ "showcase_clips": {
+  "general": {
+   "Anim_Intro": {
+    "file": "anims/showcase/general/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/general/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  },
+  "advisor": {
+   "Anim_Intro": {
+    "file": "anims/showcase/advisor/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/advisor/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  },
+  "elephant": {
+   "Anim_Intro": {
+    "file": "anims/showcase/elephant/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/elephant/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  },
+  "horse": {
+   "Anim_Intro": {
+    "file": "anims/showcase/horse/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/horse/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  },
+  "chariot": {
+   "Anim_Intro": {
+    "file": "anims/showcase/chariot/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/chariot/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  },
+  "cannon": {
+   "Anim_Intro": {
+    "file": "anims/showcase/cannon/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/cannon/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  },
+  "soldier": {
+   "Anim_Intro": {
+    "file": "anims/showcase/soldier/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/soldier/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  },
+  "queen": {
+   "Anim_Intro": {
+    "file": "anims/showcase/queen/Anim_Intro.glb",
+    "frames": 181,
+    "fps": 60,
+    "loop": false
+   },
+   "Anim_Idle": {
+    "file": "anims/showcase/queen/Anim_Idle.glb",
+    "frames": 211,
+    "fps": 60,
+    "loop": true
+   }
+  }
  }
 }

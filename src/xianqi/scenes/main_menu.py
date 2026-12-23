@@ -356,7 +356,7 @@ class MainMenuScene(BackdropScene):
             return
 
         # Bottom-center world switcher pill
-        env_rect = rl.Rectangle(w * 0.5 - 105 * sc, h - 50 * sc, 210 * sc, 32 * sc)
+        env_rect = rl.Rectangle(w * 0.5 - 105 * sc, h - 54 * sc, 210 * sc, 36 * sc)
         env_hot = rl.check_collision_point_rec(mouse, env_rect)
         self.env_hover = damp(self.env_hover, 1.0 if env_hot else 0.0, 14.0, dt)
         if rl.is_key_pressed(rl.KEY_B) or (clicked and env_hot):
@@ -484,10 +484,10 @@ class MainMenuScene(BackdropScene):
             bar_a = menu_alpha * (1.0 - launch_u)
             if bar_a > 0.01:
                 text(f, f"v{__version__}", 32 * sc, h - 34 * sc, 12 * sc, C(config.TEXT_FAINT, bar_a), spacing=1)
-                pill = rl.Rectangle(w * 0.5 - 125 * sc, h - 54 * sc, 250 * sc, 36 * sc)
+                pill = rl.Rectangle(w * 0.5 - 105 * sc, h - 54 * sc, 210 * sc, 36 * sc)
                 draw_aero_panel(pill, alpha=bar_a * 0.9, accent=config.CYAN_ACCENT, tint="aqua",
                                 roundness=0.5, glow=self.env_hover * 0.8)
-                env_txt = f"< {self.app.env.title} >"
+                env_txt = self.app.env.title
                 em = measure(f, env_txt, 14 * sc, 1.0)
                 text(f, env_txt, w * 0.5, pill.y + (pill.height - em.y) * 0.5, 14 * sc,
                      C(config.TEXT, bar_a), spacing=1.0, shadow=False, align="center")

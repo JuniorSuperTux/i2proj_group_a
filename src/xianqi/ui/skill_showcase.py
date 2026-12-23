@@ -27,10 +27,10 @@ from ..combat.fighter import Fighter, Intent, State
 from ..combat.mathx import norm, sub
 from ..game.pieces import Kind, Side
 from ..render import layout
-from ..render.assets import INLAY_GOLD, _blend_separate, build_box
+from ..render.assets import INLAY_GOLD, SHADOW_SLOT, _blend_separate, build_box
 from ..render.characters import TEAM_RGB, CharacterRig, CombatAssets, FlashLight
 from ..render.combat_vfx import VFXSystem
-from ..render.gl import MeshData, render_to_texture
+from ..render.gl import MeshData, ShaderProgram, render_to_texture
 from ..render.skill_fx import SkillRenderer
 from ..render.world import draw_void, shadow_pass
 
@@ -330,10 +330,11 @@ class FlatShowcaseSlab:
         for mesh, _side in self.meshes:
             mesh.draw(assets.depth_mat, rl.matrix_identity())
 
-    def draw_opaque(self, assets) -> None:
+    def draw_opaque(self, assets, uniform_side: Optional[Side] = None) -> None:
         assets.wood.set_vec("u_uvScale", (2.0, 1.4))
         for mesh, side in self.meshes:
-            mesh.draw(self.materials[side], rl.matrix_identity())
+            mat = self.materials[uniform_side if uniform_side is not None else side]
+            mesh.draw(mat, rl.matrix_identity())
         assets.wood.set_vec("u_uvScale", (1.0, 1.0))
 
     def unload(self) -> None:
@@ -888,3 +889,253 @@ class ShowcaseManager:
                 self.slab.unload()
             self.slab = None
             self._owns_slab = False
+
+
+# -----------------------------------------------------------------------------
+# Character Profile 3D Stage (Page 1: Genshin-Style Transparent Backdrop Stage)
+# -----------------------------------------------------------------------------
+
+class TransparentShowcaseGround:
+    """Feathered shadow-catcher & luminous filigree ring fading seamlessly to alpha 0."""
+
+    def __init__(self) -> None:
+        d = MeshData()
+        hs = 3.0
+        d.face(
+            ((-hs, 0.0, -hs), (-hs, 0.0, hs), (hs, 0.0, hs), (hs, 0.0, -hs)),
+            (0.0, 1.0, 0.0),
+            ((0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)),
+        )
+        self.mesh = d.upload()
+        self.prog = ShaderProgram("lit.vs", "showcase_ground.fs")
+        self.prog.set_int("u_shadowMap", SHADOW_SLOT)
+        self.mat = rl.load_material_default()
+        self.mat.shader = self.prog.shader
+
+    def draw(self, assets, team_col, t: float) -> None:
+        self.prog.set_mat("u_lightVP", assets.light.light_vp)
+        self.prog.set_vec("u_teamColor", team_col)
+        self.prog.set_float("u_time", t)
+        rl.rl_disable_depth_mask()
+        self.mesh.draw(self.mat, rl.matrix_identity())
+        rl.rl_enable_depth_mask()
+
+    def unload(self) -> None:
+        self.mesh.unload()
+        self.prog.unload()
+
+
+class CharacterProfileShowcase:
+    """Seamless Genshin-style 3D stage playing each fighter's Anim_Intro -> Anim_Idle."""
+
+    def __init__(self) -> None:
+        self.current_kind: Optional[Kind] = None
+        self.side: Side = Side.RED
+        self.ground: Optional[TransparentShowcaseGround] = None
+        self._rigs: dict[tuple[Kind, Side], CharacterRig] = {}
+        self.rig: Optional[CharacterRig] = None
+        self.flash = FlashLight()
+        self.phase = "intro"          # "intro" | "idle"
+        self.orbit_yaw = 0.22         # heroic 3/4 front angle
+        self.sway_t = 0.0
+        self.user_orbited = False
+        self.rt: Optional[rl.RenderTexture2D] = None
+        self.rt_size = (0, 0)
+        self.cam = rl.Camera3D()
+        self.cam.position = rl.Vector3(1.1, 1.65, 5.0)
+        self.cam.target = rl.Vector3(0.0, 1.08, 0.0)
+        self.cam.up = rl.Vector3(0.0, 1.0, 0.0)
+        self.cam.fovy = 36.0
+        self.cam.projection = rl.CAMERA_PERSPECTIVE
+
+    def ensure_kind(self, kind: Kind, assets, ca: CombatAssets,
+                    side: Optional[Side] = None, replay: bool = False) -> None:
+        if self.ground is None:
+            self.ground = TransparentShowcaseGround()
+        want_side = self.side if side is None else side
+        changed = (self.current_kind != kind) or (self.side != want_side) or (self.rig is None)
+        self.current_kind = kind
+        self.side = want_side
+        key = (kind, want_side)
+        if key not in self._rigs:
+            rig = CharacterRig(ca, kind, want_side, data.PIECE_KEY[kind], stretch_weapons=False)
+            rig.use_showcase_clips()
+            rig.set_transform((0.0, 0.0, 0.0), 0.0)
+            self._rigs[key] = rig
+        self.rig = self._rigs[key]
+        if changed or replay:
+            self.replay_intro()
+
+    def replay_intro(self) -> None:
+        if self.rig is None:
+            return
+        rig = self.rig
+        rig.set_transform((0.0, 0.0, 0.0), 0.0)
+        rig.shatter = 0.0
+        rig.visible = True
+        rig.hit_flash = 0.0
+        rig.weapon_target = 1.0
+        rig.weapon_alpha = 1.0
+        rig.special_pose = False
+        rig.extend = 0.0
+        rig.ext_droop = 0.0
+        rig.roll = 0.0
+        rig.leg_w = 0.0
+        rig.prev_clip = None
+        rig.fade = 1.0
+        rig.pose_hold_t = 0.0
+        rig._sec_init = False
+        if "Anim_Intro" in rig._custom_clips:
+            rig.clip = "Anim_Intro"
+            rig.clip_time = 0.0
+            rig.speed = 1.0
+            self.phase = "intro"
+        else:
+            rig.clip = "Anim_Idle"
+            rig.clip_time = 0.0
+            rig.speed = 1.0
+            self.phase = "idle"
+        self.sway_t = 0.0
+        rig.update_pose(0.0)
+        rig.update_attachments(0.0)
+
+    def drag_orbit(self, dx_px: float) -> None:
+        self.orbit_yaw -= dx_px * 0.011
+        self.user_orbited = True
+
+    def reset_orbit(self) -> None:
+        self.orbit_yaw = 0.22
+        self.user_orbited = False
+        self.sway_t = 0.0
+
+    def update(self, dt: float) -> None:
+        if self.rig is None:
+            return
+        dt = min(dt, 1.0 / 20.0)
+        self.sway_t += dt
+        rig = self.rig
+        rig.set_transform((0.0, 0.0, 0.0), 0.0)
+        rig.update_pose(dt)
+        rig.update_attachments(dt)
+        if self.phase == "intro" and "Anim_Intro" in rig._custom_clips:
+            intro_len = rig.clip_length("Anim_Intro")
+            if rig.clip_time >= max(0.0, intro_len - 0.04) or rig.clip_done():
+                rig.play("Anim_Idle", restart=True, speed=1.0)
+                rig.fade_sec = 0.14
+                self.phase = "idle"
+
+    def _update_camera(self, w: int, h: int) -> None:
+        aspect = max(0.32, w / max(1.0, float(h)))
+        fovy_half = math.tan(math.radians(self.cam.fovy * 0.5))
+        dist_v = (3.15 * 0.5) / fovy_half
+        dist_h = (2.35 * 0.5) / max(0.14, fovy_half * aspect)
+        dist = max(4.55, min(8.4, max(dist_v, dist_h)))
+
+        sway = 0.0 if self.user_orbited else 0.14 * math.sin(self.sway_t * 0.52)
+        yaw = self.orbit_yaw + sway
+        target_y = 1.08
+        cam_y = 1.52 + (dist - 4.55) * 0.18
+        self.cam.target = rl.Vector3(0.0, target_y, 0.0)
+        self.cam.position = rl.Vector3(math.sin(yaw) * dist, cam_y, math.cos(yaw) * dist)
+
+    def ensure_rt(self, w: int, h: int) -> rl.RenderTexture2D:
+        w = max(64, int(w))
+        h = max(64, int(h))
+        if self.rt is None or self.rt_size != (w, h):
+            if self.rt is not None:
+                rl.unload_render_texture(self.rt)
+            self.rt = rl.load_render_texture(w, h)
+            self.rt_size = (w, h)
+        return self.rt
+
+    def _setup_overhead_light(self, assets, team_col) -> None:
+        """Crisp studio overhead key spotlight + soft cool/warm rim light for Genshin-style pop."""
+        light = assets.light
+        light.is_directional = False
+        light.color = (1.16, 1.09, 0.98)
+        light.sky_ambient = (0.24, 0.27, 0.35)
+        light.bounce = (0.20, 0.28, 0.36)
+        light.rim_color = (0.55 + 0.35 * team_col[0], 0.72 + 0.20 * team_col[1], 0.90 + 0.10 * team_col[2])
+        light.rim_strength = 0.62
+        light.sun_intensity = 1.15
+        # True overhead studio spotlight slightly forward-top so armor glints and cast shadow
+        # pools compactly right beneath the fighter inside the filigree ring
+        lpos = (0.30, 9.6, 0.78)
+        ltgt = (0.0, 0.55, 0.0)
+        dx, dy, dz = ltgt[0] - lpos[0], ltgt[1] - lpos[1], ltgt[2] - lpos[2]
+        inv_l = 1.0 / max(1e-5, math.sqrt(dx * dx + dy * dy + dz * dz))
+        light.pos = lpos
+        light.dir = (dx * inv_l, dy * inv_l, dz * inv_l)
+        light.sun_dir = (-light.dir[0], -light.dir[1], -light.dir[2])
+        light.view = rl.matrix_look_at(rl.Vector3(*lpos), rl.Vector3(*ltgt), rl.Vector3(0.0, 0.0, -1.0))
+        light.proj = rl.matrix_perspective(math.radians(46.0), 1.0, 2.0, 18.0)
+        light.light_vp = rl.matrix_multiply(light.view, light.proj)
+
+    def render_3d(self, assets, ca: CombatAssets, t: float, w: int, h: int) -> None:
+        if self.rig is None or self.ground is None:
+            return
+        self._update_camera(w, h)
+        rig = self.rig
+        team_col = TEAM_RGB[rig.side]
+
+        class _SoloLayer:
+            def draw_depth(self_, _assets):
+                rig.draw_depth()
+
+        self._setup_overhead_light(assets, team_col)
+        shadow_pass(assets, [_SoloLayer()])
+
+        rt = self.ensure_rt(w, h)
+        rl.begin_texture_mode(rt)
+        rl.clear_background(rl.BLANK)
+
+        cpos = self.cam.position
+        view_pos = (cpos.x, cpos.y, cpos.z)
+        assets.camera = self.cam
+
+        # Subtle overhead-front warm key fill + team rim
+        self.flash.pos = (0.9, 3.6, 2.4)
+        self.flash.color = (1.0, 0.94, 0.84)
+        self.flash.intensity = 0.65
+
+        gels = []
+        if rig.visible and rig.kind is not Kind.QUEEN:
+            px, py, pz = rig.position
+            gels.append(((px, py + 0.12, pz), (px, py + 1.68 * rig.scale, pz), team_col))
+
+        assets.set_sdf_scene(boxes=[], flash=self.flash, gels=gels)
+        ca.apply_frame(view_pos, t, self.flash, gels=gels)
+
+        rl.begin_mode_3d(self.cam)
+        assets.capture_camera(view_pos)
+        assets.light.bind()
+        from ..render.characters import bind_armor_env
+        bind_armor_env(assets, None, ca)
+
+        # Premultiplied-ready separate alpha blend so shadows, glow rings, and gel body
+        # composite cleanly onto the living backdrop with zero dark halo!
+        _blend_separate()
+        self.ground.draw(assets, team_col, t)
+        rig.draw(opp_gel=None)
+        rl.end_blend_mode()
+        rl.end_mode_3d()
+        rl.end_texture_mode()
+
+        # Restore backdrop spotlight & scene uniforms
+        assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
+        assets.set_calm_rects([])
+        assets.set_sdf_scene()
+
+    def unload(self) -> None:
+        if self.rt is not None:
+            rl.unload_render_texture(self.rt)
+            self.rt = None
+            self.rt_size = (0, 0)
+        for rig in self._rigs.values():
+            rig.unload()
+        self._rigs.clear()
+        self.rig = None
+        self.current_kind = None
+        if self.ground is not None:
+            self.ground.unload()
+            self.ground = None

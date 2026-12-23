@@ -1651,6 +1651,25 @@ class TestSolidRocksAndVisualOverhauls(unittest.TestCase):
                 self.assertTrue(reached, f"{rname} ({dname}) failed to reach summit {top_y} (pos={f.position}, state={f.state})")
                 self.assertAlmostEqual(f.position[1], top_y, places=2)
 
+    def test_showcase_intro_and_idle_clips_manifest(self):
+        import json
+        import os
+        from xianqi import config
+        from xianqi.battle import data
+
+        with open(os.path.join(config.ASSET_DIR, "models", "manifest.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        sc_clips = manifest.get("showcase_clips", {})
+        for kind, pkey in data.PIECE_KEY.items():
+            self.assertIn(pkey, sc_clips, f"missing showcase_clips entry for {kind}")
+            entry = sc_clips[pkey]
+            for cname, expect_loop in (("Anim_Intro", False), ("Anim_Idle", True)):
+                self.assertIn(cname, entry, f"{pkey} missing {cname}")
+                meta = entry[cname]
+                self.assertEqual(meta["loop"], expect_loop)
+                self.assertGreater(meta["frames"], 60)
+                self.assertTrue(os.path.exists(os.path.join(config.ASSET_DIR, meta["file"])), meta["file"])
+
 
 if __name__ == "__main__":
     unittest.main()
