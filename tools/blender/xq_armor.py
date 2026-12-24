@@ -649,226 +649,6 @@ def black_suit(wb, sleeve_end=0.67, pants_bot=0.36, tunic_bot=0.86):
         wb.add_bmesh(layered(p_, off, SUIT_THICK, FIT_SLACK * 0.5), CLOTH, follow_body(_leg_w(side)))
 
 
-def belt(wb, z=0.99, mat=LEATHER, buckle=SILVER, width=0.07, studs=SILVER):
-    g = wb.morph.girth * wb.morph.torso
-    b = layered(_band_sheet(z, width, g), LAYER["plate"] + 0.020, PLATE, 0.004)     # over the fauld lames
-    wb.add_bmesh(b, mat, follow_torso())
-    front = _on_surface((0, -0.2, z), LAYER["detail"] + 0.006)
-    wb.add_bmesh(_box(0.07, 0.022, width * 1.1, loc=tuple(front), bevel=0.008), buckle, follow_point(front))
-    hx, hy = _profile_at(z)
-    for i in range(14):                                       # studs around the belt
-        th = math.pi * (-0.85 + 1.7 * i / 13)
-        if abs(th) < 0.25:
-            continue
-        p = _on_surface((math.sin(th) * hx, -math.cos(th) * hy, z), LAYER["detail"] + 0.004)
-        wb.add_bmesh(_rivet(p, 0.006), studs, follow_point(p))
-
-
-def cuirass(wb, z0=1.12, z1=1.47, mat=SILVER, trim=STEEL, back=True, faulds=0, gold=None, ridge=True):
-    """A fitted breastplate that follows the chest and abdomen underneath (it reads as a
-    sculpted muscle cuirass), a raised medial ridge, rolled rims with rivets, and
-    overlapping fauld lames below."""
-    g = wb.morph.girth * wb.morph.torso
-    sheet = _torso_sheet(z0, z1, g)
-    if not back:
-        _front_only(sheet)
-    wb.add_bmesh(layered(sheet, LAYER["plate"], PLATE, FIT_SLACK), mat, follow_torso())
-    rim_off = LAYER["plate"] + 0.004
-    for z in (z0, z1):
-        rim = _band_sheet(z, 0.020, g)
-        if not back:
-            _front_only(rim)
-        wb.add_bmesh(layered(rim, rim_off, PLATE, 0.003), gold or trim, follow_torso())
-    if ridge:
-        for i in range(10):                                   # medial ridge down the front
-            z = z0 + 0.02 + (z1 - z0 - 0.06) * i / 9
-            p = _on_surface((0, -0.2, z), LAYER["plate"] + 0.012)
-            wb.add_bmesh(_sphere(0.010, 0.008, 0.026, loc=tuple(p)), gold or trim, follow_point(p))
-    hx0, hy0 = _profile_at(z0)
-    for i in range(16 if back else 9):                       # rivets along the lower rim
-        th = math.pi * ((-1 + 2 * i / 16) if back else (-0.5 + i / 8))
-        p = _on_surface((math.sin(th) * hx0, -math.cos(th) * hy0, z0 + 0.012), LAYER["detail"])
-        wb.add_bmesh(_rivet(p), trim, follow_point(p))
-    for k in range(faulds):                                   # abdominal lames, each over the next
-        zt = z0 - 0.002 - 0.042 * k
-        f = _band_sheet(zt - 0.024, 0.048, g)
-        if not back:
-            _front_only(f)
-        wb.add_bmesh(layered(f, LAYER["plate"] + LAYER["lame"] * (faulds - k) * 0.5, PLATE, 0.004),
-                     mat if k % 2 == 0 else trim, follow_torso())
-
-
-def gorget(wb, mat=SILVER, trim=STEEL):
-    """A plate collar around the neck and the top of the chest."""
-    if _BODY:
-        s = _skin_sheet(TORSO_G, _z_cuts(1.455, 1.535), box=lambda c: 1.40 < c.z < 1.58 and abs(c.x) < 0.17)
-    else:
-        s = _shell((0, 0.006, 1.49), (0.15, 0.115, 0.07), lambda x, y, z: z < -0.55 or z > 0.55, thickness=0.0)
-    wb.add_bmesh(layered(s, LAYER["plate"] + 0.006, PLATE, 0.008), mat, follow_torso())
-    for sgn in (1, -1):
-        p = _on_surface((sgn * 0.09, -0.07, 1.47), LAYER["detail"] + 0.012)
-        wb.add_bmesh(_rivet(p, 0.007), trim, follow_point(p))
-
-
-def scale_mail(wb, z0, z1, rows, cols, arc=1.0, mat=SILVER, alt=None, alt_rule=None, w=None, h=None,
-               base=True, base_mat=STEEL, back_top=None):
-    """3D scale armour like the Dragon's: rows of domed teardrop scales standing off the
-    body, each overlapping the row below, on a fitted backing."""
-    g = wb.morph.girth * wb.morph.torso
-    if base:
-        sheet = _torso_sheet(z0 - 0.01, z1, g)
-        if arc < 1.0:
-            bmesh.ops.delete(sheet, geom=[f for f in sheet.faces
-                                          if abs(math.atan2(f.calc_center_median().x, -f.calc_center_median().y)) > math.pi * arc],
-                             context="FACES")
-        wb.add_bmesh(layered(sheet, LAYER["scale"] - 0.004, 0.003, 0.004), base_mat, follow_torso())
-    dz = (z1 - z0) / rows
-    arm_cut = tuple(((sg * 0.172, 0, 1.40), Vector((sg, 0, 0.45)).normalized()) for sg in (1.0, -1.0))
-
-    def in_armhole(p):                                   # same sloped armhole as the backing sheet
-        return any((Vector(p) - Vector(o)).dot(n) > -0.012 for o, n in arm_cut)
-    extra = 0
-    if back_top and _BODY:
-        # the back panel carries on up over the shoulder blades to the base of the neck
-        extra = max(1, round((back_top - z1) / dz))
-        back = _skin_sheet(TORSO_G, _z_cuts(z1 - 0.03, back_top) + arm_cut + (((0, 0.03, 0), (0, -1, 0)),),
-                           box=lambda c: c.y > 0.0 and z1 - 0.07 < c.z < back_top + 0.04)
-        wb.add_bmesh(layered(back, LAYER["scale"] - 0.004, 0.003, 0.004), base_mat, follow_torso())
-    for r in range(-extra, rows):
-        z = z1 - dz * (r + 0.5)
-        hx, hy = _profile_at(z)
-        circ = 2 * math.pi * math.sqrt(0.5 * (hx * hx + hy * hy)) * g * arc
-        sw = w or circ / cols * 1.18
-        sh = h or dz * 1.55
-        off = LAYER["scale"] + 0.0022 * (rows - r) if r >= 0 else LAYER["scale"] + 0.0022 * (rows + 1)            # upper rows lie over lower ones
-        for c in range(cols):
-            th = math.pi * arc * (-1 + 2 * (c + 0.5 + 0.5 * (r % 2)) / cols)
-            if abs(th) > math.pi * arc:
-                continue
-            if r < 0 and math.cos(th) > -0.55:                  # extra rows: the back only
-                continue
-            pt = (math.sin(th) * hx * g, -math.cos(th) * hy * g + 0.004, z)
-            if z > 1.30 and in_armhole(pt):
-                continue
-            loc, n, up, side = _surface_frame(pt)
-            centre = loc + n * off
-            sc = _scale_mesh(sw, sh)
-            frame = Matrix((side, up, n)).transposed().to_4x4()
-            bmesh.ops.transform(sc, matrix=Matrix.Translation(centre) @ frame, verts=sc.verts)
-            use = alt if (alt and alt_rule and alt_rule(r, c)) else mat
-            wb.add_bmesh(sc, use, follow_point(centre, _torso_w()))
-
-
-def pauldron(wb, side, lames=3, mat=SILVER, trim=STEEL, base_layer=None, boss=False, spike=False,
-             scales=False, gold=None):
-    """A fitted shoulder guard: a cap conformed over the deltoid and lames below it, each
-    lame one LAYER step higher so they overlap without crossing. Weights come from the
-    shoulder underneath, so it lifts with the arm."""
-    sgn = 1.0 if side == "L" else -1.0
-    g = wb.morph.girth
-    off = base_layer if base_layer is not None else LAYER["plate"]
-    # cuts follow the sphere's rings only (z), so every edge is a clean curve, not a staircase
-    cap = _shell((sgn * 0.200 * g, 0.0, 1.465), (0.095, 0.088, 0.074),
-                 lambda x, y, z: z < -0.05, thickness=0.0, seg=(48, 24), rot_deg=(0, sgn * 18, 0))
-    wb.add_bmesh(layered(cap, off, PLATE, FIT_SLACK), mat, follow_body(_arm_w(side)))
-    for i in range(lames):
-        x = sgn * (0.232 + 0.026 * i) * g
-        lame = _shell((x, 0.0, 1.445 - 0.010 * i), (0.064, 0.084, 0.078),
-                      lambda x_, y_, z_: z_ < 0.05, thickness=0.0, seg=(48, 24), rot_deg=(0, sgn * (40 + 10 * i), 0))
-        lo = off + LAYER["lame"] * (i + 1)
-        wb.add_bmesh(layered(lame, lo, PLATE * 0.85, 0.008), (gold or trim) if i == lames - 1 else mat,
-                     follow_body(_arm_w(side)))
-        for yy in (-0.05, 0.05):                               # a rivet at each end of the lame
-            p = _on_surface((x * 1.02, yy, 1.47 - 0.012 * i), lo + 0.012)
-            wb.add_bmesh(_rivet(p, 0.0055), gold or trim, follow_point(p))
-    if scales:
-        for r in range(3):
-            for c in range(5):
-                th = math.radians(-60 + 30 * c + 15 * (r % 2))
-                pt = Vector((sgn * (0.22 + 0.025 * r) * g, math.sin(th) * 0.07, 1.50 - 0.012 * r + math.cos(th) * 0.02))
-                loc, n, up, sd = _surface_frame(pt)
-                centre = loc + n * (off + 0.016 - 0.003 * r)
-                sc = _scale_mesh(0.038, 0.044, t=0.006)
-                frame = Matrix((sd, up, n)).transposed().to_4x4()
-                bmesh.ops.transform(sc, matrix=Matrix.Translation(centre) @ frame, verts=sc.verts)
-                wb.add_bmesh(sc, (gold if (gold and (r + c) % 3 == 0) else mat), follow_point(centre))
-    if boss:
-        p = _on_surface((sgn * 0.235 * g, -0.01, 1.50), off + 0.020)
-        loc, n, up, sd = _surface_frame(p)
-        d = _cyl(0.042, 0.034, 0.016, seg=28)
-        frame = Matrix((sd, up, n)).transposed().to_4x4()
-        bmesh.ops.transform(d, matrix=Matrix.Translation(p) @ frame, verts=d.verts)
-        wb.add_bmesh(d, gold or trim, follow_point(p))
-        ring = _cyl(0.052, 0.052, 0.010, seg=28, cap=False)
-        _thicken(ring, 0.008)
-        bmesh.ops.transform(ring, matrix=Matrix.Translation(p - n * 0.004) @ frame, verts=ring.verts)
-        wb.add_bmesh(ring, mat, follow_point(p))
-    if spike:
-        p = _on_surface((sgn * 0.21 * g, 0.0, 1.53), off + 0.012)
-        loc, n, up, sd = _surface_frame(p)
-        s = _cyl(0.016, 0.002, 0.06, seg=10)          # a cone along local z = the skin normal
-        frame = Matrix((sd, up, n)).transposed().to_4x4()
-        bmesh.ops.transform(s, matrix=Matrix.Translation(p + n * 0.03) @ frame, verts=s.verts)
-        wb.add_bmesh(s, gold or trim, follow_point(p))
-
-
-def vambraces(wb, mat=SILVER, trim=STEEL, length=0.21, gold=None):
-    lg = wb.morph.limbs * wb.morph.girth
-    for side in ("L", "R"):
-        sgn = 1.0 if side == "L" else -1.0
-        x1 = 0.675
-        s = _arm_sheet(side, x1 - length, x1, 0.050 * lg, 0.043 * lg)
-        wb.add_bmesh(layered(s, LAYER["plate"], PLATE, FIT_SLACK), mat, follow_body(_arm_w(side)))
-        for x in (x1 - 0.008, x1 - length + 0.008):           # steel cuffs
-            c = _arm_sheet(side, x - 0.007, x + 0.007, 0.052 * lg, 0.052 * lg, rings=1)
-            wb.add_bmesh(layered(c, LAYER["plate"] + PLATE, PLATE * 0.8, 0.003), gold or trim, follow_body(_arm_w(side)))
-        for i in range(5):                                     # a raised ridge along the top
-            x = x1 - 0.03 - (length - 0.06) * i / 4
-            p = _on_surface((sgn * x, 0.0, 1.50), LAYER["detail"])
-            wb.add_bmesh(_sphere(0.022, 0.006, 0.006, loc=tuple(p)), gold or trim, follow_point(p))
-
-
-def boots(wb, mat=LEATHER, trim=STEEL, top=0.36):
-    """Fitted leather boots: a shaft and a foot conformed just above the skin (under the
-    greaves' layer), a steel sole and a cuff - lean, no chunky tubes."""
-    lg = wb.morph.limbs * wb.morph.girth
-    for side in ("L", "R"):
-        sgn = 1.0 if side == "L" else -1.0
-        wfn = follow_body(W._boot_weights(side))
-        shaft = _leg_sheet(side, -1.0 if _BODY else 0.07, top, 0.046 * lg, 0.052 * lg, y=0.012)
-        wb.add_bmesh(layered(shaft, LAYER["plate"] - 0.004, PLATE, FIT_SLACK), mat, wfn)
-        foot = None if _BODY else _shell((sgn * 0.10, -0.064, 0.048), (0.055, 0.132, 0.060),
-                      lambda x, y, z: z > 0.45, thickness=0.0, seg=(32, 18))
-        if foot is not None:
-            wb.add_bmesh(layered(foot, LAYER["plate"] - 0.004, PLATE, FIT_SLACK), mat, wfn)
-        sole = _box(0.092 * lg, 0.27, 0.014, loc=(sgn * 0.10, -0.068, 0.007), bevel=0.004)
-        if not _BODY:
-            wb.add_bmesh(sole, trim, W._boot_weights(side))
-        cuff = _leg_sheet(side, top - 0.016, top + 0.004, 0.054 * lg, 0.054 * lg, y=0.012, rings=1)
-        wb.add_bmesh(layered(cuff, LAYER["plate"] + 0.002, PLATE * 0.8, 0.003), trim, wfn)
-
-
-def greaves(wb, mat=SILVER, trim=STEEL, boot=LEATHER, knee=True, gold=None):
-    boots(wb, boot, trim)
-    lg = wb.morph.limbs * wb.morph.girth
-    for side in ("L", "R"):
-        sgn = 1.0 if side == "L" else -1.0
-        s = _front_only(_leg_sheet(side, 0.16, 0.46, 0.060 * lg, 0.066 * lg, y=-0.004), y_max=0.012)
-        wb.add_bmesh(layered(s, LAYER["plate"] + 0.004, PLATE, FIT_SLACK), mat, follow_body(_leg_w(side)))
-        for i in range(4):                                      # shin ridge
-            p = _on_surface((sgn * 0.10, -0.08, 0.20 + 0.075 * i), LAYER["detail"] + 0.006)
-            wb.add_bmesh(_sphere(0.006, 0.008, 0.024, loc=tuple(p)), gold or trim, follow_point(p))
-        if knee:
-            k = _shell((sgn * 0.10, -0.028, 0.522), (0.049, 0.044, 0.052), lambda x, y, z: y > 0.1, thickness=0.0)
-            wb.add_bmesh(layered(k, LAYER["plate"] + 0.006, PLATE, 0.006), mat,
-                         _chain_weights([f"Thigh_{side}", f"Calf_{side}"], [0.54, 0.50]))
-            for sx in (1, -1):                                  # side fans of the knee cop
-                f = _shell((sgn * 0.10 + sx * 0.040, -0.02, 0.52), (0.024, 0.030, 0.034),
-                           lambda x, y, z: (sx * x) < 0, thickness=0.0)
-                wb.add_bmesh(layered(f, LAYER["plate"] + 0.010, PLATE * 0.8, 0.008), gold or trim,
-                             _chain_weights([f"Thigh_{side}", f"Calf_{side}"], [0.54, 0.50]))
-
-
 def cape(wb, mat=CLOTH, length=1.0, width_top=0.34, width_bot=0.70, clasp=SILVER, folds=5):
     z_end = 1.44 - 0.96 * length
     chains = ["Chest", "Jig_Cape_01", "Jig_Cape_02", "Jig_Cape_03"]
@@ -978,82 +758,6 @@ def shoulder_cowl(wb, mat=CLOTH):
                  follow_body(_chain_weights(["Neck", "Chest"], [1.60, 1.50])))
 
 
-def _hang_plate(th, z_top, z_bot, clear, yc=0.01):
-    """Where a hanging plate at angle th (0 = front) meets the body: the hip surface at the
-    belt line, the outward direction there, and the tilt that keeps the whole plate clear of
-    the hip / seat / thigh beneath it. Returns (x, y, facing angle, tilt deg)."""
-    bvh = _BODY["bvh"]
-    d = Vector((math.sin(th), -math.cos(th), 0.0))
-
-    def reach(z):                                       # outermost body surface along d at height z
-        hit = bvh.ray_cast(Vector((0.0, yc, z)) + d * 0.6, -d, 0.6)
-        return (Vector((0.0, yc, z)) + d * 0.6 - d * hit[3]) if hit[0] is not None else None
-    top = reach(z_top - 0.01)
-    if top is None:
-        return None
-    r_top = (top - Vector((0.0, yc, top.z))).dot(d)
-    tilt = 4.0
-    for k in range(1, 9):
-        z = z_top - (z_top - z_bot) * k / 8
-        p = reach(z)
-        if p is None:
-            continue
-        r = (p - Vector((0.0, yc, z))).dot(d)
-        tilt = max(tilt, math.degrees(math.atan2(r + clear - (r_top + clear), z_top - z)))
-    pos = Vector((0.0, yc, 0.0)) + d * (r_top + clear)
-    return pos.x, pos.y, math.atan2(d.x, -d.y), min(tilt, 38.0)
-
-
-def plate_skirt(wb, z_top=0.99, z_bot=0.60, n=7, mat=SILVER, trim=STEEL, front_gap=0.0, flare=1.04, back=True):
-    """Hanging tasset plates around the hips, each with a steel hem and two rivets."""
-    g = wb.morph.girth * wb.morph.torso
-    rx, ry = 0.176 * g, 0.127 * g
-    if _BODY:
-        rx, ry = _profile_at(z_top - 0.03)
-        rx, ry = rx + LAYER["plate"] + 0.012, ry + LAYER["plate"] + 0.012
-        flare = 1.0 + (flare - 1.0) * 0.35
-    angs = [math.pi * (-0.95 + 1.9 * (i + 0.5) / n) for i in range(n)] if back else \
-           [math.pi * (-0.62 + 1.24 * (i + 0.5) / n) for i in range(n)]
-    fits = {}
-    if _BODY:
-        for i, th in enumerate(angs):
-            f_ = _hang_plate(th, z_top, z_bot, LAYER["plate"] + 0.010 + 0.0045 * (i % 2))
-            if f_:
-                fits[i] = f_
-        for grp in ((lambda t: math.cos(t) >= -0.2), (lambda t: math.cos(t) < -0.2)):
-            ids = [i for i in fits if grp(angs[i]) and abs(angs[i]) >= front_gap]
-            if ids:
-                tmax = max(fits[i][3] for i in ids)
-                for i in ids:
-                    fits[i] = fits[i][:3] + (tmax,)
-    for i_th, th in enumerate(angs):
-        if abs(th) < front_gap:
-            continue
-        hgt = z_top - z_bot
-        ex, ey = math.sin(th) * rx * flare, -math.cos(th) * ry * flare
-        nx, ny = ex / (rx * rx), ey / (ry * ry)
-        face = math.atan2(nx, -ny)
-        tilt = 10.0
-        if i_th in fits:
-            ex, ey, face, tilt = fits[i_th]
-        # the whole plate rides on the thigh under it (back plates keep some hips: the seat)
-        wfn = _tasset_w(z_top, _side_share(ex), thigh=1.0 if math.cos(th) > -0.3 else 0.45)
-        w = 2 * math.pi * math.sqrt(0.5 * (rx * rx + ry * ry)) * flare / max(n, 6) * (1.25 if not back else 1.0)
-        if i_th in fits:                       # just wide enough to overlap the next plate a little
-            step = abs(angs[1] - angs[0]) if len(angs) > 1 else 0.5
-            w = step * math.hypot(ex, ey) * 1.14
-        place = (Matrix.Translation((ex, ey, z_top)) @ Matrix.Rotation(face, 4, "Z")
-                 @ Matrix.Rotation(math.radians(-tilt), 4, "X"))   # bottom swings outward
-        for mat_i, sz, zc in ((mat, (w, PLATE, hgt), 0.0), (trim, (w * 1.02, PLATE * 1.6, 0.016), -hgt / 2 + 0.008)):
-            p = _box(*sz, bevel=0.004)
-            bmesh.ops.transform(p, matrix=place @ Matrix.Translation((0, 0, -hgt / 2 + zc)), verts=p.verts)
-            conform(p, LAYER["plate"] + 0.008)
-            wb.add_bmesh(p, mat_i, wfn, flat=True)
-        for sx in (-0.3, 0.3):
-            rp = place @ Vector((sx * w, -0.006, -0.03))
-            wb.add_bmesh(_rivet(rp, 0.005), trim, wfn)
-
-
 def cloth_skirt(wb, z_top=0.99, z_bot=0.55, flare=1.30, gap_front=0.30, mat=CLOTH, under_plates=False):
     if under_plates:
         flare = min(flare, 1.08)
@@ -1064,111 +768,7 @@ def cloth_skirt(wb, z_top=0.99, z_bot=0.55, flare=1.30, gap_front=0.30, mat=CLOT
                  _with_thighs(_skirt_weights(z_top, z_bot), z_top, z_bot, amount=0.55))
 
 
-def front_tasset(wb, z_top=0.97, z_bot=0.48, w=0.17, mat=SILVER, trim=STEEL, gold=None):
-    """A long plate apron hanging at the front, in three hinged sections with rivets."""
-    g = wb.morph.girth * wb.morph.torso
-    y = -0.150 * g
-    if _BODY:
-        y = _on_surface((0, -0.4, z_top - 0.04), LAYER["plate"] + 0.006).y
-    base = lambda co: [("Hips", 1.0)] if co.z > z_top - 0.08 else \
-        [("Hips", 0.35), ("Jig_Skirt_F_01", 0.65)] if co.z > (z_top + z_bot) / 2 else [("Jig_Skirt_F_01", 0.4), ("Jig_Skirt_F_02", 0.6)]
-    wfn = _tasset_w(z_top, 0.5)                   # the centre apron splits between both thighs
-    n = 3
-    seg_h = (z_top - z_bot) / n
-    for i in range(n):
-        zc = z_top - seg_h * (i + 0.5)
-        sw = w * (1.0 - 0.10 * i)
-        p = _box(sw, PLATE, seg_h * 1.06, loc=(0, y - 0.004 * i, zc), rot_deg=(-5, 0, 0), bevel=0.003)
-        if i == n - 1:
-            for v in p.verts:                      # pointed tip
-                u = (zc + seg_h / 2 - v.co.z) / seg_h
-                v.co.x *= 1.0 - 0.5 * max(0.0, u - 0.4) / 0.6
-        conform(p, LAYER["plate"] + 0.008)
-        wb.add_bmesh(p, mat, wfn, flat=True)
-        e = _box(sw * 0.96, 0.014, 0.018, loc=(0, y - 0.008 - 0.006 * i, zc + seg_h / 2 - 0.008), bevel=0.004)
-        conform(e, LAYER["plate"] + 0.012)
-        wb.add_bmesh(e, gold or trim, wfn, flat=True)
-        for sx in (-0.35, 0.35):
-            wb.add_bmesh(_rivet((sx * sw, y - 0.014 - 0.006 * i, zc + seg_h * 0.3), 0.005), gold or trim, wfn)
-    if gold:
-        s = _box(0.016, 0.014, (z_top - z_bot) * 0.8, loc=(0, y - 0.024, 0.5 * (z_top + z_bot) + 0.02),
-                 rot_deg=(-6, 0, 0), bevel=0.004)
-        wb.add_bmesh(s, gold, wfn, flat=True)
-
-
-def mirror_plate(wb, mat=SILVER, rim=STEEL, z=1.30, r=0.058, gold=None):
-    """The round chest 'mirror' plate with a raised boss and rim rivets."""
-    p = _on_surface((0, -0.2, z), LAYER["detail"] + 0.016)
-    loc, n, up, sd = _surface_frame(p)
-    frame = Matrix((sd, up, n)).transposed().to_4x4()
-    for geom, mat_i in ((_cyl(r, r * 0.9, 0.014, seg=36), mat),
-                        (_cyl(r * 0.45, r * 0.30, 0.020, seg=24, loc=(0, 0, 0.012)), gold or rim)):
-        bmesh.ops.transform(geom, matrix=Matrix.Translation(p) @ frame, verts=geom.verts)
-        wb.add_bmesh(geom, mat_i, follow_point(p))
-    ring = _cyl(r * 1.1, r * 1.1, 0.016, seg=36, cap=False)
-    _thicken(ring, 0.009)
-    bmesh.ops.transform(ring, matrix=Matrix.Translation(p) @ frame, verts=ring.verts)
-    wb.add_bmesh(ring, gold or rim, follow_point(p))
-    for k in range(8):
-        a = 2 * math.pi * k / 8
-        rp = p + (sd * math.cos(a) + up * math.sin(a)) * r * 0.78 + n * 0.008
-        wb.add_bmesh(_rivet(rp, 0.0045), gold or rim, follow_point(p))
-
-
-def plume(wb, start, mid, end, w0=0.05, w1=0.09, mat=CLOTH):
-    W._add_plume(wb, Vector(start), Vector(mid), Vector(end), w0, w1, mat)
-
-
 # ── helmets ─────────────────────────────────────────────────────────────────
-def open_helmet(wb, mat=SILVER, trim=STEEL, cheeks=True, neck_guard=True, size=1.0, gold=None):
-    """Covers the head, cheeks and neck; leaves the face open. Brow band with rivets,
-    hinged cheek plates and a lamed neck guard."""
-    c = HEAD_C + Vector((0, 0.004, 0.012))
-    r = (0.100 * size, 0.112 * size, 0.108 * size)
-    wb.add_bmesh(_shell(c, r, _helmet_cut(face_w=0.52 if cheeks else 0.75, face_top=0.30, face_bot=-0.95), 0.007),
-                 mat, _head_w())
-    brow = _cyl(r[0] * 1.0, r[0] * 1.0, 0.020, seg=40, loc=(0, c.y, c.z + 0.035), cap=False)
-    for v in brow.verts:
-        v.co.y = c.y + (v.co.y - c.y) * (r[1] / r[0])
-    _thicken(brow, 0.008)
-    wb.add_bmesh(brow, gold or trim, _head_w())
-    for k in range(10):
-        a = math.pi * (-0.9 + 1.8 * k / 9)
-        p = (c.x + math.sin(a) * r[0] * 1.06, c.y + math.cos(a) * r[1] * 1.06, c.z + 0.035)
-        wb.add_bmesh(_rivet(p, 0.005), gold or trim, _head_w())
-    for k in range(3):                                  # ribs over the skull
-        a = math.radians(-25 + 25 * k)
-        rib = _shell(c, (r[0] * 1.03, r[1] * 1.03, r[2] * 1.03),
-                     lambda x, y, z, a=a: abs(x * math.cos(a) - y * math.sin(a) * 0) > 0.06 or z < 0.25, 0.006,
-                     rot_deg=(0, 0, math.degrees(a)))
-        wb.add_bmesh(rib, trim, _head_w())
-    if neck_guard:
-        for i in range(2):
-            ng = _shell(c + Vector((0, 0.014, -0.07 - 0.03 * i)), (r[0] * (1.06 + 0.05 * i), r[1] * (1.04 + 0.05 * i), 0.06),
-                        lambda x, y, z: y < -0.1 or z > 0.4, thickness=0.009)
-            wb.add_bmesh(ng, trim if i else mat, _chain_weights(["Head", "Neck"], [1.66, 1.58]))
-    return c, r
-
-
-def kettle_hat(wb, mat=SILVER, trim=STEEL):
-    c = HEAD_C + Vector((0, 0.004, 0.03))
-    wb.add_bmesh(_shell(c, (0.098, 0.110, 0.098), lambda x, y, z: z < -0.32, 0.007, seg=(48, 24)), mat, _head_w())
-    brim = _cyl(0.17, 0.16, 0.010, seg=40, loc=(0, c.y, c.z - 0.02))
-    for v in brim.verts:
-        d = math.hypot(v.co.x, v.co.y - c.y)
-        v.co.z -= 0.025 * max(0.0, d - 0.11) / 0.06
-    wb.add_bmesh(brim, mat, _head_w())
-    band = _cyl(0.104, 0.104, 0.016, seg=48, loc=(0, c.y, c.z - 0.010), cap=False)
-    for v in band.verts:                       # follow the dome's oval
-        v.co.y = c.y + (v.co.y - c.y) * (0.116 / 0.104)
-    safe_thicken(band, 0.006)                  # solid: no see-through ring
-    wb.add_bmesh(band, trim, _head_w())
-    crest = _box(0.012, 0.21, 0.03, loc=(0, c.y, c.z + 0.095), bevel=0.005)
-    for v in crest.verts:
-        v.co.z -= 1.8 * (v.co.y - c.y) ** 2
-    wb.add_bmesh(crest, trim, _head_w(), flat=True)
-
-
 def closed_helm(wb, mat=SILVER, trim=STEEL, gold=None):
     """Covers the whole head; a face mask with eye slits, brow and cheek ridges."""
     c = HEAD_C + Vector((0, 0.002, 0.010))
@@ -1196,23 +796,6 @@ def closed_helm(wb, mat=SILVER, trim=STEEL, gold=None):
                     lambda x, y, z: z > 0.4, thickness=0.009)
         wb.add_bmesh(ng, trim if i else mat, _chain_weights(["Head", "Neck"], [1.66, 1.58]))
     return c, r
-
-
-def crest_and_wings(wb, c, r, mat=SILVER, trim=STEEL, wing_len=0.10, crest_h=0.045, gold=None):
-    crest = _box(0.014, r[1] * 1.9, crest_h, loc=(0, c.y + 0.01, c.z + r[2] * 0.95), bevel=0.006)
-    for v in crest.verts:
-        v.co.z -= 0.6 * (v.co.y - c.y) ** 2 / r[1]
-    wb.add_bmesh(crest, gold or trim, _head_w(), flat=True)
-    for sgn in (1, -1):
-        for k in range(2):                              # a double, feathered wing
-            wing = _box(wing_len * (1 - 0.25 * k), 0.008, 0.042 - 0.008 * k,
-                        loc=(sgn * (r[0] + wing_len * 0.40), c.y + 0.02 + 0.01 * k, c.z + 0.04 - 0.02 * k),
-                        rot_deg=(0, sgn * -32, sgn * (14 - 8 * k)), bevel=0.004)
-            for v in wing.verts:
-                t = max(0.0, (abs(v.co.x) - r[0]) / wing_len)
-                v.co.y += 0.05 * t
-                v.co.z += 0.03 * t
-            wb.add_bmesh(wing, mat if k == 0 else (gold or trim), _head_w(), flat=True)
 
 
 def _torus(R, r, center, seg=64, ring=10):
@@ -1280,10 +863,10 @@ def conical_straw_hat(wb, c, radius=0.255, apex=0.150, base=-0.012, sag=0.80):
     wb.add_bmesh(bm, STRAW, _head_w())
     # woven straw rings (raised plaits) between the metal
     for rr in (0.090, 0.145, 0.200):
-        wb.add_bmesh(_torus(rr, 0.0032, (c.x, c.y, z_at(rr) + 0.004), seg=72, ring=8), STRAW, _head_w())
+        wb.add_bmesh(_torus(rr, 0.0034, (c.x, c.y, z_at(rr) + 0.0068), seg=72, ring=8), STRAW, _head_w())
     # silver: the rolled rim, a band round the cone, the crown cap and finial
     wb.add_bmesh(_torus(radius, 0.0065, (c.x, c.y, z_at(radius) + 0.001), seg=96, ring=12), SILVER, _head_w())
-    wb.add_bmesh(_torus(0.118, 0.0055, (c.x, c.y, z_at(0.118) + 0.004), seg=72, ring=10), SILVER, _head_w())
+    wb.add_bmesh(_torus(0.118, 0.0055, (c.x, c.y, z_at(0.118) + 0.0065), seg=72, ring=10), SILVER, _head_w())
     cap_r = 0.045
     cap = _cyl(cap_r, 0.006, (apex - base) * (cap_r / radius) ** sag + 0.008, seg=48,
                loc=(c.x, c.y, z_at(cap_r / 2) + 0.006))
@@ -1291,8 +874,8 @@ def conical_straw_hat(wb, c, radius=0.255, apex=0.150, base=-0.012, sag=0.80):
     wb.add_bmesh(_sphere(0.012, 0.012, 0.012, loc=(c.x, c.y, c.z + apex + 0.016), u=16, v=10), SILVER, _head_w())
     wb.add_bmesh(_cyl(0.004, 0.004, 0.020, seg=10, loc=(c.x, c.y, c.z + apex + 0.004)), STEEL, _head_w())
     # the leather head ring the cone rests on
-    ring = _cyl(0.104, 0.100, max(0.02, z_at(0.10) - (c.z + 0.02)), seg=48,
-                loc=(c.x, c.y, 0.5 * (z_at(0.10) + c.z + 0.02)), cap=False)
+    ring = _cyl(0.104, 0.100, max(0.02, z_at(0.122) - (c.z + 0.02)), seg=48,
+                loc=(c.x, c.y, 0.5 * (z_at(0.122) + c.z + 0.02)), cap=False)
     for v in ring.verts:
         v.co.y = c.y + (v.co.y - c.y) * 1.10
     safe_thicken(ring, 0.005)
@@ -1329,62 +912,6 @@ def face_mask(wb, mat=SILVER, trim=STEEL):
     strap = _shell(c, (r[0] * 1.03, r[1] * 1.03, r[2] * 1.03),
                    lambda x, y, z: y < -0.30 or not (0.075 < z < 0.20), thickness=0.0, seg=(72, 48))
     wb.add_bmesh(layered(strap, 0.005, 0.004), LEATHER, _head_w())
-
-
-def knight_helm(wb, mat=SILVER, trim=STEEL):
-    """A knight's closed helm: a rounded skull with a crest ridge, a pointed visor with an eye
-    slit and breathing slots hinged on side rivets, and lames over the neck."""
-    c = HEAD_C + Vector((0.0, 0.004, 0.010))
-    r = (0.106, 0.118, 0.114)
-    skull = _shell(c, r, lambda x, y, z: (z < -0.60 and y > -0.25) or (y < -0.30 and -0.80 < z < 0.34),
-                   0.007, seg=(64, 32))
-    wb.add_bmesh(skull, mat, _head_w())
-    vr = (r[0] * 1.07, r[1] * 1.09, r[2] * 1.06)
-
-    def vcut(x, y, z):
-        if y > -0.22 or z > 0.52 or z < -0.92:
-            return True
-        if 0.10 < z < 0.19:                            # the eye slit, right across
-            return True
-        if x > 0.12 and -0.50 < z < -0.12 and 0.12 < x < 0.62:   # breathing slots (one side)
-            return int((z + 1.0) * 30.0) % 2 == 0
-        return False
-    visor = _shell(c + Vector((0, -0.004, -0.010)), vr, vcut, 0.0, seg=(64, 48))
-    for v in visor.verts:                              # pull the centre forward into a beak
-        fwd = max(0.0, (c.y - v.co.y) / vr[1])
-        v.co.y -= 0.042 * max(0.0, 1.0 - abs(v.co.x - c.x) / 0.090) ** 1.6 * fwd ** 1.5
-    visor.normal_update()
-    _thicken(visor, 0.007)
-    wb.add_bmesh(visor, mat, _head_w())
-    # the bevor: a chin guard under the visor that closes the helm down to the neck
-    bev = _shell(c + Vector((0, -0.010, -0.060)), (vr[0] * 0.97, vr[1] * 0.95, 0.075),
-                 lambda x, y, z: y > -0.05 or z > 0.55, 0.0, seg=(64, 32))
-    wb.add_bmesh(layered(bev, 0.007, 0.007), mat, _head_w())
-    # a raised edge over the eye slit and along the beak
-    lip = _shell(c + Vector((0, -0.004, -0.010)), (vr[0] * 1.02, vr[1] * 1.02, vr[2] * 1.02),
-                 lambda x, y, z: y > -0.25 or not (0.03 < z < 0.09), 0.0, seg=(64, 48))
-    for v in lip.verts:
-        fwd = max(0.0, (c.y - v.co.y) / vr[1])
-        v.co.y -= 0.042 * max(0.0, 1.0 - abs(v.co.x - c.x) / 0.090) ** 1.6 * fwd ** 1.5
-    lip.normal_update()
-    _thicken(lip, 0.006)
-    wb.add_bmesh(lip, trim, _head_w())
-    for sgn in (1, -1):                                # visor pivots
-        p = Vector((c.x + sgn * (r[0] + 0.008), c.y - 0.010, c.z + 0.010))
-        piv = _cyl(0.016, 0.013, 0.008, seg=24, loc=tuple(p), rot_deg=(0, sgn * 90, 0))
-        wb.add_bmesh(piv, trim, _head_w())
-    crest = _box(0.012, r[1] * 1.85, 0.026, loc=(0, c.y + 0.008, c.z + r[2] * 0.97), bevel=0.005)
-    for v in crest.verts:
-        v.co.z -= 0.75 * (v.co.y - c.y) ** 2 / r[1]
-    wb.add_bmesh(crest, trim, _head_w(), flat=True)
-    for i in range(2):                                 # slim neck lames flaring over the nape
-        z_top = c.z - r[2] * 0.62 - 0.022 * i
-        ln = _cyl(r[0] * (1.00 + 0.10 * i) + 0.012, r[0] * (0.92 + 0.10 * i), 0.030, seg=48,
-                  loc=(c.x, c.y + 0.012, z_top - 0.015), cap=False)
-        bmesh.ops.delete(ln, geom=[f for f in ln.faces if f.calc_center_median().y < c.y - 0.02], context="FACES")
-        bmesh.ops.delete(ln, geom=[v for v in ln.verts if not v.link_faces], context="VERTS")
-        _thicken(ln, 0.005)
-        wb.add_bmesh(ln, trim if i else mat, _chain_weights(["Head", "Neck"], [1.66, 1.58]))
 
 
 def _along(bm, p0, p1):
@@ -1549,7 +1076,7 @@ def oni_mask(wb, mat=STEEL, gold=GOLD):
         if y > 0:
             return False
         ax = abs(x)
-        if 0.12 < ax < 0.52 and 0.19 + 0.30 * (ax - 0.12) < z < 0.27 + 0.30 * (ax - 0.12):
+        if 0.13 < ax < 0.55 and 0.05 + 0.26 * (ax - 0.13) < z < 0.05 + 0.26 * (ax - 0.13) + 0.13 * math.sin(math.pi * (ax - 0.13) / 0.42) ** 0.5:
             return True                                  # slanted eye slits
         return -0.50 < z < -0.36 and ax < 0.40           # the snarl
     m = _face_sheet(c, r, cut, (((0, c.y - r[1] * 0.20, 0), (0, 1, 0)),
@@ -1558,8 +1085,8 @@ def oni_mask(wb, mat=STEEL, gold=GOLD):
     wb.add_bmesh(layered(m, 0.006, 0.006, 0.006), mat, _head_w())
     # gold frowning brows: a V over the eyes, the inner ends low
     for sgn in (1, -1):
-        o = _on_surface((sgn * 0.010, -0.22, 1.729), 0.013)
-        dirv = Vector((sgn * 0.93, 0.18, 0.32)).normalized()
+        o = _on_surface((sgn * 0.010, -0.22, 1.7085), 0.013)
+        dirv = Vector((sgn * 0.93, 0.26, 0.24)).normalized()
         brow = _flat_plate(((0.0, -0.004), (0.062, 0.000), (0.066, 0.010), (0.0, 0.010)), o, dirv,
                            Vector((0, -0.3, 1)), 0.008)
         wb.add_bmesh(brow, gold, _head_w())
@@ -1595,16 +1122,15 @@ def kabuto(wb, mat=SILVER, trim=STEEL, gold=GOLD):
     """A samurai kabuto: a ridged bowl with a brow visor, a gold maedate crest (a sword blade
     on an ornate base) between two sweeping kuwagata horns, turned-back fukigaeshi flaps with
     gold crests, and a flared shikoro neck guard of stepped lames."""
-    c = HEAD_C + Vector((0.0, 0.004, 0.012))
+    c = HEAD_C + Vector((0.0, 0.004, 0.034))
     r = (0.108, 0.120, 0.116)
     hw = _head_w()
     wb.add_bmesh(_shell(c, r, lambda x, y, z: z < -0.22, 0.007, seg=(72, 36)), mat, hw)
     for k in range(16):                                  # ridges (suji) down the bowl
-        a = 2 * math.pi * k / 16
-        rib = _shell(c, (r[0] * 1.025, r[1] * 1.025, r[2] * 1.025),
-                     lambda x, y, z, a=a: z < -0.18 or abs(x * math.cos(a) + y * math.sin(a)) > 0.035
-                     or (x * -math.sin(a) + y * math.cos(a)) < 0, 0.004, seg=(96, 36))
-        wb.add_bmesh(rib, trim, hw)
+        a = TAU * k / 16
+        pts = [Vector((c.x + math.sin(a) * math.cos(e) * (r[0] + 0.0045), c.y - math.cos(a) * math.cos(e) * (r[1] + 0.0045),
+                       c.z + math.sin(e) * (r[2] + 0.0045))) for e in (-0.20 + (math.pi / 2 - 0.10) * j / 20 for j in range(21))]
+        wb.add_bmesh(_tube(pts, 0.0042, seg=8), trim, hw)
     wb.add_bmesh(_sphere(0.018, 0.018, 0.010, loc=(c.x, c.y, c.z + r[2] + 0.004), u=16, v=8), gold, hw)  # tehen
     zb = c.z - 0.22 * r[2]
     band = _cyl(r[0] * 1.02, r[0] * 1.02, 0.018, seg=72, loc=(c.x, c.y, zb + 0.010), cap=False)
@@ -1616,29 +1142,29 @@ def kabuto(wb, mat=SILVER, trim=STEEL, gold=GOLD):
     vis = _shell(c + Vector((0, -0.006, 0.0)), (r[0] * 1.10, r[1] * 1.14, r[2] * 0.9),
                  lambda x, y, z: y > -0.50 or not (-0.30 < z < -0.12), 0.006, seg=(72, 48))
     wb.add_bmesh(vis, mat, hw)
-    # shikoro: stepped lames flaring over the sides and back of the neck
+    # shikoro: stepped lames flaring over the sides and back of the neck, laced hems
+    lw, front = _chain_weights(["Head", "Neck"], [1.60, 1.54]), math.radians(60)
     for i in range(4):
-        zt = zb - 0.004 - 0.028 * i
-        rt = r[0] * 1.02 + 0.010 + 0.016 * i
-        lame = _cyl(rt + 0.026, rt, 0.034, seg=72, loc=(c.x, c.y + 0.006, zt - 0.017), cap=False)
-        for v in lame.verts:
-            v.co.y = c.y + 0.006 + (v.co.y - c.y - 0.006) * 1.08
-        bmesh.ops.delete(lame, geom=[f for f in lame.faces
-                                     if abs(math.atan2(f.calc_center_median().x, -(f.calc_center_median().y - c.y)))
-                                     < math.radians(62)], context="FACES")
-        bmesh.ops.delete(lame, geom=[v for v in lame.verts if not v.link_faces], context="VERTS")
-        _thicken(lame, 0.006)
-        wb.add_bmesh(lame, (trim if i % 2 else mat), _chain_weights(["Head", "Neck"], [1.66, 1.58]))
-    # fukigaeshi: the top lame's front ends turned back, with a gold crest each
+        zt, rt = zb - 0.002 - 0.027 * i, r[0] * 1.02 + 0.006 + 0.016 * i
+        rows = [[Vector((c.x + math.sin(a) * (rt + 0.024 * v ** 1.2), c.y + 0.006 - math.cos(a) * (rt + 0.024 * v ** 1.2) * 1.08,
+                         zt - 0.035 * v)) for a in (front + (TAU - 2 * front) * j / 56 for j in range(57))]
+                for v in (k / 5 for k in range(6))]
+        _sheet(wb, rows, trim if i % 2 else mat, lw, 0.0048, rim=gold if i == 3 else trim, rim_r=0.0030,
+               centre=lambda q: Vector((c.x, c.y, q.z)))
+    # fukigaeshi: the top lame's front ends turned back in a curl, with a gold crest each
     for sgn in (1, -1):
-        o = Vector((c.x + sgn * (r[0] + 0.020), c.y - 0.070, zb - 0.020))
-        side = Vector((sgn * 0.55, -0.83, 0.0))
-        flap = _flat_plate(((0.0, -0.030), (0.052, -0.036), (0.058, 0.018), (0.0, 0.024)), o, side, (0, 0, 1), 0.006)
-        wb.add_bmesh(flap, mat, hw)
-        mon = _cyl(0.012, 0.012, 0.004, seg=20)
-        bmesh.ops.transform(mon, matrix=Matrix.Translation(o + side * 0.030 + side.cross(Vector((0, 0, 1))) * -0.006)
-                            @ side.cross(Vector((0, 0, 1))).to_track_quat("Z", "Y").to_matrix().to_4x4(), verts=mon.verts)
-        wb.add_bmesh(mon, gold, hw)
+        rt = r[0] * 1.02 + 0.012
+        o = Vector((c.x + sgn * math.sin(front) * rt, c.y + 0.006 - math.cos(front) * rt * 1.08, zb - 0.020))
+        rows = []
+        for k in range(9):
+            u = k / 8
+            q = o + Vector((sgn * (0.052 * math.sin(u * 1.45)), -0.014 * math.sin(u * math.pi * 0.9) + 0.022 * u * u, 0))
+            h = 0.021 + 0.007 * u
+            rows.append([q + Vector((0, 0, h * (1 - 2 * j / 6))) for j in range(7)])
+        fw = _rigid("Head")
+        _sheet(wb, rows, mat, fw, 0.0048, rim=gold, rim_r=0.0030, centre=lambda q: Vector((q.x, c.y + 0.4, q.z)))
+        p = rows[5][3]
+        _rosette(wb, p + Vector((0, -0.006, 0)), Vector((sgn * -0.10, -1, 0)).normalized(), 0.0125, gold, trim, fw)
     # maedate: a gold sword-blade crest on an ornate base, at the front of the bowl
     base = Vector((c.x, c.y - r[1] * 1.02, c.z + 0.030))
     up = Vector((0.0, 0.22, 1.0)).normalized()
@@ -1667,6 +1193,841 @@ def kabuto(wb, mat=SILVER, trim=STEEL, gold=GOLD):
             pts.reverse()
         horn_right = Vector((math.cos(math.radians(sgn * 18)), math.sin(math.radians(abs(18))), 0.0))
         wb.add_bmesh(_flat_plate(pts, base + up.cross(right) * 0.008, horn_right, up, 0.005), gold, hw)
+
+
+# ── clean plates ─────────────────────────────────────────────────────────────
+# Plates are smooth surfaces wrapped around the body on an even grid: the outline of the body
+# is measured in slices, hollows are bridged (a convex hull per slice, as sheet metal does) and
+# the plate is a grid at a set distance from it. Edges are therefore clean curves, finished
+# with a rolled rim (`_tube`).
+def _part(key, test):
+    """A BVH of just the body faces that pass test(centre, weights) - rays can't hit another limb."""
+    from mathutils.bvhtree import BVHTree
+    cache = _BODY.setdefault("parts", {})
+    if key not in cache:
+        verts, weights = _BODY["verts"], _BODY["weights"]
+        keep = [p for p in _BODY["polys"]
+                if test(sum((verts[i] for i in p), Vector()) / len(p), [weights[i] for i in p])]
+        cache[key] = BVHTree.FromPolygons(verts, keep)
+    return cache[key]
+
+
+def _share(ws, prefixes):
+    return sum(sum(w for n, w in vw if n.startswith(prefixes)) for vw in ws) / len(ws)
+
+
+def _trunk_bvh():
+    return _part("trunk", lambda c, ws: _share(ws, TORSO_G + (("Thigh_",) if c.z < 1.2 else ())) >= 0.5)
+
+
+def _arm_bvh(side):
+    sgn = 1.0 if side == "L" else -1.0
+    return _part("arm" + side, lambda c, ws: sgn * c.x > 0.10 and c.z > 1.25)
+
+
+def _leg_bvh(side):
+    sgn = 1.0 if side == "L" else -1.0
+    return _part("leg" + side, lambda c, ws: sgn * c.x > 0.0 and c.z < 0.80)
+
+
+def _smooth01(a, b, x):
+    t = min(1.0, max(0.0, (x - a) / (b - a)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _hull_radii(radii):
+    """Radii of the convex hull of a closed outline given as radii at even angles."""
+    n = len(radii)
+    known = [k for k in range(n) if radii[k] is not None]
+    pts = sorted((radii[k] * math.cos(2 * math.pi * k / n), radii[k] * math.sin(2 * math.pi * k / n)) for k in known)
+
+    def half(seq):
+        out = []
+        for p in seq:
+            while len(out) > 1 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                    - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0:
+                out.pop()
+            out.append(p)
+        return out[:-1]
+    hull = half(pts) + half(pts[::-1])
+    res = []
+    for k in range(n):
+        dx, dy = math.cos(2 * math.pi * k / n), math.sin(2 * math.pi * k / n)
+        best = 0.0
+        for (ax, ay), (bx, by) in zip(hull, hull[1:] + hull[:1]):
+            ex, ey = bx - ax, by - ay
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-12:
+                continue
+            t, s = (ax * ey - ay * ex) / den, (ax * dy - ay * dx) / den
+            if t > best and -1e-6 <= s <= 1.0 + 1e-6:
+                best = t
+        res.append(best)
+    return res
+
+
+class _Wrap:
+    """The smoothed outline of a body part along an axis. frame(t) -> (centre, e1, e2): angle 0
+    looks along e1, 90 degrees along e2. at(phi, t, off) is a point `off` outside the outline."""
+
+    def __init__(self, bvh, frame, t0, t1, rows=24, n=96, blur=3, reach=0.42):
+        self.frame, self.t0, self.t1, self.rows, self.n = frame, t0, t1, rows, n
+        grid = []
+        for r in range(rows + 1):
+            c, e1, e2 = frame(t0 + (t1 - t0) * r / rows)
+            rad = []
+            for k in range(n):
+                d = e1 * math.cos(2 * math.pi * k / n) + e2 * math.sin(2 * math.pi * k / n)
+                hit = bvh.ray_cast(c + d * reach, -d, reach)
+                rad.append(reach - hit[3] if hit[0] is not None else None)
+            grid.append(_hull_radii(rad))
+        for _ in range(blur):
+            old = [list(q) for q in grid]
+            for r in range(rows + 1):
+                up, dn = old[max(r - 1, 0)], old[min(r + 1, rows)]
+                for k in range(n):
+                    avg = (up[k] + dn[k] + old[r][k] * 2 + old[r][k - 1] + old[r][(k + 1) % n]) / 6
+                    grid[r][k] = max(avg, old[r][k] - 0.0015)
+        self.grid = grid
+
+    def radius(self, phi, t):
+        a = (phi / (2 * math.pi) * self.n) % self.n
+        b = min(max((t - self.t0) / (self.t1 - self.t0), 0.0), 1.0) * self.rows
+        k, r = int(a), min(int(b), self.rows - 1)
+        u, v = a - k, b - r
+        k %= self.n
+        g0, g1, k1 = self.grid[r], self.grid[r + 1], (k + 1) % self.n
+        return (g0[k] * (1 - u) + g0[k1] * u) * (1 - v) + (g1[k] * (1 - u) + g1[k1] * u) * v
+
+    def at(self, phi, t, off=0.0, radius=None):
+        c, e1, e2 = self.frame(t)
+        return c + (e1 * math.cos(phi) + e2 * math.sin(phi)) * ((radius or self.radius(phi, t)) + off)
+
+    def basis(self, phi, t, off=0.0):
+        """(point, normal, along +t, sideways) on the smoothed surface."""
+        p = self.at(phi, t, off)
+        s = (self.at(phi + 0.04, t, off) - self.at(phi - 0.04, t, off)).normalized()
+        a = (self.at(phi, t + 0.006, off) - self.at(phi, t - 0.006, off)).normalized()
+        n = s.cross(a).normalized()
+        c = self.frame(t)[0]
+        if n.dot(p - c) < 0:
+            n = -n
+        a = (a - n * a.dot(n)).normalized()
+        return p, n, a, a.cross(n).normalized()
+
+
+def _torso_wrap():
+    if "wrap" not in _BODY:
+        _BODY["wrap"] = _Wrap(_trunk_bvh(), lambda z: (Vector((0, 0.010, z)), Vector((0, -1, 0)), Vector((1, 0, 0))),
+                              0.90, 1.52, rows=44)
+    return _BODY["wrap"]
+
+
+def _limb_wrap(kind, side):
+    key = "wrap_" + kind + side
+    if key not in _BODY:
+        sgn = 1.0 if side == "L" else -1.0
+        if kind == "arm":                                # t = distance from the spine; 0 deg = up
+            _BODY[key] = _Wrap(_arm_bvh(side), lambda t: (Vector((sgn * t, 0.0, 1.44)), Vector((0, 0, 1)),
+                                                          Vector((0, -1, 0))), 0.13, 0.69, rows=48, n=64)
+        else:                                            # t = height; 0 deg = front, 90 = outside
+            _BODY[key] = _Wrap(_leg_bvh(side), lambda z: (Vector((sgn * 0.10, 0.02 * _smooth01(0.52, 0.09, z), z)),
+                                                          Vector((0, -1, 0)), Vector((sgn, 0, 0))),
+                               0.10, 0.62, rows=44, n=64)
+    return _BODY[key]
+
+
+def _sheet(wb, rows, mat, wfn, thick=PLATE, closed=False, rim=None, rim_r=0.0028, sides=True, centre=None,
+           top=True, bottom=True):
+    """Add a plate through rows of points, with a rolled rim along its edges."""
+    bm = _grid_cloth(rows, closed=closed)
+    mid = sum((q for row in rows for q in row), Vector()) / sum(len(row) for row in rows)
+    _outward(bm, centre or (lambda q, m=mid: m))
+    fs = sum((f.normal * f.calc_area() for f in bm.faces), Vector())
+    wb.add_bmesh(safe_thicken(bm, thick), mat, wfn)
+    if not rim:
+        return fs
+
+    def inset(r, c):                                     # the middle of the plate's edge
+        a, b = rows[max(r - 1, 0)][c], rows[min(r + 1, len(rows) - 1)][c]
+        n_c = len(rows[0])
+        e, f = (rows[r][(c - 1) % n_c], rows[r][(c + 1) % n_c]) if closed else \
+            (rows[r][max(c - 1, 0)], rows[r][min(c + 1, n_c - 1)])
+        n = (b - a).cross(f - e)
+        if n.length < 1e-12:
+            return rows[r][c]
+        n.normalize()
+        ctr = (centre or (lambda q: mid))(rows[r][c])
+        return rows[r][c] + n * (thick * 0.5 * (1 if n.dot(rows[r][c] - ctr) > 0 else -1))
+    n_r, n_c = len(rows), len(rows[0])
+    if closed:
+        for r in ([0] if top else []) + ([n_r - 1] if bottom else []):
+            loop = [inset(r, c) for c in range(n_c)]
+            wb.add_bmesh(_tube(loop + loop[:1], rim_r), rim, wfn)
+    else:
+        first, last = [inset(0, c) for c in range(n_c)], [inset(n_r - 1, c) for c in range(n_c)]
+        if sides:
+            right, left = [inset(r, n_c - 1) for r in range(1, n_r - 1)], [inset(r, 0) for r in range(1, n_r - 1)]
+            loop = first + right + last[::-1] + left[::-1]
+            wb.add_bmesh(_tube(loop + loop[:1], rim_r), rim, wfn)
+        else:
+            for k, line in ((top, first), (bottom, last)):
+                if k:
+                    wb.add_bmesh(_tube(line, rim_r), rim, wfn)
+    return fs
+
+
+def _taper(points, radius_fn, seg=8):
+    """A tube whose thickness varies along it: ridges, strands, spikes."""
+    bm = _tube(points, 1.0, seg)
+    bm.verts.ensure_lookup_table()
+    for i, q in enumerate(points):
+        for j in range(seg):
+            v = bm.verts[i * seg + j]
+            v.co = Vector(q) + (v.co - Vector(q)) * radius_fn(i / (len(points) - 1))
+    bm.normal_update()
+    return bm
+
+
+def _ridge(wb, points, r, mat, wfn):
+    wb.add_bmesh(_taper(points, lambda t: max(0.0003, r * math.sin(math.pi * min(1.0, max(0.0, t))) ** 0.45)), mat, wfn)
+
+
+def _rosette(wb, p, n, r, mat, rim, wfn):
+    """A round boss: a low dome in a rolled ring."""
+    dome = _sphere(r * 0.80, r * 0.80, r * 0.34, u=28, v=12)
+    wb.add_bmesh(_along(dome, p, p + n), mat, wfn)
+    wb.add_bmesh(_along(_cyl(r, r * 0.96, r * 0.16, seg=32), p, p + n), rim, wfn)
+    wb.add_bmesh(_along(_torus(r, r * 0.12, (0, 0, r * 0.06), seg=36, ring=8), p, p + n), rim, wfn)
+
+
+def _fixed(wfn, p):
+    """One point's weights for a whole rigid piece."""
+    w = wfn(Vector(p))
+    return lambda _co: w
+
+
+TAU = 2.0 * math.pi
+
+
+def _vest_top(phi, front, back, side=1.335):
+    """Upper edge of a chest plate: up over the chest and shoulder blades, scooped under the arms."""
+    base = back + (front - back) * _smooth01(-0.35, 0.35, math.cos(phi))
+    return base + (side - base) * _smooth01(0.60, 0.95, abs(math.sin(phi)))
+
+
+def _arc_phis(z, n, shift=0.0):
+    """n angles evenly spaced along the torso's outline (not by angle) at height z."""
+    w, m = _torso_wrap(), 240
+    pts = [w.at(TAU * k / m, z) for k in range(m + 1)]
+    acc = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        acc.append(acc[-1] + (b - a).length)
+    out, k = [], 0
+    for i in range(n):
+        s = acc[-1] * (((i + shift) / n) % 1.0)
+        k = next(j for j in range(m) if acc[j + 1] >= s)
+        out.append(TAU * (k + (s - acc[k]) / max(acc[k + 1] - acc[k], 1e-9)) / m)
+    return out, acc[-1] / n
+
+
+def belt(wb, z=0.99, mat=LEATHER, buckle=SILVER, width=0.07, studs=SILVER):
+    """A straight belt with a framed buckle and studs."""
+    w, n = _torso_wrap(), 96
+    wfn, off = follow_torso(), LAYER["plate"] + 0.012
+    rad = [max(w.radius(TAU * c / n, z + width * k) for k in (-0.5, -0.25, 0, 0.25, 0.5)) for c in range(n)]
+    rows = [[w.at(TAU * c / n, z + width * (0.5 - r / 6), off + 0.0035 * math.sin(math.pi * r / 6), rad[c])
+             for c in range(n)] for r in range(7)]
+    axis = lambda q: Vector((0, 0.01, q.z))
+    _sheet(wb, rows, mat, wfn, 0.006, closed=True, rim=mat, rim_r=0.0034, centre=axis)
+    front = w.at(0.0, z, off + 0.012, rad[0])
+    fw = _fixed(wfn, front)
+    wb.add_bmesh(_box(0.072, 0.010, width * 1.05, loc=tuple(front), bevel=0.004), buckle, fw, flat=True)
+    wb.add_bmesh(_box(0.050, 0.008, width * 0.68, loc=tuple(front + Vector((0, -0.005, 0))), bevel=0.003), STEEL, fw, flat=True)
+    wb.add_bmesh(_box(0.010, 0.012, width * 0.80, loc=tuple(front + Vector((0, -0.007, 0))), bevel=0.003), buckle, fw, flat=True)
+    phis, _ = _arc_phis(z, 18)
+    for i, phi in enumerate(phis):
+        if i in (0, 1, 17):
+            continue
+        p = w.at(phi, z, off + 0.0100, rad[int(round(phi / TAU * n)) % n])
+        wb.add_bmesh(_sphere(0.0062, 0.0062, 0.0062, loc=tuple(p), u=12, v=8), studs, _fixed(wfn, p))
+
+
+def cuirass(wb, z0=1.12, z1=1.47, mat=SILVER, trim=STEEL, back=True, faulds=0, gold=None, ridge=True):
+    """A smooth breast- and backplate with a keel down the front, rolled edges, and overlapping
+    faulds below that flare a little at the hem."""
+    w, n, n_r = _torso_wrap(), 96, 26
+    wfn = follow_torso()
+    axis = lambda q: Vector((0, 0.01, q.z))
+    band = z1 < 1.20                                      # a plain belly band, no arm holes
+
+    def off(phi, v):
+        a = math.remainder(phi, TAU)
+        keel = 0.009 * math.exp(-(a / 0.16) ** 2) * math.sin(math.pi * min(1.0, v * 0.9 + 0.12)) if ridge else 0.0
+        return LAYER["plate"] + 0.002 + keel
+    rows = []
+    for r in range(n_r + 1):
+        v = r / n_r
+        row = []
+        for c in range(n):
+            phi = TAU * c / n
+            top = z1 if band else _vest_top(phi, z1, z1)
+            row.append(w.at(phi, top + (z0 - top) * v, off(phi, v)))
+        rows.append(row)
+    _sheet(wb, rows, mat, wfn, closed=True, rim=gold or trim, rim_r=0.0044, centre=axis)
+    if ridge:
+        pts = [w.at(0.0, z1 - 0.055 + (z0 + 0.03 - z1 + 0.055) * i / 24, 0.0) for i in range(25)]
+        pts = [q + Vector((0, -(off(0.0, (z1 - q.z) / (z1 - z0)) + PLATE), 0)) for q in pts]
+        _ridge(wb, pts, 0.0036, gold or trim, wfn)
+    for phi in _arc_phis(z0, 16, 0.5)[0]:
+        p = w.at(phi, z0 + 0.016, LAYER["plate"] + PLATE + 0.003)
+        wb.add_bmesh(_rivet(p, 0.0048), gold or trim, _fixed(wfn, p))
+    for k in range(faulds):
+        zt, h = z0 + 0.004 - 0.040 * k, 0.050
+        rad = [max(w.radius(TAU * c / n, zt - h * j) for j in (0, 0.5, 1.0)) for c in range(n)]
+        lift = LAYER["plate"] + 0.0022 * (faulds - 1 - k)
+        rows = [[w.at(TAU * c / n, zt - h * r / 5, lift + 0.0040 * (r / 5) ** 1.5, rad[c] * (r / 5) + w.radius(TAU * c / n, zt - h * r / 5) * (1 - r / 5))
+                 for c in range(n)] for r in range(6)]
+        _sheet(wb, rows, mat if k % 2 == 0 else trim, wfn, 0.0045, closed=True, rim=trim, rim_r=0.0028, top=False,
+               centre=axis)
+
+
+def gorget(wb, mat=SILVER, trim=STEEL, lift=0.0):
+    """A plate collar: a rolled neck, sloping over the collarbones to a shallow point front and back."""
+    n_r, n_c = 12, 80
+    rows = []
+    for r in range(n_r + 1):
+        v = r / n_r
+        row = []
+        for c in range(n_c):
+            sx, cy = math.sin(TAU * c / n_c), math.cos(TAU * c / n_c)
+            low = 1.420 if cy > 0 else 1.420 + 0.024 * min(1.0, -cy * 2.5)
+            hem = low - 0.022 * max(0.0, 1.0 - abs(sx) * 2.2) + (1.498 - low) * abs(sx) ** 1.8
+            row.append(Vector((sx * (0.076 + 0.080 * v ** 0.9), 0.010 - cy * (0.080 + 0.052 * v ** 0.7),
+                               1.552 + (hem - 1.552) * v ** 1.1)))
+        rows.append(row)
+    bm = _grid_cloth(rows, closed=True)
+    _outward(bm, lambda q: Vector((q.x * 0.6, 0.01, 1.36)))
+    bm.verts.ensure_lookup_table()
+    grid = [[bm.verts[r * n_c + c] for c in range(n_c)] for r in range(n_r + 1)]
+    off = LAYER["plate"] + 0.013 + lift
+    for _ in range(14):
+        conform(bm, off, 0.012)
+        new = {}
+        for r in range(n_r + 1):
+            for c in range(n_c):
+                a, b = grid[r][c - 1].co, grid[r][(c + 1) % n_c].co
+                if 0 < r < n_r:
+                    new[grid[r][c]] = grid[r][c].co * 0.4 + (a + b + grid[r - 1][c].co + grid[r + 1][c].co) * 0.15
+                else:
+                    new[grid[r][c]] = grid[r][c].co * 0.5 + (a + b) * 0.25
+        for v, q in new.items():
+            v.co = q
+    pts = [[v.co.copy() for v in row] for row in grid]
+    bm.free()
+
+    def wfn(co):
+        side = "L" if co.x > 0 else "R"
+        k = 0.45 * _smooth01(0.05, 0.15, abs(co.x))
+        return [("Chest", 1.0 - k), (f"Clavicle_{side}", k)]
+    _sheet(wb, pts, mat, wfn, 0.0055, closed=True, rim=trim, rim_r=0.0042,
+           centre=lambda q: Vector((q.x * 0.6, 0.01, 1.36)))
+    for sgn in (1, -1):
+        p = pts[n_r - 2][int(n_c * (0.115 if sgn > 0 else 0.885))]
+        wb.add_bmesh(_sphere(0.0065, 0.0065, 0.0065, loc=(p.x, p.y - 0.005, p.z + 0.002), u=12, v=8), trim, _fixed(wfn, p))
+
+
+def scale_mail(wb, z0, z1, rows, cols, arc=1.0, mat=SILVER, alt=None, alt_rule=None, w=None, h=None,
+               base=True, base_mat=STEEL, back_top=None):
+    """3D scale armour like the Dragon's: even rows of domed teardrop scales on a smooth backing,
+    each row laid over the one below."""
+    wr, n = _torso_wrap(), 96
+    wfn = follow_torso()
+    waist = z1 < 1.20
+    back = back_top or z1
+    top = (lambda phi: z1) if waist else (lambda phi: _vest_top(phi, z1, back))
+    if base:
+        rows_ = [[wr.at(TAU * c / n, top(TAU * c / n) + (z0 - 0.012 - top(TAU * c / n)) * r / 22, LAYER["plate"])
+                  for c in range(n)] for r in range(23)]
+        _sheet(wb, rows_, base_mat, wfn, 0.004, closed=True, rim=None if waist else base_mat, rim_r=0.0046, bottom=False,
+               centre=lambda q: Vector((0, 0.01, q.z)))
+    dz = (z1 - z0) / rows
+    extra = max(0, math.ceil((back - z1) / dz)) + 1 if not waist else 0
+    for r in range(-extra, rows):
+        z = z1 - dz * (r + 0.5)
+        phis, step = _arc_phis(z, cols, 0.5 * (r % 2))
+        for c, phi in enumerate(phis):
+            lim, over = top(phi) - dz * 0.35, 0.0
+            if z - 0.80 * dz > lim:
+                continue
+            zz = min(z, lim)                                   # the first scale tucks up under the rim
+            if zz < z:
+                over = 0.0020
+            p, nrm, up, side = wr.basis(phi, zz, LAYER["scale"] + 0.0050 + over)
+            sc = _scale_mesh(step * 1.16, dz * 1.72, t=0.0062, tilt=9.0)
+            frame = Matrix((side, up, nrm)).transposed().to_4x4()
+            bmesh.ops.transform(sc, matrix=Matrix.Translation(p) @ frame, verts=sc.verts)
+            k = c if c <= cols // 2 else c - cols              # the pattern is centred on the chest
+            use = alt if (alt and alt_rule and alt_rule(r, k)) else mat
+            wb.add_bmesh(sc, use, _fixed(wfn, p))
+
+
+def _shoulder_w(side):
+    """Chest -> collarbone -> upper arm, an even fold over the joint."""
+    def fn(co):
+        arm = _smooth01(0.135, 0.225, abs(co.x))
+        clav = (1.0 - arm) * 0.8
+        return [q for q in (("Chest", 1.0 - arm - clav), (f"Clavicle_{side}", clav), (f"UpperArm_{side}", arm))
+                if q[1] > 1e-3]
+    return fn
+
+
+def pauldron(wb, side, lames=3, mat=SILVER, trim=STEEL, base_layer=None, boss=False, spike=False,
+             scales=False, gold=None):
+    """A domed shoulder cap over the joint, with curved lames below it, each tucked under the
+    one above. `scales`: the lames between cap and hem are dressed with scale mail."""
+    w, wfn, edge = _limb_wrap("arm", side), _shoulder_w(side), gold or trim
+    n_c = 36
+    axis = lambda q: Vector((q.x, 0.0, 1.43))
+
+    def cap(phi, v):
+        t = 0.150 + 0.112 * v
+        return 0.0285 - 0.0115 * v + 0.007 * math.sin(math.pi * v) * math.cos(phi * 0.8), t
+
+    def band(t0, t1, a0, a1, off, n_r):
+        out = []
+        for r in range(n_r + 1):
+            v = r / n_r
+            k = _smooth01(0.0, 0.75, v)
+            lo, hi = (math.radians(a0[j] + (a1[j] - a0[j]) * k) for j in (0, 1))     # back edge, front edge
+            out.append([w.at(q, t0 + (t1 - t0) * v, off(q, v)) for q in (lo + (hi - lo) * c / n_c for c in range(n_c + 1))])
+        return out
+    last = 0.262
+    for i in range(lames):                                 # lames first: they sit under the cap
+        t0 = 0.246 + 0.034 * i
+        t1 = last = t0 + 0.050
+        end = i == lames - 1
+        _sheet(wb, band(t0, t1, (-128 + 4 * i, 94 - 3 * i), (-126 + 4 * i, 92 - 3 * i), lambda phi, v: 0.0075 + 0.0105 * v, 6),
+               edge if end else mat, wfn, 0.0048, rim=trim if (end and not gold) else edge, rim_r=0.0026, centre=axis)
+        if scales and not end:
+            for k in range(10):
+                phi = math.radians(-116 + 22 * k)
+                p, nrm, along, sd = w.basis(phi, 0.5 * (t0 + t1) + 0.010, 0.0205)
+                sc = _scale_mesh(0.031, 0.044, t=0.0055, tilt=7.0)
+                frame = Matrix((sd, -along, nrm)).transposed().to_4x4()
+                bmesh.ops.transform(sc, matrix=Matrix.Translation(p) @ frame, verts=sc.verts)
+                wb.add_bmesh(sc, gold if (gold and k % 2) else mat, _fixed(wfn, p))
+        else:
+            for a in (-108, 76):
+                p = w.at(math.radians(a), t1 - 0.012, 0.0215)
+                wb.add_bmesh(_sphere(0.0046, 0.0046, 0.0046, loc=tuple(p), u=10, v=7), edge, _fixed(wfn, p))
+    _sheet(wb, band(0.150, 0.262, (-62, 42), (-124, 90), lambda phi, v: cap(phi, v)[0], 14), mat, wfn, 0.0055, rim=edge, rim_r=0.0034,
+           centre=axis)
+    if boss:
+        p, nrm, _a, _s = w.basis(math.radians(12), 0.232, 0.0330)
+        _rosette(wb, p, nrm, 0.030, edge, mat, _fixed(wfn, p))
+    if spike:
+        p, nrm, _a, _s = w.basis(math.radians(-6), 0.180, 0.030)
+        wb.add_bmesh(_along(_cyl(0.011, 0.0015, 0.050, seg=16, loc=(0, 0, 0.025)), p, p + nrm), edge, _fixed(wfn, p))
+        wb.add_bmesh(_along(_torus(0.011, 0.003, (0, 0, 0.001), seg=24, ring=6), p, p + nrm), edge, _fixed(wfn, p))
+
+
+def vambraces(wb, mat=SILVER, trim=STEEL, length=0.21, gold=None):
+    """Smooth forearm guards, flared toward the elbow, with rolled ends and a raised spine."""
+    x1, n = 0.675, 48
+    for side in ("L", "R"):
+        w, wfn = _limb_wrap("arm", side), _rigid(f"LowerArm_{side}")
+
+        def off(phi, v):
+            return LAYER["plate"] + 0.0055 * v ** 2 + 0.004 * math.exp(-(math.remainder(phi, TAU) / 0.35) ** 2)
+        rows = [[w.at(TAU * c / n, x1 - length * r / 14, off(TAU * c / n, r / 14)) for c in range(n)] for r in range(15)]
+        axis = lambda q: Vector((q.x, 0, 1.44))
+        _sheet(wb, rows, mat, wfn, 0.0055, closed=True, rim=gold or trim, rim_r=0.0050, centre=axis)
+        _ridge(wb, [w.at(0.0, x1 - 0.016 - (length - 0.032) * i / 16, off(0, i / 16) + 0.0055) for i in range(17)],
+               0.0032, gold or trim, wfn)
+        for v in (0.12, 0.88):                             # a slim band near each end
+            ring = [w.at(TAU * c / n, x1 - length * v, off(TAU * c / n, v) + 0.0050) for c in range(n)]
+            wb.add_bmesh(_tube(ring + ring[:1], 0.0018, seg=6), gold or trim, wfn)
+
+
+def boots(wb, mat=LEATHER, trim=STEEL, top=0.36):
+    """Fitted leather boots with a rolled steel cuff."""
+    for side in ("L", "R"):
+        wfn = follow_body(W._boot_weights(side))
+        foot = _leg_sheet(side, -1.0, 0.18, 0.046, 0.052, y=0.012)
+        wb.add_bmesh(layered(foot, LAYER["plate"] - 0.004, PLATE, FIT_SLACK), mat, wfn)
+        w = _limb_wrap("leg", side)
+        rows = [[w.at(TAU * c / 48, top + (0.135 - top) * r / 20, LAYER["plate"] - 0.0030 * _smooth01(0.8, 1.0, r / 20))
+                 for c in range(48)] for r in range(21)]
+        _sheet(wb, rows, mat, wfn, 0.0048, closed=True, centre=lambda q, sg=(1.0 if side == "L" else -1.0): Vector((sg * 0.10, 0.01, q.z)))
+        ring = [w.at(TAU * c / 48, top, LAYER["plate"] + 0.0030) for c in range(48)]
+        wb.add_bmesh(_tube(ring + ring[:1], 0.0062, seg=10), trim, wfn)
+
+
+def greaves(wb, mat=SILVER, trim=STEEL, boot=LEATHER, knee=True, gold=None):
+    """Shin plates with a keel, pointed under the knee, and a domed knee cop with side bosses."""
+    boots(wb, boot, trim)
+    edge, n_c = gold or trim, 26
+    for side in ("L", "R"):
+        w, wfn = _limb_wrap("leg", side), follow_body(_leg_w(side))
+        axis = lambda q, s=(1.0 if side == "L" else -1.0): Vector((s * 0.10, 0.01, q.z))
+
+        def off(phi):
+            return LAYER["plate"] + 0.007 + 0.008 * math.exp(-(phi / 0.22) ** 2)
+        rows = []
+        for r in range(19):
+            v = r / 18
+            row = []
+            for c in range(n_c + 1):
+                phi = math.radians(98) * (2 * c / n_c - 1)
+                top, bot = 0.438 + 0.030 * math.cos(phi) ** 2, 0.150 - 0.012 * math.cos(phi) ** 2
+                row.append(w.at(phi, top + (bot - top) * v, off(phi)))
+            rows.append(row)
+        _sheet(wb, rows, mat, wfn, 0.0055, rim=edge, rim_r=0.0032, centre=axis)
+        _ridge(wb, [w.at(0.0, 0.445 - 0.285 * i / 20, off(0.0) + 0.0055) for i in range(21)], 0.0032, edge, wfn)
+        if not knee:
+            continue
+        kw = lambda _co, s=side: [(f"Thigh_{s}", 0.5), (f"Calf_{s}", 0.5)]
+        rows = []
+        for r in range(13):
+            v = r / 12
+            a = math.radians(84) * math.sqrt(max(0.0, 1.0 - 0.72 * abs(2 * v - 1) ** 2.4))
+            rows.append([w.at(a * (2 * c / n_c - 1), 0.582 - 0.112 * v,
+                              0.015 + 0.015 * math.sin(math.pi * v) ** 0.8 * max(0.0, math.cos(a * (2 * c / n_c - 1))))
+                         for c in range(n_c + 1)])
+        _sheet(wb, rows, mat, kw, 0.0055, rim=edge, rim_r=0.0032, centre=axis)
+        for a in (-80, 80):
+            p, nrm, _a, _s = w.basis(math.radians(a), 0.526, 0.021)
+            _rosette(wb, p, nrm, 0.017, edge, mat, kw)
+
+
+def _hang_profile(th, z_top, z_bot, off, n_r, flare=0.0016):
+    """How far a hanging plate stands from the axis at each height: clear of the hip and thigh,
+    never swinging back in below the widest point."""
+    bvh, out, rad = _BODY["bvh"], [], 0.0
+    d = Vector((math.sin(th), -math.cos(th), 0.0))
+    for r in range(n_r + 1):
+        z = z_top + (z_bot - z_top) * r / n_r
+        o = Vector((0.0, 0.01, z))
+        hit = bvh.ray_cast(o + d * 0.5, -d, 0.5)
+        if hit[0] is not None:
+            rad = max(rad, 0.5 - hit[3] + off)
+        rad += flare
+        out.append(rad)
+    return out
+
+
+def plate_skirt(wb, z_top=0.99, z_bot=0.60, n=7, mat=SILVER, trim=STEEL, front_gap=0.0, flare=1.04, back=True):
+    """Hanging tasset plates that overlap like tiles: gently curved, rounded at the bottom, with
+    a rolled rim. Each one rides on the thigh under it."""
+    span = 1.94 if back else 1.24
+    step = math.pi * span / n
+    n_c, n_r = 10, 14
+    for i in range(n):
+        th = math.pi * -span / 2 + step * (i + 0.5)
+        if abs(th) < front_gap:
+            continue
+        off = LAYER["plate"] + 0.013 + 0.0075 * (i % 2)
+        cols = []
+        for c in range(n_c + 1):
+            u = 2 * c / n_c - 1
+            a = th + u * step * 0.60
+            d = Vector((math.sin(a), -math.cos(a), 0.0))
+            low = z_bot + 0.030 * abs(u) ** 5
+            prof = _hang_profile(a, z_top, low, off, n_r)
+            cols.append([Vector((0, 0.01, z_top + (low - z_top) * r / n_r)) + d * prof[r] for r in range(n_r + 1)])
+        rows = _smooth_grid([[cols[c][r] for c in range(n_c + 1)] for r in range(n_r + 1)], 6)
+        x = math.sin(th) * 0.17
+        wfn = _tasset_w(z_top, _side_share(x), thigh=1.0 if math.cos(th) > -0.3 else 0.45, hinge=0.06)
+        axis = lambda q: Vector((0, 0.01, q.z))
+        _sheet(wb, rows, mat, wfn, 0.0048, rim=trim, rim_r=0.0030, centre=axis)
+        for c in (2, n_c - 2):
+            q = rows[2][c]
+            p = q + (q - axis(q)).normalized() * 0.006
+            wb.add_bmesh(_sphere(0.0045, 0.0045, 0.0045, loc=tuple(p), u=10, v=7), trim, _fixed(wfn, p))
+
+
+def front_tasset(wb, z_top=0.97, z_bot=0.48, w=0.17, mat=SILVER, trim=STEEL, gold=None):
+    """A long plate apron in three hinged sections, each overlapping the next, the last pointed."""
+    edge, wfn = gold or trim, _tasset_w(z_top, 0.5, hinge=0.06)
+    bvh, n_s, y = _BODY["bvh"], 40, 0.0
+    ys = []
+    for k in range(n_s + 1):                               # the hang line down the front
+        z = z_top + (z_bot - z_top) * k / n_s
+        for x in (-0.06, 0.0, 0.06):
+            hit = bvh.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)), 0.62)
+            if hit[0] is not None:
+                y = min(y, hit[0].y)
+        y -= 0.0006
+        ys.append(y)
+
+    def at(x, z, lift):
+        k = min(max((z_top - z) / (z_top - z_bot), 0.0), 1.0) * n_s
+        a = min(int(k), n_s - 1)
+        return Vector((x, ys[a] + (ys[a + 1] - ys[a]) * (k - a) - lift + 2.2 * x * x, z))
+    seg, n_c = (z_top - z_bot) / 3, 12
+    for i in range(3):
+        zt, zb = z_top - seg * i + (0.018 if i else 0.0), z_top - seg * (i + 1)
+        lift, tip = LAYER["plate"] + 0.022 - 0.0065 * i, 0.055 if i == 2 else 0.010
+        rows = []
+        for r in range(11):
+            v = r / 10
+            half = 0.5 * w * (1.0 - 0.09 * (i + v))
+            rows.append([at(half * u, zt + (zb + tip * abs(u) ** 1.4 - zt) * v, lift + 0.004 * v)
+                         for u in (2 * c / n_c - 1 for c in range(n_c + 1))])
+        ctr = lambda q: Vector((q.x, 0.3, q.z))
+        _sheet(wb, rows, mat, wfn, 0.0048, rim=edge, rim_r=0.0030, centre=ctr)
+        _ridge(wb, [rows[r][n_c // 2] + Vector((0, -0.0052, 0)) for r in range(1, 10)], 0.0034 if gold else 0.0026, edge, wfn)
+        for c in (1, n_c - 1):
+            p = rows[2][c] + Vector((0, -0.0065, 0))
+            wb.add_bmesh(_sphere(0.0042, 0.0042, 0.0042, loc=tuple(p), u=10, v=7), edge, _fixed(wfn, p))
+
+
+def _strap(wb, centre, tilt_deg, width, off, mat, thick=0.004, trim=None, under=0.0):
+    """A strap worn across the body: a taut loop in a tilted plane, over one shoulder and under
+    the other arm. Returns at(angle, off) -> (point, outward), angle 0 = up the slope."""
+    a, bvh = math.radians(tilt_deg), _trunk_bvh()
+    nrm = Vector((math.cos(a), 0.0, -math.sin(a)))
+    e1, e2 = Vector((math.sin(a), 0.0, math.cos(a))), Vector((0, -1, 0))
+    c0 = Vector(centre) + Vector((0, 0.01, 0))
+    w = _Wrap(bvh, lambda t: (c0 + nrm * t, e1, e2), -width / 2, width / 2, rows=4, n=96, blur=2)
+    wfn = follow_torso()
+    tw = _torso_wrap()
+
+    def clear(q, o):                                      # outside the (upright) plates under it
+        if q.z > 1.47:
+            return q
+        flat = Vector((q.x, q.y - 0.01, 0.0))
+        need = tw.radius(math.atan2(flat.x, -flat.y), q.z) + o
+        return q + flat.normalized() * max(0.0, need - flat.length)
+    rows = [[clear(w.at(TAU * c / 96, -width / 2 + width * r / 4, off), off) for c in range(96)] for r in range(5)]
+    for _ in range(4):                                    # taut: smoothed along its length
+        rows = _smooth_grid(rows, 2, wrap=True)
+        rows = [[clear(q, off) for q in row] for row in rows]
+    rows = _smooth_grid(rows, 1, wrap=True)
+    if under:                                             # it passes beneath the shoulder guard
+        rows = [[q + (c0 - q).normalized() * under * _smooth01(1.42, 1.47, q.z) for q in row] for row in rows]
+    _sheet(wb, rows, mat, wfn, thick, closed=True, rim=trim or mat, rim_r=0.0022, centre=lambda q: c0)
+
+    def at(phi, o):
+        k = phi / TAU * 96
+        a_, b_ = rows[2][int(k) % 96], rows[2][(int(k) + 1) % 96]
+        p = a_.lerp(b_, k - int(k))
+        d = (p - c0).normalized()
+        return p + d * (o - off), d, nrm
+    return at
+
+
+# ── clean helmets ────────────────────────────────────────────────────────────
+def _dome_at(c, r, th, z, grow=0.0):
+    """A point on a helmet skull: an oval dome above its widest line, near-straight sides below."""
+    k = (z - c.z) / r[2]
+    f = math.sqrt(max(0.0, 1.0 - min(1.0, k) ** 2)) if k > 0 else 1.0 - 0.10 * k * k
+    return Vector((c.x + math.sin(th) * (r[0] * f + grow), c.y - math.cos(th) * (r[1] * f + grow), z))
+
+
+def _open_skull(wb, c, r, mat, trim, z_lo, brow, half, wfn, narrow=0.012):
+    """A skull whose face opening is one clean arch with a rolled edge."""
+    n_c, zs = 80, []
+    n1, n2 = 34, 22
+    zs = [z_lo + (brow - z_lo) * (1 - (1 - k / n1) ** 1.8) for k in range(n1 + 1)]
+    a0 = math.asin((brow - c.z) / r[2])
+    zs += [c.z + r[2] * math.sin(a0 + (math.pi / 2 - a0) * k / n2) for k in range(1, n2 + 1)]
+    rows, left, right = [], [], []
+    for z in zs:
+        h = 0.0
+        if z < brow:
+            t = (z - z_lo) / (brow - z_lo)
+            h = (half - narrow * (1.0 - t) ** 2) * (1.0 - t ** 5) ** 0.5
+        k = max(1e-4, abs(_dome_at(c, r, math.pi / 2, z).x - c.x))
+        th0 = math.asin(min(0.95, h / k))
+        row = [_dome_at(c, r, th0 + (TAU - 2 * th0) * j / n_c, z) for j in range(n_c + 1)]
+        rows.append(row)
+        if z <= brow:
+            left.append(row[0])
+            right.append(row[-1])
+    bm = _grid_cloth(rows)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=0.0004)
+    _outward(bm, lambda q: Vector(c))
+    wb.add_bmesh(safe_thicken(bm, 0.006), mat, wfn)
+    out = lambda q: q + (q - Vector((c.x, c.y, q.z))).normalized() * 0.003
+    loop = [out(q) for q in left + right[::-1][1:] + rows[0][::-1][1:]]
+    wb.add_bmesh(_tube(loop + loop[:1], 0.0040), trim, wfn)
+
+
+def _oval_band(wb, c, r, z0, z1, mat, wfn, grow=0.006, thick=0.004, rim=None):
+    rows = [[_dome_at(c, r, TAU * j / 80, z1 + (z0 - z1) * k / 3, grow) for j in range(80)] for k in range(4)]
+    _sheet(wb, rows, mat, wfn, thick, closed=True, rim=rim or mat, rim_r=0.0024, centre=lambda q: Vector((c.x, c.y, q.z)))
+
+
+def _neck_lames(wb, c, rx, ry, z_top, n, mat, trim, h=0.034, flare=0.012, arc=112.0, step=0.010):
+    """Flared lames over the nape, each tucked under the one above, with rolled hems."""
+    wfn = _chain_weights(["Head", "Neck"], [1.60, 1.54])
+    for i in range(n):
+        zt, grow = z_top - (h - 0.008) * i, step * i
+        rows = []
+        for k in range(5):
+            v = k / 4
+            g = grow + flare * v
+            rows.append([Vector((c.x + math.sin(a) * (rx + g), c.y - math.cos(a) * (ry + g), zt - h * v))
+                         for a in (math.pi + math.radians(arc) * (2 * j / 40 - 1) for j in range(41))])
+        _sheet(wb, rows, trim if i % 2 else mat, wfn, 0.0045, rim=trim, rim_r=0.0028,
+               centre=lambda q: Vector((c.x, c.y, q.z)))
+
+
+def _crest_fin(wb, c, r, h, mat, wfn, a0=38.0, a1=150.0, t=0.009):
+    """A curved crest along the middle of the skull, tapering into it at both ends."""
+    n = 24
+    low, high = [], []
+    for k in range(n + 1):
+        u = k / n
+        a = math.radians(a0 + (a1 - a0) * u)
+        g = h * math.sin(math.pi * u) ** 0.6
+        low.append((-math.cos(a) * (r[1] - 0.003), math.sin(a) * (r[2] - 0.003)))
+        high.append((-math.cos(a) * (r[1] + 0.005 + g), math.sin(a) * (r[2] + 0.005 + g)))
+    rows = [[Vector((c.x + s * t / 2 * (1.0 if e == 0 else 0.45), c.y + q[0], c.z + q[1])) for q in line]
+            for s, e, line in ((-1, 0, low), (-1, 1, high), (1, 1, high), (1, 0, low))]
+    bm = _grid_cloth(rows)
+    _outward(bm, lambda q: Vector((c.x, q.y, q.z - 0.01)))
+    wb.add_bmesh(bm, mat, wfn)
+
+
+def open_helmet(wb, mat=SILVER, trim=STEEL, cheeks=True, neck_guard=True, size=1.0, gold=None):
+    """Covers the head, cheeks and neck and leaves the face open in one arch: a riveted brow
+    band, ribs running up to the crown and a lamed neck guard."""
+    c = HEAD_C + Vector((0, 0.004, 0.012))
+    r = (0.098 * size, 0.114 * size, 0.108 * size)
+    wfn, brow = _rigid("Head"), c.z + 0.030
+    _open_skull(wb, c, r, mat, trim, c.z - 0.092, brow, 0.056, wfn)
+    _oval_band(wb, c, r, brow - 0.002, brow + 0.018, gold or trim, wfn)
+    for k in range(12):
+        p = _dome_at(c, r, TAU * (k + 0.5) / 12, brow + 0.008, 0.0115)
+        wb.add_bmesh(_sphere(0.0044, 0.0044, 0.0044, loc=tuple(p), u=10, v=7), mat, wfn)
+    a0 = math.asin((brow + 0.018 - c.z) / r[2])
+    for k in range(6):
+        th = TAU * k / 6
+        pts = [_dome_at(c, r, th, c.z + r[2] * math.sin(a0 + (math.pi / 2 - a0) * j / 14), 0.0055) for j in range(15)]
+        pts[-1] = Vector((c.x, c.y, c.z + r[2] + 0.005))
+        wb.add_bmesh(_tube(pts, 0.0040, seg=8), trim, wfn)
+    if neck_guard:
+        _neck_lames(wb, c, r[0] + 0.004, r[1] + 0.004, c.z - 0.040, 3, mat, trim)
+    return c, r
+
+
+def kettle_hat(wb, mat=SILVER, trim=STEEL):
+    """A kettle hat turned from one piece: a dome that sweeps out into a sloping brim."""
+    c, wfn = HEAD_C + Vector((0, 0.004, 0.022)), _rigid("Head")
+    r = (0.101, 0.113, 0.098)
+    prof = [(math.cos(math.pi / 2 * k / 16), math.sin(math.pi / 2 * k / 16) * r[2], 0.0) for k in range(16, -1, -1)]
+    prof += [(1.0, -0.014, 0.001), (1.0, -0.022, 0.006), (1.0, -0.028, 0.018), (1.0, -0.033, 0.034),
+             (1.0, -0.039, 0.052), (1.0, -0.046, 0.070)]
+    rows = [[Vector((c.x + math.sin(a) * (r[0] * f + g), c.y - math.cos(a) * (r[1] * f + g), c.z + z))
+             for a in (TAU * j / 80 for j in range(80))] for f, z, g in ((max(f, 0.012), z, g) for f, z, g in prof)]
+    _sheet(wb, rows, mat, wfn, 0.0055, closed=True, rim=trim, rim_r=0.0046, top=False,
+           centre=lambda q: Vector((c.x, c.y, c.z - 0.09)))
+    cap = _sphere(0.010, 0.010, 0.005, loc=(c.x, c.y, c.z + r[2] + 0.004), u=16, v=8)
+    wb.add_bmesh(cap, trim, wfn)
+    _oval_band(wb, c, r, c.z - 0.010, c.z + 0.012, trim, wfn, grow=0.0065)
+    _crest_fin(wb, c, r, 0.016, trim, wfn, a0=48, a1=150)
+    # goggles pushed up on the dome, on their own strap
+    _oval_band(wb, c, r, c.z + 0.026, c.z + 0.037, LEATHER, wfn, grow=0.0065, thick=0.003)
+    for sgn in (1, -1):
+        th, z = sgn * math.radians(22), c.z + 0.036
+        p = _dome_at(c, r, th, z, 0.006)
+        n = (p - Vector((c.x, c.y + 0.0, c.z - 0.012))).normalized()
+        wb.add_bmesh(_along(_cyl(0.022, 0.020, 0.018, seg=28, loc=(0, 0, 0.007)), p, p + n), LEATHER, wfn)
+        wb.add_bmesh(_along(_torus(0.0205, 0.0042, (0, 0, 0.016), seg=36, ring=8), p, p + n), mat, wfn)
+        wb.add_bmesh(_along(_sphere(0.018, 0.018, 0.006, loc=(0, 0, 0.015), u=24, v=10), p, p + n), trim, wfn)
+
+
+def _leaf(length, width, angle_deg, n=10):
+    """The outline of a feather blade pointing along angle_deg in its plane."""
+    a = math.radians(angle_deg)
+    d, s = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
+    side = [(length * k / n, width * 0.5 * (0.35 + 0.65 * math.sin(math.pi * min(1.0, k / n * 1.25) ** 0.9 * 0.8)) * (1.0 - (k / n) ** 4))
+            for k in range(n + 1)]
+    pts = [(t, h) for t, h in side] + [(t, -h) for t, h in side[::-1][1:]]
+    return [(d[0] * t + s[0] * h, d[1] * t + s[1] * h) for t, h in pts]
+
+
+def crest_and_wings(wb, c, r, mat=SILVER, trim=STEEL, wing_len=0.10, crest_h=0.045, gold=None):
+    """Three swept feather blades on each side of the helmet, fanned from one boss."""
+    wfn = _rigid("Head")
+    for sgn in (1, -1):
+        root = _dome_at(c, r, sgn * math.radians(96), c.z + 0.040, 0.010)
+        right = Vector((sgn * 0.66, 0.75, 0.0))
+        for k, (ang, ln, wd) in enumerate(((66, 1.25, 0.034), (43, 1.05, 0.031), (20, 0.80, 0.027))):
+            o = root + Vector((sgn * 0.0030 * (2 - k), 0, 0))
+            wb.add_bmesh(_flat_plate(_leaf(wing_len * ln, wd, ang), o, right, (0, 0, 1), 0.0045),
+                         mat if k % 2 == 0 else (gold or trim), wfn, flat=True)
+        n = Vector((sgn, 0.0, 0.0))
+        _rosette(wb, root + n * 0.004, n, 0.015, gold or trim, mat, wfn)
+
+
+def plume(wb, start, mid, end, w0=0.05, w1=0.09, mat=CLOTH):
+    """A horsehair tail: tapered strands that leave the finial together and fan as they fall."""
+    a, b, d = Vector(start), Vector(mid), Vector(end)
+    for k in range(11):
+        s = (k - 5) / 5.0
+        lift = 0.012 * math.cos(s * math.pi / 2)
+        pts = []
+        for i in range(19):
+            t = i / 18 * (1.0 - 0.10 * abs(s) - 0.05 * (k % 2))
+            q = a * (1 - t) ** 2 + (b * 2 - (a + d) * 0.5) * 2 * t * (1 - t) + d * t * t
+            pts.append(q + Vector((s * (0.5 * w0 * 0.25 + 0.5 * w1 * t ** 1.3), 0, lift * math.sin(math.pi * min(1, t * 1.2)))))
+        wb.add_bmesh(_taper(pts, lambda t: 0.0060 + 0.0075 * math.sin(math.pi * min(1.0, t)) ** 0.8 - 0.0045 * t ** 6, seg=8),
+                     mat, _chain_weights(["Head", "Head"], [1.8, 1.6]))
+
+
+def knight_helm(wb, mat=SILVER, trim=STEEL):
+    """A knight's closed helm: a round skull with a crest, a pointed visor split by one eye slit,
+    side pivots, a chin plate and lames over the nape."""
+    c, wfn = HEAD_C + Vector((0.0, 0.004, 0.010)), _rigid("Head")
+    r = (0.104, 0.118, 0.112)
+    _open_skull(wb, c, r, mat, trim, c.z - 0.088, c.z + 0.052, 0.076, wfn, narrow=0.0)
+    ctr = lambda q: Vector((c.x, c.y, q.z))
+
+    def visor(z_top, z_bot, arc, grow0, grow1, beak0, beak1, shrink0, shrink1, n_r=10):
+        rows, n = [], 48
+        for k in range(n_r + 1):
+            v = k / n_r
+            row = []
+            for j in range(n + 1):
+                u = 2 * j / n - 1
+                th = math.radians(arc) * u
+                s = shrink0 + (shrink1 - shrink0) * v
+                g = grow0 + (grow1 - grow0) * v
+                nose = (beak0 + (beak1 - beak0) * v) * max(0.0, 1.0 - abs(u) * 1.15) ** 1.35
+                row.append(Vector((c.x + math.sin(th) * (r[0] + g) * s, c.y - math.cos(th) * (r[1] + g) * s - nose,
+                                   z_top + (z_bot - z_top) * v)))
+            rows.append(row)
+        return rows
+    chin = visor(c.z - 0.060, c.z - 0.134, 104, 0.002, 0.002, 0.014, 0.004, 0.90, 0.76)
+    _sheet(wb, chin, mat, wfn, 0.0055, rim=trim, rim_r=0.0034, centre=ctr)
+    upper = visor(c.z + 0.064, c.z + 0.021, 92, 0.007, 0.012, 0.004, 0.030, 0.98, 1.0, 6)
+    lower = visor(c.z + 0.008, c.z - 0.080, 92, 0.012, 0.008, 0.034, 0.014, 1.0, 0.90)
+    for rows in (upper, lower):
+        _sheet(wb, rows, mat, wfn, 0.0055, rim=trim, rim_r=0.0036, centre=ctr)
+    for sgn in (1, -1):
+        for k in range(4):                                # breathing slots on both cheeks
+            j = 24 + sgn * (5 + 3 * k)
+            pts = [lower[i][j] + (lower[i][j] - ctr(lower[i][j])).normalized() * 0.0052 for i in range(4, 8)]
+            _ridge(wb, pts, 0.0026, trim, wfn)
+        p = Vector((c.x + sgn * (r[0] + 0.014), c.y - 0.004, c.z + 0.014))
+        _rosette(wb, p, Vector((sgn, 0, 0)), 0.021, trim, mat, wfn)
+    _crest_fin(wb, c, r, 0.020, trim, wfn, a0=48, a1=156)
+    _neck_lames(wb, c, r[0] + 0.004, r[1] + 0.004, c.z - 0.050, 3, mat, trim, arc=80)
+
+
+def mirror_plate(wb, mat=SILVER, rim=STEEL, z=1.30, r=0.058, gold=None):
+    """The round chest 'mirror': a polished dome in a rolled ring, with a small centre boss."""
+    p, n, up, sd = _torso_wrap().basis(0.0, z, LAYER["scale"] + 0.013)
+    fw, edge = _fixed(follow_torso(), p), gold or rim
+    wb.add_bmesh(_along(_cyl(r, r, 0.010, seg=48), p, p + n), rim, fw)
+    wb.add_bmesh(_along(_sphere(r * 0.92, r * 0.92, 0.016, loc=(0, 0, 0.003), u=48, v=16), p, p + n), mat, fw)
+    wb.add_bmesh(_along(_torus(r, 0.0052, (0, 0, 0.005), seg=56, ring=10), p, p + n), edge, fw)
+    wb.add_bmesh(_along(_torus(r * 0.50, 0.0026, (0, 0, 0.0165), seg=40, ring=8), p, p + n), edge, fw)
+    wb.add_bmesh(_along(_sphere(r * 0.24, r * 0.24, 0.008, loc=(0, 0, 0.018), u=24, v=10), p, p + n), edge, fw)
 
 
 # ── the Advisor: a lean hooded assassin, cut from clean cloth grids ──────────
@@ -1843,14 +2204,14 @@ def shoulder_mantle(wb, mat=LEATHER, trim=STEEL, clasp=SILVER):
     wb.add_bmesh(_sphere(0.009, 0.009, 0.009, loc=tuple(p + n * 0.008), u=14, v=10), CRIMSON, follow_point(p))
 
 
-def draped_cape(wb, mat=VELVET_BLACK, z_top=1.480, z_end=0.36, w_top=0.18, w_bot=0.64, folds=5):
+def draped_cape(wb, mat=VELVET_BLACK, z_top=1.480, z_end=0.36, w_top=0.18, w_bot=0.64, folds=5, lift=0.011, hem=None, fall=0.035):
     """A cape that is worn, not hung behind: it starts on top of the shoulders (under the
     mantle), lies on the back and falls straight from its furthest point. The part on the back
     has the torso's own skinning and hands over smoothly to the cape bones, so no pose opens a
     gap between the shoulders and the cloth."""
     bvh = _BODY["bvh"]
     n_r, n_c = 30, 28
-    off = LAYER["plate"] + 0.011
+    off = LAYER["plate"] + lift
     grid = []
     for c in range(n_c + 1):
         u = -1.0 + 2.0 * c / n_c
@@ -1864,7 +2225,7 @@ def draped_cape(wb, mat=VELVET_BLACK, z_top=1.480, z_end=0.36, w_top=0.18, w_bot
             if y is None:
                 y = skin if skin is not None else 0.06
             else:                                         # falls straight, never back in
-                y = max(y + 0.035 * (z_top - z_end) / n_r, skin if skin is not None else -1.0)
+                y = max(y + fall * (z_top - z_end) / n_r, skin if skin is not None else -1.0)
             col.append(Vector((x, y, z)))
         grid.append(col)
     rows = _smooth_grid([[grid[c][r] for c in range(n_c + 1)] for r in range(n_r + 1)], 5)
@@ -1892,7 +2253,19 @@ def draped_cape(wb, mat=VELVET_BLACK, z_top=1.480, z_end=0.36, w_top=0.18, w_bot
         best = sorted(acc.items(), key=lambda q: -q[1])[:4]
         tot = sum(w for _n, w in best)
         return [(n, w / tot) for n, w in best]
+    if hem:                                               # a rolled cord along the collar and sides
+        side_l, side_r = [r[0] for r in rows], [r[-1] for r in rows]
+        wb.add_bmesh(_tube(side_l[::-1] + rows[0][1:-1] + side_r, 0.0042), hem, wfn)
     wb.add_bmesh(safe_thicken(bm, 0.005), mat, wfn)
+
+
+def dragon_cape(armature, col):
+    """The Dragon's red cape, cut like the Advisor's so it lies on the shoulders (over the
+    scales). Uses the materials that came in with its outfit."""
+    mats = {m.name: m for m in bpy.data.materials}
+    wb = WardrobeBuilder("queen", None, mats)
+    draped_cape(wb, "PH_Cloth_VelvetRed", z_top=1.495, z_end=0.30, w_top=0.30, w_bot=0.84, lift=0.046, hem=GOLD, fall=0.17)
+    return wb.build_object("Queen_Cape", armature, col)
 
 
 def coat_tails(wb, mat=CLOTH, trim=STEEL, z_top=1.005):
@@ -1969,19 +2342,26 @@ def assassin_vest(wb, mat=LEATHER, trim=STEEL):
 
 
 # ── the pieces ───────────────────────────────────────────────────────────────
+def _finial(wb, p, h):
+    """A turned spike on a round foot, at the crown of a helmet."""
+    w = _rigid("Head")
+    wb.add_bmesh(_sphere(0.020, 0.020, 0.009, loc=tuple(p), u=24, v=10), STEEL, w)
+    wb.add_bmesh(_taper([p + Vector((0, 0, h * k / 12)) for k in range(13)],
+                        lambda t: 0.0115 * (1 - t) ** 1.3 + 0.0016, seg=16), STEEL, w)
+
+
 def build_soldier(wb):
     """Medium coverage: torso, shoulders, forearms, shins and head are plated."""
     cuirass(wb, z0=1.12, z1=1.47, faulds=3)
     gorget(wb)
     belt(wb, z=0.99)
-    plate_skirt(wb, z_top=0.98, z_bot=0.74, n=9, back=False, flare=1.10)
+    plate_skirt(wb, z_top=0.985, z_bot=0.74, n=7, back=False)
     for s in ("L", "R"):
         pauldron(wb, s, lames=2)
     vambraces(wb)
     greaves(wb)
     open_helmet(wb, cheeks=True, neck_guard=True)
-    spike = _cyl(0.014, 0.003, 0.05, seg=12, loc=(HEAD_C.x, HEAD_C.y + 0.004, HEAD_C.z + 0.14))
-    wb.add_bmesh(spike, STEEL, _head_w())
+    _finial(wb, HEAD_C + Vector((0, 0.004, 0.120)), 0.052)
 
 
 def build_advisor(wb):
@@ -2001,40 +2381,13 @@ def build_advisor(wb):
 def build_horse(wb):
     """Light coverage under a heavy cloak; the pauldrons ride OVER the cloak."""
     cuirass(wb, z0=1.14, z1=1.46)
-    scale_mail(wb, 1.00, 1.14, rows=2, cols=20, arc=0.62)
+    scale_mail(wb, 1.02, 1.14, rows=3, cols=30)
     belt(wb)
     for s in ("L", "R"):
         pauldron(wb, s, lames=2)
     vambraces(wb, length=0.20)
     greaves(wb, knee=True)
     knight_helm(wb)
-
-
-def build_cannon(wb):
-    """Medium coverage; the left (bracing) shoulder carries one more lame."""
-    cuirass(wb, z0=1.12, z1=1.47, faulds=2)
-    gorget(wb)
-    belt(wb)
-    pauldron(wb, "L", lames=3)
-    pauldron(wb, "R", lames=1)
-    vambraces(wb)
-    greaves(wb)
-    kettle_hat(wb)
-    g = wb.morph.girth * wb.morph.torso
-    if _BODY:
-        strap = layered(_diag_band((0, -0.004, 1.24), 38, 0.045), LAYER["detail"], 0.005)
-    else:
-        strap = _box(0.045, 0.31 * g, 0.62, loc=(0, -0.004, 1.24), rot_deg=(0, 38, 0), bevel=0.006)
-        conform(strap, LAYER["detail"])
-    wb.add_bmesh(strap, LEATHER, follow_torso())
-    for i in range(6):
-        t = (i - 2.5) / 2.5
-        p = _on_surface((-0.155 * t * 0.9, -0.2, 1.24 + 0.22 * t), LAYER["detail"] + 0.016)
-        sh = _cyl(0.014, 0.014, 0.055, seg=12, loc=tuple(p), rot_deg=(0, 38, 0))
-        wb.add_bmesh(sh, SILVER, follow_point(p))
-    for sgn in (1, -1):
-        gg = _cyl(0.021, 0.021, 0.018, seg=14, loc=(sgn * 0.034, HEAD_C.y - 0.085, HEAD_C.z + 0.105), rot_deg=(50, 0, 0))
-        wb.add_bmesh(gg, STEEL, _head_w())
 
 
 def build_elephant(wb):
@@ -2048,51 +2401,67 @@ def build_elephant(wb):
     # a conical straw hat with silver trim
     c = HEAD_C + Vector((0, 0.004, 0.0))
     conical_straw_hat(wb, c)
-    for sgn in (1, -1):
-        for i in range(9):
-            t = i / 8
-            p = (sgn * (0.098 * (1 - t) + 0.018 * t), c.y - 0.02 - 0.05 * t, c.z + 0.010 - 0.11 * t)
-            wb.add_bmesh(_sphere(0.0085, 0.0085, 0.0085, loc=p, u=10, v=6), SILVER if i % 2 else STEEL,
-                         _chain_weights(["Head", "Jaw"], [1.70, 1.62]))
+    for sgn in (1, -1):                                   # a beaded chin cord along the jaw
+        pts = [_on_surface((sgn * (0.090 - 0.078 * t ** 1.5), 0.0 - 0.085 * t, 1.725 - 0.118 * t ** 0.8), 0.0045)
+               for t in (i / 20 for i in range(21))]
+        wb.add_bmesh(_tube(pts, 0.0022, seg=6), LEATHER, _rigid("Head"))
+        for i in range(2, 21, 3):
+            wb.add_bmesh(_sphere(0.0062, 0.0062, 0.0062, loc=tuple(pts[i]), u=12, v=8), SILVER if i % 2 else STEEL,
+                         _rigid("Head"))
     quiver(wb)
 
 
+def build_cannon(wb):
+    """Medium coverage; the left (bracing) shoulder carries more lames, a bandolier of shells."""
+    cuirass(wb, z0=1.12, z1=1.47, faulds=3)
+    gorget(wb, lift=0.007)                                # over the bandolier
+    belt(wb)
+    pauldron(wb, "L", lames=3)
+    pauldron(wb, "R", lames=1)
+    vambraces(wb)
+    greaves(wb)
+    kettle_hat(wb)
+    at = _strap(wb, (0, 0, 1.33), 42, 0.042, LAYER["plate"] + PLATE + 0.006, LEATHER, under=0.016)
+    for i in range(6):                                    # shells in loops down the chest
+        p, n, along = at(math.radians(52 + 15 * i), LAYER["plate"] + PLATE + 0.020)
+        fw = _fixed(follow_torso(), p)
+        wb.add_bmesh(_along(_cyl(0.0088, 0.0088, 0.046, seg=20), p, p + along), SILVER, fw)
+        wb.add_bmesh(_along(_sphere(0.0088, 0.0088, 0.011, loc=(0, 0, 0.023), u=20, v=10), p, p + along), SILVER, fw)
+        wb.add_bmesh(_along(_cyl(0.0102, 0.0102, 0.004, seg=20, loc=(0, 0, -0.024)), p, p + along), STEEL, fw)
+        wb.add_bmesh(_along(_cyl(0.0104, 0.0104, 0.016, seg=20, loc=(0, 0, -0.004)), p, p + along), LEATHER, fw)
+
+
 def quiver(wb):
-    """A quiver slung across the back over the scales: from the left hip up to the right
-    shoulder, silver rims and band, the arrows standing out of its mouth along its own axis,
-    and a strap across the chest that holds it."""
-    clear = LAYER["scale"] + 0.034 + 0.048                     # over the scales (they stand ~3 cm off)
-    p0 = _on_surface((0.075, 0.30, 1.04), clear)
-    p1 = _on_surface((-0.095, 0.30, 1.42), clear + 0.006)
+    """A quiver slung across the back over the scales, from the left hip up to the right
+    shoulder: silver rims, arrows standing out of its mouth, held by the strap it hangs from."""
+    w = _torso_wrap()
+    clear = LAYER["scale"] + 0.020 + 0.043
+    p0, p1 = w.at(math.radians(158), 1.05, clear), w.at(math.radians(208), 1.41, clear)
     d = (p1 - p0).normalized()
-    ride = follow_point(_on_surface((-0.01, 0.30, 1.24), 0.0), _torso_w())
-    body = _along(_cyl(0.042, 0.050, (p1 - p0).length, seg=28, loc=(0, 0, (p1 - p0).length / 2)), p0, p1)
-    wb.add_bmesh(body, LEATHER, ride)
-    wb.add_bmesh(_along(_cyl(0.042, 0.042, 0.010, seg=28, loc=(0, 0, -0.004)), p0, p1), SILVER, ride)   # bottom cap
-    for t, rr in ((0.18, 0.046), (1.0, 0.052)):                 # silver band and mouth rim
+    ride = _fixed(follow_torso(), w.at(math.pi, 1.27))
+    ln = (p1 - p0).length
+    wb.add_bmesh(_along(_cyl(0.038, 0.047, ln, seg=36, loc=(0, 0, ln / 2)), p0, p1), LEATHER, ride)
+    wb.add_bmesh(_along(_sphere(0.038, 0.038, 0.016, loc=(0, 0, 0), u=32, v=12), p0, p1), SILVER, ride)
+    for t, rr in ((0.0, 0.0385), (0.24, 0.0410), (0.76, 0.0455), (1.0, 0.0475)):
         q = p0 + (p1 - p0) * t
-        wb.add_bmesh(_along(_torus(rr, 0.005, (0, 0, 0), seg=40, ring=8), q, q + d), SILVER, ride)
+        wb.add_bmesh(_along(_torus(rr, 0.0042, (0, 0, 0), seg=44, ring=8), q, q + d), SILVER, ride)
+    wb.add_bmesh(_along(_cyl(0.044, 0.044, 0.004, seg=36), p1 - d * 0.012, p1), CLOTH, ride)     # dark inside
     side = d.cross(Vector((0, 1, 0))).normalized()
     out = side.cross(d).normalized()
-    for k in range(6):                                          # arrows out of the mouth
-        a = 2 * math.pi * k / 6
-        off = side * math.cos(a) * 0.024 + out * math.sin(a) * 0.020
-        a0 = p1 - d * 0.20 + off
-        a1 = p1 + d * (0.15 + 0.02 * (k % 3)) + off * 1.3
-        wb.add_bmesh(_along(_cyl(0.0035, 0.0035, (a1 - a0).length, seg=8, loc=(0, 0, (a1 - a0).length / 2)), a0, a1),
-                     STEEL, ride)
+    for k in range(7):                                    # one arrow in the middle, six around it
+        a, rad = TAU * k / 6, 0.0 if k == 6 else 0.025
+        off = side * math.cos(a) * rad + out * math.sin(a) * rad
+        a0, a1 = p1 - d * 0.06 + off, p1 + d * (0.120 + 0.016 * (k % 3)) + off * 1.35
         dd = (a1 - a0).normalized()
-        for f in range(3):                                      # three fletches near the nock
-            fa = a + 2 * math.pi * f / 3
+        wb.add_bmesh(_along(_cyl(0.0028, 0.0028, (a1 - a0).length, seg=10, loc=(0, 0, (a1 - a0).length / 2)), a0, a1), STEEL, ride)
+        for f in range(3):
+            fa = a + TAU * f / 3
             fv = (side * math.cos(fa) + out * math.sin(fa)).normalized()
-            fl = _flat_plate(((0.0, 0.0), (0.012, 0.010), (0.012, 0.055), (0.0, 0.060)),
-                             a1 - dd * 0.075, fv, dd, 0.0015)
-            wb.add_bmesh(fl, STRAW, ride)
-    strap = layered(_diag_band((0, 0, 1.24), -38, 0.034), LAYER["scale"] + 0.034, 0.004)
-    wb.add_bmesh(strap, LEATHER, follow_torso())
-    for t in (0.25, 0.75):                                      # buckles where it meets the quiver
-        q = p0 + (p1 - p0) * t
-        wb.add_bmesh(_along(_cyl(0.054, 0.054, 0.012, seg=28, loc=(0, 0, 0)), q, q + d), LEATHER, ride)
+            wb.add_bmesh(_flat_plate(((0.0, 0.0), (0.011, 0.012), (0.011, 0.046), (0.0, 0.054)), a1 - dd * 0.060, fv, dd, 0.0014),
+                         STRAW, ride)
+    at = _strap(wb, (0, 0, 1.33), -42, 0.032, LAYER["scale"] + 0.019, LEATHER)
+    p, n, along = at(math.radians(78), LAYER["scale"] + 0.024)     # a small buckle on the chest
+    wb.add_bmesh(_along(_torus(0.017, 0.0032, (0, 0, 0), seg=32, ring=8), p, p + n), SILVER, _fixed(follow_torso(), p))
 
 
 def _spear_general(wb, ornate: bool):
@@ -2118,11 +2487,11 @@ def _spear_general(wb, ornate: bool):
         oni_mask(wb)
     else:
         c, r = open_helmet(wb, cheeks=True, neck_guard=True, size=1.02)
-        crest_and_wings(wb, c, r, wing_len=0.10, crest_h=0.045)
-        finial = _cyl(0.016, 0.005, 0.07, seg=12, loc=(0, c.y, c.z + r[2] + 0.04))
-        wb.add_bmesh(finial, STEEL, _head_w())
-        plume(wb, (0, c.y + 0.0, c.z + r[2] + 0.07), (0, c.y + 0.16, c.z + r[2] + 0.10),
-              (0, c.y + 0.34, c.z + 0.0), 0.045, 0.09, STEEL)
+        crest_and_wings(wb, c, r, wing_len=0.105)
+        _finial(wb, Vector((0, c.y, c.z + r[2])), 0.060)
+        plume(wb, (0, c.y + 0.002, c.z + r[2] + 0.050), (0, c.y + 0.15, c.z + r[2] + 0.085),
+              (0, c.y + 0.29, c.z - 0.02), 0.045, 0.085, STEEL)
+        wb.add_bmesh(_torus(0.010, 0.0042, (0, c.y, c.z + r[2] + 0.048), seg=24, ring=8), SILVER, _rigid("Head"))
 
 
 def build_chariot(wb):
@@ -2216,7 +2585,7 @@ def paint_suit(body: bpy.types.Object) -> int:
         c = f.calc_center_median()
         head = (c - neck_co).dot(neck_no) > 0 and abs(c.x) < 0.2
         hands = abs(c.x) > WRIST_X
-        feet = c.z < 0.36
+        feet = c.z < 0.28
         for lp in f.loops:                       # a simple projection so the weave tiles over the body
             co = lp.vert.co
             lp[uv].uv = (co.x * 3.0 + co.y * 2.0, co.z * 3.0)

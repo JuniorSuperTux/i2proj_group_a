@@ -37,6 +37,7 @@ only = args[1:] or list(xq_body.PIECE_MORPHS)
 xq_common.ensure_dirs()
 xq_common.pipeline_scene()
 arm = xq_rig.build_armature()
+DRAGON_CAPE = ("Jig_Cape_01", "Jig_Cape_02", "Jig_Cape_03")      # replaced by xq_armor.dragon_cape
 DRAGON_STRIP = ("Jig_HatWing_L", "Jig_HatWing_R", "Jig_Sleeve_L", "Jig_Sleeve_R")
 
 
@@ -67,6 +68,56 @@ def fix_arm_weights(o) -> None:
             vg.add([v.index], wt, "REPLACE")
         fixed += 1
     print(f"  {o.name}: {fixed} arm vertices re-skinned to the arm")
+
+
+def tidy_dragon(o) -> None:
+    """Small loose parts (scales, spikes, rivets) become rigid: every vertex gets the part's own
+    average skinning, so none of them stretches into a needle when the arm moves. The gold hip
+    panels are drawn in under the cape."""
+    names = {g.index: g.name for g in o.vertex_groups}
+    me = o.data
+    parent, at = list(range(len(me.vertices))), {}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for v in me.vertices:                              # glTF splits vertices at seams: weld by place
+        key = tuple(round(c, 5) for c in v.co)
+        parent[root(v.index)] = root(at.setdefault(key, v.index))
+    for e in me.edges:
+        parent[root(e.vertices[0])] = root(e.vertices[1])
+    parts = {}
+    for v in me.vertices:
+        parts.setdefault(root(v.index), []).append(v)
+    rigid = 0
+    for vs in parts.values():
+        size = max(max(v.co[k] for v in vs) - min(v.co[k] for v in vs) for k in range(3))
+        if size > 0.16:
+            continue
+        acc = {}
+        for v in vs:
+            for g in v.groups:
+                acc[g.group] = acc.get(g.group, 0.0) + g.weight
+        best = sorted(acc.items(), key=lambda q: -q[1])[:4]
+        tot = sum(w for _g, w in best)
+        ids = [v.index for v in vs]
+        if tot <= 0:
+            continue
+        for g in acc:
+            o.vertex_groups[g].remove(ids)
+        for g, w in best:
+            o.vertex_groups[g].add(ids, w / tot, "REPLACE")
+        rigid += 1
+    slots = [m.name if m else "" for m in me.materials]
+    if "PH_Cloth_SilkGold" in slots:
+        k = slots.index("PH_Cloth_SilkGold")
+        for i in {i for p in me.polygons if p.material_index == k for i in p.vertices}:
+            v = me.vertices[i]
+            if v.co.z < 1.02 and v.co.y > 0.06:
+                v.co.y = 0.06 + (v.co.y - 0.06) * 0.50
+    print(f"  {o.name}: {rigid} loose parts made rigid ({len(names)} groups)")
 
 
 def take_outfit(piece: str, col, strip=()) -> list:
@@ -103,6 +154,7 @@ def take_outfit(piece: str, col, strip=()) -> list:
             print(f"  {o.name}: removed {len(gone)} vertices on {strip}")
         if piece == "queen":
             fix_arm_weights(o)
+            tidy_dragon(o)
         kept.append(o)
     for o in new:
         if o not in kept:
@@ -118,12 +170,12 @@ for piece in xq_body.PIECE_MORPHS:
     import xq_armor
     xq_armor.set_body(body)                    # body-hugging garments copy the body's skinning
     if piece == "queen":
-        outfit = take_outfit(piece, col, strip=DRAGON_STRIP)
+        outfit = take_outfit(piece, col, strip=DRAGON_STRIP + DRAGON_CAPE)
+        outfit.append(xq_armor.dragon_cape(arm, col))
     else:
         outfit = [xq_body.build_armor(piece, arm, col)]
     xq_armor.hide_covered_body(body, outfit)   # skin under the clothes can't poke through
-    if piece != "queen":
-        xq_armor.paint_suit(body)              # the black suit is the body's own surface
+    xq_armor.paint_suit(body)                  # the black suit is the body's own surface
     print(piece, "body faces:", len(body.data.polygons),
           "outfit:", [(o.data.name, len(o.data.polygons)) for o in outfit])
 
