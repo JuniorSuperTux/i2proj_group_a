@@ -50,14 +50,15 @@ WATER_STYLES = {
 }
 
 
-def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None, glow_sh=None, lava_sh=None) -> dict:
-    """Separate opaque vs translucent meshes, attach Arena PBR / Glow-Trans / Lava-Pit shaders, and swap custom water shader."""
+def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None, glow_sh=None, lava_sh=None, barrier_sh=None) -> dict:
+    """Separate opaque vs translucent meshes, attach Arena PBR / Glow-Trans / Lava-Pit / Barrier shaders, and swap custom water shader."""
     blend_mats: set[int] = set()
     water_mats: dict[int, dict] = {}
     glow_mats: dict[int, dict] = {}
     lava_mats: dict[int, int] = {}
     obelisk_beam_mats: set[int] = set()
     barrier_mats: dict[int, tuple[float, float, float]] = {}
+    barrier_frame_mats: set[int] = set()
     exact_map = False
     try:
         if isinstance(gltf_mats_or_path, str):
@@ -114,6 +115,8 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
                 bc_fac = mat_def.get("pbrMetallicRoughness", {}).get("baseColorFactor", [0.18, 0.90, 1.0, 0.13])
                 src_col = em_fac if (em_fac and sum(em_fac) > 0.05) else bc_fac
                 barrier_mats[rl_idx] = (float(src_col[0]), float(src_col[1]), float(src_col[2]))
+            elif "encasement_rail_glow" in m_name.lower() or "encasement_corner_metal" in m_name.lower():
+                barrier_frame_mats.add(rl_idx)
             elif "jelly" in m_name.lower():
                 is_tent = "tent" in m_name.lower()
                 em_fac = mat_def.get("emissiveFactor", [0.22, 0.88, 1.0])
@@ -159,6 +162,15 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             m.materials[idx].shader = glow_sh.shader
             glow_mat_indices.append(idx)
 
+    barrier_mat_indices: list[int] = []
+    if exact_map and barrier_mats and barrier_sh is not None and barrier_sh.valid:
+        for idx in barrier_mats:
+            if idx in water_mats or idx in lava_mats or idx in glow_mats:
+                continue
+            orig_shaders.append((idx, m.materials[idx].shader))
+            m.materials[idx].shader = barrier_sh.shader
+            barrier_mat_indices.append(idx)
+
     if pbr_sh is not None and pbr_sh.valid:
         for rl_idx in range(m.materialCount):
             if rl_idx in water_mats or rl_idx in blend_mats or rl_idx in lava_mats or rl_idx in glow_mats:
@@ -174,15 +186,21 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             rl_mat_props[idx + mat_offset] = props
 
     opaque_meshes: list[int] = []
+    barrier_opaque_meshes: list[int] = []
     trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
     barrier_mesh_idx = -1
     barrier_color = DEFAULT_BARRIER_COLOR
+    barrier_y_min = -0.12
+    barrier_y_max = 3.10
     for i in range(m.meshCount):
         m_idx = m.meshMaterial[i]
         mat = m.materials[m_idx]
         if exact_map and m_idx in barrier_mats and barrier_mesh_idx < 0:
             barrier_mesh_idx = i
             barrier_color = barrier_mats[m_idx]
+            bb_b = C.GetMeshBoundingBox(m.meshes[i])
+            barrier_y_min = float(bb_b.min.y)
+            barrier_y_max = float(bb_b.max.y)
         is_trans = (mat.maps[0].color.a < 255) or (exact_map and m_idx in blend_mats)
         if is_trans:
             bb = C.GetMeshBoundingBox(m.meshes[i])
@@ -194,13 +212,17 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             if exact_map and m_idx in obelisk_beam_mats and cy < 12.0 and abs(cx) < 13.0 and abs(cz) < 12.0:
                 continue
             trans_meshes.append((i, (cx, cy, cz)))
+        elif exact_map and m_idx in barrier_frame_mats:
+            barrier_opaque_meshes.append(i)
         else:
             opaque_meshes.append(i)
     opaque_meshes.sort(key=lambda idx: m.meshMaterial[idx])
+    barrier_opaque_meshes.sort(key=lambda idx: m.meshMaterial[idx])
 
     return {
         "model": m,
         "opaque": opaque_meshes,
+        "barrier_opaque": barrier_opaque_meshes,
         "trans": trans_meshes,
         "water_style": water_style,
         "replaces_outer_water": replaces_outer_water,
@@ -213,7 +235,9 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
         "mat_props": rl_mat_props,
         "orig_shaders": orig_shaders,
         "barrier_mesh_idx": barrier_mesh_idx,
+        "barrier_mat_indices": barrier_mat_indices,
         "barrier_color": barrier_color,
+        "barrier_y_range": (barrier_y_min, barrier_y_max),
     }
 
 
@@ -441,6 +465,7 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
         mat_props=cpu_data.get("mat_props"),
         glow_sh=getattr(assets, "glow_trans", None),
         lava_sh=getattr(assets, "lava_pit", None),
+        barrier_sh=getattr(assets, "barrier_build", None),
     )
     bundle["tex_keys"] = frozenset(k for k in cpu_data.get("mat_albedo_keys", ()) if k is not None)
     if bundle_cache is not None:
@@ -529,6 +554,10 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
         if lava_sh is not None and lava_sh.valid:
             for idx in bundle.get("lava_mat_indices", ()):
                 m.materials[idx].shader = lava_sh.shader
+        bar_sh = getattr(assets, "barrier_build", None)
+        if bar_sh is not None and bar_sh.valid:
+            for idx in bundle.get("barrier_mat_indices", ()):
+                m.materials[idx].shader = bar_sh.shader
         return bundle
 
     preloader = getattr(assets, "_preloader", None)
@@ -555,10 +584,16 @@ class ArenaView:
         self.custom_model = None
         self._owns_custom_model = False
         self._opaque_meshes: list[int] = []
+        self._barrier_opaque_meshes: list[int] = []
         self._trans_meshes: list[tuple[int, tuple[float, float, float]]] = []
         self._water_style: dict | None = None
         self._swapped_shaders: list[tuple[int, object]] = []
         self.replaces_outer_water: bool = False
+        self._barrier_mesh_idx: int = -1
+        self._barrier_color: tuple[float, float, float] = DEFAULT_BARRIER_COLOR
+        self._barrier_y_range: tuple[float, float] = (-0.12, 3.10)
+        self.barrier_build_progress: float = 1.0
+        self.barrier_holo_alpha: float = 1.0
         barrier_profile = None
         barrier_color = DEFAULT_BARRIER_COLOR
 
@@ -570,6 +605,7 @@ class ArenaView:
             if bundle is not None:
                 self.custom_model = bundle["model"]
                 self._opaque_meshes = bundle["opaque"]
+                self._barrier_opaque_meshes = bundle.get("barrier_opaque", [])
                 self._trans_meshes = bundle["trans"]
                 self._water_style = bundle["water_style"]
                 self._mat_props = bundle.get("mat_props", {})
@@ -577,7 +613,10 @@ class ArenaView:
                 self._lava_modes = bundle.get("lava_modes", {})
                 self.replaces_outer_water = bundle["replaces_outer_water"]
                 barrier_color = bundle.get("barrier_color", DEFAULT_BARRIER_COLOR)
+                self._barrier_color = barrier_color
+                self._barrier_y_range = bundle.get("barrier_y_range", (-0.12, 3.10))
                 b_idx = bundle.get("barrier_mesh_idx", -1)
+                self._barrier_mesh_idx = b_idx
                 if b_idx >= 0:
                     barrier_profile = extract_barrier_profile(self.custom_model, b_idx)
                 self._owns_custom_model = not had_cache
@@ -694,12 +733,30 @@ class ArenaView:
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_CLAMP)
         return tex
 
+    def _barrier_frame_xform(self):
+        """Return model transform for barrier rails/pylons scaled upward from the ground during intro."""
+        xform = self.custom_model.transform
+        prog = max(0.0, min(1.0, float(self.barrier_build_progress)))
+        if prog >= 0.999:
+            return xform
+        y0 = float(self._barrier_y_range[0])
+        sy = max(0.02, prog)
+        grow = rl.matrix_multiply(
+            rl.matrix_translate(0.0, -y0, 0.0),
+            rl.matrix_multiply(rl.matrix_scale(1.0, sy, 1.0), rl.matrix_translate(0.0, y0, 0.0)),
+        )
+        return rl.matrix_multiply(grow, xform)
+
     # -- Layer protocol ------------------------------------------------------------
     def draw_depth(self, assets) -> None:
         if self.custom_model is not None:
             xform = self.custom_model.transform
             for i in self._opaque_meshes:
                 C.DrawMesh(self.custom_model.meshes[i], assets.depth_mat, xform)
+            if self._barrier_opaque_meshes and self.barrier_build_progress > 0.02:
+                bxform = self._barrier_frame_xform()
+                for i in self._barrier_opaque_meshes:
+                    C.DrawMesh(self.custom_model.meshes[i], assets.depth_mat, bxform)
             return
         for mesh, _side in self.meshes + self.walls:
             mesh.draw(assets.depth_mat, rl.matrix_identity())
@@ -756,6 +813,23 @@ class ArenaView:
                             pbr_sh.set_float("u_roughness", 0.68)
                             pbr_sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
                 C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
+            if self._barrier_opaque_meshes and self.barrier_build_progress > 0.005:
+                bxform = self._barrier_frame_xform()
+                for i in self._barrier_opaque_meshes:
+                    m_idx = self.custom_model.meshMaterial[i]
+                    if m_idx != last_m:
+                        last_m = m_idx
+                        if use_pbr:
+                            pr = props_map.get(m_idx)
+                            if pr is not None:
+                                pbr_sh.set_int("u_hasAlbedoMap", pr["has_albedo"])
+                                pbr_sh.set_int("u_hasMRMap", pr["has_mr"])
+                                pbr_sh.set_int("u_hasNormalMap", pr["has_normal"])
+                                pbr_sh.set_int("u_hasEmissiveMap", pr["has_emissive"])
+                                pbr_sh.set_float("u_metallic", pr["metallic"])
+                                pbr_sh.set_float("u_roughness", pr["roughness"])
+                                pbr_sh.set_vec("u_emissiveFactor", pr["emissive"])
+                    C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], bxform)
             return
         assets.wood.set_vec("u_uvScale", (WOOD_TILING, WOOD_TILING))
         for mesh, side in self.meshes:
@@ -803,12 +877,26 @@ class ArenaView:
                 )
             else:
                 ordered = self._trans_meshes
+            bar_sh = getattr(assets, "barrier_build", None)
+            use_bar = bar_sh is not None and bar_sh.valid
+            bar_prog = max(0.0, min(1.0, float(self.barrier_build_progress)))
+            if use_bar:
+                bar_sh.set_vec("u_viewPos", assets.cam_view_pos)
+                bar_sh.set_vec("u_color", self._barrier_color)
+                bar_sh.set_float("u_time", t)
+                bar_sh.set_float("u_buildProgress", bar_prog)
+                bar_sh.set_float("u_yMin", float(self._barrier_y_range[0]))
+                bar_sh.set_float("u_yMax", float(self._barrier_y_range[1]))
+                bar_sh.set_int("u_quality", q_tier)
+                bar_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
             xform = self.custom_model.transform
             rl.rl_draw_render_batch_active()
             rl.rl_disable_depth_mask()
             rl.begin_blend_mode(rl.BLEND_ALPHA)
             rl.rl_disable_backface_culling()
             for i, _center in ordered:
+                if i == self._barrier_mesh_idx and bar_prog <= 0.001:
+                    continue
                 m_idx = self.custom_model.meshMaterial[i]
                 if use_glow and m_idx in glow_props:
                     gp = glow_props[m_idx]
@@ -820,8 +908,13 @@ class ArenaView:
             rl.end_blend_mode()
             rl.rl_enable_depth_mask()
 
-        if getattr(self, "barrier_band", None) is not None:
-            self.barrier_band.draw(t, hdr_mode=bool(getattr(assets, "hdr_mode", False)), quality_tier=q_tier)
+        if getattr(self, "barrier_band", None) is not None and self.barrier_holo_alpha > 0.004:
+            self.barrier_band.draw(
+                t,
+                hdr_mode=bool(getattr(assets, "hdr_mode", False)),
+                quality_tier=q_tier,
+                alpha=self.barrier_holo_alpha,
+            )
 
     def unload(self) -> None:
         if getattr(self, "barrier_band", None) is not None:

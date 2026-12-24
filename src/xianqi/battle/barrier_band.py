@@ -1,4 +1,9 @@
-"""Rotating holographic warning bands ("DO NOT PASS >>>> 立入禁止 >>>>") on the combat barrier."""
+"""Rotating holographic warning bands — Style B: Imperial Seal & Talismanic Ward.
+
+Renders calligraphic "DO NOT PASS" and a carved Imperial Seal Stamp ("立入禁止") flanked
+by pulsing diamond talisman nodes, framed by procedural Chinese Meander / Fretwork (回紋)
+holographic borders rotating continuously around the 32 m combat barrier.
+"""
 
 from __future__ import annotations
 
@@ -10,23 +15,46 @@ from raylib import rl as C
 from ..render.assets import _blend_separate
 from ..render.gl import GpuMesh, MeshData, ShaderProgram, render_to_texture
 
-TEX_W = 1792
-TEX_H = 160
-REPEAT_COUNT = 28          # 7 exact tiles along each of the 4 barrier walls
-SCROLL_SPEED = 0.19        # repeats / sec (~0.84 m/s smooth rotation around encirclement)
+TEX_W = 2048
+TEX_H = 200
+REPEAT_COUNT = 24          # 6 exact tiles along each of the 4 barrier walls (~5.28 m x 0.50 m each)
+SCROLL_SPEED = 0.16        # repeats / sec (~0.84 m/s smooth rotation around encirclement)
 BARRIER_INSET = 0.026      # inset slightly inside +-15.85 m barrier pane to prevent Z-fighting
 
-# Strip vertical offsets relative to barrier bottom (y_bot) and top (y_top), leaving the middle clear.
-# Lower rail sits around y_bot + 0.155..0.245; upper rail sits around y_top - 0.04..+0.04.
+# Strip vertical offsets relative to barrier bottom (y_bot) and top (y_top), leaving > 1.8 m clear center.
+# Lower rail sits at y_bot + 0.155..0.245; upper rail sits at y_top - 0.04..+0.04.
+# Each band is 0.50 m tall with clean margin above the lower rail and below the upper rail.
 BOTTOM_BAND_LO = 0.28
-BOTTOM_BAND_HI = 0.70
-TOP_BAND_LO_FROM_TOP = 0.50
-TOP_BAND_HI_FROM_TOP = 0.08
+BOTTOM_BAND_HI = 0.78
+TOP_BAND_LO_FROM_TOP = 0.60
+TOP_BAND_HI_FROM_TOP = 0.10
 
 WARNING_EN = "DO NOT PASS"
 WARNING_CJK = "立入禁止"
 WARNING_SEP = ">>>>"
 DEFAULT_BARRIER_COLOR = (0.18, 0.90, 1.0)
+
+# Intro animation choreography (during COUNTDOWN_SEC = 2.80s):
+#   0.00 -> 0.45s : board-to-battle camera descends until arena ground is visible
+#   0.45 -> 1.85s : digital square barrier enchantment constructs upward from the ground
+#   1.85 -> 2.45s : revolving holographic warning rings fade in after construction completes
+BARRIER_BUILD_START = 0.45
+BARRIER_BUILD_DUR = 1.40
+BARRIER_HOLO_START = 1.85
+BARRIER_HOLO_DUR = 0.60
+
+
+def barrier_intro_state(phase: str | None, phase_t: float, intro_skip: bool = False) -> tuple[float, float]:
+    """Return `(build_progress, holo_alpha)` in [0..1] for the arena barrier intro sequence."""
+    if intro_skip or phase in (None, "fight", "result", "done"):
+        return 1.0, 1.0
+    if phase == "connecting":
+        return 0.0, 0.0
+    b_raw = max(0.0, min(1.0, (phase_t - BARRIER_BUILD_START) / BARRIER_BUILD_DUR))
+    build = b_raw * b_raw * (3.0 - 2.0 * b_raw)
+    h_raw = max(0.0, min(1.0, (phase_t - BARRIER_HOLO_START) / BARRIER_HOLO_DUR))
+    holo = h_raw * h_raw * (3.0 - 2.0 * h_raw)
+    return build, holo
 
 
 def _sort_perimeter_columns(cols: dict[tuple[float, float], list[float]]) -> list[tuple[float, float, float, float]]:
@@ -182,54 +210,148 @@ class BarrierHoloBand:
 
     @staticmethod
     def _build_strip_texture(fonts):
-        """Render one seamlessly repeatable 'DO NOT PASS >>>> 立入禁止 >>>>' tile in PressStart2P + Google Mono CJK."""
-        en_font = getattr(fonts, "ui", None) or rl.get_font_default()
-        cjk_font = getattr(fonts, "mono_cjk", None) or getattr(fonts, "cjk", None) or en_font
+        """Render one seamlessly repeatable Style B Imperial Seal & Talismanic Ward tile.
+
+        RGBA channel packing (sampled in barrier_holo.fs):
+          R: Primary typography ("DO NOT PASS" + calligraphic "立入禁止")
+          G: Carved Imperial Seal Stamp frame (1.0 border/notches, ~0.28 inner stamp wash)
+          B: Diamond talisman divider nodes & whiskers
+          A: Combined coverage mask
+        """
+        # Prefer Noto Serif CJK Bold for both Imperial serif English & crisp 256px calligraphic CJK.
+        en_font = getattr(fonts, "cjk", None) or getattr(fonts, "ui", None) or rl.get_font_default()
+        cjk_font = getattr(fonts, "glyph", None) or getattr(fonts, "cjk", None) or en_font
+
+        def _draw_diamond_node(cx: float, cy: float, outer_r: float, inner_r: float) -> None:
+            """Draw a hollow outer diamond + solid inner gem + flanking talisman whiskers into Blue."""
+            col_b = rl.Color(0, 0, 255, 255)
+            col_b_soft = rl.Color(0, 0, 220, 220)
+            top = rl.Vector2(cx, cy - outer_r)
+            right = rl.Vector2(cx + outer_r, cy)
+            bottom = rl.Vector2(cx, cy + outer_r)
+            left = rl.Vector2(cx - outer_r, cy)
+            # Crisp 6px diamond frame
+            thick = 6.0
+            rl.draw_line_ex(top, right, thick, col_b)
+            rl.draw_line_ex(right, bottom, thick, col_b)
+            rl.draw_line_ex(bottom, left, thick, col_b)
+            rl.draw_line_ex(left, top, thick, col_b)
+            for pt in (top, right, bottom, left):
+                rl.draw_circle_v(pt, thick * 0.5, col_b)
+
+            # Solid inner talisman core gem (two triangles)
+            itop = rl.Vector2(cx, cy - inner_r)
+            iright = rl.Vector2(cx + inner_r, cy)
+            ibottom = rl.Vector2(cx, cy + inner_r)
+            ileft = rl.Vector2(cx - inner_r, cy)
+            rl.draw_triangle(itop, ileft, ibottom, col_b)
+            rl.draw_triangle(itop, ibottom, iright, col_b)
+
+            # Flanking horizontal talisman whiskers + micro-dots
+            w_gap = 12.0
+            w_len = 34.0
+            rl.draw_rectangle(int(round(cx - outer_r - w_gap - w_len)), int(round(cy - 2.0)), int(w_len), 4, col_b_soft)
+            rl.draw_rectangle(int(round(cx + outer_r + w_gap)), int(round(cy - 2.0)), int(w_len), 4, col_b_soft)
+            rl.draw_circle(int(round(cx - outer_r - w_gap - w_len - 10.0)), int(round(cy)), 4.0, col_b)
+            rl.draw_circle(int(round(cx + outer_r + w_gap + w_len + 10.0)), int(round(cy)), 4.0, col_b)
 
         def draw(w: int, h: int) -> None:
-            _blend_separate()
-            # Snap PressStart2P to exact 8px pixel-grid multiple (56px); scale Noto Sans Mono CJK
-            # up to match visual cap height (~92px inside the 160px strip).
-            en_sz = 56.0
-            en_sp = 2.0
-            sep_sz = 48.0
-            sep_sp = -4.0
-            cjk_sz = 92.0
-            cjk_sp = 6.0
+            # Additive blending lets R (text), G (seal frame/wash), and B (talisman nodes)
+            # occupy completely independent texture channels without overwriting each other.
+            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+
+            # Typography fills the generous center scroll channel (v in [0.18, 0.82]),
+            # leaving crisp top/bottom margins for procedural Chinese Meander (回紋) rails.
+            en_sz = 94.0
+            en_sp = 6.0
+            cjk_sz = 102.0
+            cjk_sp = 15.0
 
             en_m = rl.measure_text_ex(en_font, WARNING_EN, en_sz, en_sp)
-            sep_m = rl.measure_text_ex(en_font, WARNING_SEP, sep_sz, sep_sp)
             cjk_m = rl.measure_text_ex(cjk_font, WARNING_CJK, cjk_sz, cjk_sp)
 
-            # Distribute 4 symmetric gaps so tile wrap u=1->0 has identical spacing around every token.
-            gap = max(32.0, (w - (en_m.x + cjk_m.x + 2.0 * sep_m.x)) * 0.25)
+            seal_pad_x = 36.0
+            seal_w = cjk_m.x + 2.0 * seal_pad_x
+            seal_h = h * 0.56  # 112 px centered inside 200 px strip (clean breathing room from hairlines)
+            node_w = 160.0     # diamond + flanking whiskers span
+
+            # 4 symmetric gaps so the u=1 -> u=0 tile wrap has identical spacing everywhere.
+            gap = max(36.0, (w - (en_m.x + seal_w + 2.0 * node_w)) * 0.25)
             x_en = gap * 0.5
-            x_sep1 = x_en + en_m.x + gap
-            x_cjk = x_sep1 + sep_m.x + gap
-            x_sep2 = x_cjk + cjk_m.x + gap
+            cx_node1 = x_en + en_m.x + gap + node_w * 0.5
+            x_seal = cx_node1 + node_w * 0.5 + gap
+            cx_node2 = x_seal + seal_w + gap + node_w * 0.5
 
             cy = h * 0.5
-            y_en = round(cy - en_m.y * 0.5 + 1.0)
-            y_sep = round(cy - sep_m.y * 0.5 + 1.0)
-            # Noto CJK em-box sits slightly lower than visual center; nudge gently upward to align.
-            y_cjk = cy - cjk_m.y * 0.5 - cjk_sz * 0.03
+            seal_y = cy - seal_h * 0.5
 
-            rl.draw_text_ex(en_font, WARNING_EN, rl.Vector2(x_en, y_en), en_sz, en_sp, rl.WHITE)
-            rl.draw_text_ex(en_font, WARNING_SEP, rl.Vector2(x_sep1, y_sep), sep_sz, sep_sp, rl.WHITE)
-            rl.draw_text_ex(cjk_font, WARNING_CJK, rl.Vector2(x_cjk, y_cjk), cjk_sz, cjk_sp, rl.WHITE)
-            rl.draw_text_ex(en_font, WARNING_SEP, rl.Vector2(x_sep2, y_sep), sep_sz, sep_sp, rl.WHITE)
+            # 1. Green channel: Carved Imperial Seal-Stamp Frame (印章) around 立入禁止
+            col_seal_wash = rl.Color(0, 82, 0, 82)
+            col_seal_frame = rl.Color(0, 255, 0, 255)
+            col_seal_inner = rl.Color(0, 180, 0, 180)
+            sx, sy, sw, sh = int(round(x_seal)), int(round(seal_y)), int(round(seal_w)), int(round(seal_h))
+            rl.draw_rectangle(sx, sy, sw, sh, col_seal_wash)
+
+            # Outer carved border (6px)
+            bt = 6
+            rl.draw_rectangle(sx, sy, sw, bt, col_seal_frame)
+            rl.draw_rectangle(sx, sy + sh - bt, sw, bt, col_seal_frame)
+            rl.draw_rectangle(sx, sy + bt, bt, sh - 2 * bt, col_seal_frame)
+            rl.draw_rectangle(sx + sw - bt, sy + bt, bt, sh - 2 * bt, col_seal_frame)
+
+            # Fine recessed inner double-frame (2px, inset 10px)
+            ins = 10
+            rl.draw_rectangle(sx + ins, sy + ins, sw - 2 * ins, 2, col_seal_inner)
+            rl.draw_rectangle(sx + ins, sy + sh - ins - 2, sw - 2 * ins, 2, col_seal_inner)
+            rl.draw_rectangle(sx + ins, sy + ins + 2, 2, sh - 2 * ins - 4, col_seal_inner)
+            rl.draw_rectangle(sx + sw - ins - 2, sy + ins + 2, 2, sh - 2 * ins - 4, col_seal_inner)
+
+            # Ornate raised corner L-brackets flush with outer border corners
+            nl = 22
+            nt = 5
+            for cx0, cy0, dx, dy in (
+                (sx - 1, sy - 1, 1, 1),
+                (sx + sw + 1, sy - 1, -1, 1),
+                (sx - 1, sy + sh + 1, 1, -1),
+                (sx + sw + 1, sy + sh + 1, -1, -1),
+            ):
+                hx = cx0 if dx > 0 else cx0 - nl
+                hy = cy0 if dy > 0 else cy0 - nt
+                rl.draw_rectangle(hx, hy, nl, nt, col_seal_frame)
+                vx = cx0 if dx > 0 else cx0 - nt
+                vy = cy0 if dy > 0 else cy0 - nl
+                rl.draw_rectangle(vx, vy, nt, nl, col_seal_frame)
+
+            # 2. Blue channel: Twin diamond talisman divider nodes
+            _draw_diamond_node(cx_node1, cy, outer_r=28.0, inner_r=12.0)
+            _draw_diamond_node(cx_node2, cy, outer_r=28.0, inner_r=12.0)
+
+            # 3. Red channel: Bold calligraphic English & CJK glyphs (slight faux-bold pass keeps
+            #    serif hairlines thick and unmistakable from across the 32 m arena)
+            col_text = rl.Color(255, 0, 0, 255)
+            col_bold = rl.Color(175, 0, 0, 175)
+            y_en = round(cy - en_m.y * 0.5 + 1.0)
+            x_cjk = x_seal + (seal_w - cjk_m.x) * 0.5
+            y_cjk = cy - cjk_m.y * 0.5 - cjk_sz * 0.03
+            rl.draw_text_ex(en_font, WARNING_EN, rl.Vector2(x_en - 1.5, y_en), en_sz, en_sp, col_bold)
+            rl.draw_text_ex(en_font, WARNING_EN, rl.Vector2(x_en + 1.5, y_en), en_sz, en_sp, col_bold)
+            rl.draw_text_ex(en_font, WARNING_EN, rl.Vector2(x_en, y_en), en_sz, en_sp, col_text)
+            rl.draw_text_ex(cjk_font, WARNING_CJK, rl.Vector2(x_cjk - 1.2, y_cjk), cjk_sz, cjk_sp, col_bold)
+            rl.draw_text_ex(cjk_font, WARNING_CJK, rl.Vector2(x_cjk + 1.2, y_cjk), cjk_sz, cjk_sp, col_bold)
+            rl.draw_text_ex(cjk_font, WARNING_CJK, rl.Vector2(x_cjk, y_cjk), cjk_sz, cjk_sp, col_text)
             rl.end_blend_mode()
 
         tex = render_to_texture(TEX_W, TEX_H, draw, mipmaps=True, flip=True)
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
         return tex
 
-    def draw(self, t: float, hdr_mode: bool = False, quality_tier: int = 2) -> None:
-        if not self.shader.valid:
+    def draw(self, t: float, hdr_mode: bool = False, quality_tier: int = 2, alpha: float = 1.0) -> None:
+        if not self.shader.valid or alpha <= 0.004:
             return
         self.shader.set_float("u_time", t)
         self.shader.set_float("u_scrollSpeed", self.scroll_speed)
         self.shader.set_vec("u_color", self.color)
+        self.shader.set_float("u_alpha", float(max(0.0, min(1.0, alpha))))
         self.shader.set_int("u_hdrMode", 1 if hdr_mode else 0)
         self.shader.set_int("u_quality", int(quality_tier))
 

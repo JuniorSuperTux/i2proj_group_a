@@ -29,7 +29,7 @@ from ..game.pieces import GLYPHS
 from ..render import layout
 from ..render.atmosphere import get_arena_lights, get_atmosphere
 from ..render.environment import Env
-from ..render.world import draw_void, draw_water, shadow_pass
+from ..render.world import OrbitCamera, draw_void, draw_water, shadow_pass
 from ..ui.miniboard import ARENA_TINT, board_height, draw_mini_board, pick_square
 from ..ui.widgets import (
     INLAY_BRASS,
@@ -270,6 +270,92 @@ class ArenaOrbitPreview:
             self.rt_size = (0, 0)
 
 
+class BattlefieldBackdropPreview:
+    """Renders live animated SEA / SKY / LAVA backdrops directly into offscreen RenderTextures
+    for the horizontal Rules -> Battlefields panes, respecting Graphics Quality & HDR settings."""
+
+    def __init__(self) -> None:
+        self.rts: dict[Env, rl.RenderTexture2D] = {}
+        self.rt_sizes: dict[Env, tuple[int, int]] = {}
+        self.cam = OrbitCamera(
+            target=(layout.CENTER_X, -0.35, layout.CENTER_Z),
+            yaw=0.25,
+            pitch=0.62,
+            dist=15.5,
+            fovy=46.0,
+        )
+
+    def _ensure_rt(self, env: Env, w: int, h: int, scale: float) -> rl.RenderTexture2D:
+        rw = max(160, min(1920, int(round(max(160, w) * scale))))
+        rh = max(90, min(1080, int(round(max(90, h) * scale))))
+        cur = self.rts.get(env)
+        if cur is None or self.rt_sizes.get(env) != (rw, rh):
+            if cur is not None:
+                rl.unload_render_texture(cur)
+            rt = rl.load_render_texture(rw, rh)
+            rl.set_texture_filter(rt.texture, rl.TEXTURE_FILTER_BILINEAR)
+            rl.set_texture_wrap(rt.texture, rl.TEXTURE_WRAP_CLAMP)
+            self.rts[env] = rt
+            self.rt_sizes[env] = (rw, rh)
+            return rt
+        return cur
+
+    def render_all(self, assets, t: float, w: int, h: int) -> None:
+        if not getattr(assets, "ready", False) or w < 20 or h < 20:
+            return
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+        scale = (0.65, 0.80, 0.95, 1.0)[tier]
+        prev_env = assets.env
+        prev_hdr = getattr(assets, "hdr_mode", False)
+
+        self.cam.yaw = 0.25 + math.sin(t * 0.14) * 0.35
+        self.cam.pitch = 0.56 + math.sin(t * 0.11) * 0.05
+        self.cam.dist = 15.2
+        self.cam.goal_yaw = self.cam.yaw
+        self.cam.goal_pitch = self.cam.pitch
+        self.cam.goal_dist = self.cam.dist
+        self.cam.update(0.0)
+        view_pos = self.cam.position
+
+        assets.hdr_mode = False
+        assets.set_calm_rects([])
+        assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
+        # Clear shared shadow map so floating menu-disc shadows do not project onto the clean battlefield panes
+        shadow_pass(assets, [])
+
+        for ev in ENV_LIST:
+            rt = self._ensure_rt(ev, w, h, scale)
+            rw, rh = self.rt_sizes[ev]
+            assets.set_env(ev)
+            surf_prog = assets.surface_prog[ev]
+            assets.light.apply(surf_prog)
+            surf_prog.set_vec("u_viewPos", view_pos)
+            surf_prog.set_int("u_quality", tier)
+            surf_prog.set_int("u_hdrMode", 0)
+            if ev is Env.SEA:
+                surf_prog.set_float("u_rainStrength", 0.55)
+                surf_prog.set_float("u_lightning", 0.0)
+
+            rl.begin_texture_mode(rt)
+            rl.clear_background(rl.Color(*config.VOID_BG))
+            draw_void(assets, t, size=(rw, rh))
+            assets.camera = self.cam.cam
+            rl.begin_mode_3d(self.cam.cam)
+            assets.capture_camera(view_pos)
+            draw_water(assets, t, fade=(34.0, 56.0))
+            rl.end_mode_3d()
+            rl.end_texture_mode()
+
+        assets.hdr_mode = prev_hdr
+        assets.set_env(prev_env)
+
+    def unload(self) -> None:
+        for rt in self.rts.values():
+            rl.unload_render_texture(rt)
+        self.rts.clear()
+        self.rt_sizes.clear()
+
+
 class RulesScene(BackdropScene):
     TABS = (
         ("arenas", "ARENAS"),
@@ -294,6 +380,8 @@ class RulesScene(BackdropScene):
         self.arena_btn_hover: dict[Arena, float] = {ar: 0.0 for ar in ARENA_LIST}
         self._pointing_cursor = False
         self.preview = ArenaOrbitPreview()
+        self.bf_preview = BattlefieldBackdropPreview()
+        self.bf_hover: dict[Env, float] = {ev: 0.0 for ev in ENV_LIST}
         self._vp_rect = rl.Rectangle(0, 0, 400, 300)
         self._board_rect = rl.Rectangle(0, 0, 200, 220)
         self._arena_btn_rects: list[tuple[rl.Rectangle, Arena]] = []
@@ -332,6 +420,7 @@ class RulesScene(BackdropScene):
             rl.set_mouse_cursor(rl.MOUSE_CURSOR_DEFAULT)
             self._pointing_cursor = False
         self.preview.unload()
+        self.bf_preview.unload()
         # Release preview-only non-active environments cleanly so we don't keep extra VRAM during matches.
         active_env = self.app.env.value
         preloader = getattr(self.app, "preloader", None)
@@ -396,6 +485,11 @@ class RulesScene(BackdropScene):
             _, _, vp = self._compute_arena_rects(stage, sc)
             self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
             self.preview.render(self.app.assets, self.app.time, int(vp.width), int(vp.height))
+        elif self.tab == 2:
+            _, _, sc, _, stage = self._layout_metrics()
+            gap = 14.0 * sc
+            row_h = max(90.0, (stage.height - gap * 2.0) / 3.0)
+            self.bf_preview.render_all(self.app.assets, self.app.time, int(stage.width), int(row_h))
         # Render backdrop shadow pass AFTER the offscreen preview so the shared shadow map stays valid for draw_world()
         super().prepare_world()
 
@@ -486,7 +580,12 @@ class RulesScene(BackdropScene):
         elif self.tab == 2:
             self.hover_arena = None
             self._last_hover_arena = None
-            want_hand = any(rl.check_collision_point_rec(mouse, r) for r, _ev in self._bf_card_rects)
+            want_hand = False
+            for r, ev in self._bf_card_rects:
+                is_hot = rl.check_collision_point_rec(mouse, r)
+                if is_hot:
+                    want_hand = True
+                self.bf_hover[ev] = damp(self.bf_hover.get(ev, 0.0), 1.0 if is_hot else 0.0, 14.0, dt)
             if clicked:
                 for r, ev in self._bf_card_rects:
                     if rl.check_collision_point_rec(mouse, r) and ev is not self.app.env:
@@ -771,101 +870,150 @@ class RulesScene(BackdropScene):
 
     # -- Tab 2: BATTLEFIELDS (SEA / SKY / LAVA) -----------------------------
     def _draw_battlefields_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
-        gap = 18 * sc
-        cw = (stage.width - gap * 2) / 3.0
+        gap = 14.0 * sc
+        row_h = max(110.0, (stage.height - gap * 2.0) / 3.0)
         cards = [
             (Env.SEA, "SEA", config.CYAN_ACCENT, [
-                "Stormlit dark ocean with drifting rain.",
-                "Overboard pieces splash, ripple, and sink.",
-                "Cool aquatic light reflects across wood and gel.",
+                "Stormlit dark ocean with realistic rainfall and lightning.",
+                "Overboard pieces splash, ripple, and sink into the depths.",
+                "Cool aquatic light reflects across wood, gel, and the shrine clock.",
             ]),
             (Env.SKY, "SKY", (185, 224, 255, 255), [
-                "High above a sunlit cloud sea.",
+                "High above a sunlit cloud sea with sweeping mountain winds.",
                 "Overboard pieces plummet through billowing cloud rings.",
-                "Bright, crisp visibility across all three arenas.",
+                "Bright, crisp visibility with a celestial armillary clock.",
             ]),
             (Env.LAVA, "LAVA", (255, 118, 42, 255), [
-                "Churning molten crust and rising embers.",
-                "Overboard pieces ignite, throw sparks, and char.",
-                "Riverside and Scarred Land gain live magma hazards.",
+                "Churning molten crust, rising embers, and magma hazards.",
+                "Overboard pieces ignite, throw sparks, and char on impact.",
+                "Riverside and Scarred Land gain live lava hazards & runic dial.",
             ]),
         ]
         self._bf_card_rects = []
         gen_ico = self._ui_icon(Kind.GENERAL)
+        rad_px = 12.0 * sc
+
         for i, (ev, title, col, bullets) in enumerate(cards):
-            cr = rl.Rectangle(stage.x + i * (cw + gap), stage.y, cw, stage.height)
+            cr = rl.Rectangle(stage.x, stage.y + i * (row_h + gap), stage.width, row_h)
             self._bf_card_rects.append((cr, ev))
             active = ev is self.app.env
-            draw_aero_panel(cr, alpha=0.92, accent=col, tint="aqua" if ev is Env.SEA else "wood",
-                            radius_px=12.0 * sc, glow=0.75 if active else 0.0, corners=active)
+            hov = self.bf_hover.get(ev, 0.0)
+            rnd = panel_roundness(cr, rad_px)
 
-            pad = 22 * sc
-            text(hf, title, cr.x + pad, cr.y + 24 * sc, 28 * sc, C(col), spacing=2.0, shadow=False)
-            if active:
-                text(hf, "ACTIVE", cr.x + cr.width - pad, cr.y + 30 * sc, 13 * sc,
-                     C(config.GOLD), spacing=1.5, shadow=False, align="right")
-            glow_line(cr.x + cr.width * 0.5, cr.y + 66 * sc, cr.width - pad * 2, col, INLAY_BRASS, 0.7)
-
-            # Visual emblem preview box (shows BOTH Chinese piece disc & Icon piece disc)
-            art = rl.Rectangle(cr.x + pad, cr.y + 84 * sc, cr.width - pad * 2, 165 * sc)
-            rl.draw_rectangle_rounded(art, 0.08, 6, C((8, 12, 18), 0.72))
-            rl.draw_rectangle_rounded_lines_ex(art, 0.08, 6, 1.0, C(col, 0.45))
-            ax, ay = art.x + art.width * 0.5, art.y + art.height * 0.5
-            if ev is Env.SEA:
-                for k in range(3):
-                    wy = ay + 26 * sc + k * 14 * sc
-                    _C.DrawLineEx((art.x + 24 * sc, wy), (art.x + art.width - 24 * sc, wy), 2.0,
-                                  (0, 229, 255, int(130 - k * 30)))
-            elif ev is Env.SKY:
-                for ox, oy, rr in ((-46, 32, 26), (0, 26, 34), (46, 34, 24)):
-                    _C.DrawCircleV((ax + ox * sc, ay + oy * sc), rr * sc, (185, 224, 255, 58))
+            # 1. Render live animated battlefield backdrop directly as the pane background (no aero panel box)
+            rt = self.bf_preview.rts.get(ev)
+            rt_sz = self.bf_preview.rt_sizes.get(ev)
+            if rt is not None and rt_sz is not None:
+                blit_preview_rt(rt, rt_sz, cr, self.app, radius_px=rad_px)
             else:
-                for k in range(4):
-                    wy = ay + 22 * sc + k * 12 * sc
-                    _C.DrawLineEx((art.x + 28 * sc, wy), (art.x + art.width - 28 * sc, wy), 2.4,
-                                  (255, 110, 30, int(165 - k * 32)))
-            pr = min(30.0 * sc, art.width * 0.16)
-            draw_piece_disc_badge(ax - pr * 1.35, ay - 16 * sc, pr, True, glyph="帥", glow=True)
-            draw_piece_disc_badge(ax + pr * 1.35, ay - 16 * sc, pr, False, icon_tex=gen_ico, glow=True)
+                rl.draw_rectangle_rounded(cr, rnd, 10, C((10, 14, 20), 0.92))
 
-            by = art.y + art.height + 24 * sc
-            fs = 14.5 * sc
+            # 2. Layout B split veil: dark left readability scrim fading cleanly into open scenic right window
+            sc_x = max(0, int(cr.x))
+            sc_y = max(0, int(cr.y))
+            sc_w = max(1, int(cr.width))
+            sc_h = max(1, int(cr.height))
+            rl.begin_scissor_mode(sc_x, sc_y, sc_w, sc_h)
+            veil_solid_w = int(cr.width * 0.45)
+            veil_fade_w = int(cr.width * 0.19)
+            _C.DrawRectangleGradientH(
+                int(cr.x), int(cr.y), veil_solid_w, int(cr.height),
+                (5, 7, 11, 202), (5, 7, 11, 152),
+            )
+            _C.DrawRectangleGradientH(
+                int(cr.x) + veil_solid_w, int(cr.y), veil_fade_w, int(cr.height),
+                (5, 7, 11, 152), (5, 7, 11, 12),
+            )
+            # Subtle bottom vignette along the open right scenic window so floating discs pop cleanly
+            _C.DrawRectangleGradientV(
+                int(cr.x), int(cr.y + cr.height * 0.62), int(cr.width), int(cr.height * 0.38),
+                (5, 7, 11, 0), (5, 7, 11, 92),
+            )
+            rl.end_scissor_mode()
+
+            # 3. Crisp outer frame highlight around the live backdrop pane
+            if active or hov > 0.05:
+                _C.BeginBlendMode(_C.BLEND_ADDITIVE)
+                _C.DrawRectangleRounded(
+                    (cr.x - 2.5, cr.y - 2.5, cr.width + 5.0, cr.height + 5.0),
+                    rnd, 10,
+                    (int(col[0]), int(col[1]), int(col[2]), int((36 if active else 22 * hov))),
+                )
+                _C.EndBlendMode()
+            rim_col = C(col, 0.96 if active else (0.52 + 0.36 * hov))
+            rl.draw_rectangle_rounded_lines_ex(cr, rnd, 12, 2.2 if active else 1.3, rim_col)
+
+            # 4. Left Text Zone (title + accent bar + bullet points)
+            pad = 22.0 * sc
+            text_w = max(180.0, cr.width * 0.50 - pad)
+            t_sz = fit_size(hf, title, 26.0 * sc, text_w, 2.0)
+            text(hf, title, cr.x + pad, cr.y + 16.0 * sc, t_sz, C(col), spacing=2.0, shadow=True)
+            line_y = cr.y + 16.0 * sc + t_sz + 8.0 * sc
+            glow_line(cr.x + pad + min(220.0 * sc, text_w) * 0.5, line_y,
+                      min(220.0 * sc, text_w), col, INLAY_BRASS, 0.78)
+
+            by = line_y + 12.0 * sc
+            avail_bh = max(44.0, (cr.y + cr.height - 12.0 * sc) - by)
+            fs = 13.0 * sc if avail_bh >= 100.0 * sc else 11.0 * sc
             for b in bullets:
-                lines = wrap_text(bf, b, fs, cr.width - pad * 2 - 20 * sc, 0.9)
-                _C.DrawCircleV((cr.x + pad + 4 * sc, by + fs * 0.55), 3.6 * sc, C(col))
-                for ln in lines:
-                    text(bf, ln, cr.x + pad + 18 * sc, by, fs, C(config.TEXT), spacing=0.9)
-                    by += fs * 1.60
-                by += 12 * sc
+                if by + fs > cr.y + cr.height - 10.0 * sc:
+                    break
+                lines = wrap_text(bf, b, fs, text_w - 18.0 * sc, 0.85)
+                _C.DrawCircleV((cr.x + pad + 4.0 * sc, by + fs * 0.52), 3.3 * sc, C(col))
+                for ln in lines[:2]:
+                    if by + fs > cr.y + cr.height - 8.0 * sc:
+                        break
+                    text(bf, ln, cr.x + pad + 16.0 * sc, by, fs, C(config.TEXT), spacing=0.85)
+                    by += fs * 1.48
+                by += 6.0 * sc
 
-            text(bf, "CLICK TO PREVIEW", cr.x + cr.width * 0.5, cr.y + cr.height - 32 * sc,
-                 12 * sc, C(col if active else config.TEXT_FAINT), spacing=1.0, align="center")
+            # 5. Right Scenic Window: Active / Switch Backdrop pill + carved piece discs over live world
+            badge_txt = "ACTIVE BACKDROP" if active else "CLICK TO SWITCH BACKDROP"
+            badge_col = config.GOLD if active else (col if hov > 0.2 else config.TEXT)
+            bsz = fit_size(hf, badge_txt, 11.0 * sc, cr.width * 0.36, 0.9)
+            bm = measure(hf, badge_txt, bsz, 0.9)
+            bw = bm.x + 20.0 * sc
+            bh = max(24.0, bm.y + 12.0 * sc)
+            br = rl.Rectangle(cr.x + cr.width - pad - bw, cr.y + 14.0 * sc, bw, bh)
+            br_rnd = panel_roundness(br, 8.0 * sc)
+            rl.draw_rectangle_rounded(br, br_rnd, 8, C((6, 9, 14), 0.78 if active else (0.58 + 0.18 * hov)))
+            rl.draw_rectangle_rounded_lines_ex(br, br_rnd, 8, 1.3 if active else 1.0,
+                                               C(badge_col, 0.92 if active else (0.48 + 0.40 * hov)))
+            text(hf, badge_txt, br.x + br.width * 0.5, br.y + (br.height - bm.y) * 0.5,
+                 bsz, C(badge_col), spacing=0.9, shadow=False, align="center")
+
+            pr = min(28.0 * sc, row_h * 0.21)
+            disc_y = cr.y + cr.height - pr - 16.0 * sc
+            disc_x = cr.x + cr.width - pad - pr * 2.45
+            if disc_x - pr * 1.4 > cr.x + pad + text_w + 10.0 * sc:
+                draw_piece_disc_badge(disc_x - pr * 1.25, disc_y, pr, True, glyph="帥", glow=active or hov > 0.2)
+                draw_piece_disc_badge(disc_x + pr * 1.25, disc_y, pr, False, icon_tex=gen_ico, glow=active or hov > 0.2)
 
     # -- Tab 3: REMOTE PLAY -------------------------------------------------
     def _draw_remote_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
-        gap = 18 * sc
-        top_h = min(230.0 * sc, stage.height * 0.35)
+        gap = 16.0 * sc
+        top_h = min(198.0 * sc, stage.height * 0.29)
         diag = rl.Rectangle(stage.x, stage.y, stage.width, top_h)
         draw_aero_panel(diag, alpha=0.90, accent=config.CYAN_ACCENT, tint="aqua", radius_px=12.0 * sc)
 
         cy = diag.y + diag.height * 0.44
-        r = min(44.0 * sc, diag.width * 0.065)
-        hx = diag.x + max(r + 54 * sc, diag.width * 0.15)
-        gx = diag.x + diag.width - max(r + 54 * sc, diag.width * 0.15)
+        r = min(40.0 * sc, diag.width * 0.060)
+        hx = diag.x + max(r + 54 * sc, diag.width * 0.14)
+        gx = diag.x + diag.width - max(r + 54 * sc, diag.width * 0.14)
         mid_x = (hx + gx) * 0.5
         mid_w = max(120.0, (gx - hx) - r * 2.8)
 
         # Connecting glowing beam (bounded strictly between HOST & GUEST circles)
         glow_line(mid_x, cy, max(40.0, mid_w - 16 * sc), config.RED_ACCENT, config.CYAN_ACCENT, 0.9)
         port_txt = f"UDP {config.DISCOVERY_PORT} LAN  ·  UDP {config.GAME_PORT} GAME"
-        port_sz = fit_size(hf, port_txt, 14.5 * sc, mid_w, 1.0)
-        text(hf, port_txt, mid_x, cy - 34 * sc, port_sz, C(config.GOLD), spacing=1.0, align="center", shadow=False)
+        port_sz = fit_size(hf, port_txt, 14.0 * sc, mid_w, 1.0)
+        text(hf, port_txt, mid_x, cy - 32 * sc, port_sz, C(config.GOLD), spacing=1.0, align="center", shadow=False)
 
-        sync_txt = "Host-authoritative rules, physics, and live cursor sync"
-        sync_fs = fit_size(bf, sync_txt, 14.0 * sc, mid_w, 0.8, min_size=11.0)
+        sync_txt = "Host-authoritative rules, physics, match timers, and live cursor sync"
+        sync_fs = fit_size(bf, sync_txt, 13.0 * sc, mid_w, 0.8, min_size=10.0)
         sync_lines = wrap_text(bf, sync_txt, sync_fs, mid_w, 0.8)
         for si, sln in enumerate(sync_lines[:2]):
-            text(bf, sln, mid_x, cy + 16 * sc + si * sync_fs * 1.5, sync_fs,
+            text(bf, sln, mid_x, cy + 14 * sc + si * sync_fs * 1.45, sync_fs,
                  C(config.TEXT), spacing=0.8, align="center", shadow=False)
 
         for cx, col, title, sub in (
@@ -874,42 +1022,54 @@ class RulesScene(BackdropScene):
         ):
             _C.DrawCircleV((cx, cy), r, (18, 16, 18, 220))
             _C.DrawRing((cx, cy), r - 2.6 * sc, r, 0, 360, 40, C(col, 0.95))
-            tsz = fit_size(hf, title, 16 * sc, r * 1.75, 1.0)
+            tsz = fit_size(hf, title, 15 * sc, r * 1.75, 1.0)
             tm = measure(hf, title, tsz, 1.0)
             text(hf, title, cx, cy - tm.y * 0.5, tsz, C(col), spacing=1.0, align="center", shadow=False)
-            ssz = fit_size(bf, sub, 12.5 * sc, r * 3.2, 0.8)
-            text(bf, sub, cx, cy + r + 12 * sc, ssz, C(config.TEXT_DIM), spacing=0.8, align="center", shadow=False)
+            ssz = fit_size(bf, sub, 12.0 * sc, r * 3.2, 0.8)
+            text(bf, sub, cx, cy + r + 10 * sc, ssz, C(config.TEXT_DIM), spacing=0.8, align="center", shadow=False)
 
-        # Bottom 3 explanation cards (auto-fitted headers + much larger readable body copy)
-        cards_y = diag.y + diag.height + gap
-        cards_h = stage.height - top_h - gap
-        cw = (stage.width - gap * 2) / 3.0
+        # Bottom 2x2 explanation grid (LAN, Direct IP, Match Settings, Match Timers)
+        grid_y = diag.y + diag.height + gap
+        grid_h = stage.height - top_h - gap
+        cw = (stage.width - gap) * 0.5
+        ch = (grid_h - gap) * 0.5
         blocks = [
             ("SAME NETWORK (LAN)", config.RED_ACCENT,
-             "The host opens HOST LOBBY and broadcasts automatically. Guests on the same Wi-Fi or LAN see the match immediately in JOIN LOBBY."),
+             "The host opens HOST LOBBY and broadcasts automatically. Guests on the same Wi-Fi or LAN see the lobby's battlefield, ruleset, piece style, and timer immediately in JOIN LOBBY."),
             ("REMOTE PLAY (DIRECT IP)", config.CYAN_ACCENT,
-             f"Playing across routers, VPN, Tailscale, or ZeroTier? Enter the host's IP address (port {config.GAME_PORT}) into Direct Address and press Enter."),
+             f"Playing across routers, VPN, Tailscale, or ZeroTier? Enter the host's IP address (port {config.GAME_PORT}) into Direct Address and press Enter. Direct Address locks while a LAN lobby is selected."),
             ("MATCH SETTINGS", config.GOLD,
-             "The host picks Battlefield, Ruleset (Chaos or Standard), Side, and Piece Style. After a match, either player can trigger an instant rematch."),
+             "The host picks Battlefield, Ruleset (Chaos or Standard), Side, Piece Style, and Match Timer. Settings sync live to joined guests, and either player can trigger an instant rematch."),
+            ("MATCH TIMERS & 3D CLOCKS", (255, 180, 92, 255),
+             "Choose Disabled or 3/5/10/15/20 min in Host Lobby. Your clock counts down only during your active board turn - pausing during move animations and 3D duels - displays on a battlefield-themed 3D clock, warns at 5 min (>5m timers) and 1 min, and forfeits at 00:00."),
         ]
         for i, (hdr, col, body) in enumerate(blocks):
-            cr = rl.Rectangle(stage.x + i * (cw + gap), cards_y, cw, cards_h)
+            col_i = i % 2
+            row_i = i // 2
+            cr = rl.Rectangle(stage.x + col_i * (cw + gap), grid_y + row_i * (ch + gap), cw, ch)
             draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", radius_px=12.0 * sc)
-            pad = 22 * sc
-            inner_w = max(80.0, cr.width - pad * 2)
-            hsz = fit_size(hf, hdr, 17 * sc, inner_w, 1.0)
-            text(hf, hdr, cr.x + pad, cr.y + 22 * sc, hsz, C(col), spacing=1.0, shadow=False)
-            glow_line(cr.x + cr.width * 0.5, cr.y + 54 * sc, inner_w, col, INLAY_BRASS, 0.5)
-            fs = 14.5 * sc
-            by = cr.y + 70 * sc
-            for ln in wrap_text(bf, body, fs, inner_w, 0.9):
-                text(bf, ln, cr.x + pad, by, fs, C(config.TEXT), spacing=0.9)
-                by += fs * 1.62
+            pad = 18.0 * sc
+            inner_w = max(80.0, cr.width - pad * 2.0)
+            hsz = fit_size(hf, hdr, 15.5 * sc, inner_w, 1.0)
+            text(hf, hdr, cr.x + pad, cr.y + 16.0 * sc, hsz, C(col), spacing=1.0, shadow=False)
+            glow_line(cr.x + cr.width * 0.5, cr.y + 44.0 * sc, inner_w, col, INLAY_BRASS, 0.5)
+            avail_h = max(48.0, cr.height - 62.0 * sc)
+            fs = 13.0 * sc
+            lines = wrap_text(bf, body, fs, inner_w, 0.85)
+            while len(lines) * fs * 1.52 > avail_h and fs > 9.0:
+                fs -= 0.75
+                lines = wrap_text(bf, body, fs, inner_w, 0.85)
+            by = cr.y + 54.0 * sc
+            for ln in lines:
+                if by + fs > cr.y + cr.height - 8.0 * sc:
+                    break
+                text(bf, ln, cr.x + pad, by, fs, C(config.TEXT), spacing=0.85)
+                by += fs * 1.52
 
     # -- Tab 4: BASICS & CONTROLS -------------------------------------------
     def _draw_controls_tab(self, stage: rl.Rectangle, sc: float, hf, bf) -> None:
-        gap = 18 * sc
-        top_h = min(232.0 * sc, stage.height * 0.34)
+        gap = 16.0 * sc
+        top_h = min(198.0 * sc, stage.height * 0.29)
         cw = (stage.width - gap * 2) / 3.0
         steps = [
             ("1. COMMAND", config.GOLD, "Move pieces by clicking or drag-and-drop. In Chaos, drop outside the board to cast overboard."),
@@ -919,19 +1079,32 @@ class RulesScene(BackdropScene):
         for i, (hdr, col, body) in enumerate(steps):
             cr = rl.Rectangle(stage.x + i * (cw + gap), stage.y, cw, top_h)
             draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", radius_px=12.0 * sc)
-            pad = 20 * sc
+            pad = 18 * sc
             inner_w = max(80.0, cr.width - pad * 2)
-            hsz = fit_size(hf, hdr, 17 * sc, inner_w, 1.2)
-            text(hf, hdr, cr.x + pad, cr.y + 18 * sc, hsz, C(col), spacing=1.2, shadow=False)
-            fs = 14.0 * sc
-            by = cr.y + 50 * sc
-            for ln in wrap_text(bf, body, fs, inner_w, 0.9):
-                text(bf, ln, cr.x + pad, by, fs, C(config.TEXT), spacing=0.9)
-                by += fs * 1.58
+            hsz = fit_size(hf, hdr, 16 * sc, inner_w, 1.2)
+            text(hf, hdr, cr.x + pad, cr.y + 16 * sc, hsz, C(col), spacing=1.2, shadow=False)
+            fs = 13.0 * sc
+            by = cr.y + 46 * sc
+            for ln in wrap_text(bf, body, fs, inner_w, 0.85):
+                if by + fs > cr.y + cr.height - 8 * sc:
+                    break
+                text(bf, ln, cr.x + pad, by, fs, C(config.TEXT), spacing=0.85)
+                by += fs * 1.52
 
-        # Bottom two-column controls cards
-        bot_y = stage.y + top_h + gap
-        bot_h = stage.height - top_h - gap
+        # Active-keybind live status strip
+        banner_h = 34.0 * sc
+        banner_y = stage.y + top_h + gap * 0.7
+        banner_r = rl.Rectangle(stage.x, banner_y, stage.width, banner_h)
+        draw_aero_panel(banner_r, alpha=0.86, accent=config.CYAN_ACCENT, tint="aqua", radius_px=8.0 * sc, glow=0.22)
+        kb_note = "SHOWING YOUR ACTIVE KEYBINDS  ·  CUSTOMIZE ANY BINDING IN SETTINGS > INPUT"
+        kb_sz = fit_size(hf, kb_note, 11.5 * sc, banner_r.width - 28.0 * sc, 1.0)
+        kb_m = measure(hf, kb_note, kb_sz, 1.0)
+        text(hf, kb_note, banner_r.x + banner_r.width * 0.5, banner_r.y + (banner_r.height - kb_m.y) * 0.5,
+             kb_sz, C(config.CYAN_ACCENT), spacing=1.0, shadow=False, align="center")
+
+        # Bottom two-column controls cards reading live from self.app.inputs
+        bot_y = banner_y + banner_h + gap * 0.7
+        bot_h = stage.height - (bot_y - stage.y)
         half_w = (stage.width - gap) * 0.5
 
         from ..core.inputs import DEFAULT_INPUTS
@@ -942,39 +1115,42 @@ class RulesScene(BackdropScene):
             ("DROP OUT", "Cast piece overboard (loses turn)"),
             (f"{binds.label('board_orbit')} + MOVE", "Orbit board camera / cancel"),
             ("WHEEL", "Zoom camera in / out"),
-            (f"{binds.label('board_flip')}  /  {binds.label('board_reset_cam')}", "Flip side view / reset camera"),
+            (f"{binds.label('board_flip')} / {binds.label('board_reset_cam')}", "Flip side view / reset camera"),
             ("ESC", "Open match menu"),
         ]
         combat_binds = [
             (mv_lbl, "Move relative to camera"),
             ("MOUSE", "Aim & turn fighter"),
             (binds.label("combat_basic"), "Basic combo (Bow: hold to charge)"),
-            (f"{binds.label('combat_special')}  /  {binds.label('combat_ultimate')}", "Special skill / Ultimate skill"),
+            (f"{binds.label('combat_special')} / {binds.label('combat_ultimate')}", "Special skill / Ultimate skill"),
             (binds.label("combat_dash"), "Combat dash (50% damage reduction)"),
             (f"{binds.label('combat_jump')} x2", "Jump & double-jump / climb walls"),
             (f"{binds.label('combat_lock')} / {binds.label('combat_lock_alt')}", "Toggle soft target lock-on"),
         ]
-        for idx, (title, col, binds) in enumerate((
-            ("BOARD CONTROLS", config.GOLD, board_binds),
-            ("COMBAT CONTROLS", config.CYAN_ACCENT, combat_binds),
+        for idx, (title, col, bind_rows) in enumerate((
+            ("BOARD CONTROLS (ACTIVE)", config.GOLD, board_binds),
+            ("COMBAT CONTROLS (ACTIVE)", config.CYAN_ACCENT, combat_binds),
         )):
             pr = rl.Rectangle(stage.x + idx * (half_w + gap), bot_y, half_w, bot_h)
             draw_aero_panel(pr, alpha=0.90, accent=col, tint="aqua" if idx else "wood", radius_px=12.0 * sc)
-            pad = 22 * sc
-            text(hf, title, pr.x + pad, pr.y + 18 * sc, 18 * sc, C(col), spacing=1.4, shadow=False)
-            glow_line(pr.x + pr.width * 0.5, pr.y + 48 * sc, pr.width - pad * 2, col, INLAY_BRASS, 0.55)
-            ry0 = pr.y + 60 * sc
-            rh = (pr.height - 74 * sc) / len(binds)
-            for j, (key, desc) in enumerate(binds):
+            pad = 20 * sc
+            tsz = fit_size(hf, title, 16.5 * sc, pr.width - pad * 2, 1.2)
+            text(hf, title, pr.x + pad, pr.y + 16 * sc, tsz, C(col), spacing=1.2, shadow=False)
+            glow_line(pr.x + pr.width * 0.5, pr.y + 44 * sc, pr.width - pad * 2, col, INLAY_BRASS, 0.55)
+            ry0 = pr.y + 54 * sc
+            rh = (pr.height - 66 * sc) / len(bind_rows)
+            for j, (key, desc) in enumerate(bind_rows):
                 ry = ry0 + j * rh
-                kcap = rl.Rectangle(pr.x + pad, ry + (rh - 30 * sc) * 0.5, 128 * sc, 30 * sc)
+                is_unbound = "UNBOUND" in key
+                kcol = config.RED_ACCENT if is_unbound else col
+                kcap = rl.Rectangle(pr.x + pad, ry + (rh - 28 * sc) * 0.5, 134 * sc, 28 * sc)
                 rl.draw_rectangle_rounded(kcap, 0.25, 6, C((10, 14, 20), 0.85))
-                rl.draw_rectangle_rounded_lines_ex(kcap, 0.25, 6, 1.0, C(col, 0.65))
-                ksz = fit_size(hf, key, 12 * sc, kcap.width - 10 * sc, 1.0)
-                km = measure(hf, key, ksz, 1.0)
+                rl.draw_rectangle_rounded_lines_ex(kcap, 0.25, 6, 1.0, C(kcol, 0.70))
+                ksz = fit_size(hf, key, 11.5 * sc, kcap.width - 10 * sc, 0.9)
+                km = measure(hf, key, ksz, 0.9)
                 text(hf, key, kcap.x + kcap.width * 0.5, kcap.y + (kcap.height - km.y) * 0.5,
-                     ksz, C(col), spacing=1.0, shadow=False, align="center")
-                dsz = fit_size(bf, desc, 14.0 * sc, pr.width - pad * 2 - kcap.width - 16 * sc, 0.9)
-                dm = measure(bf, desc, dsz, 0.9)
+                     ksz, C(kcol), spacing=0.9, shadow=False, align="center")
+                dsz = fit_size(bf, desc, 13.5 * sc, pr.width - pad * 2 - kcap.width - 16 * sc, 0.85)
+                dm = measure(bf, desc, dsz, 0.85)
                 text(bf, desc, kcap.x + kcap.width + 14 * sc, ry + (rh - dm.y) * 0.5,
-                     dsz, C(config.TEXT), spacing=0.9)
+                     dsz, C(config.TEXT), spacing=0.85)

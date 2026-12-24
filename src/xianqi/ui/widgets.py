@@ -955,6 +955,7 @@ class TextInput:
         self.placeholder = placeholder
         self.help_badge = HelpBadge(help_text) if help_text else None
         self.active = False
+        self.disabled = False
         self.rect = rl.Rectangle(0, 0, 0, 0)
         self.blink = 0.0
         self.glow = 0.0
@@ -1015,6 +1016,10 @@ class TextInput:
         self._clamp_cursor()
         if self.help_badge is not None:
             self.help_badge.update(dt, mouse)
+        if self.disabled:
+            self.active = False
+            self.glow = damp(self.glow, 0.0, 12.0, dt)
+            return
         if clicked:
             hit = rl.check_collision_point_rec(mouse, self.rect)
             self.active = hit
@@ -1073,7 +1078,8 @@ class TextInput:
         if measure(font, lbl, ls, lbl_sp).x > lbl_max_w:
             lbl_sp = 1.0
             ls = fit_size(font, lbl, ls, lbl_max_w, lbl_sp)
-        lw, lh = text(font, lbl, x, y, ls, C(config.TEXT_DIM), spacing=lbl_sp)
+        lbl_col = C(config.TEXT_DIM, 0.45) if self.disabled else C(config.TEXT_DIM)
+        lw, lh = text(font, lbl, x, y, ls, lbl_col, spacing=lbl_sp)
         if self.help_badge is not None:
             self.help_badge.layout(x + lw + 18 * sc, y + lh * 0.48, sc)
             self.help_badge.draw()
@@ -1082,7 +1088,14 @@ class TextInput:
         box_h = max(46.0 * sc, vs + 22.0 * sc)
         box = rl.Rectangle(x, box_y, width, box_h)
         self.rect = box
-        draw_aero_panel(box, alpha=1.0, accent=config.CYAN_ACCENT, tint="wood", roundness=0.20, glow=self.glow)
+        draw_aero_panel(
+            box,
+            alpha=0.45 if self.disabled else 1.0,
+            accent=config.CYAN_ACCENT,
+            tint="wood",
+            roundness=0.20,
+            glow=0.0 if self.disabled else self.glow,
+        )
 
         pad_x = 14.0 * sc
         inner_w = max(40.0, width - pad_x * 2)
@@ -1105,8 +1118,9 @@ class TextInput:
             m_val = measure(font, self.value, vs_fit, 1.0)
             vy = box_y + (box_h - m_val.y) * 0.5
             rl.begin_scissor_mode(int(x + pad_x - 2), int(box_y + 2), int(inner_w + 6), int(box_h - 4))
-            text(font, self.value, x + pad_x - self._scroll_x, vy, vs_fit, C(config.TEXT), spacing=1.0, shadow=False)
-            if self.active and int(self.blink * 2) % 2 == 0:
+            val_col = C(config.TEXT_DIM, 0.42) if self.disabled else C(config.TEXT)
+            text(font, self.value, x + pad_x - self._scroll_x, vy, vs_fit, val_col, spacing=1.0, shadow=False)
+            if not self.disabled and self.active and int(self.blink * 2) % 2 == 0:
                 cx = x + pad_x - self._scroll_x + caret_rel + (1.0 if self.cursor > 0 else 0.0)
                 rl.draw_rectangle(int(cx), int(vy - 1), max(2, int(2.5 * sc)), int(max(12.0, m_val.y + 2)),
                                   C(config.CYAN_ACCENT))
@@ -1121,12 +1135,13 @@ class TextInput:
             m_val = measure(font, shown or "A", vs_fit, 1.0)
             vy = box_y + (box_h - m_val.y) * 0.5
             if shown:
-                text(font, shown, x + pad_x, vy, vs_fit, C(config.TEXT_FAINT, 0.78), spacing=1.0, shadow=False)
-            if self.active and int(self.blink * 2) % 2 == 0:
+                ph_a = 0.35 if self.disabled else 0.78
+                text(font, shown, x + pad_x, vy, vs_fit, C(config.TEXT_FAINT, ph_a), spacing=1.0, shadow=False)
+            if not self.disabled and self.active and int(self.blink * 2) % 2 == 0:
                 rl.draw_rectangle(int(x + pad_x), int(vy - 1), max(2, int(2.5 * sc)), int(max(12.0, m_val.y + 2)),
                                   C(config.CYAN_ACCENT))
 
-        if self.glow > 0.04:
+        if not self.disabled and self.glow > 0.04:
             glow_line(x + width * 0.5, box_y + box_h - 1.5, width * (0.35 + 0.6 * self.glow),
                       config.RED_ACCENT, config.CYAN_ACCENT, 0.85 * self.glow)
 
@@ -1365,9 +1380,9 @@ class Selector:
         if self.hovered and not was and not self.disabled:
             _ui_sfx("ui_hover")
 
-    def draw(self, font) -> None:
+    def draw(self, font, alpha: float = 1.0) -> None:
         x, y, w, h, cap_w = self._geom
-        if w <= 1.0:
+        if w <= 1.0 or alpha <= 0.005:
             return
         sc = ui_scale()
         any_hot = 0.0 if self.disabled else max(self.hover)
@@ -1375,7 +1390,7 @@ class Selector:
 
         draw_aero_panel(
             outer,
-            alpha=0.45 if self.disabled else 1.0,
+            alpha=(0.45 if self.disabled else 1.0) * alpha,
             accent=self.color,
             tint="wood",
             roundness=0.20,
@@ -1384,7 +1399,7 @@ class Selector:
         )
 
         # Vertical inlaid dividers separating < | value | >
-        div_col = C(INLAY_BRASS, 0.24 if self.disabled else (0.36 + 0.32 * any_hot))
+        div_col = C(INLAY_BRASS, (0.24 if self.disabled else (0.36 + 0.32 * any_hot)) * alpha)
         _C.DrawLineEx((x + cap_w, y + 5 * sc), (x + cap_w, y + h - 5 * sc), 1.0, _rgba_tuple(div_col))
         _C.DrawLineEx((x + w - cap_w, y + 5 * sc), (x + w - cap_w, y + h - 5 * sc), 1.0, _rgba_tuple(div_col))
 
@@ -1395,10 +1410,10 @@ class Selector:
                 cap_r = self.rects[0 if idx == 0 else 2]
                 rl.draw_rectangle_rounded(
                     rl.Rectangle(cap_r.x + 2, cap_r.y + 2, cap_r.width - 4, cap_r.height - 4),
-                    0.2, 6, C(config.GOLD, 0.18 * g),
+                    0.2, 6, C(config.GOLD, 0.18 * g * alpha),
                 )
-            acol = C(config.TEXT_DIM, 0.35) if self.disabled else (
-                C(config.GOLD, 0.70 + 0.30 * g) if g > 0.02 else C(config.TEXT_DIM, 0.92)
+            acol = C(config.TEXT_DIM, 0.35 * alpha) if self.disabled else (
+                C(config.GOLD, (0.70 + 0.30 * g) * alpha) if g > 0.02 else C(config.TEXT_DIM, 0.92 * alpha)
             )
             asz = max(14.0, 16.0 * sc)
             am = measure(font, ch, asz, 0.0)
@@ -1411,7 +1426,7 @@ class Selector:
         has_pips = len(self.options) > 1 and len(self.options) <= 6
         vy = y + (h - vm.y) * (0.40 if has_pips else 0.50)
         if self.disabled:
-            vcol = C(config.TEXT_DIM, 0.42)
+            vcol = C(config.TEXT_DIM, 0.42 * alpha)
         else:
             g = self.hover[1]
             base = self.color
@@ -1419,7 +1434,7 @@ class Selector:
                 base[0] + (255 - base[0]) * g * 0.45,
                 base[1] + (245 - base[1]) * g * 0.45,
                 base[2] + (235 - base[2]) * g * 0.45,
-            ))
+            ), alpha)
         text(font, self.value, x + w * 0.5 + self._slide, vy, val_sz, vcol, spacing=1.0, shadow=True, align="center")
 
         if has_pips:
@@ -1432,9 +1447,9 @@ class Selector:
             py = y + h - 6.5 * sc
             for k in range(n):
                 is_act = k == active_i
-                pcol = C(config.GOLD if not self.disabled else config.TEXT_DIM, 0.92 if is_act else 0.24)
+                pcol = C(config.GOLD if not self.disabled else config.TEXT_DIM, (0.92 if is_act else 0.24) * alpha)
                 rl.draw_rectangle_rounded(rl.Rectangle(px0 + k * (pip_w + pip_gap), py, pip_w, 2.8 * sc), 1.0, 3, pcol)
 
         if any_hot > 0.02:
             glow_line(x + w * 0.5, y + h - 1.0, w * (0.3 + 0.62 * any_hot), self.color, INLAY_BRASS,
-                      0.85 * any_hot)
+                      0.85 * any_hot * alpha)

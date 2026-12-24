@@ -26,6 +26,7 @@ import pyray as rl
 from .. import config
 from ..battle import data
 from ..combat.fighter import State
+from ..core.inputs import DEFAULT_INPUTS
 from ..core.tween import damp
 from ..game import Board, Kind, Piece, Side, rules as game_rules
 from ..game.kits import KITS
@@ -67,8 +68,25 @@ ROSTER: tuple[Kind, ...] = (
 )
 
 SLOT_COLORS = (config.CYAN_ACCENT, config.GOLD, config.RED_ACCENT)
-SLOT_TAGS = ("[LMB] BASIC", "[E] SPECIAL", "[Q] ULTIMATE")
+SLOT_ACTIONS = (
+    ("combat_basic", "BASIC"),
+    ("combat_special", "SPECIAL"),
+    ("combat_ultimate", "ULTIMATE"),
+)
 SLIDE_DURATION = 0.40
+
+
+def format_skill_keybinds(raw: str, binds) -> str:
+    """Substitute default LMB / E / Q key mentions inside skill descriptions with active keybinds."""
+    import re
+
+    out = re.sub(r"\bLMB\b", binds.label("combat_basic"), raw)
+    return out
+
+
+def slot_tag_for(index: int, binds) -> str:
+    aid, role = SLOT_ACTIONS[index]
+    return f"[{binds.label(aid)}] {role}"
 
 
 def _board(*pieces) -> Board:
@@ -850,7 +868,8 @@ class FightersScene(BackdropScene):
         self._draw_fighter_header(top_rect, top_rect.height, sc, right_reserve=back_reserve)
         self.back_btn_p2.draw(self.app.font)
 
-        # 3. Three Simultaneous Live 3D Attack Columns ([LMB] | [E] | [Q])
+        # 3. Three Simultaneous Live 3D Attack Columns (reading live active keybinds)
+        binds = getattr(self.app, "inputs", DEFAULT_INPUTS)
         lanes = self.showcase.lanes
         scr_w = int(w)
         for i in range(3):
@@ -862,7 +881,7 @@ class FightersScene(BackdropScene):
             draw_aero_panel(cr, alpha=0.90, accent=bcol, tint="wood", radius_px=12.0 * sc, glow=0.22)
 
             inner_w = max(60.0, cr.width - 24.0 * sc)
-            tag_str = SLOT_TAGS[i]
+            tag_str = slot_tag_for(i, binds)
             tag_sz = fit_size(hf, tag_str, 11.5 * sc, inner_w, 0.9)
             text(hf, tag_str, cr.x + 12.0 * sc, cr.y + 12.0 * sc, tag_sz, C(bcol), spacing=0.9, shadow=False)
 
@@ -939,12 +958,13 @@ class FightersScene(BackdropScene):
 
             cur_y += 5.0 * sc
             rem_h = max(24.0, foot_bot - cur_y)
+            desc_txt = format_skill_keybinds(sk["desc"], binds)
             d_fs = 12.5 * sc if cr.width >= 380.0 else (10.5 * sc if cr.width >= 270.0 else 9.0 * sc)
-            d_lines = wrap_text(bf, sk["desc"], d_fs, foot_w, 0.85)
+            d_lines = wrap_text(bf, desc_txt, d_fs, foot_w, 0.85)
             max_lines = max(2, int(rem_h // (d_fs * 1.42)))
             while len(d_lines) > max_lines and d_fs > 8.0:
                 d_fs -= 1.0
-                d_lines = wrap_text(bf, sk["desc"], d_fs, foot_w, 0.85)
+                d_lines = wrap_text(bf, desc_txt, d_fs, foot_w, 0.85)
                 max_lines = max(2, int(rem_h // (d_fs * 1.42)))
             for j, dl in enumerate(d_lines[:max_lines]):
                 text(bf, dl, cr.x + 12.0 * sc, cur_y + j * d_fs * 1.42, d_fs, C(config.TEXT), spacing=0.85)

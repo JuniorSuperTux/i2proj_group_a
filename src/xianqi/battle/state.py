@@ -129,12 +129,13 @@ class Pickup:
     spawned_at: float
 
 
-def default_abilities() -> list[AbilitySlot]:
+def default_abilities(kind: Kind | None = None) -> list[AbilitySlot]:
     """Duel controls: LMB basic, E special, SHIFT dash, Q ultimate (gauge).
     Simultaneous attacks trigger Perfect Parry / Deflect."""
+    special_cd = data.SPECIAL_CD_OVERRIDE.get(kind, data.COOLDOWN_SPECIAL) if kind is not None else data.COOLDOWN_SPECIAL
     return [
         AbilitySlot("BASIC", "LMB", data.COOLDOWN_BASIC),
-        AbilitySlot("SPECIAL", "E", data.COOLDOWN_SPECIAL),
+        AbilitySlot("SPECIAL", "E", special_cd),
         AbilitySlot("DASH", "SHIFT", data.COOLDOWN_DASH),
     ]
 
@@ -162,7 +163,7 @@ class BattleState:
 
     def __post_init__(self) -> None:
         for side, f in self.fighters.items():
-            self.side_abilities.setdefault(side, default_abilities())
+            self.side_abilities.setdefault(side, default_abilities(f.stats.kind))
             self.ults.setdefault(side, UltGauge(cost=f.stats.ult_cost))
 
     @classmethod

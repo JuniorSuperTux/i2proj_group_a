@@ -55,6 +55,27 @@ SNAP_RADIUS = layout.SNAP_RADIUS   # CLAUDE.md 12.3
 BOARD_CAM_TARGET_Y = -1.35
 BOARD_CAM_PITCH = 1.05
 BOARD_CAM_DIST = 17.3
+
+
+def check_timer_warnings(timer_minutes: int, remaining_secs: float, warned: set[int]) -> Optional[int]:
+    """Return newly crossed low-time warning threshold in minutes (5 or 1), or None.
+
+    - The 5-minute warning applies ONLY when the match timer is > 5 minutes (10/15/20m).
+    - The 1-minute warning applies to all timed matches (> 0m).
+    """
+    if timer_minutes <= 0 or remaining_secs <= 0.0:
+        return None
+    if remaining_secs <= 60.0:
+        if 1 not in warned:
+            warned.add(1)
+            warned.add(5)
+            return 1
+        return None
+    if timer_minutes > 5 and remaining_secs <= 300.0:
+        if 5 not in warned:
+            warned.add(5)
+            return 5
+    return None
 CHECK_CAM_DIST = 15.6     # the single framing a check / Flying General alignment zooms to
 CHECK_CAM_PITCH = 0.97
 RED_F = (1.0, 0.16, 0.29)
@@ -117,6 +138,7 @@ class GameScene(Scene):
             span=11.0, y_range=(0.18, 4.8),
         )
         self._had_duel_target = False
+        self._timer_warnings_fired: dict[Side, set[int]] = {Side.RED: set(), Side.BLACK: set()}
         self.resign_btn = TextButton("RESIGN", self.ask_resign, size=20, width=124)
         self.menu_btn = TextButton("MENU", self.open_menu, size=20, accent=config.CYAN_ACCENT,
                                    accent2=config.RED_ACCENT, width=116)
@@ -151,7 +173,23 @@ class GameScene(Scene):
         return board_target_x(self.view_side, getattr(self.link, "clock_enabled", False))
 
     def _board_cam_dist(self) -> float:
-        return BOARD_CAM_DIST + (1.15 if getattr(self.link, "clock_enabled", False) else 0.0)
+        return BOARD_CAM_DIST
+
+    def _check_local_timer_warnings(self) -> None:
+        if not self._clock_running() or not hasattr(self.link, "clock_remaining"):
+            return
+        turn = self.match.turn
+        if turn not in self.link.local_sides:
+            return
+        timer_min = int(getattr(self.link, "timer_minutes", 0))
+        rem = float(self.link.clock_remaining.get(turn, 0.0))
+        hit = check_timer_warnings(timer_min, rem, self._timer_warnings_fired[turn])
+        if hit == 5:
+            sfx("ult_ready", 0.72)
+            self.toasts.push("5 MINUTES REMAINING", "keep an eye on your clock", config.GOLD, 3.0)
+        elif hit == 1:
+            sfx("telegraph_ult", 0.85)
+            self.toasts.push("1 MINUTE REMAINING", "your time is running low!", config.RED_ACCENT, 3.2)
 
     def _clock_running(self) -> bool:
         """True only while a player is actively on the board to move with no animations running."""
@@ -625,6 +663,7 @@ class GameScene(Scene):
                     self.overlay = None
                     self._pause_settings_open = False
                     self._resign_from_pause = False
+                    self._timer_warnings_fired = {Side.RED: set(), Side.BLACK: set()}
                     self._start_round_intro()
                     self.toasts.push("NEW BATTLE", "the board is reset", config.GOLD)
             elif k == "hover":
@@ -727,6 +766,7 @@ class GameScene(Scene):
         self.view.splash.quality_tier = q_tier
         if hasattr(self.link, "tick_clock"):
             self.link.tick_clock(dt, self._clock_running())
+        self._check_local_timer_warnings()
         self._on_link_events()
         self._on_view_events(self.view.update(dt))
         if hasattr(self.link, "clock_remaining"):
@@ -787,7 +827,7 @@ class GameScene(Scene):
                 self.mood = apply_lightning_mood(self._base_mood, flash, l_seed, getattr(self, "_strike_az", -1.5708))
             else:
                 self.mood = self._base_mood
-            env_ambience.set_env(Env.SEA, 0.24, lightning=flash, strike_id=l_id)
+            env_ambience.set_env(Env.SEA, 0.40, lightning=flash, strike_id=l_id)
         elif self.env is Env.LAVA:
             self.mood = self._base_mood
             env_ambience.set_env(Env.LAVA, 0.28)

@@ -143,7 +143,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Riptide Corkscrew",
-                "metrics": "32 DMG + LAUNCH  |  24 m/s  |  6s CD",
+                "metrics": "32 DMG + LAUNCH  |  24 m/s  |  2s CD",
                 "desc": "Drills forward in a spinning vortex; crashes to a stop against walls.",
             },
             {

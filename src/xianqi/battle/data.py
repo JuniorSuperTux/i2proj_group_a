@@ -115,8 +115,8 @@ COMBO_RESET_SEC = 0.8
 
 # Tier damage (19.4), roughly following xiangqi piece values.
 KIT: dict[Kind, DuelKit] = {
-    # (26) every piece moves and dashes at 1.25x
-    Kind.SOLDIER: DuelKit("pawn", 1.25, 1.25, 12.0, 0.8),
+    # (26) every piece moves and dashes at 1.25x (Soldier boosted to 1.5x move speed)
+    Kind.SOLDIER: DuelKit("pawn", 1.5, 1.25, 12.0, 0.8),
     Kind.ADVISOR: DuelKit("pawn", 1.25, 1.25, 18.0, 12.0),    # Soldier's kit; ult = 6 blades (23)
     Kind.ELEPHANT: DuelKit("crossbow", 1.25, 1.25, 12.0, 6.0),
     Kind.HORSE: DuelKit("spear", 1.25, 1.25, 18.0, 7.5),        # ult: 7.5 s movement buff (24)
@@ -144,6 +144,7 @@ RESIDUE_BASIC, RESIDUE_SPECIAL, RESIDUE_ULT = 0.45, 1.8, 3.6      # s the cut li
 PAWN_SWING_SPEED = {Kind.SOLDIER: 0.75, Kind.ADVISOR: 1.2}
 PAWN_SKILL_SPEED = {Kind.SOLDIER: 1.0, Kind.ADVISOR: 1.25}
 BASIC_CD_OVERRIDE = {Kind.ADVISOR: 0.24}      # s: the Advisor's quicker swings can chain
+SPECIAL_CD_OVERRIDE = {Kind.HORSE: 2.0}       # s: Horse Riptide Corkscrew 2s cooldown
 # Dragon / Queen (22): the gold blade extends - basics hit a long zone in front.
 DRAGON_REACH = 5.75           # m: basic swing zone (the extended blade, x1.25)
 DRAGON_SWINGS = ((-120.0, 105.0, 1.40, 1.25, 80.0), (105.0, -115.0, 0.70, 1.85, 80.0),

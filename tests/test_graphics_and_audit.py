@@ -187,7 +187,7 @@ class GraphicsComplianceTests(unittest.TestCase):
         quality_shaders = (
             "wood_pbr.fs", "lava.fs", "sky_clouds.fs", "river_water.fs", "arena_water.fs",
             "lava_pit.fs", "flame.fs", "burning_wood.fs", "mist_transition.fs",
-            "raymarch_fireball.fs", "raymarch_field.fs", "barrier_holo.fs",
+            "raymarch_fireball.fs", "raymarch_field.fs", "barrier_holo.fs", "barrier_build.fs",
             "back_emblem.fs", "emblem_charm.fs", "low_hp_vignette.fs",
             "showcase_ground.fs", "dark_void.fs", "dark_void_nebula.fs", "cinematic_post.fs",
             "clock_metal.fs", "clock_display.fs", "clock_lava_dial.fs",

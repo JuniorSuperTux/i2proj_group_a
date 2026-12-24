@@ -134,7 +134,7 @@ class SceneManager:
         elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "FightersScene", "SettingsScene", "LicensesScene"):
             bgm.play("menu", ducked=True)
         elif name == "DuelScene":
-            bgm.play("combat", ducked=getattr(cur, "overlay", None) is not None)
+            bgm.play("combat", ducked=getattr(cur, "overlay", None) is not None, env=getattr(cur, "env", None))
         else:
             bgm.play(None)
         bgm.update(dt)

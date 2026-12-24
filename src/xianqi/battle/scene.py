@@ -55,6 +55,7 @@ from ..ui.widgets import (
 )
 from . import data
 from .arena_view import HALF, SPOT_HEIGHT, ArenaView
+from .barrier_band import barrier_intro_state
 from .backdrop_world import (AmbientMotes, draw_arena_light_halos, draw_arena_lights_flames,
                              draw_arena_lights_model, draw_cinematic_sky, draw_colossal_backdrop,
                              draw_sky_pillar_beams, load_arena_lights_model, load_backdrop_bundle)
@@ -374,6 +375,9 @@ class DuelScene(Scene):
             f.rig.weapon_target = 1.0
         self.camera.update(0.0, self.sim.local.visual_position, self.sim.local.rig.scale, (0.0, 0.0, 0.0))
         self._apply_intro_camera()
+        b_prog, h_alpha = barrier_intro_state(self.driver.phase, self.driver.phase_t, intro_skip=self._intro_skip)
+        self.arena.barrier_build_progress = b_prog
+        self.arena.barrier_holo_alpha = h_alpha
 
     def exit(self) -> None:
         a = self.app.assets
@@ -685,6 +689,9 @@ class DuelScene(Scene):
 
         d.update(dt, intent)
         self._update_intro_materialization()
+        b_prog, h_alpha = barrier_intro_state(d.phase, d.phase_t, intro_skip=self._intro_skip)
+        self.arena.barrier_build_progress = b_prog
+        self.arena.barrier_holo_alpha = h_alpha
         if getattr(self, "back_emblems", None) is not None:
             em_prog = self._back_emblem_progress()
             if (not self._intro_skip) and d.phase == "fight" and 0.0 < em_prog < 1.0 and not self._emblem_whoosh_played:
@@ -714,7 +721,7 @@ class DuelScene(Scene):
             else:
                 self.mood = self._base_mood
             self.app.cinematic_mood = self.mood
-            env_ambience.set_env(Env.SEA, 0.34, lightning=flash, strike_id=l_id)
+            env_ambience.set_env(Env.SEA, 0.44, lightning=flash, strike_id=l_id)
         elif self.env is Env.LAVA:
             env_ambience.set_env(Env.LAVA, 0.34)
             self._emit_lava_fire_particles(dt * d.slow)
@@ -1528,13 +1535,18 @@ class DuelScene(Scene):
 
     def draw_ui(self) -> None:
         d = self.driver
+        from ..music import TrackMetadata, bgm
+        now_playing = bgm.current_metadata()
+        if now_playing is None:
+            now_playing = TrackMetadata(key="combat", path=None)  # graceful placeholder if audio device unavailable
         overlay = {"phase": d.phase, "countdown": d.countdown, "phase_t": d.phase_t,
                    "waiting": d.waiting, "waiting_text": d.waiting_text,
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
                    "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems(),
                    "intro_skip": self._intro_skip, "letterbox": self._letterbox_t,
                    "piece_style": getattr(self.app.assets, "piece_style", "text"),
-                   "quality_tier": int(getattr(self.app.assets, "quality_tier", 2))}
+                   "quality_tier": int(getattr(self.app.assets, "quality_tier", 2)),
+                   "now_playing": now_playing}
         me = self.sim.local
         cmax = data.BOW_ULT_CHARGE if me.ult_left > 0.0 else CHARGE_MAX
         foe = self.sim.remote

@@ -1,11 +1,13 @@
-"""Global, music, and sound-effect volume levels, persisted to ~/.xianqi_audio.json."""
+"""Global, music, and sound-effect volume levels, persisted in the XDG/OS config dir."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 
-PATH = Path.home() / ".xianqi_audio.json"
+from . import config
+
+PATH = Path(config.AUDIO_CONFIG_PATH)
 
 
 class _State:
@@ -47,9 +49,12 @@ def effective_sfx() -> float:
     return state.master * state.sfx
 
 
-def load() -> None:
+def load(path: Path | None = None) -> None:
+    target = PATH if path is None else Path(path)
+    if str(target) == config.AUDIO_CONFIG_PATH:
+        config.migrate_legacy_file(config.LEGACY_AUDIO_CONFIG_PATH, str(target))
     try:
-        d = json.loads(PATH.read_text(encoding="utf-8"))
+        d = json.loads(target.read_text(encoding="utf-8"))
         state.master = _clamp(d.get("master", 1.0))
         state.music = _clamp(d.get("music", 1.0))
         state.sfx = _clamp(d.get("sfx", 1.0))
@@ -57,9 +62,11 @@ def load() -> None:
         pass
 
 
-def save() -> None:
+def save(path: Path | None = None) -> None:
+    target = PATH if path is None else Path(path)
     try:
-        tmp = PATH.with_suffix(".json.tmp")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".json.tmp")
         tmp.write_text(
             json.dumps(
                 {
@@ -71,7 +78,7 @@ def save() -> None:
             ),
             encoding="utf-8",
         )
-        os.replace(tmp, PATH)
+        os.replace(tmp, target)
     except OSError:
         pass
 

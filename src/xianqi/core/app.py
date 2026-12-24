@@ -569,6 +569,10 @@ class App:
         audio.install()                                 # (31) one sound bank for menu, board and duel
 
         self.profile = Profile.load()
+        self.hdr_ctrl = SystemHDRController()
+        self.first_boot_setup = not Profile.exists(config.PROFILE_PATH)
+        if self.first_boot_setup:
+            self.profile.apply_highest_graphics(hdr_supported=bool(self.hdr_ctrl.status.supported))
         self.inputs = InputBindings.from_profile(self.profile)
         self.fonts = load_fonts()
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
@@ -589,7 +593,6 @@ class App:
         self.quality_preset = get_quality_preset(self.quality)
         self.assets.quality_preset = self.quality_preset
         self.assets.quality_tier = self.quality_preset.tier
-        self.hdr_ctrl = SystemHDRController()
         if self.hdr:
             self.hdr_ctrl.apply(True, hwnd=self._window_handle())
         self.show_fps = False
@@ -698,18 +701,26 @@ class App:
             self._post_rt = None
             self._post_size = (0, 0)
 
+    def _save_profile(self) -> None:
+        if not getattr(self, "first_boot_setup", False):
+            self.profile.save()
+
+    def complete_first_boot_setup(self) -> None:
+        self.first_boot_setup = False
+        self.profile.save()
+
     def set_fxaa(self, enabled: bool) -> None:
         self.fxaa = bool(enabled)
         self.profile.fxaa = self.fxaa
         self._prune_unused_targets()
-        self.profile.save()
+        self._save_profile()
 
     def set_ray_tracing(self, enabled: bool) -> None:
         self.ray_tracing = bool(enabled)
         self.profile.ray_tracing = self.ray_tracing
         self.assets.set_ray_tracing(self.ray_tracing)
         self._prune_unused_targets()
-        self.profile.save()
+        self._save_profile()
 
     def _window_handle(self):
         if sys.platform != "win32":
@@ -723,7 +734,7 @@ class App:
         self.hdr = bool(enabled)
         self.profile.hdr = self.hdr
         self.assets.set_hdr_mode(self.hdr)
-        self.profile.save()
+        self._save_profile()
         self.hdr_ctrl.apply(self.hdr, hwnd=self._window_handle())
 
     def set_quality(self, level: str, apply_defaults: bool = True) -> None:
@@ -743,14 +754,14 @@ class App:
             self.profile.fxaa = self.fxaa
             self.assets.set_ray_tracing(self.ray_tracing)
         self._prune_unused_targets()
-        self.profile.save()
+        self._save_profile()
 
     def set_rt_half_res(self, enabled: bool) -> None:
         """Half-res (True) or full-res (False) RT; only takes effect while global illumination is on."""
         self.rt_half_res = bool(enabled)
         self.profile.rt_half_res = self.rt_half_res
         self._prune_unused_targets()
-        self.profile.save()
+        self._save_profile()
 
     @property
     def unrestricted_movement(self) -> bool:
@@ -1345,7 +1356,8 @@ class App:
                 scene.exit()
             except Exception:  # pragma: no cover
                 log.exception("scene exit failed")
-        self.profile.save()
+        if not getattr(self, "first_boot_setup", False):
+            self.profile.save()
         self.shutdown_preload()
         if self._post_rt is not None:
             unload_post_target(self._post_rt)

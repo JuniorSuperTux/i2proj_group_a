@@ -1,4 +1,4 @@
-"""Persistent player profile (name, last joined address) in ~/.xianqi_chaos.json."""
+"""Persistent player profile (name, graphics, keybinds, last address) in the XDG/OS config dir."""
 
 from __future__ import annotations
 
@@ -42,10 +42,30 @@ class Profile:
     keybinds: dict[str, Optional[str]] = field(default_factory=dict)
 
     @staticmethod
-    def load(path: str = config.PROFILE_PATH) -> "Profile":
+    def exists(path: Optional[str] = None) -> bool:
+        target = config.PROFILE_PATH if path is None else path
+        if os.path.isfile(target):
+            return True
+        if target == config.PROFILE_PATH and os.path.isfile(config.LEGACY_PROFILE_PATH):
+            return True
+        return False
+
+    def apply_highest_graphics(self, *, hdr_supported: bool = False) -> None:
+        """Apply the highest graphics configuration (first-boot defaults)."""
+        self.quality = "ultra"
+        self.ray_tracing = True
+        self.rt_half_res = False
+        self.fxaa = True
+        self.hdr = bool(hdr_supported)
+
+    @staticmethod
+    def load(path: Optional[str] = None) -> "Profile":
+        target = config.PROFILE_PATH if path is None else path
+        if target == config.PROFILE_PATH:
+            config.migrate_legacy_file(config.LEGACY_PROFILE_PATH, target)
         p = Profile(name=_default_name())
         try:
-            with open(path, "r", encoding="utf-8") as fh:
+            with open(target, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             for k in ("name", "last_address", "env", "default_env", "last_env"):
                 if isinstance(data.get(k), str):
@@ -89,11 +109,15 @@ class Profile:
         p.name = p.name.strip()[:20] or _default_name()
         return p
 
-    def save(self, path: str = config.PROFILE_PATH) -> None:
+    def save(self, path: Optional[str] = None) -> None:
+        target = config.PROFILE_PATH if path is None else path
         try:
-            tmp = path + ".tmp"
+            parent = os.path.dirname(os.path.abspath(target))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp = target + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(asdict(self), fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, path)
+            os.replace(tmp, target)
         except OSError as exc:
             log.warning("could not save profile: %s", exc)

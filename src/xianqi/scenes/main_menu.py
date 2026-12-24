@@ -25,6 +25,7 @@ from ..ui.widgets import (
     TextButton,
     _ui_sfx,
     draw_aero_panel,
+    draw_tooltip_for,
     fit_size,
     glow_line,
     glow_text,
@@ -124,11 +125,25 @@ class MainMenuScene(BackdropScene):
     def __init__(self, app, intro: bool = False) -> None:
         super().__init__(app)
         self.intro = intro
+        self.first_boot = bool(getattr(app, "first_boot_setup", False))
         self.bg_fade = 1.0 if not intro else 0.0
-        self.ui_fade = 1.0 if not intro else 0.0
+        self.ui_fade = 0.0 if (intro or self.first_boot) else 1.0
+        self.fb_fade = 1.0 if (self.first_boot and not intro) else 0.0
         if intro:
             self.dim = 1.0
             BackdropScene.shared_dim = 1.0
+        elif self.first_boot:
+            self.dim = 0.34
+            BackdropScene.shared_dim = 0.34
+
+        if self.first_boot:
+            from .settings import build_graphics_rows
+            self.fb_rows = build_graphics_rows(app)
+        else:
+            self.fb_rows = []
+        self.fb_confirm_btn = TextButton(
+            "CONTINUE", self._confirm_first_boot, size=26, accent=config.CYAN_ACCENT, width=210,
+        )
 
         # Size hierarchy: Title (biggest) > Host/Join Lobby > Settings > Rules/Fighters/Quit
         self.nodes: list[MenuNode] = [
@@ -235,12 +250,45 @@ class MainMenuScene(BackdropScene):
         hit = self.cam.ray_plane(rl.Vector2(node.cx, node.cy), 2.0)
         self.app.menu_world.blast(hit, strength=6.8)
 
+    def _confirm_first_boot(self) -> None:
+        if not self.first_boot:
+            return
+        if hasattr(self.app, "complete_first_boot_setup"):
+            self.app.complete_first_boot_setup()
+        else:
+            self.app.first_boot_setup = False
+            self.app.profile.save()
+        self.first_boot = False
+        self.dim = 0.0
+        for row in self.fb_rows:
+            row.help_badge.hovered = False
+            row.help_badge.hover = 0.0
+
+    def _fb_panel_rect(self, w: float, h: float, sc: float) -> rl.Rectangle:
+        pw = min(w - 48.0, 640.0 * sc)
+        # Keep the dialog strictly below the top-left XIANQI: CHAOS title + 楚河 · 漢界 anchor
+        min_top = 182.0 * sc
+        bot_pad = 22.0 * sc
+        avail_h = max(320.0, h - min_top - bot_pad)
+        desired_h = 166.0 * sc + len(self.fb_rows) * 76.0 * sc
+        ph = min(avail_h, desired_h)
+        px = (w - pw) * 0.5
+        py = min_top + max(0.0, (avail_h - ph) * 0.42)
+        return rl.Rectangle(px, py, pw, ph)
+
     def handle_escape(self) -> bool:
         if self.intro:
             self.bg_fade = 1.0
-            self.ui_fade = 1.0
-            self.dim = 0.0
+            if self.first_boot:
+                self.fb_fade = 1.0
+                self.ui_fade = 0.0
+                self.dim = 0.34
+            else:
+                self.ui_fade = 1.0
+                self.dim = 0.0
             self.intro = False
+            return True
+        if self.first_boot or self.fb_fade > 0.05:
             return True
         if self._launching is not None:
             return True
@@ -296,13 +344,24 @@ class MainMenuScene(BackdropScene):
             mouse, clicked = self.mouse()
             if clicked or rl.is_key_pressed(rl.KEY_SPACE) or rl.is_key_pressed(rl.KEY_ENTER):
                 self.bg_fade = 1.0
-                self.ui_fade = 1.0
-                self.dim = 0.0
+                if self.first_boot:
+                    self.fb_fade = 1.0
+                    self.ui_fade = 0.0
+                    self.dim = 0.34
+                else:
+                    self.ui_fade = 1.0
+                    self.dim = 0.0
                 self.intro = False
             elif self.bg_fade < 1.0:
                 self.bg_fade = min(1.0, self.bg_fade + dt / 0.55)
-                self.dim = max(0.0, 1.0 - self.bg_fade)
+                self.dim = max(0.34 if self.first_boot else 0.0, 1.0 - self.bg_fade)
                 return
+            elif self.first_boot:
+                self.fb_fade = min(1.0, self.fb_fade + dt / 0.36)
+                self.dim = 0.34
+                if self.fb_fade < 0.999:
+                    return
+                self.intro = False
             elif self.ui_fade < 1.0:
                 self.ui_fade = min(1.0, self.ui_fade + dt / 0.38)
                 self.dim = 0.0
@@ -311,6 +370,54 @@ class MainMenuScene(BackdropScene):
             else:
                 self.dim = 0.0
                 self.intro = False
+
+        # First-boot Graphics Setup dialog (replaces main menu buttons until confirmed)
+        if self.first_boot or self.fb_fade > 0.001:
+            if self.first_boot:
+                self.fb_fade = min(1.0, self.fb_fade + dt / 0.32)
+                self.ui_fade = 0.0
+                self.dim = 0.34
+            else:
+                self.fb_fade = max(0.0, self.fb_fade - dt / 0.24)
+                if self.fb_fade <= 0.15:
+                    self.ui_fade = min(1.0, self.ui_fade + dt / 0.34)
+                self.dim = 0.34 * self.fb_fade
+
+            if self.fb_rows:
+                panel = self._fb_panel_rect(w, h, sc)
+                pad_x = max(20.0, 28.0 * sc)
+                ox = panel.x + pad_x
+                ow = max(140.0, panel.width - pad_x * 2.0)
+                top = panel.y + 84.0 * sc
+                avail_h = max(160.0, panel.height - 156.0 * sc)
+                row_step = min(76.0 * sc, avail_h / max(1, len(self.fb_rows)))
+                f = self.app.font
+                for i, row in enumerate(self.fb_rows):
+                    ry = top + i * row_step
+                    val_txt, col = row.value()
+                    row.selector.value = val_txt
+                    row.selector.color = col
+                    row.selector.disabled = row.enabled is not None and not row.enabled()
+                    row.selector.layout(f, ox, ry + 19.0 * sc, ow, 16.0 * sc, "left")
+                    row.rect = rl.Rectangle(ox - 6.0, ry - 4.0, ow + 12.0, row_step - 4.0 * sc)
+                self.fb_confirm_btn.layout(panel.x + panel.width * 0.5, panel.y + panel.height - 38.0 * sc)
+
+                if self.first_boot and self.fb_fade >= 0.75 and not self.app.scenes.transitioning:
+                    mouse, clicked = self.mouse()
+                    for row in self.fb_rows:
+                        row.selector.update(dt, mouse, clicked)
+                        row.help_badge.update(dt, mouse)
+                        hot = (row.selector.hovered or row.help_badge.hovered
+                               or rl.check_collision_point_rec(mouse, row.rect))
+                        row.hover = damp(row.hover, 1.0 if hot else 0.0, 12.0, dt)
+                    self.fb_confirm_btn.update(self.app.font, dt, mouse, clicked)
+                    if rl.is_key_pressed(rl.KEY_ENTER) or rl.is_key_pressed(rl.KEY_KP_ENTER):
+                        _ui_sfx("menu_boom")
+                        self._confirm_first_boot()
+            if self.first_boot or self.fb_fade > 0.05:
+                return
+        elif self.ui_fade < 1.0:
+            self.ui_fade = min(1.0, self.ui_fade + dt / 0.34)
 
         if self._launching is not None:
             self._launch_t = min(self.CLICK_ANIM_DUR, self._launch_t + dt)
@@ -551,6 +658,50 @@ class MainMenuScene(BackdropScene):
                      C(config.TEXT, bar_a), spacing=1.0, shadow=False, align="center")
                 text(f, self.app.profile.name.upper(), w - 32 * sc, h - 36 * sc, 13 * sc,
                      C(INLAY_BRASS, bar_a * 0.92), spacing=1.0, align="right")
+
+        # First-Boot Graphics Setup dialog (shown instead of menu buttons when config doesn't exist yet)
+        if self.fb_fade > 0.005 and self.fb_rows:
+            fa = self.fb_fade
+            panel = self._fb_panel_rect(w, h, sc)
+            pad_x = max(20.0, 28.0 * sc)
+            ox = panel.x + pad_x
+            ow = max(140.0, panel.width - pad_x * 2.0)
+            top = panel.y + 84.0 * sc
+            avail_h = max(160.0, panel.height - 156.0 * sc)
+            row_step = min(76.0 * sc, avail_h / max(1, len(self.fb_rows)))
+
+            draw_aero_panel(panel, alpha=0.93 * fa, accent=INLAY_BRASS, tint="wood",
+                            radius_px=12.0 * sc, glow=0.30 * fa, corners=True)
+            glow_text(f, "GRAPHICS SETUP", ox, panel.y + 18.0 * sc, 19.0 * sc,
+                      C(config.TEXT, fa), C(config.GOLD, fa), spacing=1.8, align="left", strength=0.55 * fa)
+            hdr_st = getattr(getattr(self.app, "hdr_ctrl", None), "status", None)
+            sub_txt = "FIRST BOOT · MAX QUALITY" + (" · HDR DETECTED" if (hdr_st and hdr_st.supported) else "")
+            sub_sz = fit_size(f, sub_txt, 10.0 * sc, ow, 0.9)
+            text(f, sub_txt, ox, panel.y + 44.0 * sc, sub_sz, C(INLAY_BRASS, 0.90 * fa), spacing=0.9)
+            glow_line(ox + ow * 0.5, panel.y + 66.0 * sc, ow, config.RED_ACCENT, config.CYAN_ACCENT, 0.65 * fa)
+
+            for i, row in enumerate(self.fb_rows):
+                ry = top + i * row_step
+                val_txt, col = row.value()
+                row.selector.value = val_txt
+                row.selector.color = col
+                row.selector.disabled = row.enabled is not None and not row.enabled()
+                row.selector.layout(f, ox, ry + 19.0 * sc, ow, 16.0 * sc, "left")
+                lab_col = C((
+                    config.TEXT_DIM[0] + (255 - config.TEXT_DIM[0]) * row.hover * 0.5,
+                    config.TEXT_DIM[1] + (240 - config.TEXT_DIM[1]) * row.hover * 0.5,
+                    config.TEXT_DIM[2] + (230 - config.TEXT_DIM[2]) * row.hover * 0.5,
+                ), fa)
+                lw_t, lh_t = text(f, row.label, ox, ry, 12.0 * sc, lab_col, spacing=1.3)
+                row.help_badge.layout(ox + lw_t + 18.0 * sc, ry + lh_t * 0.48, sc)
+                row.help_badge.draw(alpha=fa)
+                row.selector.draw(f, alpha=fa)
+
+            self.fb_confirm_btn.layout(panel.x + panel.width * 0.5, panel.y + panel.height - 38.0 * sc)
+            self.fb_confirm_btn.draw(f, alpha=fa)
+            if fa > 0.7:
+                for row in self.fb_rows:
+                    draw_tooltip_for(row.help_badge, sc)
 
         # Quit confirmation dialog (all internal elements anchored to panel.y so buttons never overflow)
         if quit_alpha > 0.001:

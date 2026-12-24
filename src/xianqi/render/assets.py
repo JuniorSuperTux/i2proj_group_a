@@ -550,6 +550,7 @@ class RenderAssets:
             self.flame_sh = self._prog("flame.vs", "flame.fs")
             self.lava_pit = self._prog("lava_pit.vs", "lava_pit.fs")
             self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
+            self.barrier_build = self._prog("lit.vs", "barrier_build.fs")
             self.clock_metal = self._prog("lit.vs", "clock_metal.fs")
             self.clock_metal.set_int("u_shadowMap", SHADOW_SLOT)
             self.clock_display = self._prog("lit.vs", "clock_display.fs")
@@ -867,6 +868,7 @@ class RenderAssets:
             self.flame_sh,
             self.lava_pit,
             self.glow_trans,
+            getattr(self, "barrier_build", None),
             self.light_beam,
             self.board_ray,
             self.burning_wood,

@@ -2,16 +2,102 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
+import shutil
+import sys
+from typing import Mapping
 
 # ---------------------------------------------------------------------------
-# Paths
+# Paths (XDG Base Directory on Linux/POSIX, %APPDATA% on Windows,
+# Application Support on macOS)
 # ---------------------------------------------------------------------------
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ASSET_DIR = os.path.join(ROOT_DIR, "assets")
 SHADER_DIR = os.path.join(ASSET_DIR, "shaders")
 FONT_DIR = os.path.join(ASSET_DIR, "fonts")
-PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".xianqi_chaos.json")
+
+APP_CONFIG_DIR_UNIX = "xianqi_chaos"
+APP_CONFIG_DIR_NATIVE = "XianqiChaos"
+
+
+def get_config_dir(
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: str | None = None,
+) -> str:
+    """Return the platform-appropriate per-user config directory.
+
+    - Linux / POSIX: ``$XDG_CONFIG_HOME/xianqi_chaos`` when ``XDG_CONFIG_HOME`` is
+      set to an absolute path (per XDG Base Directory spec), otherwise
+      ``~/.config/xianqi_chaos``.
+    - Windows: ``%APPDATA%\\XianqiChaos`` (falling back to ``%LOCALAPPDATA%`` or
+      ``~\\AppData\\Roaming\\XianqiChaos``).
+    - macOS: ``$XDG_CONFIG_HOME/xianqi_chaos`` if explicitly set to an absolute
+      path, otherwise ``~/Library/Application Support/XianqiChaos``.
+    """
+    plat = sys.platform if platform is None else platform
+    environ = os.environ if env is None else env
+    user_home = os.path.expanduser("~") if home is None else home
+
+    if plat == "win32":
+        appdata = (environ.get("APPDATA") or "").strip()
+        if appdata:
+            return ntpath.join(appdata, APP_CONFIG_DIR_NATIVE)
+        local_appdata = (environ.get("LOCALAPPDATA") or "").strip()
+        if local_appdata:
+            return ntpath.join(local_appdata, APP_CONFIG_DIR_NATIVE)
+        return ntpath.join(user_home, "AppData", "Roaming", APP_CONFIG_DIR_NATIVE)
+
+    xdg = (environ.get("XDG_CONFIG_HOME") or "").strip()
+    if xdg and posixpath.isabs(xdg):
+        return posixpath.join(xdg, APP_CONFIG_DIR_UNIX)
+
+    if plat == "darwin":
+        return posixpath.join(user_home, "Library", "Application Support", APP_CONFIG_DIR_NATIVE)
+
+    return posixpath.join(user_home, ".config", APP_CONFIG_DIR_UNIX)
+
+
+def migrate_legacy_file(legacy_path: str, target_path: str) -> bool:
+    """Atomically migrate a legacy ``$HOME`` dot-config file to ``target_path``.
+
+    Does nothing if ``target_path`` already exists or ``legacy_path`` is missing.
+    Returns ``True`` if a migration took place.
+    """
+    if not legacy_path or not target_path:
+        return False
+    if os.path.abspath(legacy_path) == os.path.abspath(target_path):
+        return False
+    if os.path.isfile(target_path) or not os.path.isfile(legacy_path):
+        return False
+    tmp_path = target_path + ".migrate.tmp"
+    try:
+        parent = os.path.dirname(os.path.abspath(target_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        shutil.copy2(legacy_path, tmp_path)
+        os.replace(tmp_path, target_path)
+    except OSError:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        return False
+    try:
+        os.remove(legacy_path)
+    except OSError:
+        pass
+    return True
+
+
+CONFIG_DIR = get_config_dir()
+PROFILE_PATH = os.path.join(CONFIG_DIR, "profile.json")
+AUDIO_CONFIG_PATH = os.path.join(CONFIG_DIR, "audio.json")
+LEGACY_PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".xianqi_chaos.json")
+LEGACY_AUDIO_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".xianqi_audio.json")
 
 # ---------------------------------------------------------------------------
 # Window

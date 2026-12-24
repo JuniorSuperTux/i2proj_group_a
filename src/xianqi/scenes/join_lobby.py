@@ -179,7 +179,13 @@ class JoinLobbyScene(BackdropScene):
         self.target_label = label
         self._set_status(f"Connecting to {label}...", config.CYAN_ACCENT)
 
+    def _direct_address_disabled(self) -> bool:
+        """Disable direct IP entry + CONNECT once the user selects/joins a LAN lobby."""
+        return bool(self.selected_lobby_id and self.session is not None)
+
     def connect_manual(self) -> None:
+        if self._direct_address_disabled():
+            return
         addr = parse_address(self.addr_input.value)
         if addr is None:
             self._set_status("Enter a valid address, e.g. 192.168.1.20:47800", config.RED_ACCENT)
@@ -350,6 +356,9 @@ class JoinLobbyScene(BackdropScene):
         if self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
+        direct_locked = self._direct_address_disabled()
+        self.addr_input.disabled = direct_locked
+        self.connect_btn.enabled = not direct_locked
         self.lan_help.update(dt, mouse)
         self.name_input.update(dt, mouse, clicked)
         self.addr_input.update(dt, mouse, clicked)
@@ -374,6 +383,9 @@ class JoinLobbyScene(BackdropScene):
         if hov_id and hov_id != self.hovered_lobby_id:
             _ui_sfx("ui_hover")
         self.hovered_lobby_id = hov_id
+        direct_locked = self._direct_address_disabled()
+        self.addr_input.disabled = direct_locked
+        self.connect_btn.enabled = not direct_locked
         self.connect_btn.update(self.app.font, dt, mouse, clicked)
         self.back_btn.update(self.app.font, dt, mouse, clicked)
 

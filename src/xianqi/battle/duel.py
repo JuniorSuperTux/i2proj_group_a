@@ -512,6 +512,8 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
         it.special = (f.free() or f.dash_cancel() or f.special_cancel()) and special.try_trigger()
         f.buf_special = 0.0 if it.special else (INPUT_BUFFER if pressed else f.buf_special)
         if it.special:
+            if f.piece in data.SPECIAL_CD_OVERRIDE:
+                special.remaining = min(special.remaining, data.SPECIAL_CD_OVERRIDE[f.piece])
             basic.remaining = 0.0                                   # special resets basic
         acc["SPECIAL"] = it.special
     if it.heavy:

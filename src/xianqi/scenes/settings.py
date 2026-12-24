@@ -62,6 +62,90 @@ class Row:
         self.help_badge = HelpBadge(self.hint)
 
 
+def build_graphics_rows(app) -> list[Row]:
+    """Build the 5 Graphics option rows shared by Settings -> Graphics and First-Boot Setup."""
+
+    def _inputs():
+        return getattr(app, "inputs", DEFAULT_INPUTS)
+
+    def _quality_value():
+        p = getattr(app, "quality_preset", None) or get_quality_preset(getattr(app, "quality", "high"))
+        accents = {
+            "low": config.CYAN_ACCENT,
+            "medium": (140, 230, 180, 255),
+            "high": config.GOLD,
+            "ultra": config.RED_ACCENT,
+        }
+        return p.label, accents.get(p.key, config.GOLD)
+
+    def _quality_hint() -> str:
+        p = getattr(app, "quality_preset", None) or get_quality_preset(getattr(app, "quality", "high"))
+        return f"Graphics preset ({p.label}): {p.summary}"
+
+    def _rt_value():
+        on = app.ray_tracing
+        return ("ON" if on else "OFF"), (config.RED_ACCENT if on else config.TEXT_DIM)
+
+    def _rt_quality_value():
+        half = app.rt_half_res
+        if not app.ray_tracing:
+            return ("HALF" if half else "FULL"), config.TEXT_DIM
+        return ("HALF" if half else "FULL"), (config.RED_ACCENT if not half else config.CYAN_ACCENT)
+
+    def _hdr_value():
+        on = getattr(app, "hdr", False)
+        return ("ON" if on else "OFF"), (config.GOLD if on else config.TEXT_DIM)
+
+    def _hdr_hint() -> str:
+        ctrl = getattr(app, "hdr_ctrl", None)
+        st = ctrl.status if ctrl is not None else None
+        if st is not None and st.supported and st.can_toggle:
+            extra = f"Syncs OS HDR ({st.note}) and restores on exit."
+        elif st is not None and st.supported:
+            extra = f"{st.note}."
+        else:
+            extra = "SDR display detected: ON uses internal 16-bit HDR tone-mapping."
+        return f"16-bit HDR lighting, bloom, and ACES tone-mapping ({_inputs().label('sys_hdr')}). {extra}"
+
+    def _fxaa_value():
+        on = app.fxaa
+        return ("ON" if on else "OFF"), (config.CYAN_ACCENT if on else config.TEXT_DIM)
+
+    def _step_quality(d: int) -> None:
+        cur = getattr(app, "quality", "high")
+        i = QUALITY_ORDER.index(cur) if cur in QUALITY_ORDER else 2
+        app.set_quality(QUALITY_ORDER[(i + d) % len(QUALITY_ORDER)], apply_defaults=True)
+
+    def _toggle_rt(_d: int) -> None:
+        app.set_ray_tracing(not app.ray_tracing)
+
+    def _toggle_rt_quality(_d: int) -> None:
+        if app.ray_tracing:
+            app.set_rt_half_res(not app.rt_half_res)
+
+    def _toggle_hdr(_d: int) -> None:
+        app.set_hdr(not getattr(app, "hdr", False))
+
+    def _toggle_fxaa(_d: int) -> None:
+        app.set_fxaa(not app.fxaa)
+
+    return [
+        Row("GRAPHICS QUALITY", _quality_hint,
+            Selector(_step_quality, [PRESETS[k].label for k in QUALITY_ORDER]), _quality_value),
+        Row("GLOBAL ILLUMINATION",
+            lambda: f"Screen-space ray-marched reflections, contact shadows, and ambient occlusion ({_inputs().label('sys_ray_tracing')}).",
+            Selector(_toggle_rt, ["ON", "OFF"]), _rt_value),
+        Row("RAY TRACING QUALITY",
+            "HALF traces reflections and occlusion at half resolution (faster). FULL traces at native resolution (sharpest). Requires Global Illumination.",
+            Selector(_toggle_rt_quality, ["HALF", "FULL"]), _rt_quality_value,
+            enabled=lambda: app.ray_tracing),
+        Row("HDR LIGHTING", _hdr_hint, Selector(_toggle_hdr, ["ON", "OFF"]), _hdr_value),
+        Row("ANTI-ALIASING (FXAA)",
+            lambda: f"Fast post-process edge smoothing ({_inputs().label('sys_fxaa')}).",
+            Selector(_toggle_fxaa, ["ON", "OFF"]), _fxaa_value),
+    ]
+
+
 @dataclass
 class KeybindRow:
     spec: ActionSpec
@@ -130,22 +214,7 @@ class SettingsScene(BackdropScene):
         self._input_layout_cache: dict = {}
 
         self.rows: list[list[Row]] = [
-            [
-                self._row("GRAPHICS QUALITY", [PRESETS[k].label for k in QUALITY_ORDER], self._step_quality,
-                          self._quality_value, self._quality_hint),
-                self._row("GLOBAL ILLUMINATION", ["ON", "OFF"], lambda d: self._toggle_rt(),
-                          self._rt_value,
-                          lambda: f"Screen-space ray-marched reflections, contact shadows, and ambient occlusion ({self._inputs().label('sys_ray_tracing')})."),
-                self._row("RAY TRACING QUALITY", ["HALF", "FULL"], lambda d: self._toggle_rt_quality(),
-                          self._rt_quality_value,
-                          "HALF traces reflections and occlusion at half resolution (faster). FULL traces at native resolution (sharpest). Requires Global Illumination.",
-                          enabled=lambda: self.app.ray_tracing),
-                self._row("HDR LIGHTING", ["ON", "OFF"], lambda d: self._toggle_hdr(),
-                          self._hdr_value, self._hdr_hint),
-                self._row("ANTI-ALIASING (FXAA)", ["ON", "OFF"], lambda d: self._toggle_fxaa(),
-                          self._fxaa_value,
-                          lambda: f"Fast post-process edge smoothing ({self._inputs().label('sys_fxaa')})."),
-            ],
+            build_graphics_rows(self.app),
             [
                 self._row("WINDOW MODE", ["FULLSCREEN", "WINDOWED"], lambda d: self._toggle_full(),
                           self._display_value,

@@ -25,7 +25,9 @@ from .. import volume as _vol
 from .environment import Env
 
 SAMPLE_RATE = 22050
+RAIN_SAMPLE_RATE = 44100
 LOOP_SEC = 5.0
+RAIN_LOOP_SEC = 7.0
 THUNDER_SEC = 3.8
 # Audio stream buffer (frames). raylib refills streams once per game frame; a larger buffer
 # rides out frame hitches instead of looping a stale chunk (heard as crackle / buzz).
@@ -48,7 +50,7 @@ def _make_sound(samples: list[float]):
     return C.LoadSoundFromWave(wave[0]), buf
 
 
-def _make_loop_music(samples: list[float]):
+def _make_loop_music(samples: list[float], sample_rate: int = SAMPLE_RATE):
     """A seamlessly looping music stream of the samples (an in-memory 16-bit WAV).
 
     The ambience used to be a one-shot Sound restarted the frame after it ended: a gap
@@ -67,7 +69,7 @@ def _make_loop_music(samples: list[float]):
     with _wave.open(bio, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
-        w.setframerate(SAMPLE_RATE)
+        w.setframerate(sample_rate)
         w.writeframes(bytes(pcm))
     data = bio.getvalue()
     buf = ffi.new("unsigned char[]", data)            # the stream reads from this: keep it alive
@@ -90,26 +92,40 @@ def _crossfade_loop(raw: list[float], n: int, xfade: int) -> list[float]:
 
 
 def _synth_rain_loop(seed: int = 404) -> list[float]:
-    """Smooth, velvety steady storm rainfall + gentle ocean air swell (zero harsh droplet pings)."""
+    """High-fidelity 44.1 kHz realistic outdoor storm rainfall: full-spectrum steady rain sheet,
+    silky high-frequency drizzle mist, gentle ocean air bed, and dense acoustic micro-droplet
+    surface patter (broadband micro-splashes, zero tonal pings)."""
+    sr = RAIN_SAMPLE_RATE
     rng = random.Random(seed)
-    n = int(SAMPLE_RATE * LOOP_SEC)
-    xfade = int(SAMPLE_RATE * 0.55)
+    n = int(sr * RAIN_LOOP_SEC)
+    xfade = int(sr * 0.75)
     total = n + xfade
 
     b0 = b1 = b2 = b3 = b4 = b5 = b6 = 0.0
-    hp_prev = 0.0
-    lp_rain1 = lp_rain2 = 0.0
-    lp_surf = 0.0
+    hp_body_x = hp_body_y = 0.0
+    lp_body = 0.0
+    hp_sheet_x = hp_sheet_y = 0.0
+    lp_sheet = 0.0
+    hp_mist_x = hp_mist_y = 0.0
+    lp_mist = 0.0
+    lp_surf1 = lp_surf2 = 0.0
     raw = [0.0] * total
 
-    a_hp = math.exp(-2.0 * math.pi * 190.0 / SAMPLE_RATE)
-    a_rain = 1.0 - math.exp(-2.0 * math.pi * 2400.0 / SAMPLE_RATE)
-    a_surf = 1.0 - math.exp(-2.0 * math.pi * 210.0 / SAMPLE_RATE)
+    # Natural rainfall spectral bands at 44.1 kHz
+    a_hp_body = math.exp(-2.0 * math.pi * 240.0 / sr)
+    a_lp_body = 1.0 - math.exp(-2.0 * math.pi * 1650.0 / sr)
+    a_hp_sheet = math.exp(-2.0 * math.pi * 1450.0 / sr)
+    a_lp_sheet = 1.0 - math.exp(-2.0 * math.pi * 6800.0 / sr)
+    a_hp_mist = math.exp(-2.0 * math.pi * 5400.0 / sr)
+    a_lp_mist = 1.0 - math.exp(-2.0 * math.pi * 13200.0 / sr)
+    a_surf = 1.0 - math.exp(-2.0 * math.pi * 220.0 / sr)
+
+    two_pi_over_loop = 2.0 * math.pi / RAIN_LOOP_SEC
 
     for i in range(total):
-        t = i / SAMPLE_RATE
+        t = i / sr
         w = rng.uniform(-1.0, 1.0)
-        # Paul Kellet pink noise filter
+        # Paul Kellet pink noise filter for warm rainfall body & ocean swell
         b0 = 0.99886 * b0 + w * 0.0555179
         b1 = 0.99332 * b1 + w * 0.0750759
         b2 = 0.96900 * b2 + w * 0.1538520
@@ -119,18 +135,61 @@ def _synth_rain_loop(seed: int = 404) -> list[float]:
         pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11
         b6 = w * 0.115926
 
-        # Smooth 2-pole warm rainfall hiss + gentle slow storm-wind breathing swell
-        hp = pink - hp_prev * a_hp
-        hp_prev = pink
-        lp_rain1 += (hp - lp_rain1) * a_rain
-        lp_rain2 += (lp_rain1 - lp_rain2) * a_rain
-        lp_surf += (pink - lp_surf) * a_surf
+        # Layer 1: Warm steady rainfall mid-body (240 Hz .. 1.65 kHz)
+        hp_body_y = a_hp_body * (hp_body_y + pink - hp_body_x)
+        hp_body_x = pink
+        lp_body += (hp_body_y - lp_body) * a_lp_body
 
-        swell = 0.88 + 0.12 * math.sin(2.0 * math.pi * t / LOOP_SEC)
-        surf_swell = 0.82 + 0.18 * math.sin(2.0 * math.pi * t / LOOP_SEC + 1.4)
-        raw[i] = lp_rain2 * 0.72 * swell + lp_surf * 0.34 * surf_swell
+        # Layer 2: Crisp realistic outdoor rainfall sheet (1.45 kHz .. 6.8 kHz)
+        hp_sheet_y = a_hp_sheet * (hp_sheet_y + w - hp_sheet_x)
+        hp_sheet_x = w
+        lp_sheet += (hp_sheet_y - lp_sheet) * a_lp_sheet
 
-    return _crossfade_loop(raw, n, xfade)
+        # Layer 3: Airy high-frequency drizzle mist & surface sizzle (5.4 kHz .. 13.2 kHz)
+        hp_mist_y = a_hp_mist * (hp_mist_y + w - hp_mist_x)
+        hp_mist_x = w
+        lp_mist += (hp_mist_y - lp_mist) * a_lp_mist
+
+        # Layer 4: Distant dark ocean swell underneath (<= 220 Hz)
+        lp_surf1 += (pink - lp_surf1) * a_surf
+        lp_surf2 += (lp_surf1 - lp_surf2) * a_surf
+
+        # Subtle natural storm-gust breathing (seamless across loop period)
+        ph = two_pi_over_loop * t
+        sheet_mod = 0.92 + 0.08 * math.sin(ph + 0.3) + 0.04 * math.sin(2.0 * ph + 1.7)
+        surf_mod = 0.84 + 0.16 * math.sin(ph + 1.5)
+        raw[i] = (
+            lp_body * 0.62
+            + lp_sheet * 0.25 * sheet_mod
+            + lp_mist * 0.11 * sheet_mod
+            + lp_surf2 * 0.32 * surf_mod
+        )
+
+    out = _crossfade_loop(raw, n, xfade)
+
+    # Layer 5: Dense acoustic micro-droplet patter on water & wooden deck (broadband micro-splashes,
+    # added after crossfade with modulo wrap so droplets stay seamless across the loop boundary).
+    for _ in range(950):
+        start = rng.randrange(0, n)
+        dur_ms = rng.uniform(2.0, 6.5)
+        dur_s = max(12, int(sr * dur_ms * 0.001))
+        amp = rng.uniform(0.025, 0.095)
+        # Band-shaped impulse burst (higher cutoff = closer crisp drop, lower = softer distant splash)
+        a_drop = 1.0 - math.exp(-2.0 * math.pi * rng.uniform(2200.0, 8200.0) / sr)
+        prev_d = 0.0
+        lp_d = 0.0
+        for k in range(dur_s):
+            u = k / max(dur_s - 1, 1)
+            # Fast impact transient + natural short splash tail
+            env = math.sin(math.pi * min(1.0, u * 4.5)) * math.exp(-u * 4.2)
+            imp = rng.uniform(-1.0, 1.0)
+            hp_d = imp - prev_d * 0.62
+            prev_d = imp
+            lp_d += (hp_d - lp_d) * a_drop
+            idx = (start + k) % n
+            out[idx] += lp_d * env * amp
+
+    return out
 
 
 def _synth_lava_loop(seed: int = 505) -> list[float]:
@@ -304,11 +363,11 @@ class EnvAmbience:
         self._loaded.add(env)
         try:
             synth = {
-                Env.SEA: _synth_rain_loop,
-                Env.LAVA: _synth_lava_loop,
-                Env.SKY: _synth_wind_loop,
+                Env.SEA: (_synth_rain_loop, RAIN_SAMPLE_RATE),
+                Env.LAVA: (_synth_lava_loop, SAMPLE_RATE),
+                Env.SKY: (_synth_wind_loop, SAMPLE_RATE),
             }[env]
-            snd, buf = _make_loop_music(synth())
+            snd, buf = _make_loop_music(synth[0](), sample_rate=synth[1])
             if snd.frameCount <= 0:
                 return
             self._snd[env] = snd
@@ -355,9 +414,10 @@ class EnvAmbience:
             elif strike_id is None and lightning > 0.50 and self._prev_flash <= 0.50:
                 new_strike = True
             if new_strike and self._thunder_cd <= 0.0:
-                # Natural speed-of-sound delay (~0.18 - 0.38s) after the visual sky bolt
+                # Natural speed-of-sound delay (~0.18 - 0.38s) after the visual sky bolt;
+                # balanced cleanly against the continuous high-fidelity rainfall bed.
                 delay = random.uniform(0.18, 0.38)
-                gain = min(0.95, 0.56 + lvl * 1.10)
+                gain = min(0.62, 0.34 + lvl * 0.56)
                 self._thunder_queue.append((delay, gain))
                 self._thunder_cd = 10.0
         self._prev_flash = lightning
