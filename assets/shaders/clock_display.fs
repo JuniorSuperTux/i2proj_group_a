@@ -9,6 +9,7 @@
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 fragTexCoord;
+in vec4 fragPosLightSpace;
 
 out vec4 finalColor;
 
@@ -33,7 +34,7 @@ float hash21(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
-float noise2(vec2 p) {
+float clockNoise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
@@ -123,7 +124,7 @@ void main() {
         vec3 baseWood = (u_sideSign > 0.0) ? vec3(0.085, 0.036, 0.026) : vec3(0.032, 0.044, 0.056);
         bgCol = mix(baseWood * 0.55, baseWood, 1.0 - length(p - vec2(0.5)) * 0.9);
         if (u_quality >= 2) {
-            float grain = noise2(vec2(p.x * 26.0, p.y * 6.0));
+            float grain = clockNoise(vec2(p.x * 26.0, p.y * 6.0));
             bgCol *= 0.88 + 0.22 * grain;
         }
         borderCol = mix(vec3(0.55, 0.42, 0.22), vec3(1.0, 0.80, 0.40), u_active);
@@ -131,7 +132,7 @@ void main() {
         // SKY: celestial deep twilight-indigo glass with gilded gold-pearl rim
         bgCol = mix(vec3(0.055, 0.052, 0.115), vec3(0.11, 0.09, 0.19), p.y);
         if (u_quality >= 2) {
-            float shimmer = noise2(p * 14.0 + vec2(u_time * 0.18, -u_time * 0.12));
+            float shimmer = clockNoise(p * 14.0 + vec2(u_time * 0.18, -u_time * 0.12));
             bgCol += vec3(0.05, 0.04, 0.08) * shimmer;
         }
         borderCol = mix(vec3(0.68, 0.58, 0.40), vec3(1.0, 0.90, 0.68), u_active);
@@ -139,7 +140,7 @@ void main() {
         // LAVA: charred volcanic obsidian slate with faint subsurface ember glow
         bgCol = vec3(0.035, 0.018, 0.015);
         if (u_quality >= 1) {
-            float n = noise2(p * 11.0 + vec2(u_time * 0.08, -u_time * 0.05));
+            float n = clockNoise(p * 11.0 + vec2(u_time * 0.08, -u_time * 0.05));
             float vein = 1.0 - smoothstep(0.0, 0.055, abs(n - 0.5));
             bgCol += vec3(0.32, 0.08, 0.015) * vein * (0.45 + 0.55 * u_active);
         }
@@ -161,33 +162,46 @@ void main() {
         pulse = 0.72 + 0.28 * sin(u_time * 4.0);
     }
 
-    // Evaluate 4 digital characters laid out across upper-center band (p.y in [0.30..0.86])
+    // Evaluate 4 digital characters laid out across upper-center band (p.y in [0.30..0.86]).
+    // Unrolled scalar slots for strict macOS OpenGL 3.3 Core GLSL compatibility.
     float dy = (p.y - 0.585) / 0.52;
     float dLit = 1e4;
     float dGhost = 1e4;
 
-    float xs[4] = float[4](0.175, 0.365, 0.635, 0.825);
-    int digs[4] = int[4](int(u_digits.x + 0.5), int(u_digits.y + 0.5), int(u_digits.z + 0.5), int(u_digits.w + 0.5));
-    // Handle negative sentinel (-1) safely
-    if (u_digits.x < -0.5) digs[0] = -1;
-    if (u_digits.y < -0.5) digs[1] = -1;
-    if (u_digits.z < -0.5) digs[2] = -1;
-    if (u_digits.w < -0.5) digs[3] = -1;
+    float x0 = (u_sepMode == 2) ? 0.165 : 0.175;
+    float x1 = (u_sepMode == 2) ? 0.355 : 0.365;
+    float x2 = (u_sepMode == 2) ? 0.610 : 0.635;
+    float x3 = (u_sepMode == 2) ? 0.845 : 0.825;
 
-    // For tenths mode (u_sepMode == 2), slide digits closer with decimal dot between d2 and d3
-    if (u_sepMode == 2) {
-        xs[0] = 0.165;
-        xs[1] = 0.355;
-        xs[2] = 0.610;
-        xs[3] = 0.845;
-    }
+    int d0 = (u_digits.x < -0.5) ? -1 : int(u_digits.x + 0.5);
+    int d1 = (u_digits.y < -0.5) ? -1 : int(u_digits.y + 0.5);
+    int d2 = (u_digits.z < -0.5) ? -1 : int(u_digits.z + 0.5);
+    int d3 = (u_digits.w < -0.5) ? -1 : int(u_digits.w + 0.5);
 
-    for (int i = 0; i < 4; ++i) {
-        vec2 dp = vec2((p.x - xs[i]) / 0.215, dy);
-        if (abs(dp.x) < 0.70 && abs(dp.y) < 0.72) {
-            vec2 r = evalDigit(dp, digs[i]);
-            dLit = min(dLit, r.x);
-            dGhost = min(dGhost, r.y);
+    if (abs(dy) < 0.72) {
+        vec2 dp0 = vec2((p.x - x0) / 0.215, dy);
+        if (abs(dp0.x) < 0.70) {
+            vec2 r0 = evalDigit(dp0, d0);
+            dLit = min(dLit, r0.x);
+            dGhost = min(dGhost, r0.y);
+        }
+        vec2 dp1 = vec2((p.x - x1) / 0.215, dy);
+        if (abs(dp1.x) < 0.70) {
+            vec2 r1 = evalDigit(dp1, d1);
+            dLit = min(dLit, r1.x);
+            dGhost = min(dGhost, r1.y);
+        }
+        vec2 dp2 = vec2((p.x - x2) / 0.215, dy);
+        if (abs(dp2.x) < 0.70) {
+            vec2 r2 = evalDigit(dp2, d2);
+            dLit = min(dLit, r2.x);
+            dGhost = min(dGhost, r2.y);
+        }
+        vec2 dp3 = vec2((p.x - x3) / 0.215, dy);
+        if (abs(dp3.x) < 0.70) {
+            vec2 r3 = evalDigit(dp3, d3);
+            dLit = min(dLit, r3.x);
+            dGhost = min(dGhost, r3.y);
         }
     }
 

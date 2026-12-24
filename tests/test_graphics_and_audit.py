@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 import random
+import re
+import shutil
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -164,6 +167,22 @@ class GraphicsComplianceTests(unittest.TestCase):
                 src = fh.read()
             self.assertIn("#version 330", src, f"{name} missing #version 330")
             self.assertEqual(src.count("{"), src.count("}"), f"{name} unbalanced braces")
+            # GLSL 330 reserves noise1/2/3/4 built-ins; redefining them breaks macOS Apple OpenGL 3.3 Core.
+            self.assertIsNone(
+                re.search(r"\b(?:float|vec2|vec3|vec4)\s+noise[1-4]\s*\(", src),
+                f"{name} redefines reserved GLSL built-in noise1..4",
+            )
+
+        validator = shutil.which("glslangValidator")
+        if validator:
+            for name in sorted(files):
+                stage = "vert" if name.endswith(".vs") else "frag"
+                res = subprocess.run(
+                    [validator, "-S", stage, os.path.join(shader_dir, name)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, f"glslangValidator failed on {name}:\n{res.stdout}\n{res.stderr}")
 
         quality_shaders = (
             "wood_pbr.fs", "lava.fs", "sky_clouds.fs", "river_water.fs", "arena_water.fs",

@@ -571,16 +571,19 @@ class BoardClockView:
             lan = rl.matrix_multiply(rl.matrix_scale(0.17, 0.22, 0.17), rl.matrix_translate(swing, 0.49, z_off))
             assets.box.draw(assets.clock_metal_mat, self._local_to_world(lan, base))
 
-            # Thin gold brass bezel frame around each wooden digital lectern
+            # Thin gold brass bezel frame aligned along the tilted wooden lectern face
             z_lect = -0.42 if idx == 0 else 0.42
             lift = 0.038 * act
+            tilt = 0.46
+            f_off = 0.072
             self._set_metal(
                 assets, (0.90, 0.72, 0.36),
                 emissive=(info["rgb"][0] * 0.22 * act, info["rgb"][1] * 0.22 * act, info["rgb"][2] * 0.22 * act),
                 metallic=0.90, roughness=0.22, alpha=fade,
             )
-            frame_m = rl.matrix_multiply(rl.matrix_scale(1.48, 0.025, 0.65), rl.matrix_rotate_x(0.46))
-            frame_m = rl.matrix_multiply(frame_m, rl.matrix_translate(0.0, 0.355 + lift, z_lect))
+            frame_m = rl.matrix_multiply(rl.matrix_scale(1.48, 0.024, 0.65), rl.matrix_rotate_x(tilt))
+            frame_m = rl.matrix_multiply(frame_m, rl.matrix_translate(0.0, 0.29 + lift + f_off * math.cos(tilt),
+                                                                      z_lect + f_off * math.sin(tilt)))
             assets.box.draw(assets.clock_metal_mat, self._local_to_world(frame_m, base))
 
     def _draw_sea_transparent(self, assets, camera, fade: float,
@@ -606,7 +609,7 @@ class BoardClockView:
             z_lect = -0.42 if idx == 0 else 0.42
             lift = 0.038 * info["active"]
             tilt = 0.46
-            n_off = 0.082
+            n_off = 0.092
             qm = rl.matrix_multiply(rl.matrix_scale(1.40, 1.0, 0.59), rl.matrix_rotate_x(tilt))
             qm = rl.matrix_multiply(qm, rl.matrix_translate(0.0, 0.29 + lift + n_off * math.cos(tilt),
                                                             z_lect + n_off * math.sin(tilt)))
@@ -738,7 +741,7 @@ class BoardClockView:
             z_off = -0.46 if idx == 0 else 0.46
             lift = 0.09 * info["active"] + 0.025 * math.sin(self.time * 1.8 + idx * 1.9)
             tilt = 0.50
-            n_off = 0.050
+            n_off = 0.056
             qm = rl.matrix_multiply(rl.matrix_scale(1.42, 1.0, 0.60), rl.matrix_rotate_x(tilt))
             qm = rl.matrix_multiply(qm, rl.matrix_translate(0.0, 0.28 + lift + n_off * math.cos(tilt),
                                                             z_off + n_off * math.sin(tilt)))
@@ -837,7 +840,7 @@ class BoardClockView:
             urg = info["urgency"]
             tilt = 0.44
             tremor = math.sin(self.time * 24.0 + idx) * 0.012 if urg >= 2 else 0.0
-            n_off = 0.062
+            n_off = 0.068
             qm = rl.matrix_multiply(rl.matrix_scale(1.38, 1.0, 0.58), rl.matrix_rotate_x(tilt))
             qm = rl.matrix_multiply(qm, rl.matrix_translate(tremor, 0.22 + 0.025 * act + n_off * math.cos(tilt),
                                                             z_off + n_off * math.sin(tilt)))
