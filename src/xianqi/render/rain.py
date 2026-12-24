@@ -270,8 +270,10 @@ def draw_sea_board_rain(
     fade: float = 1.0,
     quality_tier: int = 2,
     lightning: float = 0.0,
+    is_backdrop: bool = False,
+    viewport_size: tuple[float, float] | None = None,
 ) -> None:
-    """Render delicate, pure-optical additive falling rain & micro-splashes on the Sea board."""
+    """Render delicate, pure-optical additive falling rain & micro-splashes on the Sea board or backdrop."""
     fade = max(0.0, min(1.0, float(fade)))
     if fade <= 0.01:
         return
@@ -281,7 +283,10 @@ def draw_sea_board_rain(
         return
 
     dens = _quality_density(quality_tier)
-    rw, rh = float(rl.get_render_width()), float(rl.get_render_height())
+    if viewport_size is not None:
+        rw, rh = float(viewport_size[0]), float(viewport_size[1])
+    else:
+        rw, rh = float(rl.get_render_width()), float(rl.get_render_height())
     tan_half = math.tan(math.radians(max(15.0, float(cam.fovy)) * 0.5))
     cam_pos = (cam.position.x, cam.position.y, cam.position.z)
     fx, fy, fz = _cam_forward(cam)
@@ -309,6 +314,14 @@ def draw_sea_board_rain(
     # Additive optical light-glint blending: raindrops NEVER paint solid dark cutouts over bright VFX or board lines!
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
 
+    board_fade_mid = (0.0, 0.0, 0.0, 1.0) if is_backdrop else (layout.CENTER_X, layout.CENTER_Z, 6.2, 0.48)
+    board_fade_near = (0.0, 0.0, 0.0, 1.0) if is_backdrop else (layout.CENTER_X, layout.CENTER_Z, 5.4, 0.48)
+    # Compact horizontal preview strips (e.g., Rules -> Battlefields) have small vertical height,
+    # so boost physical streak width & optical presence slightly so falling rain reads unmistakably.
+    compact_preview = is_backdrop and rh < 360.0
+    w_boost = 1.75 if compact_preview else 1.0
+    op_boost = 1.65 if compact_preview else 1.0
+
     # 1. Mid-range fast fine storm rain over the ocean & sky
     mid_mesh = getattr(assets, "rain_mid_mesh", None)
     if mid_mesh is not None:
@@ -316,11 +329,11 @@ def draw_sea_board_rain(
         sh.set_vec("u_boxSize", (34.0, 26.0, 34.0))
         sh.set_vec("u_windVel", (2.4, -22.5, 1.3))
         sh.set_float("u_gustAmp", 0.55)
-        sh.set_float("u_baseWidth", 0.0085)
-        sh.set_float("u_baseLength", 0.62)
-        sh.set_float("u_opacity", 0.32 * fade)
-        sh.set_vec("u_boardFade", (layout.CENTER_X, layout.CENTER_Z, 6.2, 0.48))
-        _draw_mesh_partial(mid_mesh, mat, dens * 0.72)
+        sh.set_float("u_baseWidth", 0.0085 * w_boost)
+        sh.set_float("u_baseLength", 0.72 if compact_preview else 0.62)
+        sh.set_float("u_opacity", (0.38 if is_backdrop else 0.32) * op_boost * fade)
+        sh.set_vec("u_boardFade", board_fade_mid)
+        _draw_mesh_partial(mid_mesh, mat, min(1.0, dens * (0.95 if compact_preview else 0.72)))
 
     # 2. Near-board fine rain streaks catching the warm golden corner lanterns & moonlight
     near_mesh = getattr(assets, "rain_near_mesh", None)
@@ -329,23 +342,24 @@ def draw_sea_board_rain(
         sh.set_vec("u_boxSize", (19.5, 18.0, 19.5))
         sh.set_vec("u_windVel", (2.2, -20.5, 1.2))
         sh.set_float("u_gustAmp", 0.45)
-        sh.set_float("u_baseWidth", 0.0070)
-        sh.set_float("u_baseLength", 0.50)
-        sh.set_float("u_opacity", 0.40 * fade)
-        sh.set_vec("u_boardFade", (layout.CENTER_X, layout.CENTER_Z, 5.4, 0.48))
-        _draw_mesh_partial(near_mesh, mat, dens * 0.68)
+        sh.set_float("u_baseWidth", 0.0070 * w_boost)
+        sh.set_float("u_baseLength", 0.60 if compact_preview else 0.50)
+        sh.set_float("u_opacity", (0.46 if is_backdrop else 0.40) * op_boost * fade)
+        sh.set_vec("u_boardFade", board_fade_near)
+        _draw_mesh_partial(near_mesh, mat, min(1.0, dens * (0.92 if compact_preview else 0.68)))
 
-    # 3. Tiny shallow-puddle & river impact micro-splash crowns (pure optical additive glints!)
-    sp_sh = getattr(assets, "rain_splash", None)
-    sp_mat = getattr(assets, "rain_splash_mat", None)
-    sp_mesh = getattr(assets, "board_splash_mesh", None)
-    if sp_sh is not None and sp_sh.valid and sp_mat is not None and sp_mesh is not None:
-        sp_sh.set_float("u_time", t)
-        sp_sh.set_vec("u_camPos", cam_pos)
-        sp_sh.set_float("u_baseSize", 0.14)
-        sp_sh.set_float("u_opacity", 0.38 * fade)
-        _upload_rain_lights(sp_sh, mood, lights_pos, lights_col, lightning, quality_tier)
-        _draw_mesh_partial(sp_mesh, sp_mat, dens)
+    # 3. Tiny shallow-puddle & river impact micro-splash crowns (board scene only — no floating board in menu backdrop)
+    if not is_backdrop:
+        sp_sh = getattr(assets, "rain_splash", None)
+        sp_mat = getattr(assets, "rain_splash_mat", None)
+        sp_mesh = getattr(assets, "board_splash_mesh", None)
+        if sp_sh is not None and sp_sh.valid and sp_mat is not None and sp_mesh is not None:
+            sp_sh.set_float("u_time", t)
+            sp_sh.set_vec("u_camPos", cam_pos)
+            sp_sh.set_float("u_baseSize", 0.14)
+            sp_sh.set_float("u_opacity", 0.38 * fade)
+            _upload_rain_lights(sp_sh, mood, lights_pos, lights_col, lightning, quality_tier)
+            _draw_mesh_partial(sp_mesh, sp_mat, dens)
 
     rl.rl_draw_render_batch_active()
     rl.end_blend_mode()

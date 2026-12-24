@@ -8,6 +8,10 @@ import pyray as rl
 
 from ..core.scene import Scene
 from ..render import layout
+from ..render.atmosphere import get_board_atmosphere
+from ..render.environment import Env
+from ..render.rain import draw_sea_board_rain, sea_lightning_state
+from ..render.snow import draw_sky_board_snow
 from ..render.world import OrbitCamera, render_world, shadow_pass
 
 
@@ -46,7 +50,33 @@ class BackdropScene(Scene):
         shadow_pass(self.app.assets, [self.app.menu_world])
 
     def draw_world(self) -> None:
-        render_world(self.app.assets, self.cam, self.app.time, [self.app.menu_world])
+        a = self.app.assets
+        extra = None
+        tier = int(getattr(a, "quality_tier", 2))
+        hdr = bool(getattr(a, "hdr_mode", False))
+        if self.app.env is Env.SKY:
+            a.water.set_float("u_rainStrength", 0.0)
+            a.water.set_float("u_lightning", 0.0)
+            mood = get_board_atmosphere(Env.SKY)
+            extra = lambda: draw_sky_board_snow(
+                a, self.cam.cam, mood, self.app.time,
+                fade=0.85, quality_tier=tier, hdr_mode=hdr, is_backdrop=True,
+            )
+        elif self.app.env is Env.SEA:
+            flash, _seed, _sid = sea_lightning_state(self.app.time)
+            a.water.set_float("u_rainStrength", 0.65)
+            a.water.set_float("u_lightning", flash * 0.45)
+            mood = get_board_atmosphere(Env.SEA)
+            extra = lambda: draw_sea_board_rain(
+                a, self.cam.cam, mood, self.app.time,
+                fade=0.88, quality_tier=tier, lightning=flash * 0.45, is_backdrop=True,
+            )
+        else:
+            a.water.set_float("u_rainStrength", 0.0)
+            a.water.set_float("u_lightning", 0.0)
+        render_world(a, self.cam, self.app.time, [self.app.menu_world], extra_transparent=extra)
+        a.water.set_float("u_rainStrength", 0.0)
+        a.water.set_float("u_lightning", 0.0)
         d = max(self.dim, BackdropScene.shared_dim) if getattr(self, "intro", False) else BackdropScene.shared_dim
         if d > 0.005:
             rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(),

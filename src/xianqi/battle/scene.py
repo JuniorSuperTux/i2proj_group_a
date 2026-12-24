@@ -39,6 +39,7 @@ from ..render.combat_vfx import Particle, VFXSystem
 from ..render.skill_fx import SkillRenderer
 from ..render.environment import Env
 from ..render.rain import build_arena_splash_mesh, draw_sea_combat_rain, sea_lightning_state
+from ..render.snow import draw_sky_combat_snow
 from ..render.rain_audio import env_ambience
 from ..render.world import draw_void, draw_water, shadow_pass
 from ..ui.widgets import C as UIC
@@ -412,6 +413,9 @@ class DuelScene(Scene):
             if prog is not None and prog.valid:
                 prog.set_float("u_rainStrength", 0.0)
                 prog.set_float("u_lightning", 0.0)
+        for prog in (a.wood, a.arena_pbr):
+            if prog is not None and prog.valid:
+                prog.set_float("u_snowStrength", 0.0)
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
             a.arena_pbr.set_int("u_casterCount", 0)
         a.set_env(self._prev_env)
@@ -1361,6 +1365,7 @@ class DuelScene(Scene):
             a.arena_pbr.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
             a.arena_pbr.set_float("u_time", t)
             a.arena_pbr.set_float("u_rainStrength", rain_str)
+            a.arena_pbr.set_float("u_snowStrength", 1.0 if self.env is Env.SKY else 0.0)
             a.arena_pbr.set_float("u_lightning", lightning)
         boxes = [
             ((b.x0, 0.0, b.z0, 0.0), (b.x1, b.top, b.z1, 1.0 if (b.x0 + b.x1) < 0 else -1.0))
@@ -1501,6 +1506,23 @@ class DuelScene(Scene):
                 lights_pos=rain_lpos, lights_col=rain_lcol,
                 arena_splash_mesh=getattr(self, "_arena_rain_splashes", None),
                 quality_tier=q_tier, lightning=lightning, fade=1.0,
+            )
+        elif self.env is Env.SKY and mood is not None:
+            snow_lpos = list(ar_pos[:6])
+            snow_lcol = list(ar_col[:6])
+            if self.flash is not None and getattr(self.flash, "intensity", 0.0) > 0.05:
+                fpos, fcol, fint = self.flash.pos, self.flash.color, self.flash.intensity
+                snow_lpos.append((fpos[0], fpos[1], fpos[2], 9.0))
+                snow_lcol.append((fcol[0], fcol[1], fcol[2], min(2.2, fint * 0.14)))
+            for ep, ec in emitters[:2]:
+                if len(snow_lpos) < 8:
+                    snow_lpos.append((ep[0], ep[1], ep[2], 5.5))
+                    snow_lcol.append((ec[0], ec[1], ec[2], min(1.8, ec[3])))
+            rl.rl_disable_depth_mask()
+            draw_sky_combat_snow(
+                a, self.camera.cam, mood, t,
+                lights_pos=snow_lpos, lights_col=snow_lcol,
+                quality_tier=q_tier, hdr_mode=bool(getattr(a, "hdr_mode", False)), fade=1.0,
             )
         emblem_form = self._back_emblem_progress()
         if emblem_form > 0.005 and getattr(self, "back_emblems", None) is not None:

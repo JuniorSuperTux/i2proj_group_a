@@ -16,6 +16,7 @@ import pyray as rl
 from .. import config
 from ..game import Board, Kind, MoveRecord, Piece, Side
 from . import layout
+from .board_snow import BoardSnowField
 from .debris import DebrisSystem
 from .splash import SplashSystem
 from .environment import Env
@@ -73,6 +74,7 @@ class BoardView:
         self.visuals: list[PieceVisual] = []
         self.debris = DebrisSystem(env)
         self.splash = SplashSystem(env)
+        self.snow: Optional[BoardSnowField] = BoardSnowField() if env is Env.SKY else None
         self.markers = Markers()
         self.drag: Optional[tuple] = None   # (square, (world x, world z)) while a piece is being dragged
         self.duel_intro: Optional[dict] = None
@@ -89,11 +91,22 @@ class BoardView:
 
     def set_env(self, env: Env) -> None:
         self.env = self.debris.env = self.splash.env = env
+        if env is Env.SKY:
+            if self.snow is None:
+                self.snow = BoardSnowField()
+                if self.visuals:
+                    self.snow.seed_pieces([(v.pos[0], v.pos[2]) for v in self.visuals if v.sq[0] >= 0])
+        elif self.snow is not None:
+            self.snow.unload()
+            self.snow = None
 
     def new_round(self, board: Board) -> None:
         """Fresh match: residue and lingering effects are swept away (12.4)."""
         self.debris.clear_residue()
         self.splash.clear()
+        if self.snow is not None:
+            self.snow.unload()
+            self.snow = BoardSnowField() if self.env is Env.SKY else None
         self.sync(board)
 
     def sync(self, board: Board) -> None:
@@ -105,6 +118,13 @@ class BoardView:
             PieceVisual(piece=p, sq=(x, y), pos=self.world_pos((x, y)), uv=(rng.random(), rng.random()))
             for x, y, p in board.pieces()
         ]
+        if self.snow is not None and not self.snow._seeded:
+            self.snow.seed_pieces([(v.pos[0], v.pos[2]) for v in self.visuals if v.sq[0] >= 0])
+
+    def unload(self) -> None:
+        if self.snow is not None:
+            self.snow.unload()
+            self.snow = None
 
     def visual_at(self, sq) -> Optional[PieceVisual]:
         for v in self.visuals:
@@ -168,6 +188,11 @@ class BoardView:
             loser = v.victim if rec.captured is not None else v
             self.debris.shatter(loser.pos, (dx / L * 3.0, 0.0, dz / L * 3.0), loser.piece.side,
                                 quality_tier=self.quality_tier)
+            if self.snow is not None:
+                self.snow.stamp_impact(
+                    loser.pos[0], loser.pos[2], radius=0.92, strength=1.0,
+                    dir_xz=(dx / L, dz / L), quality_tier=self.quality_tier,
+                )
             if rec.captured is not None:
                 self.visuals.remove(v.victim)
             self.events.append(("impact", rec))
@@ -192,6 +217,11 @@ class BoardView:
                 v.promote_to = None
                 v.flash = 1.0
                 self.events.append(("promoted", rec))
+            if self.snow is not None:
+                self.snow.stamp_impact(
+                    b[0], b[2], radius=0.50, strength=0.92,
+                    quality_tier=self.quality_tier,
+                )
             self.events.append(("landed", rec))
             self._active = None
 
@@ -222,6 +252,8 @@ class BoardView:
             v.flash = max(0.0, v.flash - dt * 1.2)
         self.debris.update(dt)
         self.splash.update(dt)
+        if self.snow is not None:
+            self.snow.step(dt, self.visuals, quality_tier=self.quality_tier)
         ev, self.events = self.events, []
         return ev
 
@@ -522,6 +554,8 @@ class BoardView:
                 assets.quad.draw(assets.ring_mat, t)
             rl.end_blend_mode()
         self.splash.draw_transparent(assets)
+        if self.snow is not None and assets.camera is not None:
+            self.snow.draw_puffs(assets.camera, getattr(assets, "puff_tex", None))
 
     # -- picking ----------------------------------------------------------------
     def pick(self, camera, mouse) -> Optional[tuple[int, int]]:

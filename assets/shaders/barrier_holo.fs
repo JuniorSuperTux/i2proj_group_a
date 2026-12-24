@@ -159,10 +159,9 @@ void main() {
         sweep = 0.88 + 0.12 * sin(fragTexCoord.x * 1.570796 - u_time * 1.35);
     }
 
-    // Soft ink-dark translucent scroll backing (feathered smoothly at outer edges)
-    // Deeper backing opacity ensures bold typography reads effortlessly against bright Sky clouds.
+    // Airy translucent ink-glass backing so arena scenery shines through while text stays crisp
     float scrollBack = smoothstep(0.015, 0.15, v) * (1.0 - smoothstep(0.85, 0.985, v));
-    float backingAlpha = scrollBack * 0.58;
+    float backingAlpha = scrollBack * 0.16;
 
     // -----------------------------------------------------------------------
     // 4. Arena-Harmonized Imperial Color Composition
@@ -193,13 +192,13 @@ void main() {
 
     float fgCoverage = clamp(
         fretCore + fretGlow * 0.55 + lineCore * 0.85 + lineGlow * 0.40
-        + sealFrame * 0.96 + sealGlow * 0.44 + sealWash * 0.78
+        + sealFrame * 0.96 + sealGlow * 0.44 + sealWash * 0.45
         + nodeCore * 0.94 + nodeGlow * 0.44
         + textCore * 0.98 + textGlow * 0.46,
         0.0, 1.0
     );
 
-    vec3 color = mix(backingCol, emissive, clamp(fgCoverage * 1.15, 0.0, 1.0));
+    vec3 color = mix(backingCol, emissive, clamp(fgCoverage * 1.22, 0.0, 1.0));
     if (u_hdrMode == 0) {
         color = color / (vec3(1.0) + color * 0.22);
     }

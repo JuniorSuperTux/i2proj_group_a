@@ -28,7 +28,10 @@ from ..game.arena import Arena, select_arena
 from ..game.pieces import GLYPHS
 from ..render import layout
 from ..render.atmosphere import get_arena_lights, get_atmosphere
+from ..render.atmosphere import get_board_atmosphere
 from ..render.environment import Env
+from ..render.rain import draw_sea_board_rain, sea_lightning_state
+from ..render.snow import draw_sky_board_snow
 from ..render.world import OrbitCamera, draw_void, draw_water, shadow_pass
 from ..ui.miniboard import ARENA_TINT, board_height, draw_mini_board, pick_square
 from ..ui.widgets import (
@@ -202,6 +205,7 @@ class ArenaOrbitPreview:
         assets.arena_water.set_float("u_rainStrength", 0.0)
         assets.arena_water.set_float("u_lightning", 0.0)
         assets.wood.set_float("u_rainStrength", 0.0)
+        assets.wood.set_float("u_snowStrength", 0.0)
         assets.wood.set_float("u_lightning", 0.0)
         q_preset = getattr(assets, "quality_preset", None)
         max_ar_l = min(14, q_preset.max_arena_lights) if q_preset is not None else 14
@@ -214,6 +218,7 @@ class ArenaOrbitPreview:
             )
             assets.arena_pbr.set_float("u_time", t)
             assets.arena_pbr.set_float("u_rainStrength", 0.0)
+            assets.arena_pbr.set_float("u_snowStrength", 1.0 if env is Env.SKY else 0.0)
             assets.arena_pbr.set_float("u_lightning", 0.0)
             assets.arena_pbr.set_int("u_casterCount", 0)
             assets.arena_pbr.set_int("u_ptShadowCount", 0)
@@ -333,8 +338,11 @@ class BattlefieldBackdropPreview:
             surf_prog.set_int("u_quality", tier)
             surf_prog.set_int("u_hdrMode", 0)
             if ev is Env.SEA:
-                surf_prog.set_float("u_rainStrength", 0.55)
-                surf_prog.set_float("u_lightning", 0.0)
+                flash, _seed, _sid = sea_lightning_state(t)
+                surf_prog.set_float("u_rainStrength", 0.85)
+                surf_prog.set_float("u_lightning", flash * 0.35)
+            else:
+                flash = 0.0
 
             rl.begin_texture_mode(rt)
             rl.clear_background(rl.Color(*config.VOID_BG))
@@ -343,6 +351,18 @@ class BattlefieldBackdropPreview:
             rl.begin_mode_3d(self.cam.cam)
             assets.capture_camera(view_pos)
             draw_water(assets, t, fade=(34.0, 56.0))
+            if ev is Env.SEA:
+                draw_sea_board_rain(
+                    assets, self.cam.cam, get_board_atmosphere(Env.SEA), t,
+                    fade=1.0, quality_tier=tier, lightning=flash * 0.45,
+                    is_backdrop=True, viewport_size=(rw, rh),
+                )
+            elif ev is Env.SKY:
+                draw_sky_board_snow(
+                    assets, self.cam.cam, get_board_atmosphere(Env.SKY), t,
+                    fade=0.90, quality_tier=tier, hdr_mode=False,
+                    is_backdrop=True, viewport_size=(rw, rh),
+                )
             rl.end_mode_3d()
             rl.end_texture_mode()
 
@@ -879,7 +899,7 @@ class RulesScene(BackdropScene):
                 "Cool aquatic light reflects across wood, gel, and the shrine clock.",
             ]),
             (Env.SKY, "SKY", (185, 224, 255, 255), [
-                "High above a sunlit cloud sea with sweeping mountain winds.",
+                "High above a sunlit cloud sea with drifting snowfall and mountain winds.",
                 "Overboard pieces plummet through billowing cloud rings.",
                 "Bright, crisp visibility with a celestial armillary clock.",
             ]),
@@ -908,26 +928,33 @@ class RulesScene(BackdropScene):
             else:
                 rl.draw_rectangle_rounded(cr, rnd, 10, C((10, 14, 20), 0.92))
 
-            # 2. Layout B split veil: dark left readability scrim fading cleanly into open scenic right window
+            # 2. Layout B smooth readability scrim: seamless multi-stop S-curve fade to 0 alpha
+            #    (no abrupt mid-pane rectangular dim cutoff on bright SKY clouds)
             sc_x = max(0, int(cr.x))
             sc_y = max(0, int(cr.y))
             sc_w = max(1, int(cr.width))
             sc_h = max(1, int(cr.height))
             rl.begin_scissor_mode(sc_x, sc_y, sc_w, sc_h)
-            veil_solid_w = int(cr.width * 0.45)
-            veil_fade_w = int(cr.width * 0.19)
-            _C.DrawRectangleGradientH(
-                int(cr.x), int(cr.y), veil_solid_w, int(cr.height),
-                (5, 7, 11, 202), (5, 7, 11, 152),
+            stops = (
+                (0.00, 188),
+                (0.28, 168),
+                (0.44, 128),
+                (0.58, 72),
+                (0.72, 24),
+                (0.84, 0),
             )
-            _C.DrawRectangleGradientH(
-                int(cr.x) + veil_solid_w, int(cr.y), veil_fade_w, int(cr.height),
-                (5, 7, 11, 152), (5, 7, 11, 12),
-            )
-            # Subtle bottom vignette along the open right scenic window so floating discs pop cleanly
+            for (f0, a0), (f1, a1) in zip(stops, stops[1:]):
+                x0 = int(round(cr.x + cr.width * f0))
+                x1 = int(round(cr.x + cr.width * f1))
+                if x1 > x0:
+                    _C.DrawRectangleGradientH(
+                        x0, int(cr.y), x1 - x0, int(cr.height),
+                        (5, 7, 11, a0), (5, 7, 11, a1),
+                    )
+            # Subtle bottom vignette so the right scenic window stays framed cleanly without any seam
             _C.DrawRectangleGradientV(
-                int(cr.x), int(cr.y + cr.height * 0.62), int(cr.width), int(cr.height * 0.38),
-                (5, 7, 11, 0), (5, 7, 11, 92),
+                int(cr.x), int(cr.y + cr.height * 0.68), int(cr.width), int(cr.height * 0.32),
+                (5, 7, 11, 0), (5, 7, 11, 64),
             )
             rl.end_scissor_mode()
 

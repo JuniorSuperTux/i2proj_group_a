@@ -25,12 +25,15 @@ from ..game import Kind, Move, Side
 from ..game.arena import select_arena
 from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
+from ..render.assets import SNOW_SLOT
 from ..combat.audio import sfx
 from ..render.atmosphere import apply_lightning_mood, get_atmosphere, get_board_atmosphere, get_board_lights, lerp_atmosphere
 from ..render.board_clock import BoardClockView, board_target_x, clock_anchor_xz
+from ..render.board_snow import SNOW_BOUNDS
 from ..render.board_view import BoardView
 from ..render.environment import Env
 from ..render.rain import draw_sea_board_rain, sea_lightning_state
+from ..render.snow import draw_sky_board_snow
 from ..render.rain_audio import env_ambience
 from ..render.world import OrbitCamera, draw_void, draw_water, shadow_pass
 from ..ui.widgets import (
@@ -1187,6 +1190,12 @@ class GameScene(Scene):
         sea_lightning = float(getattr(mood, "lightning_flash", 0.0)) if self.env is Env.SEA else 0.0
         a.wood.set_float("u_rainStrength", sea_rain)
         a.wood.set_float("u_lightning", sea_lightning)
+        if self.env is Env.SKY and self.view.snow is not None and fade_alpha > 0.01:
+            self.view.snow.bind(SNOW_SLOT)
+            a.wood.set_float("u_snowStrength", fade_alpha)
+            a.wood.set_vec("u_snowBounds", SNOW_BOUNDS)
+        else:
+            a.wood.set_float("u_snowStrength", 0.0)
         a.water.set_float("u_rainStrength", sea_rain)
         a.water.set_float("u_lightning", sea_lightning)
 
@@ -1209,6 +1218,7 @@ class GameScene(Scene):
             a.arena_pbr.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
             a.arena_pbr.set_float("u_time", t)
             a.arena_pbr.set_float("u_rainStrength", sea_rain)
+            a.arena_pbr.set_float("u_snowStrength", fade_alpha * 0.85 if self.env is Env.SKY else 0.0)
             a.arena_pbr.set_float("u_lightning", sea_lightning)
             a.arena_pbr.set_int("u_casterCount", 0)
             a.arena_pbr.set_int("u_ptShadowCount", 0)
@@ -1299,6 +1309,13 @@ class GameScene(Scene):
                 fade=fade_alpha, quality_tier=q_tier,
                 lightning=sea_lightning,
             )
+        elif self.env is Env.SKY and fade_alpha > 0.02:
+            draw_sky_board_snow(
+                a, self.camera.cam, mood, t,
+                lights_pos=bl_pos, lights_col=bl_col,
+                fade=fade_alpha, quality_tier=q_tier,
+                hdr_mode=bool(getattr(a, "hdr_mode", False)),
+            )
         rl.rl_enable_depth_mask()
         rl.end_blend_mode()
         rl.end_mode_3d()
@@ -1308,11 +1325,13 @@ class GameScene(Scene):
         a.wood.set_float("u_boardRimStrength", 0.0)
         a.wood.set_float("u_boardFocusStrength", 0.0)
         a.wood.set_float("u_rainStrength", 0.0)
+        a.wood.set_float("u_snowStrength", 0.0)
         a.wood.set_float("u_lightning", 0.0)
         a.water.set_float("u_rainStrength", 0.0)
         a.water.set_float("u_lightning", 0.0)
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
             a.arena_pbr.set_float("u_rainStrength", 0.0)
+            a.arena_pbr.set_float("u_snowStrength", 0.0)
             a.arena_pbr.set_float("u_lightning", 0.0)
         a.wood.set_int("u_boardLightCount", 0)
         a.wood.set_float("u_boardLightBoost", 0.0)

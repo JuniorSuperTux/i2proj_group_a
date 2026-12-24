@@ -190,7 +190,7 @@ class GraphicsComplianceTests(unittest.TestCase):
             "raymarch_fireball.fs", "raymarch_field.fs", "barrier_holo.fs", "barrier_build.fs",
             "back_emblem.fs", "emblem_charm.fs", "low_hp_vignette.fs",
             "showcase_ground.fs", "dark_void.fs", "dark_void_nebula.fs", "cinematic_post.fs",
-            "clock_metal.fs", "clock_display.fs", "clock_lava_dial.fs",
+            "clock_metal.fs", "clock_display.fs", "clock_lava_dial.fs", "snow_flake.fs",
         )
         for name in quality_shaders:
             with open(os.path.join(shader_dir, name), "r", encoding="utf-8") as fh:

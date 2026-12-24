@@ -26,6 +26,7 @@ from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad
 log = logging.getLogger("xianqi.render")
 
 PT_SHADOW_SLOT = 6  # texture unit for single 2x2 local point-light shadow atlas (3D pass only)
+SNOW_SLOT = 7      # texture unit for dynamic Sky board snow accumulation & piece trail map
 SKY_SLOT = 9       # texture unit reserved for equirectangular 360 sky panorama
 BLOOM_SLOT = 10    # texture unit reserved for HDR isotropic bloom (2D post pass only)
 ANAM_SLOT = 11     # texture unit reserved for HDR horizontal anamorphic flare
@@ -499,6 +500,7 @@ class RenderAssets:
             self.wood.bind_map(rl.SHADER_LOC_MAP_METALNESS, "u_overlayMap")
             self.wood.bind_map(rl.SHADER_LOC_MAP_NORMAL, "u_normalMap")
             self.wood.set_int("u_shadowMap", SHADOW_SLOT)
+            self.wood.set_int("u_snowMap", SNOW_SLOT)
             self.wood.set_vec("u_uvScale", (1.0, 1.0))
             self.wood.set_vec("u_uvOffset", (0.0, 0.0))
             self.wood.set_vec("u_tintColor", (1.0, 1.0, 1.0))
@@ -560,6 +562,7 @@ class RenderAssets:
             self.board_ray = self._prog("lit.vs", "board_ray.fs")
             self.rain_streak = self._prog("rain_streak.vs", "rain_streak.fs")
             self.rain_splash = self._prog("rain_splash.vs", "rain_splash.fs")
+            self.snow_flake = self._prog("snow_flake.vs", "snow_flake.fs")
             self.mist_transition = self._prog(None, "mist_transition.fs")
             self.burning_wood = self._prog("lit.vs", "burning_wood.fs")
             self.cinematic_sky = self._prog("cinematic_sky.vs", "cinematic_sky.fs")
@@ -623,6 +626,7 @@ class RenderAssets:
         def meshes():
             from .board_clock import ClockMeshes
             from .rain import build_board_splash_mesh, build_rain_volume_mesh
+            from .snow import build_snow_volume_mesh
 
             self.piece_mesh = self._mesh(build_piece_mesh())
             self.red_plateau = self._mesh(build_plateau(layout.RED_PLATEAU))
@@ -635,6 +639,8 @@ class RenderAssets:
             self.rain_near_mesh = self._mesh(build_rain_volume_mesh(2800, seed=101))
             self.rain_mid_mesh = self._mesh(build_rain_volume_mesh(3400, seed=202))
             self.board_splash_mesh = self._mesh(build_board_splash_mesh(340, seed=404))
+            self.snow_near_mesh = self._mesh(build_snow_volume_mesh(1800, seed=601))
+            self.snow_mid_mesh = self._mesh(build_snow_volume_mesh(2600, seed=702))
             self.sphere = self._mesh(wrap_mesh(rl.gen_mesh_sphere(1.0, 10, 14)))
             self.water_mesh = self._mesh(build_water_grid(layout.CENTER_X, layout.CENTER_Z, size=116.0, res=136))
             self.puff_tex = self._keep(render_to_texture(128, 128, _draw_puff))
@@ -673,6 +679,7 @@ class RenderAssets:
             self.board_ray_mat = self._material(self.board_ray)
             self.rain_streak_mat = self._material(self.rain_streak)
             self.rain_splash_mat = self._material(self.rain_splash)
+            self.snow_flake_mat = self._material(self.snow_flake)
             self.clock_metal_mat = self._material(self.clock_metal)
             self.clock_display_mat = self._material(self.clock_display)
             self.clock_lava_dial_mat = self._material(self.clock_lava_dial)
@@ -680,6 +687,8 @@ class RenderAssets:
             self.clock_glow_mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.Color(255, 224, 152, 220)
             for prog in (self.wood, self.water, self.arena_water, self.arena_pbr, self.clock_metal, self.clock_display):
                 prog.set_float("u_rainStrength", 0.0)
+            for prog in (self.arena_pbr, self.wood):
+                prog.set_float("u_snowStrength", 0.0)
             for prog in (self.arena_pbr, self.clock_metal, self.clock_display):
                 prog.set_float("u_lightning", 0.0)
             qp = getattr(self, "quality_preset", None)
@@ -836,6 +845,7 @@ class RenderAssets:
             getattr(self, "clock_metal", None),
             getattr(self, "clock_display", None),
             getattr(self, "clock_lava_dial", None),
+            getattr(self, "snow_flake", None),
         ):
             if prog is not None and prog.valid:
                 prog.set_int("u_quality", tier)
@@ -878,6 +888,7 @@ class RenderAssets:
             self.clock_metal,
             self.clock_display,
             self.clock_lava_dial,
+            getattr(self, "snow_flake", None),
         ):
             if prog is not None and prog.valid:
                 prog.set_int("u_hdrMode", flag)

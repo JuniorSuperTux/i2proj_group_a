@@ -136,6 +136,76 @@ class SeaRainTests(unittest.TestCase):
         amb.update(0.05)
         amb.unload()
 
+    def test_sky_snow_quality_density_and_shaders(self) -> None:
+        from xianqi import config
+        from xianqi.render.snow import snow_quality_density
+
+        vals = [snow_quality_density(tier) for tier in range(4)]
+        self.assertEqual(vals, sorted(vals))
+        self.assertGreater(vals[0], 0.2)
+        self.assertLess(vals[0], vals[3])
+        self.assertAlmostEqual(vals[3], 1.0, places=5)
+
+        vs_path = os.path.join(config.SHADER_DIR, "snow_flake.vs")
+        fs_path = os.path.join(config.SHADER_DIR, "snow_flake.fs")
+        with open(vs_path, encoding="utf-8") as fh:
+            vs_src = fh.read()
+        with open(fs_path, encoding="utf-8") as fh:
+            fs_src = fh.read()
+        self.assertIn("uniform int u_quality;", vs_src)
+        self.assertIn("uniform int u_quality;", fs_src)
+        self.assertIn("uniform int u_hdrMode;", fs_src)
+        self.assertIn("u_flutterAmp", vs_src)
+
+    def test_board_snow_accumulation_carving_ridges_and_refill(self) -> None:
+        import numpy as np
+        from xianqi import config
+        from xianqi.render import layout
+        from xianqi.render.board_snow import BoardSnowField, SNOW_BOUNDS
+
+        field = BoardSnowField(seed=42)
+        wx, wz = layout.world_xz(4, 2)  # center of Red plateau
+        ix = int(round((wx - SNOW_BOUNDS[0]) * SNOW_BOUNDS[2] * (field.w - 1)))
+        iz = int(round((wz - SNOW_BOUNDS[1]) * SNOW_BOUNDS[3] * (field.h - 1)))
+
+        # Initial board starts with tasteful patchy dusting in center & thicker drifts near outer edges
+        d0 = float(field.depth[iz, ix])
+        ex, ez = layout.world_xz(0, 0)
+        eix = int(round((ex - SNOW_BOUNDS[0]) * SNOW_BOUNDS[2] * (field.w - 1)))
+        eiz = int(round((ez - SNOW_BOUNDS[1]) * SNOW_BOUNDS[3] * (field.h - 1)))
+        self.assertGreater(d0, 0.05)
+        self.assertGreater(float(field.depth[eiz, eix]), d0)
+        for _ in range(120):
+            field.step(0.1, [], quality_tier=3)
+        d_accum = float(field.depth[iz, ix])
+        self.assertGreater(d_accum, d0)
+
+        # Piece sliding across snow carves a clear trench AND pushes up side ridges
+        sx0, sz0 = layout.world_xz(2, 2)
+        sx1, sz1 = layout.world_xz(6, 2)
+        disp = field.carve_segment(sx0, sz0, sx1, sz1, radius=0.44, strength=0.95)
+        self.assertGreater(disp, 0.05)
+        d_carved = float(field.depth[iz, ix])
+        self.assertLess(d_carved, d_accum * 0.25)
+
+        # Side ridge (~0.50 m perpendicular to track) rises above neutral 0.5
+        iz_rim = int(round(((wz + 0.50) - SNOW_BOUNDS[1]) * SNOW_BOUNDS[3] * (field.h - 1)))
+        self.assertGreater(float(field.ridge[iz_rim, ix]), 0.52)
+
+        # Continued snowfall gradually refills the carved track
+        for _ in range(200):
+            field.step(0.1, [], quality_tier=2)
+        self.assertGreater(float(field.depth[iz, ix]), d_carved + 0.02)
+
+        # Shaders expose u_snowStrength and u_snowMap cleanly
+        with open(os.path.join(config.SHADER_DIR, "arena_pbr.fs"), encoding="utf-8") as fh:
+            arena_src = fh.read()
+        with open(os.path.join(config.SHADER_DIR, "wood_pbr.fs"), encoding="utf-8") as fh:
+            wood_src = fh.read()
+        self.assertIn("uniform float u_snowStrength;", arena_src)
+        self.assertIn("uniform sampler2D u_snowMap;", wood_src)
+        self.assertIn("uniform float u_snowStrength;", wood_src)
+
 
 if __name__ == "__main__":
     unittest.main()

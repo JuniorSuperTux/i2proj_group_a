@@ -79,6 +79,11 @@ uniform float u_boardLightBoost;
 uniform float u_rainStrength;
 uniform float u_lightning;
 
+// Sky dynamic board snow accumulation & piece-carved trails (0 = clear, 1 = Sky winter snow)
+uniform sampler2D u_snowMap;
+uniform float u_snowStrength;
+uniform vec4 u_snowBounds;       // (x0, z0, inv_w, inv_h) mapping world XZ to u_snowMap UV
+
 const vec2 POISSON[8] = vec2[8](
     vec2(-0.326, -0.406), vec2(-0.840,  0.074), vec2(-0.203,  0.621), vec2( 0.962, -0.195),
     vec2( 0.473, -0.480), vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2(-0.792, -0.598)
@@ -446,6 +451,57 @@ void main() {
         albedo = mix(albedo, albedo * vec3(0.89, 0.91, 0.94), rainPiece * 0.45 * (1.0 - oa));
     }
 
+    // Sky interactive board snow: dynamic accumulating drifts + piece-carved trails & pushed ridges!
+    float snowStr = clamp(u_snowStrength, 0.0, 1.0);
+    float snowBoard = snowStr * topMask * (isPieceSurface ? 0.0 : 1.0);
+    float snowPiece = snowStr * (isPieceSurface ? 1.0 : 0.0);
+    float snowCov = 0.0;
+    float snowRidgeVal = 0.5;
+    vec2 snowGrad = vec2(0.0);
+    if (snowBoard > 0.005) {
+        vec2 sUV = (fragPosition.xz - u_snowBounds.xy) * u_snowBounds.zw;
+        if (sUV.x >= 0.0 && sUV.x <= 1.0 && sUV.y >= 0.0 && sUV.y <= 1.0) {
+            vec3 sData = texture(u_snowMap, sUV).rgb;
+            float sDepth = sData.r;
+            snowRidgeVal = sData.g;
+            float sFresh = sData.b;
+
+            // Organic powdery micro-edge breakup so snow fringes & carved tracks look soft and tactile
+            float edgeNoise = _wetNoise(fragPosition.xz * 4.8 + vec2(2.1, -3.7));
+            if (u_quality >= 1) {
+                edgeNoise = edgeNoise * 0.65 + _wetNoise(fragPosition.xz * 12.5 - vec2(5.3, 1.9)) * 0.35;
+            }
+            float rawCov = smoothstep(0.08, 0.62, sDepth + (edgeNoise - 0.5) * 0.16);
+            // Keep inlaid gold grid lines & palace diagonals clearly readable even through winter drifts
+            float linePeek = mix(1.0, 0.28, oa);
+            snowCov = clamp(rawCov * linePeek * snowBoard, 0.0, 0.88);
+
+            // 4-tap finite-difference normal relief for carved tracks & pushed-up snowbanks (MEDIUM+)
+            if (u_quality >= 1 && (snowCov > 0.03 || sFresh > 0.03)) {
+                vec2 texel = 1.0 / max(vec2(textureSize(u_snowMap, 0)), vec2(1.0));
+                vec2 hL = texture(u_snowMap, clamp(sUV - vec2(texel.x, 0.0), vec2(0.0), vec2(1.0))).rg;
+                vec2 hR = texture(u_snowMap, clamp(sUV + vec2(texel.x, 0.0), vec2(0.0), vec2(1.0))).rg;
+                vec2 hD = texture(u_snowMap, clamp(sUV - vec2(0.0, texel.y), vec2(0.0), vec2(1.0))).rg;
+                vec2 hU = texture(u_snowMap, clamp(sUV + vec2(0.0, texel.y), vec2(0.0), vec2(1.0))).rg;
+                float zL = hL.x * 0.85 + (hL.y - 0.5) * 0.85;
+                float zR = hR.x * 0.85 + (hR.y - 0.5) * 0.85;
+                float zD = hD.x * 0.85 + (hD.y - 0.5) * 0.85;
+                float zU = hU.x * 0.85 + (hU.y - 0.5) * 0.85;
+                snowGrad = vec2(zR - zL, zU - zD) * (2.25 * snowBoard);
+            }
+
+            // Sculpted alpine snow albedo: soft ice-blue troughs & crisp sunlit ivory snowbanks (never blown-out white)
+            vec3 snowCol = mix(vec3(0.68, 0.77, 0.89), vec3(0.86, 0.90, 0.96), clamp(snowRidgeVal * 1.15, 0.0, 1.0));
+            albedo = mix(albedo, snowCol, snowCov);
+        }
+    } else if (snowPiece > 0.005 && topMask > 0.35) {
+        // Subtle frost dusting strictly along the outer wooden bevel of Sky pieces (never obscures glyphs!)
+        float radial = length(fragTexCoord - vec2(0.5)) * 2.0;
+        float bevelFrost = smoothstep(0.68, 0.96, radial) * topMask * (1.0 - oa) * snowPiece * 0.42;
+        snowCov = bevelFrost;
+        albedo = mix(albedo, vec3(0.92, 0.96, 1.00), bevelFrost);
+    }
+
     // Wood grain normal perturbation (world-space TBN).
     vec3 nm = texture(u_normalMap, uv).xyz * 2.0 - 1.0;
     vec3 T = abs(Ng.y) < 0.95 ? normalize(cross(vec3(0.0, 1.0, 0.0), Ng)) : normalize(cross(Ng, vec3(0.0, 0.0, 1.0)));
@@ -463,6 +519,11 @@ void main() {
         // Delicate micro-ripple / wet clear-coat bead shimmer on wet piece tops
         vec3 pRip = _shallowRippleLayer(fragPosition.xz * 3.4, u_time, 1.25, 91.2);
         Nw = normalize(Ng + vec3(-pRip.x, 0.0, -pRip.y) * (0.16 * rainPiece * topMask));
+    }
+    if (snowCov > 0.01 && snowBoard > 0.005) {
+        // Soften wood-grain bumps under snow & sculpt 3D normals on carved piece trenches & ridges
+        vec3 Nsnow = normalize(Ng + vec3(-snowGrad.x, 0.0, -snowGrad.y));
+        N = normalize(mix(N, Nsnow, clamp(snowCov * 0.90 + length(snowGrad) * 0.45, 0.0, 0.96)));
     }
 
     vec3 V = normalize(u_viewPos - fragPosition);
@@ -485,7 +546,16 @@ void main() {
     vec3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0), 32.0);
     float coat = pow(max(dot(Ng, H), 0.0), 140.0);       // lacquer clear-coat
-    vec3 specular = u_lightColor * (0.18 * spec * (1.0 - oa) + (u_isDirectional != 0 ? 0.28 : 0.22) * coat);
+    // Snow is powdery matte (damps wood lacquer glare where covered) with sunlit micro-crystal glints
+    float lacquerVis = 1.0 - snowCov * 0.85;
+    vec3 specular = u_lightColor * (0.18 * spec * (1.0 - oa) + (u_isDirectional != 0 ? 0.28 : 0.22) * coat) * lacquerVis;
+    if (snowCov > 0.12 && u_quality >= 2) {
+        vec2 spCell = floor(fragPosition.xz * 32.0);
+        vec3 spH = _hash32(spCell);
+        vec3 spN = normalize(vec3(spH.x - 0.5, 0.86, spH.y - 0.5));
+        float spGlint = pow(max(dot(spN, H), 0.0), 54.0) * step(0.64, spH.z);
+        specular += (u_lightColor * 0.85 + vec3(0.30, 0.42, 0.62)) * spGlint * snowCov * (u_hdrMode != 0 ? 1.15 : 0.62);
+    }
     if (rainBoard > 0.005) {
         // Crystal-clear shallow puddle water film specular + razor-sharp moonlight glint on ripple rings!
         float waterCoat = pow(max(dot(Nw, H), 0.0), 210.0);

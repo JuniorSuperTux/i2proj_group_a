@@ -42,6 +42,7 @@ uniform int u_hdrMode;
 uniform int u_quality;              // 0=LOW, 1=MEDIUM, 2=HIGH, 3=ULTRA (uncompromised original)
 uniform float u_time;
 uniform float u_rainStrength;       // 0=dry, 1=Sea storm rain (wet porosity, puddles, ripples, drips)
+uniform float u_snowStrength;       // 0=clear, 1=Sky natural alpine snowdrift accumulation
 uniform float u_lightning;          // 0..1 distant storm sheet-lightning reflection pulse
 
 // Atmospheric fog (matching post-process & sky dome)
@@ -377,6 +378,64 @@ void main() {
         NdotV = max(dot(N, V), 0.0);
     }
 
+    // Natural IRL alpine snow accumulation across Sky battlefields & floating mountain shrines:
+    // settles on upward slopes, windward ledges, ridges & perimeter banks with organic patchy drifts.
+    float snowStr = clamp(u_snowStrength, 0.0, 1.0);
+    float snowCov = 0.0;
+    float snowSparkle = 0.0;
+    if (snowStr > 0.005) {
+        float upSlope = smoothstep(0.46, 0.84, Ng.y);
+        float windward = clamp(dot(Ng.xz, vec2(-0.84, -0.44)), -0.35, 0.45) * 0.20;
+        vec2 windUV = vec2(
+            fragPosition.x * 0.88 + fragPosition.z * 0.47,
+            -fragPosition.x * 0.47 + fragPosition.z * 0.88
+        );
+        float macroDrift = _rainNoise2(windUV * 0.14 + vec2(7.3, -4.1));
+        float midDrift = (u_quality >= 1) ? _rainNoise2(windUV * 0.42 - vec2(2.7, 9.4)) : macroDrift;
+        float fineBreak = (u_quality >= 2) ? _rainNoise2(fragPosition.xz * 1.65 + vec2(3.1, 1.9)) : 0.5;
+        float driftField = macroDrift * 0.56 + midDrift * 0.30 + fineBreak * 0.14;
+
+        float rDist = length(fragPosition.xz);
+        float edgeBank = smoothstep(3.2, 13.5, rDist) * 0.24;
+        float elevBias = smoothstep(0.18, 2.50, fragPosition.y) * 0.22;
+        float rawSnow = (driftField + edgeBank + elevBias + windward) * upSlope;
+
+        float thickBlanket = smoothstep(0.44, 0.74, rawSnow);
+        float frostDust = smoothstep(0.30, 0.52, rawSnow) * 0.34;
+        snowCov = clamp(max(thickBlanket, frostDust), 0.0, 1.0) * snowStr;
+
+        // Polished gold/metal trim resists deep snow burial, keeping a light frost sheen
+        snowCov *= mix(1.0, 0.28, smoothstep(0.55, 0.88, metal));
+
+        vec3 snowAlbedoLin = vec3(0.76, 0.83, 0.94);
+        albedoLin = mix(albedoLin, snowAlbedoLin, snowCov * 0.90);
+        rough = mix(rough, 0.82, snowCov * 0.92);
+        metal = mix(metal, 0.0, snowCov * 0.95);
+
+        vec3 snowN = Ng;
+        if (u_quality >= 2 && thickBlanket > 0.05) {
+            float sL = _rainNoise2((windUV + vec2(0.12, 0.0)) * 0.85);
+            float sR = _rainNoise2((windUV - vec2(0.12, 0.0)) * 0.85);
+            float sU = _rainNoise2((windUV + vec2(0.0, 0.12)) * 1.55);
+            float sD = _rainNoise2((windUV - vec2(0.0, 0.12)) * 1.55);
+            snowN = normalize(Ng + vec3((sL - sR) * 0.18, 0.0, (sU - sD) * 0.24) * thickBlanket);
+        }
+        N = normalize(mix(N, snowN, snowCov * 0.82));
+        NdotV = max(dot(N, V), 0.0);
+
+        // Sunlit ice-crystal micro-sparkles across snowdrifts (HIGH/ULTRA)
+        if (u_quality >= 2 && snowCov > 0.25) {
+            float spFade = 1.0 - smoothstep(14.0, 34.0, dist);
+            if (spFade > 0.01) {
+                vec3 cellH = _rainHash32(floor(fragPosition.xz * 22.0 + vec2(floor(fragPosition.y * 8.0) * 17.3)));
+                vec3 flakeN = normalize(vec3(cellH.x - 0.5, 0.85, cellH.y - 0.5));
+                vec3 viewH = normalize(normalize(u_sunDir) + V);
+                float glint = pow(max(dot(flakeN, viewH), 0.0), 48.0);
+                snowSparkle = smoothstep(0.62, 0.95, glint) * step(0.62, cellH.z) * snowCov * spFade;
+            }
+        }
+    }
+
     vec3 L;
     float spot = 1.0;
     if (u_isDirectional != 0) {
@@ -441,6 +500,16 @@ void main() {
              * (0.28 + 0.72 * (1.0 - rough * 0.65)) * mix(0.16, 1.0, flatGroundMask);
 
     vec3 color = ambient + ibl + lit * direct + rim;
+    if (snowCov > 0.01) {
+        // Soft velvety snow subsurface wrap (cool alpine shadows + warm golden sunlight wrap)
+        float wrapL = clamp((dot(N, L) + 0.55) / 1.55, 0.0, 1.0);
+        vec3 snowWrap = mix(vec3(0.24, 0.36, 0.56), u_lightColor * 0.42, wrapL * (1.0 - shadow * 0.65));
+        color += snowWrap * snowCov * 0.22;
+        if (snowSparkle > 0.005) {
+            color += (u_lightColor * 0.85 + vec3(0.35, 0.45, 0.60)) * snowSparkle * (1.0 - shadow * 0.70)
+                   * (u_hdrMode != 0 ? 1.35 : 0.75);
+        }
+    }
 
     // Blazing overhead storm-sky flash directly illuminating every stone, pillar, cliff & wet puddle in combat!
     if (u_lightning > 0.005) {
