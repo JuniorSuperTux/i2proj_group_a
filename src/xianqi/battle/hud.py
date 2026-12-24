@@ -403,7 +403,8 @@ class BattleHUD:
         if ov.get("targeting"):
             glow_text(self.fonts.ui, "SELECT THE BLAST ZONE", cx, h * 0.62, 30 * sc, C(config.TEXT),
                       C(config.GOLD), spacing=4, strength=0.7)
-            text(self.fonts.ui, f"LMB  DROP THE BOMB   ·   {ov.get('target_left', 0.0):.1f} s   ·   INVINCIBLE",
+            basic_lbl = ov.get("basic_key", "LMB")
+            text(self.fonts.ui, f"{basic_lbl}  DROP THE BOMB   ·   {ov.get('target_left', 0.0):.1f} s   ·   INVINCIBLE",
                  cx, h * 0.62 + 40 * sc, 14 * sc, C(config.TEXT_DIM), spacing=3, align="center")
         badges = [(lbl, col, v) for lbl, col, v in (("STUNNED", config.GOLD, ov.get("stun", 0.0)),
                                                      ("BURNING", (255, 120, 40), ov.get("burn", 0.0)),

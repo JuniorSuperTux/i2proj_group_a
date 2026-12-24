@@ -13,6 +13,7 @@ import math
 import pyray as rl
 
 from ..combat.fighter import Intent
+from ..core.inputs import DEFAULT_INPUTS
 from ..core.tween import damp
 
 MOUSE_SENS = 0.0026          # rad per pixel
@@ -203,11 +204,12 @@ class ThirdPersonCamera:
         # forward x up, for forward = (sin y, 0, cos y)
         return (-math.cos(self.yaw), 0.0, math.sin(self.yaw))
 
-    def look(self, dx: float, dy: float) -> None:
+    def look(self, dx: float, dy: float, sens_scale: float = 1.0) -> None:
         if self.freeze_look:
             return
-        self.yaw = (self.yaw - dx * MOUSE_SENS + math.pi) % (2 * math.pi) - math.pi
-        self.pitch = max(PITCH_MIN, min(PITCH_MAX, self.pitch + dy * MOUSE_SENS))
+        s = MOUSE_SENS * float(sens_scale)
+        self.yaw = (self.yaw - dx * s + math.pi) % (2 * math.pi) - math.pi
+        self.pitch = max(PITCH_MIN, min(PITCH_MAX, self.pitch + dy * s))
 
     def update(self, dt: float, fighter_pos, fighter_scale: float, shake=(0.0, 0.0, 0.0)) -> None:
         self.scale = fighter_scale
@@ -354,10 +356,9 @@ def _crosshair_cast(cam: ThirdPersonCamera, spheres) -> tuple[tuple, bool]:
     return (o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best), hit_enemy
 
 
-def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
-    """Read this frame's local controls:
-    mouse = facing, WASD = move, SPACE = jump, LMB = basic, E = special,
-    Q = ultimate, SHIFT = dash, RMB / TAB = soft lock-on."""
+def sample_intent(cam: ThirdPersonCamera, capture: bool, inputs=None) -> Intent:
+    """Read this frame's local controls using the active InputBindings (or defaults)."""
+    binds = inputs if inputs is not None else DEFAULT_INPUTS
     wheel = rl.get_mouse_wheel_move()
     if wheel:
         step = ZOOM_STEP * (0.55 if cam.zoom < 1.8 else 1.0)
@@ -367,21 +368,21 @@ def sample_intent(cam: ThirdPersonCamera, capture: bool) -> Intent:
         if cam.settle > 0:
             cam.settle -= 1          # DisableCursor() re-centres the cursor: first deltas are bogus
         elif rl.is_window_focused():
-            cam.look(d.x, d.y)
+            cam.look(d.x, d.y, sens_scale=binds.mouse_sensitivity_scale())
     else:
         cam.settle = 3
     it = Intent()
-    fwd = (1 if rl.is_key_down(rl.KEY_W) else 0) - (1 if rl.is_key_down(rl.KEY_S) else 0)
-    strafe = (1 if rl.is_key_down(rl.KEY_D) else 0) - (1 if rl.is_key_down(rl.KEY_A) else 0)
+    fwd = (1 if binds.is_down("combat_forward") else 0) - (1 if binds.is_down("combat_back") else 0)
+    strafe = (1 if binds.is_down("combat_right") else 0) - (1 if binds.is_down("combat_left") else 0)
     f, r = cam.forward(), cam.right()
     mx, mz = f[0] * fwd + r[0] * strafe, f[2] * fwd + r[2] * strafe
     n = math.hypot(mx, mz)
     it.move = (mx / n, mz / n) if n > 1e-6 else (0.0, 0.0)
     it.face_yaw = cam.yaw
-    it.jump = rl.is_key_pressed(rl.KEY_SPACE)
-    it.light = rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)
-    it.light_held = rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT)
-    it.special = rl.is_key_pressed(rl.KEY_E)
-    it.heavy = rl.is_key_pressed(rl.KEY_Q)
-    it.dash = rl.is_key_pressed(rl.KEY_LEFT_SHIFT) or rl.is_key_pressed(rl.KEY_RIGHT_SHIFT)
+    it.jump = binds.is_pressed("combat_jump")
+    it.light = binds.is_pressed("combat_basic")
+    it.light_held = binds.is_down("combat_basic")
+    it.special = binds.is_pressed("combat_special")
+    it.heavy = binds.is_pressed("combat_ultimate")
+    it.dash = binds.is_pressed("combat_dash")
     return it

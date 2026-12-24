@@ -15,8 +15,9 @@ def _clamp(v: float) -> float:
 
 
 class Slider:
-    def __init__(self, get, set_, done=None) -> None:
+    def __init__(self, get, set_, done=None, *, allow_wheel: bool = True) -> None:
         self.get, self.set, self.done = get, set_, done
+        self.allow_wheel = bool(allow_wheel)
         self.value = ""                       # percentage text, filled in by the settings scene
         self.color = config.CYAN_ACCENT
         self.disabled = False
@@ -72,7 +73,7 @@ class Slider:
                 self.dragging = False
                 if self.done:
                     self.done()
-        elif over:
+        elif over and self.allow_wheel:
             wheel = rl.get_mouse_wheel_move()
             if wheel:
                 step = 0.05 if wheel > 0 else -0.05

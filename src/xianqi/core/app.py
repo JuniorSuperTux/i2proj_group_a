@@ -23,6 +23,7 @@ from ..render.menu_world import MenuWorld
 from ..render.world import update_void_cache
 from ..ui.fonts import load_fonts
 from .hdr import SystemHDRController
+from .inputs import InputBindings
 from .profile import Profile
 from .quality import get_quality_preset, parse_quality
 from .scene import Scene, SceneManager
@@ -568,6 +569,7 @@ class App:
         audio.install()                                 # (31) one sound bank for menu, board and duel
 
         self.profile = Profile.load()
+        self.inputs = InputBindings.from_profile(self.profile)
         self.fonts = load_fonts()
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
         self.assets.ray_tracing = self.profile.ray_tracing
@@ -782,6 +784,36 @@ class App:
 
     def reset_piece_style_to_default(self) -> None:
         self.assets.set_piece_style(self.default_piece_style)
+
+    def set_mouse_speed(self, speed: int | float, *, save: bool = True) -> int:
+        val = self.inputs.set_mouse_speed(speed)
+        self.profile.mouse_speed = val
+        if save:
+            self.profile.save()
+        return val
+
+    def reset_mouse_speed(self) -> int:
+        val = self.inputs.reset_mouse_speed()
+        self.profile.mouse_speed = val
+        self.profile.save()
+        return val
+
+    def set_keybind(self, action_id: str, code: Optional[str]):
+        conflicts = self.inputs.set_bind(action_id, code)
+        self.profile.keybinds = self.inputs.to_profile_dict()
+        self.profile.save()
+        return conflicts
+
+    def unset_keybind(self, action_id: str) -> None:
+        self.inputs.unset_bind(action_id)
+        self.profile.keybinds = self.inputs.to_profile_dict()
+        self.profile.save()
+
+    def reset_keybind(self, action_id: str):
+        conflicts = self.inputs.reset_bind(action_id)
+        self.profile.keybinds = self.inputs.to_profile_dict()
+        self.profile.save()
+        return conflicts
 
     def start_background_preload(self) -> None:
         if self.preloader is None:
@@ -1155,16 +1187,19 @@ class App:
 
     def frame(self, dt: float) -> None:
         self.time += dt
-        if rl.is_key_pressed(rl.KEY_F2):
-            self.set_fxaa(not self.fxaa)
-        if rl.is_key_pressed(rl.KEY_F3):
-            self.show_fps = not self.show_fps
-        if rl.is_key_pressed(rl.KEY_F4):
-            self.set_ray_tracing(not self.ray_tracing)
-        if rl.is_key_pressed(rl.KEY_F5):
-            self.set_hdr(not self.hdr)
-        if rl.is_key_pressed(rl.KEY_F11):
-            self.toggle_fullscreen()
+        cur_scene = self.scenes.current
+        capturing = cur_scene is not None and cur_scene.is_capturing_input()
+        if not capturing:
+            if self.inputs.is_pressed("sys_fxaa"):
+                self.set_fxaa(not self.fxaa)
+            if self.inputs.is_pressed("sys_fps"):
+                self.show_fps = not self.show_fps
+            if self.inputs.is_pressed("sys_ray_tracing"):
+                self.set_ray_tracing(not self.ray_tracing)
+            if self.inputs.is_pressed("sys_hdr"):
+                self.set_hdr(not self.hdr)
+            if self.inputs.is_pressed("sys_fullscreen"):
+                self.toggle_fullscreen()
         if self.check_escape() and not self.scenes.transitioning:
             scene = self.scenes.current
             if scene is not None:

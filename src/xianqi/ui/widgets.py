@@ -671,11 +671,15 @@ class HelpBadge:
         self.r = max(11.0, 12.0 * sc)
 
     def update(self, dt: float, mouse) -> bool:
-        dx = mouse.x - self.cx
-        dy = mouse.y - self.cy
-        hit_r = self.r + 5.0
         was = self.hovered
-        self.hovered = (dx * dx + dy * dy) <= hit_r * hit_r
+        if (mouse is None or self.cx <= -9000.0 or self.cy <= -9000.0
+                or mouse.x <= -9000.0 or mouse.y <= -9000.0):
+            self.hovered = False
+        else:
+            dx = mouse.x - self.cx
+            dy = mouse.y - self.cy
+            hit_r = self.r + 5.0
+            self.hovered = (dx * dx + dy * dy) <= hit_r * hit_r
         if self.hovered and not was:
             _ui_sfx("ui_hover")
         self.hover = damp(self.hover, 1.0 if self.hovered else 0.0, 16.0, dt)

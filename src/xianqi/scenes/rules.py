@@ -934,22 +934,25 @@ class RulesScene(BackdropScene):
         bot_h = stage.height - top_h - gap
         half_w = (stage.width - gap) * 0.5
 
+        from ..core.inputs import DEFAULT_INPUTS
+        binds = getattr(self.app, "inputs", DEFAULT_INPUTS)
+        mv_lbl = f"{binds.label('combat_forward')} {binds.label('combat_left')} {binds.label('combat_back')} {binds.label('combat_right')}"
         board_binds = [
-            ("LMB", "Select, move, or drag piece"),
+            (binds.label("board_select"), "Select, move, or drag piece"),
             ("DROP OUT", "Cast piece overboard (loses turn)"),
-            ("RMB DRAG", "Orbit board camera"),
+            (f"{binds.label('board_orbit')} + MOVE", "Orbit board camera / cancel"),
             ("WHEEL", "Zoom camera in / out"),
-            ("V  /  R", "Flip side view / reset camera"),
+            (f"{binds.label('board_flip')}  /  {binds.label('board_reset_cam')}", "Flip side view / reset camera"),
             ("ESC", "Open match menu"),
         ]
         combat_binds = [
-            ("W A S D", "Move relative to camera"),
+            (mv_lbl, "Move relative to camera"),
             ("MOUSE", "Aim & turn fighter"),
-            ("LMB", "Basic combo (Bow: hold to charge)"),
-            ("E  /  Q", "Special skill / Ultimate skill"),
-            ("SHIFT", "Combat dash (50% damage reduction)"),
-            ("SPACE x2", "Jump & double-jump / climb walls"),
-            ("RMB / TAB", "Toggle soft target lock-on"),
+            (binds.label("combat_basic"), "Basic combo (Bow: hold to charge)"),
+            (f"{binds.label('combat_special')}  /  {binds.label('combat_ultimate')}", "Special skill / Ultimate skill"),
+            (binds.label("combat_dash"), "Combat dash (50% damage reduction)"),
+            (f"{binds.label('combat_jump')} x2", "Jump & double-jump / climb walls"),
+            (f"{binds.label('combat_lock')} / {binds.label('combat_lock_alt')}", "Toggle soft target lock-on"),
         ]
         for idx, (title, col, binds) in enumerate((
             ("BOARD CONTROLS", config.GOLD, board_binds),

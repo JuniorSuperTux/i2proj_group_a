@@ -529,12 +529,14 @@ class DuelScene(Scene):
             if ch > 90 * sc:
                 card = rl.Rectangle(lx, cy, cw, ch)
                 draw_aero_panel(card, alpha=0.92 * ease, accent=config.GOLD, tint="aqua", roundness=0.10)
+                from ..core.inputs import DEFAULT_INPUTS
+                binds = getattr(self.app, "inputs", DEFAULT_INPUTS)
                 skills = SHOWCASE_META[st.player.stats.kind]["skills"]
                 ky = cy + 14 * sc
                 for key_tag, sk, col in (
-                    ("LMB", skills[0], config.CYAN_ACCENT),
-                    ("E", skills[1], config.GOLD),
-                    ("Q", skills[2], config.RED_ACCENT),
+                    (binds.label("combat_basic"), skills[0], config.CYAN_ACCENT),
+                    (binds.label("combat_special"), skills[1], config.GOLD),
+                    (binds.label("combat_ultimate"), skills[2], config.RED_ACCENT),
                 ):
                     text(f, f"[{key_tag}] {sk['title'].upper()}", lx + 14 * sc, ky, 11 * sc,
                          UIC(col, ease), spacing=1.0)
@@ -542,7 +544,7 @@ class DuelScene(Scene):
                     for ln in wrap_text(f, sk["metrics"], 9.5 * sc, cw - 28 * sc, 1.0)[:1]:
                         text(f, ln, lx + 14 * sc, ky, 9.5 * sc, UIC(config.TEXT_DIM, ease), spacing=1.0)
                     ky += 24 * sc
-                text(f, "SHIFT DASH · SPACE JUMP · TAB LOCK",
+                text(f, f"{binds.label('combat_dash')} DASH · {binds.label('combat_jump')} JUMP · {binds.label('combat_lock')} LOCK",
                      lx + 14 * sc, cy + ch - 24 * sc, 9 * sc, UIC(INLAY_BRASS, ease), spacing=1.0)
         elif online:
             text(f, "COMBAT CONTINUES WHILE PAUSED",
@@ -593,16 +595,26 @@ class DuelScene(Scene):
                 if b.update(font, dt, mouse, clicked):
                     break
 
+        from ..core.inputs import DEFAULT_INPUTS
+        binds = getattr(self.app, "inputs", DEFAULT_INPUTS)
+        # Keep HUD ability badges synchronized with active custom keybinds
+        st_hud = self.sim.state
+        st_hud.ult.keybind = binds.label("combat_ultimate")
+        if len(st_hud.abilities) >= 3:
+            st_hud.abilities[0].keybind = binds.label("combat_basic")
+            st_hud.abilities[1].keybind = binds.label("combat_special")
+            st_hud.abilities[2].keybind = binds.label("combat_dash")
+
         regrab = False
         if self.overlay is None and rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT) and not self.capture_mouse:
             self._set_capture(True)
             regrab = True                      # this click only re-captures the mouse
-        if self.overlay is None and rl.is_key_pressed(rl.KEY_F1):
+        if self.overlay is None and binds.is_pressed("sys_help"):
             self.show_help = not self.show_help
         if self.overlay is None and rl.is_key_pressed(rl.KEY_G):
             self.show_hitboxes = not self.show_hitboxes
         if (self.overlay is None and d.phase == "fight"
-                and (rl.is_key_pressed(rl.KEY_TAB) or rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_RIGHT))):
+                and (binds.is_pressed("combat_lock") or binds.is_pressed("combat_lock_alt"))):
             self.camera.locked = not self.camera.locked
             if self.sound and hasattr(self.sound, "play"):
                 self.sound.play("ui_click", 0.45, pitch=1.28 if self.camera.locked else 0.92)
@@ -628,7 +640,7 @@ class DuelScene(Scene):
                 self._nuke_aim = (p[0], p[2])
             md = rl.get_mouse_delta() if self.capture_mouse else rl.Vector2(0, 0)
             f, r = self.camera.forward(), self.camera.right()
-            k = 0.03
+            k = 0.03 * binds.mouse_sensitivity_scale()
             # Screen right = camera right, screen up = forward in the bird's-eye view (21.4).
             x = self._nuke_aim[0] + r[0] * md.x * k - f[0] * md.y * k
             z = self._nuke_aim[1] + r[2] * md.x * k - f[2] * md.y * k
@@ -645,7 +657,7 @@ class DuelScene(Scene):
         if self.overlay is not None:
             intent = Intent(face_yaw=self.camera.yaw)
         else:
-            intent = sample_intent(self.camera, self.capture_mouse)
+            intent = sample_intent(self.camera, self.capture_mouse, inputs=binds)
             if regrab:
                 intent.light = False
                 intent.light_held = False
@@ -1534,9 +1546,12 @@ class DuelScene(Scene):
         if self.camera.locked and d.phase == "fight" and foe.state != State.DEATH:
             vp = foe.visual_position
             lock_pos = (vp[0], vp[1] + 1.15 * foe.rig.scale, vp[2])
+        from ..core.inputs import DEFAULT_INPUTS
+        binds = getattr(self.app, "inputs", DEFAULT_INPUTS)
         overlay.update(charge=min(1.0, me.charge / max(1e-3, cmax)) if me.state == State.AIM else 0.0,
                        aiming=me.state == State.AIM, on_target=on_tgt,
                        targeting=me.state == State.ULT_TARGET, target_left=me.timer,
+                       basic_key=binds.label("combat_basic"),
                        stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t,
                        ult_ready=ult_ready, ult_ready_t=self._ult_ready_t,
                        camera=self.camera.cam, lock_pos=lock_pos)
@@ -1551,10 +1566,12 @@ class DuelScene(Scene):
         if self.show_help and d.phase not in ("result", "done") and self.overlay is None:
             help_a, _, _, _, _ = self.hud.intro_timings(d.phase, d.phase_t, self._intro_skip, 0)
             if help_a > 0.01:
-                lines = ["WASD move  ·  SPACE jump  ·  SHIFT dash  ·  RMB/TAB lock-on  ·  ESC menu"]
+                mv = f"{binds.label('combat_forward')}{binds.label('combat_left')}{binds.label('combat_back')}{binds.label('combat_right')}"
+                lk = f"{binds.label('combat_lock')}/{binds.label('combat_lock_alt')}"
+                lines = [f"{mv} move  ·  {binds.label('combat_jump')} jump  ·  {binds.label('combat_dash')} dash  ·  {lk} lock-on  ·  ESC menu"]
                 if self.mode == "sandbox":
                     lines.append("1/2 dmg  ·  3/4 heal  ·  U ult  ·  O orb  ·  T -30s")
-                    lines.append("B sparring  ·  C parry  ·  G hitboxes  ·  F1 hide")
+                    lines.append(f"B sparring  ·  C parry  ·  G hitboxes  ·  {binds.label('sys_help')} hide")
                 for i, line in enumerate(lines):
                     text(self.app.font, line, w / 2, h - (38 - i * 12) * sc, 8 * sc,
                          UIC(config.TEXT_FAINT, help_a), spacing=1, align="center")

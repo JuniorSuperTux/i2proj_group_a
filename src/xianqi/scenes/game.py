@@ -19,6 +19,7 @@ from ..battle.backdrop_world import (
     load_board_backdrop_bundle,
     load_board_sanctuary_model,
 )
+from ..core.inputs import DEFAULT_INPUTS
 from ..core.scene import Scene
 from ..game import Kind, Move, Side
 from ..game.arena import select_arena
@@ -521,15 +522,22 @@ class GameScene(Scene):
         else:
             self._layout_overlay_btns(w, h, sc)
 
+    def is_capturing_input(self) -> bool:
+        return bool(
+            self.overlay == "menu"
+            and self._pause_settings_open
+            and self._settings_view is not None
+            and self._settings_view.is_capturing_input()
+        )
+
     def handle_escape(self) -> bool:
         if self._duel_intro is not None:
             return True
         if self.overlay == "menu":
+            if self._pause_settings_open and self._settings_view is not None:
+                return self._settings_view.handle_escape()
             _ui_sfx("menu_boom")
-            if self._pause_settings_open:
-                self._close_pause_settings()
-            else:
-                self._close_overlay()
+            self._close_overlay()
             return True
         if self.overlay == "resign":
             _ui_sfx("menu_boom")
@@ -866,6 +874,9 @@ class GameScene(Scene):
                 b.update(font, dt, mouse, clicked)
             self.hover = None
         else:
+            inputs = getattr(self.app, "inputs", DEFAULT_INPUTS)
+            sel_pressed = inputs.is_pressed("board_select")
+            sel_down = inputs.is_down("board_select")
             w, h = rl.get_screen_width(), rl.get_screen_height()
             sc = ui_scale()
             self.resign_btn.enabled = not self.match.over
@@ -877,7 +888,7 @@ class GameScene(Scene):
             self.cursor_world = hit
             self.oob = not over_ui and (hit is None or not layout.in_bounds(*hit))
             self.hover = None if over_ui else self.view.pick(self.camera, mouse)
-            if clicked and not ui_hit and not over_ui:
+            if sel_pressed and not ui_hit and not over_ui:
                 self._press(mouse, hit)
             if self.scripted_drag is not None:
                 sq, pt = self.scripted_drag
@@ -889,7 +900,7 @@ class GameScene(Scene):
                 self.drag_point = pt
                 self.oob = not layout.in_bounds(*pt)
             elif self.press is not None:
-                if rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
+                if sel_down:
                     pm = self.press["mouse"]
                     if not self.dragging and math.hypot(mouse.x - pm[0], mouse.y - pm[1]) > DRAG_THRESHOLD_PX:
                         self.dragging = True
@@ -902,23 +913,24 @@ class GameScene(Scene):
                         self.hover = None
                 else:
                     self._release(self.drag_point if self.dragging else hit)
-            if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_RIGHT):
+            if inputs.is_pressed("board_orbit"):
                 if self.dragging:
                     self._cancel_drag()
                 self._clear_selection()
-            if rl.is_mouse_button_down(rl.MOUSE_BUTTON_RIGHT):
+            if inputs.is_down("board_orbit"):
                 d = rl.get_mouse_delta()
                 if abs(d.x) + abs(d.y) > 0:
                     self._cancel_round_intro()
-                    self.camera.orbit(-d.x * 0.006, d.y * 0.004)
+                    sens = inputs.mouse_sensitivity_scale()
+                    self.camera.orbit(-d.x * 0.006 * sens, d.y * 0.004 * sens)
             wheel = rl.get_mouse_wheel_move()
             if wheel:
                 self._cancel_round_intro()
                 self.camera.zoom(wheel)
-            if rl.is_key_pressed(rl.KEY_V):
+            if inputs.is_pressed("board_flip"):
                 self._cancel_round_intro()
                 self._face(self.view_side.opponent)
-            if rl.is_key_pressed(rl.KEY_R):
+            if inputs.is_pressed("board_reset_cam"):
                 self._cancel_round_intro()
                 self.camera.target = [self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z]
                 self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=BOARD_CAM_PITCH, dist=self._board_cam_dist())
@@ -1408,10 +1420,14 @@ class GameScene(Scene):
             if self.notice_t > 0:
                 text(f, self.notice, w / 2, h - 70 * sc, 14 * sc, C(config.GOLD, min(1.0, self.notice_t) * hud_a),
                      align="center")
+            inputs = getattr(self.app, "inputs", DEFAULT_INPUTS)
+            sel_lbl = inputs.label("board_select")
+            orb_lbl = inputs.label("board_orbit")
+            flip_lbl = inputs.label("board_flip")
             hint_line = (
-                "LMB move  ·  drop off = void  ·  RMB orbit  ·  WHEEL zoom  ·  V flip  ·  ESC menu"
+                f"{sel_lbl} move  ·  drop off = void  ·  {orb_lbl} orbit  ·  WHEEL zoom  ·  {flip_lbl} flip  ·  ESC menu"
                 if self._allows_overboard()
-                else "LMB move  ·  RMB orbit  ·  WHEEL zoom  ·  V flip  ·  ESC menu"
+                else f"{sel_lbl} move  ·  {orb_lbl} orbit  ·  WHEEL zoom  ·  {flip_lbl} flip  ·  ESC menu"
             )
             text(f, hint_line, w / 2, h - 22 * sc, 10 * sc, C(config.TEXT_FAINT, hud_a), spacing=1, align="center")
 

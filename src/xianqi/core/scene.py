@@ -38,6 +38,10 @@ class Scene:
         """Handle ESC key press. Return True if consumed."""
         return False
 
+    def is_capturing_input(self) -> bool:
+        """Return True while capturing a keybind, typing in text inputs, or showing a modal."""
+        return False
+
 
 class SceneManager:
     FADE = 0.28

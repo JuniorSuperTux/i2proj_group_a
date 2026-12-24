@@ -192,6 +192,9 @@ class JoinLobbyScene(BackdropScene):
     def back(self) -> None:
         self.app.go_menu()
 
+    def is_capturing_input(self) -> bool:
+        return bool(self.name_input.active or self.addr_input.active)
+
     def handle_escape(self) -> bool:
         if self.name_input.active or self.addr_input.active:
             self.name_input.active = False
