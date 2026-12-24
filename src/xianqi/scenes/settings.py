@@ -18,9 +18,9 @@ from ..ui.widgets import (
     TextButton,
     _ui_sfx,
     draw_aero_panel,
+    draw_aero_scrollbar,
     draw_tooltip_for,
     fit_size,
-    get_heading_font,
     glow_line,
     glow_text,
     measure,
@@ -51,8 +51,10 @@ class Row:
 class SettingsScene(BackdropScene):
     TABS = ("GRAPHICS", "DISPLAY", "AUDIO", "DEFAULTS")
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, on_back: Callable[[], None] | None = None, embedded: bool = False) -> None:
         super().__init__(app)
+        self._on_back = on_back
+        self._embedded = bool(embedded)
         self.dim = 0.48
         self.tab = 0
         self.tab_hover = [0.0] * len(self.TABS)
@@ -243,7 +245,15 @@ class SettingsScene(BackdropScene):
         self.app.toggle_fullscreen()
 
     def back(self) -> None:
-        self.app.go_menu()
+        if self._on_back is not None:
+            self._on_back()
+        else:
+            self.app.go_menu()
+
+    def mouse(self):
+        if self._embedded:
+            return rl.get_mouse_position(), rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT)
+        return super().mouse()
 
     def handle_escape(self) -> bool:
         _ui_sfx("menu_boom")
@@ -276,12 +286,12 @@ class SettingsScene(BackdropScene):
         return w, h, sc, side_rect, stage_rect, ox, ow, top, row_step, view_h, content_h, max_scroll
 
     def _scrollbar_rects(self, ox, ow, top, view_h, content_h, max_scroll, sc):
-        track_w = max(5.0, 6.0 * sc)
-        track_x = ox + ow + 20 * sc
+        track_w = max(8.0, 10.0 * sc)
+        track_x = ox + ow + 18 * sc
         track = rl.Rectangle(track_x, top, track_w, view_h)
         if max_scroll <= 1.0:
             return track, None
-        thumb_h = max(36.0 * sc, view_h * (view_h / max(content_h, 1.0)))
+        thumb_h = max(40.0 * sc, view_h * (view_h / max(content_h, 1.0)))
         u = max(0.0, min(1.0, self.scroll[self.tab] / max_scroll))
         thumb_y = top + (view_h - thumb_h) * u
         thumb = rl.Rectangle(track_x - 1.0, thumb_y, track_w + 2.0, thumb_h)
@@ -305,7 +315,8 @@ class SettingsScene(BackdropScene):
         self.back_btn.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc)
 
     def update(self, dt: float) -> None:
-        super().update(dt)
+        if not self._embedded:
+            super().update(dt)
         w, h, sc, side, stage, ox, ow, top, row_step, view_h, content_h, max_scroll = self._metrics()
         self.scroll_goal[self.tab] = max(0.0, min(max_scroll, self.scroll_goal[self.tab]))
         self.scroll[self.tab] = damp(self.scroll[self.tab], self.scroll_goal[self.tab], 16.0, dt)
@@ -317,7 +328,7 @@ class SettingsScene(BackdropScene):
         for i in range(len(self.TABS)):
             self.tab_rects[i] = rl.Rectangle(side.x + 14 * sc, tab_y0 + i * (tab_h + tab_gap),
                                              side.width - 28 * sc, tab_h)
-        if self.app.scenes.transitioning:
+        if not self._embedded and self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
         for i, r in enumerate(self.tab_rects):
@@ -377,11 +388,10 @@ class SettingsScene(BackdropScene):
 
     def draw_ui(self) -> None:
         f = self.app.font
-        hf = get_heading_font()
         w, h, sc, side, stage, ox, ow, top, row_step, view_h, content_h, max_scroll = self._metrics()
 
-        # Left sidebar rail (shared silhouette with Rules & Fighters)
-        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", roundness=0.05, corners=True)
+        # Left sidebar rail (shared silhouette with Rules, Fighters & Licenses)
+        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
         glow_text(f, "SETTINGS", side.x + 20 * sc, side.y + 24 * sc, 22 * sc,
                   C(config.TEXT), C(config.RED_ACCENT), spacing=1.5, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
@@ -397,7 +407,7 @@ class SettingsScene(BackdropScene):
                     alpha=0.95 if active else 0.55 * g,
                     accent=config.GOLD if active else config.CYAN_ACCENT,
                     tint="aqua" if active else "wood",
-                    roundness=0.22,
+                    radius_px=8.0 * sc,
                     glow=0.75 if active else 0.35 * g,
                 )
             if active:
@@ -413,7 +423,7 @@ class SettingsScene(BackdropScene):
         self.back_btn.draw(f)
 
         # Right options panel
-        draw_aero_panel(stage, alpha=0.88, accent=INLAY_BRASS, tint="wood", roundness=0.04)
+        draw_aero_panel(stage, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
         text(f, self.TABS[self.tab], ox, stage.y + 24 * sc, 20 * sc, C(config.TEXT), spacing=2.0)
         glow_line(ox + ow * 0.5, stage.y + 60 * sc, ow, config.RED_ACCENT, config.CYAN_ACCENT, 0.55)
 
@@ -439,13 +449,7 @@ class SettingsScene(BackdropScene):
 
         # Scrollbar if needed
         track, thumb = self._scrollbar_rects(ox, ow, top, view_h, content_h, max_scroll, sc)
-        if thumb is not None:
-            rl.draw_rectangle_rounded(track, 1.0, 8, rl.Color(255, 255, 255, 28))
-            h_mix = self._sb_hover
-            tr = int(config.CYAN_ACCENT[0] * (1.0 - h_mix) + config.GOLD[0] * h_mix)
-            tg = int(config.CYAN_ACCENT[1] * (1.0 - h_mix) + config.GOLD[1] * h_mix)
-            tb = int(config.CYAN_ACCENT[2] * (1.0 - h_mix) + config.GOLD[2] * h_mix)
-            rl.draw_rectangle_rounded(thumb, 1.0, 8, rl.Color(tr, tg, tb, int(145 + 105 * h_mix)))
+        draw_aero_scrollbar(track, thumb, hover=self._sb_hover, sc=sc)
 
         # Draw active (?) tooltip OUTSIDE scissor so it floats freely
         for row in self.rows[self.tab]:

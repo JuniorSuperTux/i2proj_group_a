@@ -20,14 +20,14 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import pyray as rl
 from raylib import rl as C
 
 from .. import config
-from ..combat.audio import ClashSound
-from ..combat.fighter import Fighter, Intent, State
+from ..combat.audio import DuelSound
+from ..combat.fighter import CHARGE_MAX, Fighter, Intent, State
 from ..combat.mathx import add, mul, norm, sub
 from ..core.scene import Scene
 from ..game.arena import Arena
@@ -47,8 +47,6 @@ from ..ui.widgets import (
     TextButton,
     draw_aero_panel,
     draw_slanted_panel,
-    get_body_font,
-    get_heading_font,
     glow_line,
     glow_text,
     text,
@@ -256,9 +254,6 @@ class DuelScene(Scene):
         self.scripted_intent: Intent | None = None      # smoke tour / tools drive the local fighter
         self.scripted_hold: list | None = None           # [Intent, seconds left]: held input (smoke tour)
         self.capture_mouse = True
-        self._rt = None
-        self._rt_size = (0, 0)
-        self._use_rt = False
         self._clashes_seen = 0
         self._ult_was_full = False
         self._ult_ready_t = 0.0
@@ -301,12 +296,11 @@ class DuelScene(Scene):
         else:
             self.combat = CombatAssets(a)
             self._own_combat = True
-        self._owns_rt = False
         self.vfx = VFXSystem(self.combat)
         self.skill = SkillRenderer(self.combat, self.vfx)
         from ..combat import audio
         self._own_sound = audio.bank() is None
-        self.sound = audio.bank() or ClashSound()        # (31) the app-wide bank
+        self.sound = audio.bank() or DuelSound()        # (31) the app-wide bank
         self._build()
         self._set_capture(True)
 
@@ -352,13 +346,15 @@ class DuelScene(Scene):
             if self.sim.terrain is not None
             else ()
         )
+        q_tier = int(getattr(self.app.assets, "quality_tier", 2))
         if self.env is Env.LAVA and self._lava_hazard_sites:
-            self._lava_bubbles = LavaBubbleSystem(self.sim.terrain, bubbles_per_site=4)
+            bps = (2, 3, 4, 4)[max(0, min(3, q_tier))]
+            self._lava_bubbles = LavaBubbleSystem(self.sim.terrain, bubbles_per_site=bps, quality_tier=q_tier)
         self.camera = ThirdPersonCamera(self.sim.local.yaw)
         self.camera.terrain = self.sim.terrain
         self.hud = BattleHUD(self.app.fonts, st, self.combat)
         if getattr(self, "back_emblems", None) is None:
-            self.back_emblems = BackEmblemRenderer(self.app.fonts)
+            self.back_emblems = BackEmblemRenderer(self.app.fonts, assets=self.app.assets)
         self.vfx.clear()
         self.water = ArenaWater()
         self._clashes_seen = 0
@@ -372,7 +368,6 @@ class DuelScene(Scene):
         self._prev_phase = self.driver.phase
         self._fight_t = 0.0
         self._hb_timer = 0.0
-        self._ko_triggered = False
         for f in self.sim.fighters.values():
             f.rig.shatter = 1.0
             f.rig.weapon_alpha = 0.0
@@ -403,9 +398,6 @@ class DuelScene(Scene):
             self.sound.unload()
         if getattr(self, "_own_combat", True):
             self.combat.unload()
-        if self._rt is not None and getattr(self, "_owns_rt", True):
-            rl.unload_render_texture(self._rt)
-        self._rt = None
         self.app.cinematic_mood = None
         self.app.cinematic_letterbox = 0.0
         self.app.cinematic_hit_pulse = 0.0
@@ -415,9 +407,9 @@ class DuelScene(Scene):
         for prog in (a.wood, a.water, a.arena_water, a.arena_pbr):
             if prog is not None and prog.valid:
                 prog.set_float("u_rainStrength", 0.0)
-        for prog in (a.wood, a.water, a.arena_pbr):
-            if prog is not None and prog.valid:
                 prog.set_float("u_lightning", 0.0)
+        if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
+            a.arena_pbr.set_int("u_casterCount", 0)
         a.set_env(self._prev_env)
 
     def restart(self) -> None:
@@ -650,9 +642,6 @@ class DuelScene(Scene):
         if self.overlay is None and d.phase == "fight" and self.sim.remote.state != State.DEATH:
             self.camera.apply_soft_lock(dt, me.visual_position, self.sim.remote.visual_position)
 
-        if self.overlay is None and d.phase == "fight" and self.sim.remote.state != State.DEATH:
-            self.camera.apply_soft_lock(dt, me.visual_position, self.sim.remote.visual_position)
-
         if self.overlay is not None:
             intent = Intent(face_yaw=self.camera.yaw)
         else:
@@ -697,8 +686,10 @@ class DuelScene(Scene):
             self.back_emblems.emit_ambient_aura(self.sim.vfx, self.sim.fighters, em_prog, self.app.time, dt * d.slow)
         self.skill.update(dt * d.slow, self.sim.engine)
         self.sim.vfx.update(dt * d.slow, terrain=self.sim.terrain)
+        q = getattr(self.app, "quality_preset", None)
+        q_tier = q.tier if q is not None else 2
         if getattr(self, "motes", None) is not None and getattr(self, "mood", None) is not None:
-            self.motes.update(dt * d.slow, self.mood)
+            self.motes.update(dt * d.slow, self.mood, ratio=(q.mote_ratio if q is not None else 1.0))
         if self.env is Env.SEA and getattr(self, "_base_mood", None) is not None:
             flash, l_seed, l_id = sea_lightning_state(self.app.time)
             if flash > 0.005:
@@ -716,6 +707,7 @@ class DuelScene(Scene):
             env_ambience.set_env(Env.LAVA, 0.34)
             self._emit_lava_fire_particles(dt * d.slow)
             if getattr(self, "_lava_bubbles", None) is not None:
+                self._lava_bubbles.quality_tier = q_tier
                 self._lava_bubbles.update(dt * d.slow, self.sim.vfx)
         else:
             env_ambience.set_env(Env.SKY, 0.32)
@@ -874,16 +866,16 @@ class DuelScene(Scene):
             return 1.0
         if d.phase == "connecting":
             return 0.0
-        return min(1.0, d.phase_t / 1.85)
+        return min(1.0, d.phase_t / 2.55)
 
     def _intro_backdrop_fade(self) -> float:
-        """Smoothly materialize the arena backdrop & sky elements as the dive enters the arena."""
+        """Smoothly materialize the arena backdrop & sky elements as Stage 1 descends from the sky handoff."""
         d = self.driver
         if self._intro_skip or d.phase not in ("connecting", "countdown"):
             return 1.0
         if d.phase == "connecting":
             return 0.0
-        u = max(0.0, min(1.0, (d.phase_t - 0.04) / 0.55))
+        u = max(0.0, min(1.0, (d.phase_t - 0.08) / 0.80))
         return u * u * (3.0 - 2.0 * u)
 
     def _apply_intro_camera(self) -> None:
@@ -897,48 +889,51 @@ class DuelScene(Scene):
         yaw_sign = 1.0 if self.sim.setup.local_side is Side.RED else -1.0
         local_x = self.sim.local.position[0]
 
+        # Mid-stage wide quarter-side showcase: follows the pieces down onto the field
+        # and frames both fighters from the side-front while their bodies construct.
+        show_pos = (local_x * 0.45, 3.35, yaw_sign * 7.4)
+        show_target = (local_x * 0.25, 1.35, 0.0)
+        show_fov = 54.0
+
         tp_p = self.camera.cam.position
         tp_t = self.camera.cam.target
         tp_fov = float(self.camera.cam.fovy)
 
-        # Single continuous C2 cubic Bezier swoop (no mid-air stops or robotic segments!):
-        # Launches fast from the sky handoff, whips around the arena flank to showcase both
-        # fighters materializing, and glides smoothly behind the local fighter's shoulder.
-        inv = 1.0 - u
-        # Smooth cinematic speed curve: snappy energetic entry, silky eased lock-in
-        s = 1.0 - (inv * inv * inv) * (1.0 + 1.8 * u * inv)
-        s = max(0.0, min(1.0, s))
-        om = 1.0 - s
-        b0 = om * om * om
-        b1 = 3.0 * om * om * s
-        b2 = 3.0 * om * s * s
-        b3 = s * s * s
-
-        p0 = hf["cam_pos"]
-        p1 = (local_x * 0.28 + yaw_sign * 2.2, 5.4, yaw_sign * 10.2)
-        p2 = (local_x * 1.18, 2.25, yaw_sign * 4.6)
-        p3 = (tp_p.x, tp_p.y, tp_p.z)
-        pos = tuple(b0 * p0[i] + b1 * p1[i] + b2 * p2[i] + b3 * p3[i] for i in range(3))
-
-        # Target tracks descending pieces smoothly into arena center and onto combat aim target
-        drop_k = min(1.0, t_intro / 0.72)
-        drop_e = 1.0 - (1.0 - drop_k) ** 2.4
-        piece_y = 14.0 + (1.15 - 14.0) * drop_e
-        st = hf["cam_target"]
-        t0 = (st[0], piece_y, st[2])
-        t1 = (local_x * 0.20, 2.2, 0.0)
-        t2 = (local_x * 0.42, 1.45, 0.0)
-        t3 = (tp_t.x, tp_t.y, tp_t.z)
-        tgt = tuple(b0 * t0[i] + b1 * t1[i] + b2 * t2[i] + b3 * t3[i] for i in range(3))
-
-        # Dynamic cinematic FOV breath + subtle Dutch bank roll into the orbital whip
-        base_fov = hf["fovy"] + (tp_fov - hf["fovy"]) * s
-        fov = base_fov + 6.5 * math.sin(s * math.pi)
-        bank_rad = math.radians(4.8) * math.sin(s * math.pi) * (1.0 - s) * yaw_sign
-        fwd = norm((tgt[0] - pos[0], tgt[1] - pos[1], tgt[2] - pos[2]))
-        right = norm((-fwd[2], 0.0, fwd[0]))
-        cb, sb = math.cos(bank_rad), math.sin(bank_rad)
-        self.camera.cam.up = rl.Vector3(right[0] * sb, cb, right[2] * sb)
+        if t_intro < 0.95:
+            # Stage 1 (0.00s -> 0.95s): follow the two falling discs down onto the arena.
+            k = min(1.0, t_intro / 0.95)
+            e = k * k * (3.0 - 2.0 * k)
+            sp, st = hf["cam_pos"], hf["cam_target"]
+            pos = tuple(sp[i] + (show_pos[i] - sp[i]) * e for i in range(3))
+            # Track the actual falling piece height so both discs stay centered in frame.
+            drop_e = min(1.0, t_intro / 0.95)
+            drop_e = drop_e * drop_e * (3.0 - 2.0 * drop_e)
+            piece_y = 14.0 + (1.0 - 14.0) * drop_e
+            tgt = (
+                st[0] + (show_target[0] - st[0]) * e,
+                piece_y + (show_target[1] - piece_y) * (e * 0.65),
+                st[2] + (show_target[2] - st[2]) * e,
+            )
+            fov = hf["fovy"] + (show_fov - hf["fovy"]) * e
+        elif t_intro < 1.55:
+            # Stage 2 (0.95s -> 1.55s): gently orbit across the side-front to watch construction.
+            k = (t_intro - 0.95) / 0.60
+            e = k * k * (3.0 - 2.0 * k)
+            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
+            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
+            pos = tuple(show_pos[i] + (orbit_pos[i] - show_pos[i]) * e for i in range(3))
+            tgt = tuple(show_target[i] + (orbit_tgt[i] - show_target[i]) * e for i in range(3))
+            fov = show_fov + 1.5 * e
+        else:
+            # Stage 3 (1.55s -> 2.55s): swing behind the local fighter's shoulder.
+            k = min(1.0, (t_intro - 1.55) / 1.00)
+            e = k * k * (3.0 - 2.0 * k)
+            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
+            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
+            ep, etg = (tp_p.x, tp_p.y, tp_p.z), (tp_t.x, tp_t.y, tp_t.z)
+            pos = tuple(orbit_pos[i] + (ep[i] - orbit_pos[i]) * e for i in range(3))
+            tgt = tuple(orbit_tgt[i] + (etg[i] - orbit_tgt[i]) * e for i in range(3))
+            fov = (show_fov + 1.5) + (tp_fov - (show_fov + 1.5)) * e
 
         self.camera.cam.position = rl.Vector3(*pos)
         self.camera.cam.target = rl.Vector3(*tgt)
@@ -956,18 +951,18 @@ class DuelScene(Scene):
             self._materialized = True
             return
         t_mat = 0.0 if d.phase == "connecting" else d.phase_t
-        if t_mat >= 0.60 and not self._intro_burst:
+        if t_mat >= 0.85 and not self._intro_burst:
             self._intro_burst = True
             for s, f in self.sim.fighters.items():
                 col = (255, 42, 75) if s is Side.RED else (0, 229, 255)
                 self.vfx.materialize(f.position, col)
-        if t_mat < 0.55:
+        if t_mat < 0.80:
             sh, wa = 1.0, 0.0
-        elif t_mat < 1.65:
-            m = (t_mat - 0.55) / 1.10
+        elif t_mat < 2.20:
+            m = (t_mat - 0.80) / 1.40
             sm = m * m * (3.0 - 2.0 * m)
             sh = 1.0 - sm
-            wm = max(0.0, min(1.0, (m - 0.25) / 0.75))
+            wm = max(0.0, min(1.0, (m - 0.30) / 0.70))
             wa = wm * wm * (3.0 - 2.0 * wm)
         else:
             sh, wa = 0.0, 1.0
@@ -981,11 +976,11 @@ class DuelScene(Scene):
         if self._intro_skip or self.driver.phase not in ("connecting", "countdown"):
             return
         t_piece = 0.0 if self.driver.phase == "connecting" else self.driver.phase_t
-        if t_piece >= 1.05:
+        if t_piece >= 1.32:
             return
-        drop_k = min(1.0, t_piece / 0.72)
-        e = 1.0 - (1.0 - drop_k) ** 2.4
-        dissolve_k = max(0.0, (t_piece - 0.52) / 0.50)
+        drop_k = min(1.0, t_piece / 0.95)
+        e = drop_k * drop_k * (3.0 - 2.0 * drop_k)
+        dissolve_k = max(0.0, (t_piece - 0.72) / 0.60)
         alpha = 1.0 if dissolve_k <= 0.0 else max(0.0, 1.0 - dissolve_k)
         yaw = self._intro_yaw()
         hf = layout.handoff_frame((0.0, 14.0, 0.0), yaw)
@@ -1159,16 +1154,21 @@ class DuelScene(Scene):
 
     def _emit_lava_fire_particles(self, dt: float) -> None:
         """Spawn realistic rising fire embers, licking wisps, and heat smoke from lava braziers & pits."""
-        if dt <= 0.0 or len(self.sim.vfx.particles) >= 760:
+        q_tier = max(0, min(3, int(getattr(self.app.assets, "quality_tier", 2))))
+        q_scale = (0.35, 0.65, 0.90, 1.00)[q_tier]
+        p_cap = int(760 * q_scale)
+        if dt <= 0.0 or len(self.sim.vfx.particles) >= p_cap:
             return
-        from ..render.atmosphere import get_arena_lights
-        l_pos, _l_col = get_arena_lights(self.env, self.sim.state.arena, self.app.time)
+        l_pos, _l_col = getattr(self, "_frame_arena_lights", None) or get_arena_lights(
+            self.env, self.sim.state.arena, self.app.time
+        )
         vfx = self.sim.vfx
+        dt_q = dt * q_scale
         for lx, ly, lz, _rad in l_pos:
             # Skip non-fire low glow markers if any, or emit warm rising embers from braziers/pyres/censers
             if ly < 1.2:
                 continue
-            if random.random() < dt * 7.5:
+            if random.random() < dt_q * 7.5:
                 pos = (lx + random.uniform(-0.24, 0.24), ly - random.uniform(0.05, 0.35), lz + random.uniform(-0.24, 0.24))
                 vel = (random.uniform(-0.35, 0.35), random.uniform(1.4, 2.8), random.uniform(-0.35, 0.35))
                 life = random.uniform(0.55, 1.15)
@@ -1176,7 +1176,7 @@ class DuelScene(Scene):
                     Particle(pos, vel, life, life, random.uniform(0.022, 0.048),
                              (255, random.randint(120, 215), 34), "ember", grow=-0.015, gravity=-0.25)
                 )
-            if random.random() < dt * 4.5:
+            if random.random() < dt_q * 4.5:
                 pos = (lx + random.uniform(-0.18, 0.18), ly - 0.15, lz + random.uniform(-0.18, 0.18))
                 vel = (random.uniform(-0.22, 0.22), random.uniform(1.1, 2.1), random.uniform(-0.22, 0.22))
                 life = random.uniform(0.32, 0.58)
@@ -1184,7 +1184,7 @@ class DuelScene(Scene):
                     Particle(pos, vel, life, life, random.uniform(0.11, 0.20),
                              (255, random.randint(85, 145), 18), "wisp", grow=0.14, gravity=-0.55)
                 )
-            if random.random() < dt * 1.8:
+            if random.random() < dt_q * 1.8:
                 pos = (lx + random.uniform(-0.20, 0.20), ly + 0.35, lz + random.uniform(-0.20, 0.20))
                 vel = (random.uniform(-0.25, 0.25), random.uniform(0.9, 1.6), random.uniform(-0.25, 0.25))
                 life = random.uniform(0.95, 1.65)
@@ -1192,36 +1192,15 @@ class DuelScene(Scene):
                     Particle(pos, vel, life, life, random.uniform(0.22, 0.38),
                              (52, 34, 28), "smoke", grow=0.28, gravity=-0.20)
                 )
-        lava_sites = getattr(self, "_lava_hazard_sites", ())
-        if lava_sites:
-            has_bubbles = getattr(self, "_lava_bubbles", None) is not None
-            for px, py, pz in lava_sites:
-                if random.random() < dt * 4.0:
-                    pos = (px + random.uniform(-1.35, 1.35), py + 0.08, pz + random.uniform(-1.35, 1.35))
-                    vel = (random.uniform(-0.25, 0.25), random.uniform(0.9, 2.0), random.uniform(-0.25, 0.25))
-                    life = random.uniform(0.70, 1.35)
-                    vfx.particles.append(
-                        Particle(pos, vel, life, life, random.uniform(0.024, 0.052),
-                                 (255, random.randint(85, 165), 18), "ember", grow=-0.014, gravity=-0.18)
-                    )
-                # When 3D LavaBubbleSystem is active it owns popping splatters; avoid double-spawning!
-                if not has_bubbles and random.random() < dt * 1.45:
-                    terrain = getattr(self.sim, "terrain", None)
-                    bx = px + random.uniform(-1.45, 1.45)
-                    bz = pz + random.uniform(-1.45, 1.45)
-                    if terrain is not None and terrain.lava_level(bx, bz) is not None:
-                        for _ in range(random.randint(3, 6)):
-                            ang = random.uniform(0.0, 2.0 * math.pi)
-                            horiz = random.uniform(0.25, 1.15)
-                            vy = random.uniform(2.5, 4.9)
-                            life = random.uniform(0.45, 0.85)
-                            col = (255, random.randint(52, 135), random.randint(10, 28))
-                            vfx.particles.append(
-                                Particle((bx, py + 0.05, bz),
-                                         (math.cos(ang) * horiz, vy, math.sin(ang) * horiz),
-                                         life, life, random.uniform(0.038, 0.075),
-                                         col, "ember", grow=-0.032, gravity=11.5)
-                            )
+        for px, py, pz in getattr(self, "_lava_hazard_sites", ()):
+            if random.random() < dt_q * 4.0:
+                pos = (px + random.uniform(-1.35, 1.35), py + 0.08, pz + random.uniform(-1.35, 1.35))
+                vel = (random.uniform(-0.25, 0.25), random.uniform(0.9, 2.0), random.uniform(-0.25, 0.25))
+                life = random.uniform(0.70, 1.35)
+                vfx.particles.append(
+                    Particle(pos, vel, life, life, random.uniform(0.024, 0.052),
+                             (255, random.randint(85, 165), 18), "ember", grow=-0.014, gravity=-0.18)
+                )
 
     def _back_emblem_progress(self) -> float:
         return back_emblem_progress(self.driver.phase, self._fight_t, self._intro_skip)
@@ -1307,42 +1286,13 @@ class DuelScene(Scene):
         if pt_rig is not None:
             pt_rig.configure(al_pos)
             if pt_rig.count > 0:
-                pt_scene_key = (id(self.arena), len(self.sim.terrain.boxes))
+                pt_scene_key = (id(self.arena), self.sim.terrain.version)
                 if pt_rig.needs_bake(pt_scene_key):
                     arena = self.arena
                     pt_rig.shadow_pass(lambda: arena.draw_depth(a), scene_key=pt_scene_key)
-        # Gale refraction (Horse) samples the finished scene: render it offscreen first.
-        self._use_rt = self.vfx.has_gale()
-        if self._use_rt:
-            rt = self._ensure_rt()
-            rl.begin_texture_mode(rt)
-            rl.clear_background(rl.Color(*config.VOID_BG))
-            self._render()
-            rl.end_texture_mode()
 
     def draw_world(self) -> None:
-        if self._use_rt:
-            rt = self._rt
-            w, h = rt.texture.width, rt.texture.height
-            rl.draw_texture_rec(rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
-            self.vfx.draw_gale(rt.texture, self.camera.cam, w, h)
-        else:
-            self._render()
-
-    def _ensure_rt(self):
-        w, h = rl.get_screen_width(), rl.get_screen_height()
-        if not getattr(self, "_own_combat", True) and hasattr(self.combat, "get_refraction_rt"):
-            self._rt = self.combat.get_refraction_rt(w, h)
-            self._rt_size = (w, h)
-            self._owns_rt = False
-            return self._rt
-        if self._rt is None or self._rt_size != (w, h):
-            if self._rt is not None and getattr(self, "_owns_rt", True):
-                rl.unload_render_texture(self._rt)
-            self._rt = rl.load_render_texture(w, h)
-            self._rt_size = (w, h)
-            self._owns_rt = True
-        return self._rt
+        self._render()
 
     def _render(self) -> None:
         """Cinematic 3D Sky -> Colossal World Backdrop -> Arena PBR -> Fighters -> Water/Clouds -> VFX."""
@@ -1369,11 +1319,16 @@ class DuelScene(Scene):
         progs = [a.wood, a.water, a.arena_water, a.sky_clouds, a.lava]
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
             progs.append(a.arena_pbr)
+        q = getattr(self.app, "quality_preset", None)
+        q_tier = q.tier if q is not None else 2
+        hdr_flag = 1 if getattr(a, "hdr_mode", False) else 0
         rain_str = 1.0 if self.env is Env.SEA else 0.0
         lightning = float(getattr(mood, "lightning_flash", 0.0)) if mood is not None else 0.0
         for prog in progs:
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
+            prog.set_int("u_quality", q_tier)
+            prog.set_int("u_hdrMode", hdr_flag)
         a.water.set_float("u_rainStrength", rain_str)
         a.water.set_float("u_lightning", lightning)
         a.arena_water.set_float("u_rainStrength", rain_str)
@@ -1385,7 +1340,6 @@ class DuelScene(Scene):
             a.arena_pbr.set_vec("u_fogColor", mood.fog_color)
             a.arena_pbr.set_vec("u_fogSunColor", mood.fog_sun_color)
             a.arena_pbr.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
-            a.arena_pbr.set_int("u_hdrMode", 1 if getattr(a, "hdr_mode", False) else 0)
             a.arena_pbr.set_float("u_time", t)
             a.arena_pbr.set_float("u_rainStrength", rain_str)
             a.arena_pbr.set_float("u_lightning", lightning)
@@ -1410,8 +1364,6 @@ class DuelScene(Scene):
         self.combat.apply_frame(view_pos, t, self.flash, gels=gels, emitters=emitters)
 
         # Upload physical arena light fixtures (streetlamps, hanging lanterns, fire braziers) + shadows
-        q = getattr(self.app, "quality_preset", None)
-        q_tier = q.tier if q is not None else 2
         max_ar_l = q.max_arena_lights if q is not None else 14
         max_ch_l = q.max_char_lights if q is not None else 6
         al_pos, al_col = getattr(self, "_frame_arena_lights", None) or get_arena_lights(self.env, self.sim.state.arena, t)
@@ -1473,8 +1425,6 @@ class DuelScene(Scene):
         light.bind()
         if pt_rig is not None and pt_rig.count > 0:
             pt_rig.bind()
-        from ..render.characters import bind_armor_env
-        bind_armor_env(a, mood, self.combat)        # silver armour reflects this arena's real sky
         if mood is not None and getattr(self, "backdrop_bundle", None) is not None:
             draw_colossal_backdrop(a, self.backdrop_bundle, mood, view_pos, t, fade=backdrop_fade)
         self.arena.draw_opaque(a, t=t)
@@ -1505,8 +1455,8 @@ class DuelScene(Scene):
             draw_sky_pillar_beams(a, t, fade=backdrop_fade)
         self.skill.draw_transparent(self.sim.engine, self.sim.state, list(self.sim.fighters.values()), t)
         rl.rl_disable_depth_mask()
-        if al_pos:
-            draw_arena_light_halos(self.camera.cam, a.puff_tex, al_pos, al_col, fade=backdrop_fade)
+        if ar_pos:
+            draw_arena_light_halos(self.camera.cam, a.puff_tex, ar_pos, ar_col, fade=backdrop_fade)
         if getattr(self, "motes", None) is not None and mood is not None:
             self.motes.draw(self.camera.cam, a.puff_tex, mood, ratio=(q.mote_ratio if q is not None else 1.0))
         self.vfx.draw_ghosts()
@@ -1543,6 +1493,7 @@ class DuelScene(Scene):
             self.back_emblems.draw(
                 self.sim.state, visible_fighters, t, emblem_form, view_pos=view_pos, flash=emblem_flash,
                 piece_style=getattr(self.app.assets, "piece_style", "text"),
+                quality_tier=q_tier, hdr_mode=bool(getattr(a, "hdr_mode", False)),
             )
         if self.show_hitboxes:
             self._draw_hitboxes()
@@ -1570,11 +1521,10 @@ class DuelScene(Scene):
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
                    "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems(),
                    "intro_skip": self._intro_skip, "letterbox": self._letterbox_t,
-                   "piece_style": getattr(self.app.assets, "piece_style", "text")}
+                   "piece_style": getattr(self.app.assets, "piece_style", "text"),
+                   "quality_tier": int(getattr(self.app.assets, "quality_tier", 2))}
         me = self.sim.local
-        from ..combat.fighter import CHARGE_MAX
-        from . import data as _bdata
-        cmax = _bdata.BOW_ULT_CHARGE if me.ult_left > 0.0 else CHARGE_MAX
+        cmax = data.BOW_ULT_CHARGE if me.ult_left > 0.0 else CHARGE_MAX
         foe = self.sim.remote
         on_tgt = (d.phase == "fight" and foe.state != State.DEATH
                   and crosshair_hits_target(self.camera, foe.rig.hurt_spheres()))
@@ -1587,7 +1537,6 @@ class DuelScene(Scene):
         overlay.update(charge=min(1.0, me.charge / max(1e-3, cmax)) if me.state == State.AIM else 0.0,
                        aiming=me.state == State.AIM, on_target=on_tgt,
                        targeting=me.state == State.ULT_TARGET, target_left=me.timer,
-                       counter=me.counter_buff_t,
                        stun=me.stun_t if me.state == State.STUN else 0.0, burn=me.burn_t, buff=me.buff_t,
                        ult_ready=ult_ready, ult_ready_t=self._ult_ready_t,
                        camera=self.camera.cam, lock_pos=lock_pos)

@@ -28,8 +28,6 @@ BARRIER_CJK = "立入禁止"
 _WIN = os.environ.get("WINDIR", "C:/Windows")
 _FONTS = os.path.join(_WIN, "Fonts")
 
-TITLE_CANDIDATES = []
-
 BODY_CANDIDATES = [
     os.path.join(config.FONT_DIR, "NotoSans-Medium.ttf"),
     os.path.join(config.FONT_DIR, "NotoSans-Regular.ttf"),

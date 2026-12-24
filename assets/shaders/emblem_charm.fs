@@ -13,6 +13,7 @@ uniform float u_wobble;        // 1.0 = candlelight flame waver (fighters), 0.0 
 uniform vec3 u_coreColor;
 uniform vec3 u_glowColor;
 uniform vec3 u_accentColor;
+uniform int u_quality;
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -27,9 +28,11 @@ float noise(vec2 p) {
 }
 
 float fbm(vec2 p) {
+    int oct = (u_quality > 0) ? 3 : 2;
     float v = 0.0;
     float a = 0.5;
     for (int i = 0; i < 3; ++i) {
+        if (i >= oct) break;
         v += a * noise(p);
         p *= 2.04;
         a *= 0.5;
@@ -59,17 +62,19 @@ void main() {
 
     float core = sampleGlyph(uv);
 
-    // Dual-ring radial aura for a soft, borderless talisman glow.
+    // Dual-ring radial aura for a soft, borderless talisman glow (4 taps on LOW/MED, 8 on HIGH/ULTRA).
     float auraInner = 0.0;
     float auraOuter = 0.0;
-    for (int i = 0; i < 8; ++i) {
+    int auraStep = (u_quality >= 2) ? 1 : 2;
+    float auraNorm = (u_quality >= 2) ? 0.125 : 0.25;
+    for (int i = 0; i < 8; i += auraStep) {
         float ang = float(i) * 0.78539816 + t * 0.35;
         vec2 dir = vec2(cos(ang), sin(ang));
         auraInner += sampleGlyph(uv + dir * 0.022);
         auraOuter += sampleGlyph(uv + dir * 0.052 + vec2(0.0, -0.010));
     }
-    auraInner /= 8.0;
-    auraOuter /= 8.0;
+    auraInner *= auraNorm;
+    auraOuter *= auraNorm;
 
     // Subtle rising flame wisps & candlelight brightness flicker.
     float wisp = fbm(vec2(uv.x * 6.5, uv.y * 6.5 - t * 2.7));

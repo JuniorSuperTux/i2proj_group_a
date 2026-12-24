@@ -63,18 +63,6 @@ NAMES: dict[Kind, str] = {
     Kind.QUEEN: "Dragon",          # 龍: the promoted Soldier (30)
 }
 
-# Rough material value, used for UI (captured tally) and tie-breaking only.
-VALUES: dict[Kind, int] = {
-    Kind.GENERAL: 1000,
-    Kind.ADVISOR: 2,
-    Kind.ELEPHANT: 2,
-    Kind.HORSE: 4,
-    Kind.CHARIOT: 9,
-    Kind.CANNON: 4,
-    Kind.SOLDIER: 1,
-    Kind.QUEEN: 12,
-}
-
 
 @dataclass(frozen=True, slots=True)
 class Piece:

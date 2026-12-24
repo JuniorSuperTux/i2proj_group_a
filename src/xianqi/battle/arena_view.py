@@ -42,7 +42,6 @@ WOOD_TILING = 4.0           # wood grain repeats across the 32 m slab
 PPU = 64.0                  # inlay texture pixels per metre
 
 TEAM_RING = {Side.RED: (255, 42, 75), Side.BLACK: (0, 229, 255)}
-JADE = (32, 220, 130)
 
 WATER_STYLES = {
     "Trans_Hydro_Pool": {"color": (0.06, 0.54, 0.78), "alpha": 0.56, "fade": (90.0, 100.0), "full": False},
@@ -443,9 +442,68 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
         glow_sh=getattr(assets, "glow_trans", None),
         lava_sh=getattr(assets, "lava_pit", None),
     )
+    bundle["tex_keys"] = frozenset(k for k in cpu_data.get("mat_albedo_keys", ()) if k is not None)
     if bundle_cache is not None:
         bundle_cache[key] = bundle
     return bundle
+
+
+def unload_env_arena_resources(
+    assets,
+    env_val: str,
+    keep_arena_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+    keep_backdrop_keys: set | frozenset = frozenset(),
+    keep_light_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+) -> None:
+    """Release arena models, backdrops, lights, and unreferenced textures for a preview-only environment."""
+    bundle_cache = getattr(assets, "_arena_bundles", None)
+    if bundle_cache:
+        drop_keys = [k for k in list(bundle_cache) if k[1] == env_val and k not in keep_arena_keys]
+        for k in drop_keys:
+            bundle = bundle_cache.pop(k)
+            m = bundle["model"]
+            for idx, orig_sh in bundle.get("orig_shaders", ()):
+                m.materials[idx].shader = orig_sh
+            for i in range(m.materialCount):
+                for mslot in (
+                    rl.MATERIAL_MAP_ALBEDO,
+                    rl.MATERIAL_MAP_METALNESS,
+                    rl.MATERIAL_MAP_NORMAL,
+                    rl.MATERIAL_MAP_EMISSION,
+                ):
+                    if m.materials[i].maps[mslot].texture.id > 1:
+                        m.materials[i].maps[mslot].texture.id = 0
+            C.UnloadModel(m)
+        if drop_keys:
+            tex_cache = getattr(assets, "_arena_textures", None)
+            if tex_cache:
+                still_used: set[str] = set()
+                for b in bundle_cache.values():
+                    still_used.update(b.get("tex_keys", ()))
+                # Only drop textures when every remaining bundle tracks its tex_keys cleanly
+                if all("tex_keys" in b for b in bundle_cache.values()):
+                    for tk in [t for t in list(tex_cache) if t not in still_used]:
+                        C.UnloadTexture(tex_cache.pop(tk))
+
+    bd_cache = getattr(assets, "_backdrop_bundles", None)
+    if bd_cache:
+        for k in [k for k in list(bd_cache) if isinstance(k, tuple) and len(k) == 2 and k[0] != "board" and k[1] == env_val and k not in keep_backdrop_keys]:
+            bdl = bd_cache.pop(k)
+            for part_key in ("static", "rot"):
+                bm = bdl.get(part_key)
+                if bm is not None:
+                    for idx, orig_sh in bm.get("orig_shaders", ()):
+                        bm["model"].materials[idx].shader = orig_sh
+                    C.UnloadModel(bm["model"])
+
+    lt_cache = getattr(assets, "_arena_light_models", None)
+    if lt_cache:
+        for k in [k for k in list(lt_cache) if isinstance(k, tuple) and len(k) == 2 and k[1] == env_val and k not in keep_light_keys]:
+            part = lt_cache.pop(k)
+            if part is not None:
+                for idx, orig_sh in part.get("orig_shaders", ()):
+                    part["model"].materials[idx].shader = orig_sh
+                C.UnloadModel(part["model"])
 
 
 def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
@@ -484,14 +542,6 @@ def load_arena_bundle(assets, slug: str, env_val: str) -> dict | None:
     if cpu_data is None:
         return None
     return finalize_arena_model(assets, cpu_data)
-
-
-def preload_arena(assets, env: Env | str, arena: Arena | str) -> None:
-    """Preload a single arena GLB into RenderAssets._arena_bundles."""
-    e = Env.parse(env)
-    a = Arena(arena) if isinstance(arena, str) else arena
-    slug = "scarred_land" if a is Arena.BATTLE_SCARRED_LAND else a.value
-    load_arena_bundle(assets, slug, e.value)
 
 
 class ArenaView:
@@ -534,7 +584,7 @@ class ArenaView:
                 if self._owns_custom_model:
                     self._swapped_shaders = list(bundle["orig_shaders"])
 
-        self.barrier_band = BarrierHoloBand(fonts, profile=barrier_profile, color=barrier_color)
+        self.barrier_band = BarrierHoloBand(fonts, profile=barrier_profile, color=barrier_color, assets=assets)
 
         self.meshes = []
         self.walls = []
@@ -554,8 +604,6 @@ class ArenaView:
             build_box(d, x0, x1, -HALF, HALF, -THICKNESS, 0.0, config.PLATEAU_BEVEL, uv_rect=rect)
             self.meshes.append((d.upload(), side))
         self.inlay = self._markings(fonts, title, left_side, glyphs)
-        self.walls = []                       # (GpuMesh, side) for terrain walls / pillars (19.2)
-        self.materials = {}
         for _mesh, side in self.meshes:
             wood = "plateau_red" if side is Side.RED else "plateau_black"
             m = rl.load_material_default()
@@ -564,7 +612,6 @@ class ArenaView:
             m.maps[rl.MATERIAL_MAP_METALNESS].texture = self.inlay
             m.maps[rl.MATERIAL_MAP_NORMAL].texture = assets.wood_nrm[wood]
             self.materials[side] = m
-        self.wall_mat = {}
         for _mesh, side in self.meshes:          # walls: same wood, without the floor inlay
             wood = "plateau_red" if side is Side.RED else "plateau_black"
             m = rl.load_material_default()
@@ -669,6 +716,7 @@ class ArenaView:
                 lava_sh.set_float("u_time", t)
                 lava_sh.set_vec("u_viewPos", assets.cam_view_pos)
                 lava_sh.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
+                lava_sh.set_int("u_quality", int(getattr(assets, "quality_tier", 2)))
             glow_sh = getattr(assets, "glow_trans", None)
             glow_props = getattr(self, "_glow_props", {})
             use_glow = glow_sh is not None and glow_sh.valid and bool(glow_props)
@@ -708,9 +756,6 @@ class ArenaView:
                             pbr_sh.set_float("u_roughness", 0.68)
                             pbr_sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
                 C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
-            assets.wood.set_vec("u_uvScale", (1.0, 1.0))
-            for mesh, side in self.walls:
-                mesh.draw(self.wall_mat[side], rl.matrix_identity())
             return
         assets.wood.set_vec("u_uvScale", (WOOD_TILING, WOOD_TILING))
         for mesh, side in self.meshes:
@@ -721,14 +766,18 @@ class ArenaView:
 
     def draw_transparent(self, assets, state: BattleState | None = None, water=None, t: float = 0.0) -> None:
         """Draw translucent custom arena elements (water, jellyfish, orrery sun, rings, barrier)."""
+        q_tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
         if self.custom_model is not None and self._trans_meshes:
             aw = getattr(assets, "arena_water", None)
             if self._water_style is not None and aw is not None and aw.valid:
                 aw.set_vec("u_waterColor", self._water_style["color"])
                 aw.set_float("u_waterAlpha", self._water_style["alpha"])
                 aw.set_vec("u_fadeRange", self._water_style["fade"])
+                aw.set_int("u_quality", q_tier)
+                aw.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
                 if water is not None:
-                    wa, wb = water.shader_payload()
+                    max_w = (8, 14, 24, 24)[q_tier]
+                    wa, wb = water.shader_payload(max_waves=max_w)
                     aw.set_float("u_time", water.time)
                     aw.set_int("u_waveCount", len(wa))
                     if wa:
@@ -769,9 +818,10 @@ class ArenaView:
                 C.DrawMesh(self.custom_model.meshes[i], self.custom_model.materials[m_idx], xform)
             rl.rl_enable_backface_culling()
             rl.end_blend_mode()
+            rl.rl_enable_depth_mask()
 
         if getattr(self, "barrier_band", None) is not None:
-            self.barrier_band.draw(t, hdr_mode=bool(getattr(assets, "hdr_mode", False)))
+            self.barrier_band.draw(t, hdr_mode=bool(getattr(assets, "hdr_mode", False)), quality_tier=q_tier)
 
     def unload(self) -> None:
         if getattr(self, "barrier_band", None) is not None:

@@ -1,12 +1,24 @@
-"""FIGHTERS screen (Layout B: Left Vertical 8-Fighter Roster Rail + Hero 3D Stage).
+"""FIGHTERS screen — Two-page sliding fighter dossier per piece.
 
-Dedicated fighter browser split out from Rules. Pick any of the 8 pieces in one
-click to view its live 3D skill simulation ([LMB] / [E] / [Q]), clean stat bars,
-and interactive CHAOS / STANDARD movement diagram.
+Page 1 (Profile):
+  - Left 8-fighter roster rail (Chinese + icon medallions) & BACK button
+  - Center open Genshin-style seamless 3D character showcase (overhead lighting,
+    transparent shadow-catcher ground, drag-to-orbit, REPLAY fading in only after
+    Anim_Intro finishes, RED/BLACK toggle) with 2x2 stats panel neatly below
+  - Right full-height panel dedicated entirely to CHAOS / STANDARD movement boards
+    (CHAOS ONLY for Dragon)
+  - Right-edge animated arrow button (>>) sliding smoothly to Page 2
+
+Page 2 (Combat Skills):
+  - Left-edge animated arrow button (<<) sliding smoothly back to Page 1
+  - Top fighter banner (name, Chinese + icon medallions, weapon, BACK button)
+  - Three simultaneous live 3D attack lanes ([LMB] BASIC | [E] SPECIAL | [Q] ULTIMATE)
+    running side-by-side with dummy HP gauges, damage pops, metrics, and descriptions
 """
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import pyray as rl
@@ -15,27 +27,26 @@ from .. import config
 from ..battle import data
 from ..combat.fighter import State
 from ..core.tween import damp
-from ..game import Board, Kind, Piece, rules as game_rules
+from ..game import Board, Kind, Piece, Side, rules as game_rules
 from ..game.kits import KITS
 from ..game.pieces import GLYPHS, NAMES
 from ..render.characters import CombatAssets
 from ..ui.miniboard import board_height, draw_mini_board
-from ..ui.skill_showcase import SHOWCASE_META, WAIT_AFTER_ROUND, ShowcaseManager
+from ..ui.skill_showcase import SHOWCASE_META, CharacterProfileShowcase, ShowcaseManager
 from ..ui.widgets import (
     INLAY_BRASS,
     C,
     TextButton,
     _ui_sfx,
+    blit_preview_rt,
     draw_aero_panel,
     draw_piece_disc_badge,
     ellipsize,
     fit_size,
-    get_body_font,
-    get_cjk_font,
-    get_heading_font,
     glow_line,
     glow_text,
     measure,
+    panel_roundness,
     text,
     ui_scale,
     wrap_text,
@@ -57,6 +68,7 @@ ROSTER: tuple[Kind, ...] = (
 
 SLOT_COLORS = (config.CYAN_ACCENT, config.GOLD, config.RED_ACCENT)
 SLOT_TAGS = ("[LMB] BASIC", "[E] SPECIAL", "[Q] ULTIMATE")
+SLIDE_DURATION = 0.40
 
 
 def _board(*pieces) -> Board:
@@ -90,26 +102,137 @@ def _demo_board(kind: Kind, unrestricted: bool):
     return _board((4, 5, "Q"), (6, 7, "p"), (4, 8, "P")), (4, 5)
 
 
+def _draw_overhead_light_halo(vp: rl.Rectangle, side: Side, t: float) -> None:
+    """Soft Genshin-style atmospheric overhead spotlight glow behind the 3D fighter."""
+    cx = vp.x + vp.width * 0.50
+    top_y = vp.y + vp.height * 0.14
+    mid_y = vp.y + vp.height * 0.44
+    rad_top = min(vp.width * 0.56, vp.height * 0.50)
+    rad_mid = min(vp.width * 0.62, vp.height * 0.56)
+    pulse = 0.92 + 0.08 * math.sin(t * 1.4)
+    team = config.RED_ACCENT if side is Side.RED else config.CYAN_ACCENT
+
+    rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+    # Warm overhead key beam pool descending from top-center
+    rl.draw_circle_gradient(
+        rl.Vector2(cx, top_y), rad_top,
+        C((255, 232, 185), 0.13 * pulse),
+        C((255, 232, 185), 0.0),
+    )
+    # Subtle soft team-colored atmospheric aura around torso height
+    rl.draw_circle_gradient(
+        rl.Vector2(cx, mid_y), rad_mid,
+        C(team, 0.095 * pulse),
+        C(team, 0.0),
+    )
+    rl.end_blend_mode()
+
+
+def _draw_edge_arrow(rect: rl.Rectangle, direction: int, hover: float, sc: float,
+                     font: rl.Font, t: float, label: str = "") -> None:
+    """Animated wood-glass edge arrow button with rhythmic gliding double-chevron wave."""
+    pulse = 0.5 - 0.5 * math.cos(t * 3.8)
+    accent = config.CYAN_ACCENT if hover > 0.25 else config.GOLD
+    draw_aero_panel(
+        rect,
+        alpha=0.92,
+        accent=accent,
+        tint="aqua" if hover > 0.2 else "wood",
+        radius_px=12.0 * sc,
+        glow=min(1.0, 0.32 + 0.22 * pulse + 0.46 * hover),
+    )
+
+    # Subtle animated accent strip along the leading edge of the arrow plate
+    strip_w = max(2.5, 3.2 * sc)
+    strip_x = (rect.x + rect.width - strip_w - 2.0 * sc) if direction > 0 else (rect.x + 2.0 * sc)
+    strip_h = rect.height * (0.42 + 0.14 * pulse + 0.16 * hover)
+    strip_y = rect.y + (rect.height - strip_h) * 0.5
+    rl.draw_rectangle_rounded(
+        rl.Rectangle(strip_x, strip_y, strip_w, strip_h),
+        1.0, 4, C(accent, 0.45 + 0.45 * max(pulse, hover)),
+    )
+
+    # Rhythmic forward-gliding chevron + cascading trailing wave chevron
+    glide = (pulse ** 1.35) * (4.6 * sc) + hover * (3.2 * sc)
+    base_cx = rect.x + rect.width * 0.5
+    cy = rect.y + rect.height * (0.44 if label else 0.50)
+    aw = min(rect.width * 0.27, 12.0 * sc)
+    ah = min(rect.height * 0.14, 21.0 * sc)
+    thick = max(2.6, 3.6 * sc)
+
+    # 1. Cascading motion-wave chevron sweeping outward in `direction`
+    wave_p = (t * 1.20) % 1.0
+    wave_a = math.sin(wave_p * math.pi) * (0.58 + 0.32 * hover)
+    wave_shift = direction * ((-8.5 + wave_p * 17.5) * sc)
+    wcx = base_cx + wave_shift
+    w_tip = rl.Vector2(wcx + direction * aw * 0.62, cy)
+    w_top = rl.Vector2(wcx - direction * aw * 0.62, cy - ah * 0.88)
+    w_bot = rl.Vector2(wcx - direction * aw * 0.62, cy + ah * 0.88)
+    rl.draw_line_ex(w_top, w_tip, thick * 0.85, C(config.CYAN_ACCENT, wave_a))
+    rl.draw_line_ex(w_bot, w_tip, thick * 0.85, C(config.CYAN_ACCENT, wave_a))
+
+    # 2. Primary gliding chevron with warm/cyan bloom
+    cx = base_cx + direction * glide
+    tip = rl.Vector2(cx + direction * aw * 0.65, cy)
+    top = rl.Vector2(cx - direction * aw * 0.65, cy - ah)
+    bot = rl.Vector2(cx - direction * aw * 0.65, cy + ah)
+    glow_col = C(config.CYAN_ACCENT if hover > 0.25 else config.GOLD, 0.35 + 0.25 * pulse + 0.30 * hover)
+    core_col = C(config.TEXT if hover > 0.20 else config.GOLD, 0.98)
+    for w_mul, col in ((2.4, glow_col), (1.0, core_col)):
+        rl.draw_line_ex(top, tip, thick * w_mul, col)
+        rl.draw_line_ex(bot, tip, thick * w_mul, col)
+
+    if label and rect.width >= 34.0:
+        max_lw = max(24.0, rect.width - 8.0 * sc)
+        lsz = fit_size(font, label, 9.5 * sc, max_lw, 0.6)
+        if measure(font, label, lsz, 0.6).x <= max_lw + 1.0:
+            text(font, label, rect.x + rect.width * 0.5, cy + ah + 14.0 * sc, lsz,
+                 C(config.TEXT if hover > 0.25 else config.TEXT_DIM),
+                 spacing=0.6, shadow=False, align="center")
+
+
 class FightersScene(BackdropScene):
     def __init__(self, app, initial_idx: int = 0) -> None:
         super().__init__(app)
-        self.dim = 0.56
+        self.dim = 0.52
         self.idx = initial_idx % len(ROSTER)
-        self.slot = 0  # 0: basic, 1: special, 2: ult
-        self.move_chaos = True
+        self.page = 0  # 0: Profile (Genshin Stage + Stats + Boards), 1: 3 Simultaneous Attacks
+        self.preview_side: Side = Side.RED
+
+        # Smooth whole-page horizontal slide state (0.0 = Page 1, 1.0 = Page 2)
+        self.slide_pos = 0.0
+        self.slide_from = 0.0
+        self.slide_to = 0.0
+        self.slide_elapsed = SLIDE_DURATION
+
         self.roster_hover = [0.0] * len(ROSTER)
         self.roster_hot = [False] * len(ROSTER)
         self.roster_rects = [rl.Rectangle(0, 0, 0, 0) for _ in ROSTER]
-        self.slot_rects = [rl.Rectangle(0, 0, 0, 0) for _ in range(3)]
-        self.mode_rects: list[tuple[rl.Rectangle, bool]] = []
 
-        self.back_btn = TextButton("BACK", self.back, size=26, accent=config.CYAN_ACCENT, width=165)
+        self.arrow_hover = 0.0
+        self.arrow_hot = False
+        self.replay_hover = 0.0
+        self.replay_hot = False
+        self.replay_alpha = 0.0
+        self.side_hover = 0.0
+        self.side_hot = False
+        self._dragging_orbit = False
+        self._last_mouse_x = 0.0
+
+        self.back_btn_p1 = TextButton("BACK", self.back, size=26, accent=config.CYAN_ACCENT, width=165)
+        self.back_btn_p2 = TextButton("BACK", self.back, size=26, accent=config.CYAN_ACCENT, width=140)
         self.combat_assets: Optional[CombatAssets] = None
+        self.profile = CharacterProfileShowcase()
         self.showcase = ShowcaseManager()
+        self._warm_cursor = 0
 
     @property
     def current_kind(self) -> Kind:
         return ROSTER[self.idx]
+
+    @property
+    def is_sliding(self) -> bool:
+        return 0.001 < self.slide_pos < 0.999
 
     def _get_combat_assets(self) -> CombatAssets:
         if self.combat_assets is None:
@@ -120,18 +243,61 @@ class FightersScene(BackdropScene):
                 self.combat_assets.preload_all()
         return self.combat_assets
 
-    def _sync_showcase(self, reset: bool = True) -> None:
+    def _sync_active_page(self, replay_intro: bool = True, reset_lanes: bool = True,
+                          both: bool = False) -> None:
         ca = self._get_combat_assets()
-        self.showcase.ensure_kind(self.current_kind, self.app.assets, ca)
-        if reset:
-            self.showcase.reset_lane(self.slot)
+        if both or self.page == 0 or self.slide_pos < 0.999:
+            self.profile.ensure_kind(self.current_kind, self.app.assets, ca,
+                                     side=self.preview_side, replay=replay_intro)
+            if replay_intro:
+                self.replay_alpha = 0.0
+                self.replay_hover = 0.0
+                self.replay_hot = False
+        if both or self.page == 1 or self.slide_pos > 0.001:
+            self.showcase.ensure_kind(self.current_kind, self.app.assets, ca)
+            if reset_lanes:
+                for i in range(len(self.showcase.lanes)):
+                    self.showcase.reset_lane(i)
+
+    def _set_page(self, new_page: int, instant: bool = False) -> None:
+        if new_page == self.page and not instant:
+            return
+        self.page = new_page
+        self._dragging_orbit = False
+        self.arrow_hover = 0.0
+        self.arrow_hot = False
+        if instant:
+            self.slide_pos = float(new_page)
+            self.slide_from = self.slide_pos
+            self.slide_to = self.slide_pos
+            self.slide_elapsed = SLIDE_DURATION
+        else:
+            self.slide_from = self.slide_pos
+            self.slide_to = float(new_page)
+            self.slide_elapsed = 0.0
+        self._sync_active_page(
+            replay_intro=(new_page == 0),
+            reset_lanes=(new_page == 1),
+            both=not instant,
+        )
 
     def enter(self) -> None:
         super().enter()
-        self._sync_showcase(reset=True)
+        self.page = 0
+        self.slide_pos = 0.0
+        self.slide_from = 0.0
+        self.slide_to = 0.0
+        self.slide_elapsed = SLIDE_DURATION
+        self.replay_alpha = 0.0
+        self._dragging_orbit = False
+        self._warm_cursor = 0
+        if hasattr(self.app, "start_background_preload") and getattr(self.app, "preloader", None) is None:
+            self.app.start_background_preload()
+        self._sync_active_page(replay_intro=True, reset_lanes=True)
 
     def exit(self) -> None:
         super().exit()
+        self.profile.unload()
         self.showcase.unload()
         if self.combat_assets is not None and not hasattr(self.app, "get_combat_assets"):
             self.combat_assets.unload()
@@ -141,135 +307,335 @@ class FightersScene(BackdropScene):
         self.app.go_menu()
 
     def handle_escape(self) -> bool:
+        if self.page == 1:
+            _ui_sfx("menu_boom")
+            self._set_page(0)
+            return True
         _ui_sfx("menu_boom")
         self.back()
         return True
 
-    def _layout_metrics(self):
+    def _layout_page1(self, ox: float = 0.0):
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
-        # Expand all the way to the screen edges with clean outer padding
-        pad = max(14.0, 18.0 * sc)
-        frame_w = max(320.0, w - pad * 2.0)
+        pad = max(12.0, 16.0 * sc)
+        gap = max(10.0, 14.0 * sc)
         frame_h = max(320.0, h - pad * 2.0)
-        fx = pad
-        fy = pad
-        side_w = max(186.0, min(286.0 * sc, frame_w * 0.20))
-        side_rect = rl.Rectangle(fx, fy, side_w, frame_h)
-        gap = max(12.0, 16.0 * sc)
-        stage_x = side_rect.x + side_rect.width + gap
-        stage_w = max(200.0, frame_w - side_w - gap)
-        right_w = max(210.0, min(465.0 * sc, stage_w * 0.36))
-        hero_w = max(160.0, stage_w - right_w - gap)
-        hero_rect = rl.Rectangle(stage_x, fy, hero_w, frame_h)
-        right_rect = rl.Rectangle(stage_x + hero_w + gap, fy, right_w, frame_h)
 
-        head_h = 68.0 * sc
-        foot_h = 184.0 * sc
-        vp_rect = rl.Rectangle(hero_rect.x + 12 * sc, hero_rect.y + head_h,
-                               max(100.0, hero_rect.width - 24 * sc), max(160.0, hero_rect.height - head_h - foot_h))
-        return w, h, sc, side_rect, hero_rect, vp_rect, right_rect
+        # Far-right animated arrow strip -> Page 2
+        arrow_w = max(38.0, min(56.0 * sc, w * 0.055))
+        arrow_h = min(frame_h * 0.42, max(150.0, 230.0 * sc))
+        arrow_rect = rl.Rectangle(w - pad - arrow_w + ox, pad + (frame_h - arrow_h) * 0.5, arrow_w, arrow_h)
+
+        usable_w = max(300.0, (w - pad - arrow_w) - gap - pad)
+        side_w = max(168.0, min(268.0 * sc, usable_w * 0.21))
+        side_rect = rl.Rectangle(pad + ox, pad, side_w, frame_h)
+
+        rem_w = max(220.0, usable_w - side_w - gap)
+        # Right column 100% dedicated to Movement Boards
+        right_w = max(220.0, min(465.0 * sc, rem_w * 0.41))
+        center_w = max(180.0, rem_w - right_w - gap)
+        center_x = side_rect.x + side_w + gap
+        right_rect = rl.Rectangle(center_x + center_w + gap, pad, right_w, frame_h)
+
+        # Center column: floating title header -> open seamless 3D character stage -> bottom stats card
+        head_h = max(52.0, 62.0 * sc)
+        header_rect = rl.Rectangle(center_x, pad, center_w, head_h)
+
+        stats_h = max(92.0, 108.0 * sc)
+        stats_rect = rl.Rectangle(center_x, pad + frame_h - stats_h, center_w, stats_h)
+
+        vp_top = header_rect.y + head_h + 2.0 * sc
+        vp_bot = stats_rect.y - 8.0 * sc
+        vp_rect = rl.Rectangle(center_x, vp_top, center_w, max(160.0, vp_bot - vp_top))
+
+        # Floating REPLAY (appears after intro) & RED/BLACK pills neatly tucked above stats panel
+        pill_h = max(26.0, 32.0 * sc)
+        pill_y = vp_rect.y + vp_rect.height - pill_h - 6.0 * sc
+        replay_w = min(max(92.0, 118.0 * sc), vp_rect.width * 0.44)
+        replay_rect = rl.Rectangle(vp_rect.x + 8.0 * sc, pill_y, replay_w, pill_h)
+        side_btn_w = min(max(80.0, 102.0 * sc), vp_rect.width * 0.38)
+        side_btn_rect = rl.Rectangle(vp_rect.x + vp_rect.width - side_btn_w - 8.0 * sc, pill_y, side_btn_w, pill_h)
+
+        return (w, h, sc, side_rect, header_rect, vp_rect, stats_rect,
+                right_rect, arrow_rect, replay_rect, side_btn_rect)
+
+    def _layout_page2(self, ox: float = 0.0):
+        w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
+        sc = ui_scale()
+        pad = max(12.0, 16.0 * sc)
+        gap = max(10.0, 14.0 * sc)
+        frame_h = max(320.0, h - pad * 2.0)
+
+        # Far-left animated arrow strip -> Page 1
+        arrow_w = max(38.0, min(56.0 * sc, w * 0.055))
+        arrow_h = min(frame_h * 0.42, max(150.0, 230.0 * sc))
+        arrow_rect = rl.Rectangle(pad + ox, pad + (frame_h - arrow_h) * 0.5, arrow_w, arrow_h)
+
+        content_x = arrow_rect.x + arrow_rect.width + gap
+        content_w = max(300.0, (w - pad + ox) - content_x)
+        head_h = max(56.0, 68.0 * sc)
+        top_rect = rl.Rectangle(content_x, pad, content_w, head_h)
+
+        cols_y = top_rect.y + top_rect.height + gap
+        cols_h = max(220.0, pad + frame_h - cols_y)
+        col_gap = max(10.0, 14.0 * sc)
+        col_w = (content_w - col_gap * 2.0) / 3.0
+
+        col_rects = []
+        vp_rects = []
+        col_head_h = max(56.0, 68.0 * sc)
+        col_foot_h = max(126.0, min(176.0 * sc, cols_h * 0.28))
+        for i in range(3):
+            cr = rl.Rectangle(content_x + i * (col_w + col_gap), cols_y, col_w, cols_h)
+            col_rects.append(cr)
+            vp_rects.append(rl.Rectangle(
+                cr.x + 10.0 * sc,
+                cr.y + col_head_h,
+                max(80.0, cr.width - 20.0 * sc),
+                max(120.0, cr.height - col_head_h - col_foot_h),
+            ))
+        return w, h, sc, arrow_rect, top_rect, col_rects, vp_rects
 
     def prepare_world(self) -> None:
-        super().prepare_world()
-        _, _, _, _, _, vp, _ = self._layout_metrics()
         ca = self._get_combat_assets()
-        self.showcase.ensure_kind(self.current_kind, self.app.assets, ca)
-        self.showcase.render_lane_3d(self.app.assets, self.app.time, self.slot, int(vp.width), int(vp.height))
+        if self.slide_pos < 0.999:
+            _, _, _, _, _, vp, _, _, _, _, _ = self._layout_page1()
+            self.profile.ensure_kind(self.current_kind, self.app.assets, ca, side=self.preview_side)
+            self.profile.render_3d(self.app.assets, ca, self.app.time, int(vp.width), int(vp.height))
+        if self.slide_pos > 0.001:
+            _, _, _, _, _, _, vps = self._layout_page2()
+            self.showcase.ensure_kind(self.current_kind, self.app.assets, ca)
+            self.showcase.render_3d(self.app.assets, self.app.time, int(vps[0].width), int(vps[0].height))
+        # Render backdrop shadow pass AFTER offscreen character/lane previews so the shared shadow map stays valid
+        super().prepare_world()
 
     def update(self, dt: float) -> None:
         super().update(dt)
-        _, _, sc, side, hero, vp, right = self._layout_metrics()
-        self.back_btn.fixed_width = min(165.0, max(100.0, (side.width - 24.0) / max(0.5, sc)))
-        self.back_btn.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc)
-
-        # Compute 8 vertical roster item rects
-        list_top = side.y + 84 * sc
-        list_bot = side.y + side.height - 76 * sc
-        step = (list_bot - list_top) / len(ROSTER)
-        rh = min(50.0 * sc, step - 6.0 * sc)
-        for i in range(len(ROSTER)):
-            self.roster_rects[i] = rl.Rectangle(side.x + 12 * sc, list_top + i * step, side.width - 24 * sc, rh)
-
-        # Compute 3 skill tab rects below viewport
-        sw_y = vp.y + vp.height + 12 * sc
-        sw_gap = 10 * sc
-        sw_w = (vp.width - sw_gap * 2) / 3.0
-        for s_i in range(3):
-            self.slot_rects[s_i] = rl.Rectangle(vp.x + s_i * (sw_w + sw_gap), sw_y, sw_w, 58 * sc)
-
-        # Tick active showcase lane
         ca = self._get_combat_assets()
-        self.showcase.ensure_kind(self.current_kind, self.app.assets, ca)
-        self.showcase.update_lane(dt, self.slot)
 
-        if self.app.scenes.transitioning:
+        # Advance smooth whole-page horizontal slide animation
+        if self.slide_elapsed < SLIDE_DURATION:
+            self.slide_elapsed = min(SLIDE_DURATION, self.slide_elapsed + dt)
+            raw = self.slide_elapsed / SLIDE_DURATION
+            u = 1.0 - (1.0 - raw) ** 3  # snappy cubic ease-out
+            self.slide_pos = self.slide_from + (self.slide_to - self.slide_from) * u
+            if self.slide_elapsed >= SLIDE_DURATION:
+                self.slide_pos = self.slide_to
+
+        w = float(rl.get_screen_width())
+        ox1 = -self.slide_pos * w
+        ox2 = (1.0 - self.slide_pos) * w
+
+        # Layout & tick Page 1 whenever visible (settled on Page 1 or sliding)
+        if self.slide_pos < 0.999:
+            _, _, sc1, side, _, vp, _, _, arrow_p1, replay_rect, side_btn_rect = self._layout_page1(ox1)
+            self.back_btn_p1.fixed_width = min(165.0, max(96.0, (side.width - 24.0) / max(0.5, sc1)))
+            self.back_btn_p1.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc1)
+
+            list_top = side.y + 84 * sc1
+            list_bot = side.y + side.height - 76 * sc1
+            step = (list_bot - list_top) / len(ROSTER)
+            rh = min(50.0 * sc1, step - 6.0 * sc1)
+            for i in range(len(ROSTER)):
+                self.roster_rects[i] = rl.Rectangle(side.x + 12 * sc1, list_top + i * step, side.width - 24 * sc1, rh)
+
+            self.profile.ensure_kind(self.current_kind, self.app.assets, ca, side=self.preview_side)
+            self.profile.update(dt)
+            want_replay = 1.0 if self.profile.phase == "idle" else 0.0
+            self.replay_alpha = damp(self.replay_alpha, want_replay, 9.0, dt)
+            # Amortize rig warm-up for already-decoded fighters (<= 1 per idle frame, ~1 ms)
+            # so clicking any fighter on the left rail switches instantaneously with zero hitch.
+            if not self.is_sliding and not self.app.scenes.transitioning:
+                self._warm_next_fighter_rig(ca)
+        else:
+            arrow_p1 = replay_rect = side_btn_rect = vp = rl.Rectangle(0, 0, 0, 0)
+
+        # Layout & tick Page 2 whenever visible (settled on Page 2 or sliding)
+        if self.slide_pos > 0.001:
+            _, _, sc2, arrow_p2, top_rect, _, _ = self._layout_page2(ox2)
+            bw_unscaled = min(140.0, max(88.0, (top_rect.width * 0.16) / max(0.5, sc2)))
+            self.back_btn_p2.fixed_width = bw_unscaled
+            self.back_btn_p2.layout(
+                top_rect.x + top_rect.width - (bw_unscaled * sc2) * 0.5 - 14.0 * sc2,
+                top_rect.y + top_rect.height * 0.5,
+            )
+            self.showcase.ensure_kind(self.current_kind, self.app.assets, ca)
+            self.showcase.update(dt)
+        else:
+            arrow_p2 = rl.Rectangle(0, 0, 0, 0)
+
+        if self.app.scenes.transitioning or self.is_sliding:
+            off_mouse = rl.Vector2(-9999.0, -9999.0)
+            if self.slide_pos < 0.999:
+                self.back_btn_p1.update(self.app.font, dt, off_mouse, False)
+            if self.slide_pos > 0.001:
+                self.back_btn_p2.update(self.app.font, dt, off_mouse, False)
             return
         mouse, clicked = self.mouse()
 
-        for i, r in enumerate(self.roster_rects):
-            hot = rl.check_collision_point_rec(mouse, r)
-            if hot and not self.roster_hot[i]:
+        # Edge page-switch arrow interaction
+        active_arrow = arrow_p1 if self.page == 0 else arrow_p2
+        a_hot = rl.check_collision_point_rec(mouse, active_arrow)
+        if a_hot and not self.arrow_hot:
+            _ui_sfx("ui_hover")
+        self.arrow_hot = a_hot
+        self.arrow_hover = damp(self.arrow_hover, 1.0 if a_hot else 0.0, 14.0, dt)
+        if a_hot and clicked:
+            _ui_sfx("menu_boom")
+            self._set_page(1 if self.page == 0 else 0)
+            return
+
+        if self.page == 0:
+            for i, r in enumerate(self.roster_rects):
+                hot = rl.check_collision_point_rec(mouse, r)
+                if hot and not self.roster_hot[i]:
+                    _ui_sfx("ui_hover")
+                self.roster_hot[i] = hot
+                self.roster_hover[i] = damp(self.roster_hover[i], 1.0 if hot else 0.0, 14.0, dt)
+                if hot and clicked and self.idx != i:
+                    _ui_sfx("menu_boom")
+                    self.idx = i
+                    self.profile.reset_orbit()
+                    self._sync_active_page(replay_intro=True, reset_lanes=True)
+
+            # REPLAY button is only active once the intro animation finishes
+            replay_visible = self.profile.phase == "idle" and self.replay_alpha > 0.25
+            r_hot = replay_visible and rl.check_collision_point_rec(mouse, replay_rect)
+            if r_hot and not self.replay_hot:
                 _ui_sfx("ui_hover")
-            self.roster_hot[i] = hot
-            self.roster_hover[i] = damp(self.roster_hover[i], 1.0 if hot else 0.0, 14.0, dt)
-            if hot and clicked and self.idx != i:
+            self.replay_hot = r_hot
+            self.replay_hover = damp(self.replay_hover, 1.0 if r_hot else 0.0, 14.0, dt)
+            if r_hot and clicked:
                 _ui_sfx("menu_boom")
-                self.idx = i
-                self.slot = 0
-                self._sync_showcase(reset=True)
+                self.profile.reset_orbit()
+                self.profile.replay_intro()
+                self.replay_alpha = 0.0
+                self.replay_hover = 0.0
+                self.replay_hot = False
 
-        for s_i, r in enumerate(self.slot_rects):
-            if clicked and rl.check_collision_point_rec(mouse, r) and self.slot != s_i:
+            s_hot = rl.check_collision_point_rec(mouse, side_btn_rect)
+            if s_hot and not self.side_hot:
+                _ui_sfx("ui_hover")
+            self.side_hot = s_hot
+            self.side_hover = damp(self.side_hover, 1.0 if s_hot else 0.0, 14.0, dt)
+            if s_hot and clicked:
                 _ui_sfx("menu_boom")
-                self.slot = s_i
-                self._sync_showcase(reset=True)
+                self.preview_side = Side.BLACK if self.preview_side is Side.RED else Side.RED
+                self._sync_active_page(replay_intro=False, reset_lanes=False)
 
-        for r, is_chaos in self.mode_rects:
-            if clicked and rl.check_collision_point_rec(mouse, r) and self.move_chaos != is_chaos:
+            # Click-and-drag horizontal orbit inside the open character stage
+            if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_LEFT):
+                if rl.check_collision_point_rec(mouse, vp) and not r_hot and not s_hot:
+                    self._dragging_orbit = True
+                    self._last_mouse_x = mouse.x
+            if self._dragging_orbit:
+                if rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
+                    dx = mouse.x - self._last_mouse_x
+                    self._last_mouse_x = mouse.x
+                    if abs(dx) > 0.1:
+                        self.profile.drag_orbit(dx)
+                else:
+                    self._dragging_orbit = False
+
+            if replay_visible and rl.is_key_pressed(rl.KEY_R):
                 _ui_sfx("menu_boom")
-                self.move_chaos = is_chaos
+                self.profile.reset_orbit()
+                self.profile.replay_intro()
+                self.replay_alpha = 0.0
 
+            self.back_btn_p1.update(self.app.font, dt, mouse, clicked)
+        else:
+            self.back_btn_p2.update(self.app.font, dt, mouse, clicked)
+
+        # Keyboard navigation (works smoothly across both pages)
         if rl.is_key_pressed(rl.KEY_DOWN):
             _ui_sfx("menu_boom")
             self.idx = (self.idx + 1) % len(ROSTER)
-            self.slot = 0
-            self._sync_showcase(reset=True)
+            self.profile.reset_orbit()
+            self._sync_active_page(replay_intro=True, reset_lanes=True)
         elif rl.is_key_pressed(rl.KEY_UP):
             _ui_sfx("menu_boom")
             self.idx = (self.idx - 1) % len(ROSTER)
-            self.slot = 0
-            self._sync_showcase(reset=True)
-        elif rl.is_key_pressed(rl.KEY_RIGHT):
+            self.profile.reset_orbit()
+            self._sync_active_page(replay_intro=True, reset_lanes=True)
+        elif rl.is_key_pressed(rl.KEY_RIGHT) and self.page == 0:
             _ui_sfx("menu_boom")
-            self.slot = (self.slot + 1) % 3
-            self._sync_showcase(reset=True)
-        elif rl.is_key_pressed(rl.KEY_LEFT):
+            self._set_page(1)
+        elif rl.is_key_pressed(rl.KEY_LEFT) and self.page == 1:
             _ui_sfx("menu_boom")
-            self.slot = (self.slot - 1) % 3
-            self._sync_showcase(reset=True)
+            self._set_page(0)
 
-        self.back_btn.update(self.app.font, dt, mouse, clicked)
+    def _warm_next_fighter_rig(self, ca: CombatAssets) -> None:
+        """Pre-instantiate at most one already-preloaded fighter rig per frame for instant switching."""
+        n = len(ROSTER)
+        for _ in range(n):
+            k = ROSTER[self._warm_cursor % n]
+            self._warm_cursor = (self._warm_cursor + 1) % n
+            key = (k, self.preview_side)
+            if key in self.profile._rigs:
+                continue
+            pk = data.PIECE_KEY[k]
+            if pk in ca._char_models and pk in ca._showcase_clips:
+                self.profile.warm_kind(k, ca, side=self.preview_side)
+                return
 
-    def draw_ui(self) -> None:
-        _, _, sc, side, hero, vp, right = self._layout_metrics()
-        hf = self.app.font   # PressStart2P for all English UI (no NotoSans outside tooltips)
-        bf = self.app.font
-        cjk = get_cjk_font() or self.app.font
+    def _draw_fighter_header(self, rect: rl.Rectangle, head_h: float, sc: float,
+                             right_reserve: float = 0.0, pad_x: float = 18.0) -> None:
+        """Draws fighter title, 4 circular piece medallions (Chinese + icon), and weapon name."""
+        hf = self.app.font
         kind = self.current_kind
         kit = KITS[kind]
+        red_g, black_g = GLYPHS[kind]
+        ui_icons = getattr(self.app.assets, "ui_icon_tex", None) or {}
+
+        avail_w = max(120.0, rect.width - right_reserve)
+        px = pad_x * sc
+        name_str = NAMES[kind].upper()
+        t_sz = fit_size(hf, name_str, 22 * sc, avail_w * 0.36, 1.2)
+        nw, _ = glow_text(
+            hf, name_str, rect.x + px, rect.y + (head_h - t_sz) * 0.5, t_sz,
+            C(config.TEXT), C(config.RED_ACCENT), spacing=1.2, align="left", strength=0.55,
+        )
+
+        w_str = kit.weapon.upper()
+        w_max = max(56.0, avail_w * (0.38 if avail_w < 380.0 else 0.34))
+        w_sz = fit_size(hf, w_str, 13 * sc, w_max, 0.9)
+        if measure(hf, w_str, w_sz, 0.9).x > w_max:
+            w_str = ellipsize(hf, w_str, w_sz, w_max, 0.9)
+        w_drawn = measure(hf, w_str, w_sz, 0.9).x
+        weapon_right_x = rect.x + avail_w - px
+
+        hd_r = min(17.5 * sc, avail_w * 0.036, head_h * 0.30)
+        h_ico = ui_icons.get(kind)
+        h_badges = [(True, red_g, None), (False, black_g, None), (True, "", h_ico), (False, "", h_ico)]
+        hx0 = rect.x + px + nw + 14 * sc + hd_r
+        hcy = rect.y + head_h * 0.5
+        badge_limit_x = weapon_right_x - w_drawn - 12 * sc
+        for bi, (is_red, gl, itex) in enumerate(h_badges):
+            bx_d = hx0 + bi * (hd_r * 2.25)
+            if bx_d + hd_r <= badge_limit_x:
+                draw_piece_disc_badge(bx_d, hcy, hd_r, is_red, glyph=gl, icon_tex=itex)
+
+        text(hf, w_str, weapon_right_x, rect.y + (head_h - w_sz) * 0.5, w_sz,
+             C(config.GOLD), spacing=0.9, align="right")
+
+    def _draw_page1(self, ox: float = 0.0) -> None:
+        (_, _, sc, side, header_rect, vp, stats_rect,
+         right, arrow_rect, replay_rect, side_btn_rect) = self._layout_page1(ox)
+        hf = self.app.font
+        bf = self.app.font
+        kind = self.current_kind
         st = data.stats(kind)
         dkit = data.KIT[kind]
-        red_g, black_g = GLYPHS[kind]
+        ui_icons = getattr(self.app.assets, "ui_icon_tex", None) or {}
 
         # 1. Left Vertical 8-Fighter Roster Rail
-        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", roundness=0.05, corners=True)
+        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
         glow_text(hf, "FIGHTERS", side.x + 20 * sc, side.y + 22 * sc, 21 * sc,
                   C(config.TEXT), C(config.GOLD), spacing=1.5, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 62 * sc, side.width - 34 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
-
-        ui_icons = getattr(self.app.assets, "ui_icon_tex", None) or {}
 
         for i, k in enumerate(ROSTER):
             r = self.roster_rects[i]
@@ -281,7 +647,7 @@ class FightersScene(BackdropScene):
                     alpha=0.95 if active else 0.50 * g,
                     accent=config.RED_ACCENT if active else config.GOLD,
                     tint="aqua" if active else "wood",
-                    roundness=0.22,
+                    radius_px=8.0 * sc,
                     glow=0.75 if active else 0.30 * g,
                 )
             if active:
@@ -308,131 +674,80 @@ class FightersScene(BackdropScene):
             text(hf, nm, tx_nm, r.y + (r.height - nm_m.y) * 0.5, nsz,
                  C(config.TEXT if active else config.TEXT_DIM), spacing=0.9)
 
-        self.back_btn.draw(self.app.font)
+        self.back_btn_p1.draw(self.app.font)
 
-        # 2. Center Hero Stage
-        draw_aero_panel(hero, alpha=0.90, accent=INLAY_BRASS, tint="wood", roundness=0.04)
+        # 2. Center Open Genshin-Style Character Stage (no heavy opaque frame behind character!)
+        _draw_overhead_light_halo(vp, self.preview_side, self.app.time)
 
-        name_str = NAMES[kind].upper()
-        t_sz = fit_size(hf, name_str, 22 * sc, hero.width * 0.36, 1.2)
-        nw, nh = glow_text(hf, name_str, hero.x + 18 * sc, hero.y + (68 * sc - t_sz) * 0.5, t_sz,
-                           C(config.TEXT), C(config.RED_ACCENT), spacing=1.2, align="left", strength=0.55)
-        # Circular piece medallions right beside the fighter title (Chinese Red/Black + Icon Red/Black)
-        hd_r = min(17.5 * sc, hero.width * 0.036)
-        h_ico = ui_icons.get(kind)
-        h_badges = [(True, red_g, None), (False, black_g, None), (True, "", h_ico), (False, "", h_ico)]
-        hx0 = hero.x + 18 * sc + nw + 18 * sc + hd_r
-        hcy = hero.y + 34 * sc
-        w_str = kit.weapon.upper()
-        w_max = max(60.0, hero.width * 0.34)
-        w_sz = fit_size(hf, w_str, 13 * sc, w_max, 1.0)
-        if measure(hf, w_str, w_sz, 1.0).x > w_max:
-            w_str = ellipsize(hf, w_str, w_sz, w_max, 1.0)
-        w_drawn = measure(hf, w_str, w_sz, 1.0).x
-        badge_limit_x = hero.x + hero.width - 26 * sc - w_drawn
-        for bi, (is_red, gl, itex) in enumerate(h_badges):
-            bx_d = hx0 + bi * (hd_r * 2.25)
-            if bx_d + hd_r <= badge_limit_x:
-                draw_piece_disc_badge(bx_d, hcy, hd_r, is_red, glyph=gl, icon_tex=itex)
-        text(hf, w_str, hero.x + hero.width - 18 * sc, hero.y + (68 * sc - w_sz) * 0.5, w_sz,
-             C(config.GOLD), spacing=1.0, align="right")
+        # Floating fighter title strip at top of open stage
+        self._draw_fighter_header(header_rect, header_rect.height, sc, pad_x=8.0)
+        glow_line(
+            header_rect.x + header_rect.width * 0.5,
+            header_rect.y + header_rect.height - 2.0 * sc,
+            header_rect.width - 16.0 * sc,
+            config.RED_ACCENT, config.CYAN_ACCENT, 0.65,
+        )
 
-        # Live 3D Showcase Viewport
-        lanes = self.showcase.lanes
-        if 0 <= self.slot < len(lanes):
-            lane = lanes[self.slot]
-            bcol = SLOT_COLORS[self.slot]
-            if lane.rt is not None:
-                rw, rh = lane.rt_size
-                rl.draw_texture_rec(
-                    lane.rt.texture,
-                    rl.Rectangle(0, 0, float(rw), -float(rh)),
-                    rl.Vector2(vp.x, vp.y),
-                    rl.WHITE,
-                )
-                rl.begin_scissor_mode(int(vp.x), int(vp.y), int(vp.width), int(vp.height))
+        # Composite 2x supersampled transparent 3D character + shadow-catcher ground smoothly over backdrop
+        if self.profile.rt is not None:
+            rw, rh = self.profile.rt_size
+            rl.begin_blend_mode(rl.BLEND_ALPHA_PREMULTIPLY)
+            rl.draw_texture_pro(
+                self.profile.rt.texture,
+                rl.Rectangle(0, 0, float(rw), -float(rh)),
+                vp,
+                rl.Vector2(0, 0),
+                0.0,
+                rl.WHITE,
+            )
+            rl.end_blend_mode()
 
-                # Compact dummy HP gauge inside top-right corner
-                hud_w = min(220 * sc, vp.width * 0.34)
-                hx = vp.x + vp.width - hud_w - 14 * sc
-                hy = vp.y + 14 * sc
-                hp_val = int(round(lane.state.fighters[lane.dummy.rig.side].hp))
-                text(hf, f"DUMMY  {hp_val}/200", hx + hud_w, hy, 12 * sc, C(config.CYAN_ACCENT),
-                     spacing=1.0, shadow=False, align="right")
-                bar = rl.Rectangle(hx, hy + 18 * sc, hud_w, 7 * sc)
-                rl.draw_rectangle_rounded(bar, 1.0, 4, C((12, 16, 24), 0.85))
-                if lane.trail_hp_ratio > lane.dummy_hp_ratio:
-                    rl.draw_rectangle_rounded(
-                        rl.Rectangle(bar.x, bar.y, bar.width * lane.trail_hp_ratio, bar.height),
-                        1.0, 4, C((255, 255, 255), 0.72),
-                    )
-                rl.draw_rectangle_rounded(
-                    rl.Rectangle(bar.x, bar.y, bar.width * lane.dummy_hp_ratio, bar.height),
-                    1.0, 4, C(config.CYAN_ACCENT, 0.95),
-                )
+        # Subtle drag hint in top-right of open stage when wide enough
+        if vp.width >= 260.0:
+            hint = "DRAG TO ROTATE"
+            h_fs = fit_size(hf, hint, 9.5 * sc, vp.width * 0.44, 0.8)
+            text(hf, hint, vp.x + vp.width - 8 * sc, vp.y + 8 * sc, h_fs,
+                 C(config.TEXT_DIM, 0.62), spacing=0.8, shadow=False, align="right")
 
-                # Status tags if active
-                tags = []
-                if lane.dummy.state == State.STUN or lane.dummy.stun_t > 0.05:
-                    tags.append(("STUNNED", config.GOLD))
-                if lane.dummy.burn_t > 0.05:
-                    tags.append(("BURNING", config.RED_ACCENT))
-                if lane.dummy.airborne:
-                    tags.append(("AIRBORNE", config.CYAN_ACCENT))
-                for ti, (tl, tc) in enumerate(tags[:2]):
-                    text(hf, tl, hx + hud_w, bar.y + 14 * sc + ti * 18 * sc, 11 * sc, C(tc),
-                         spacing=1.0, shadow=False, align="right")
+        # Bottom-left REPLAY button — appears ONLY after intro animation finishes!
+        if self.replay_alpha > 0.02:
+            ra = self.replay_alpha
+            draw_aero_panel(
+                replay_rect,
+                alpha=0.86 * ra,
+                accent=config.GOLD if self.replay_hover > 0.15 else INLAY_BRASS,
+                tint="aqua" if self.replay_hover > 0.15 else "wood",
+                radius_px=8.0 * sc,
+                glow=0.55 * self.replay_hover * ra,
+            )
+            rep_str = "REPLAY"
+            rep_fs = fit_size(hf, rep_str, 11.0 * sc, replay_rect.width - 14 * sc, 0.9)
+            rep_m = measure(hf, rep_str, rep_fs, 0.9)
+            text(hf, rep_str, replay_rect.x + replay_rect.width * 0.5,
+                 replay_rect.y + (replay_rect.height - rep_m.y) * 0.5,
+                 rep_fs, C(config.TEXT if self.replay_hover > 0.15 else config.GOLD, ra),
+                 spacing=0.9, shadow=False, align="center")
 
-                # Floating damage numbers
-                for pop in lane.dmg_pops:
-                    spos = rl.get_world_to_screen_ex(rl.Vector3(pop[0], pop[1], pop[2]), lane.cam, rw, rh)
-                    text(hf, f"-{pop[3]}", vp.x + spos.x, vp.y + spos.y - pop[5] * sc,
-                         20 * sc, C(bcol, pop[4]), spacing=1.0, align="center")
+        # Bottom-right RED / BLACK team toggle pill
+        side_col = config.RED_ACCENT if self.preview_side is Side.RED else config.CYAN_ACCENT
+        side_lbl = "RED" if self.preview_side is Side.RED else "BLACK"
+        draw_aero_panel(
+            side_btn_rect,
+            alpha=0.84,
+            accent=side_col,
+            tint="aqua" if self.side_hover > 0.15 else "wood",
+            radius_px=8.0 * sc,
+            glow=0.30 + 0.50 * self.side_hover,
+        )
+        sb_fs = fit_size(hf, side_lbl, 11.0 * sc, side_btn_rect.width - 14 * sc, 0.9)
+        sb_m = measure(hf, side_lbl, sb_fs, 0.9)
+        text(hf, side_lbl, side_btn_rect.x + side_btn_rect.width * 0.5,
+             side_btn_rect.y + (side_btn_rect.height - sb_m.y) * 0.5,
+             sb_fs, C(side_col), spacing=0.9, shadow=False, align="center")
 
-                rl.end_scissor_mode()
-
-            rl.draw_rectangle_rounded_lines_ex(vp, 0.03, 6, 1.4, C(bcol, 0.72))
-
-            # Skill switcher tabs ([LMB] / [E] / [Q])
-            meta_skills = SHOWCASE_META[kind]["skills"]
-            for s_i in range(3):
-                sr = self.slot_rects[s_i]
-                act = s_i == self.slot
-                scol = SLOT_COLORS[s_i]
-                draw_aero_panel(sr, alpha=0.95 if act else 0.58, accent=scol,
-                                tint="aqua" if act else "wood", roundness=0.20, glow=0.85 if act else 0.0)
-                inner_tw = max(40.0, sr.width - 18 * sc)
-                tag_str = SLOT_TAGS[s_i]
-                tag_sz = fit_size(hf, tag_str, 10 * sc, inner_tw, 0.8)
-                if measure(hf, tag_str, tag_sz, 0.8).x > inner_tw:
-                    tag_str = ellipsize(hf, tag_str, tag_sz, inner_tw, 0.8)
-                text(hf, tag_str, sr.x + 9 * sc, sr.y + 9 * sc, tag_sz,
-                     C(scol if act else config.TEXT_DIM), spacing=0.8, shadow=False)
-                stitle = meta_skills[s_i]["title"].upper()
-                tsz = fit_size(hf, stitle, 11 * sc, inner_tw, 0.8)
-                if measure(hf, stitle, tsz, 0.8).x > inner_tw:
-                    stitle = ellipsize(hf, stitle, tsz, inner_tw, 0.8)
-                text(hf, stitle, sr.x + 9 * sc, sr.y + 29 * sc, tsz,
-                     C(config.TEXT if act else config.TEXT_DIM), spacing=0.8)
-
-            # Larger crisp summary + numeric metrics below skill tabs
-            cur_sk = meta_skills[self.slot]
-            sum_y = self.slot_rects[0].y + self.slot_rects[0].height + 14 * sc
-            msz = fit_size(hf, cur_sk["metrics"], 13.5 * sc, vp.width - 8 * sc, 0.9)
-            text(hf, cur_sk["metrics"], vp.x + 4 * sc, sum_y, msz, C(SLOT_COLORS[self.slot]), spacing=0.9)
-            desc_fs = 14.5 * sc if vp.width >= 480 else 12.0 * sc
-            desc_lines = wrap_text(bf, cur_sk["desc"], desc_fs, vp.width - 8 * sc, 0.9)
-            if len(desc_lines) > 3:
-                desc_fs = max(11.0, desc_fs - 2.0)
-                desc_lines = wrap_text(bf, cur_sk["desc"], desc_fs, vp.width - 8 * sc, 0.9)
-            for j, ln in enumerate(desc_lines[:3]):
-                text(bf, ln, vp.x + 4 * sc, sum_y + 26 * sc + j * desc_fs * 1.52, desc_fs,
-                     C(config.TEXT), spacing=0.9)
-
-        # 3. Right Compact 2x2 Stats + Large CHAOS/STANDARD Movement Board
-        draw_aero_panel(right, alpha=0.90, accent=INLAY_BRASS, tint="wood", roundness=0.05)
-        pad = 16 * sc
-        sy = right.y + 18 * sc
+        # 3. Stats Card BELOW Character Animation (clean 2x2 grid)
+        draw_aero_panel(stats_rect, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
+        s_pad = 16.0 * sc
         dmg_txt = "12-48" if kind is Kind.ELEPHANT else f"{int(dkit.damage)}"
         dmg_frac = (48.0 if kind is Kind.ELEPHANT else float(dkit.damage)) / 50.0
         bars = [
@@ -441,54 +756,53 @@ class FightersScene(BackdropScene):
             ("SPEED", f"{dkit.move:g}x", dkit.move / 2.0, config.CYAN_ACCENT),
             ("DASH", f"{dkit.dash:g}x", dkit.dash / 2.0, (90, 225, 175, 255)),
         ]
-        bar_w = right.width - pad * 2
-        cell_gap = 14 * sc
+        bar_w = stats_rect.width - s_pad * 2.0
+        cell_gap = 20.0 * sc
         cell_w = (bar_w - cell_gap) * 0.5
+        row_h = (stats_rect.height - 24.0 * sc) * 0.5
         for bi, (lbl, val, frac, col) in enumerate(bars):
             col_i = bi % 2
             row_i = bi // 2
-            cx0 = right.x + pad + col_i * (cell_w + cell_gap)
-            cy0 = sy + row_i * 42 * sc
-            lsz = fit_size(hf, lbl, 10.5 * sc, cell_w * 0.52, 0.8)
-            vsz = fit_size(hf, val, 11.5 * sc, cell_w * 0.44, 0.8)
+            cx0 = stats_rect.x + s_pad + col_i * (cell_w + cell_gap)
+            cy0 = stats_rect.y + 14.0 * sc + row_i * row_h
+            lsz = fit_size(hf, lbl, 11.5 * sc, cell_w * 0.48, 0.8)
+            vsz = fit_size(hf, val, 12.0 * sc, cell_w * 0.44, 0.8)
             text(hf, lbl, cx0, cy0, lsz, C(config.TEXT_DIM), spacing=0.8, shadow=False)
             text(hf, val, cx0 + cell_w, cy0, vsz, C(col), spacing=0.8, shadow=False, align="right")
-            by = cy0 + 18 * sc
-            rl.draw_rectangle_rounded(rl.Rectangle(cx0, by, cell_w, 8 * sc), 1.0, 4, C((12, 16, 22), 0.9))
+            by = cy0 + 19.0 * sc
+            rl.draw_rectangle_rounded(rl.Rectangle(cx0, by, cell_w, 8.5 * sc), 1.0, 4, C((12, 16, 22), 0.9))
             rl.draw_rectangle_rounded(
-                rl.Rectangle(cx0, by, cell_w * max(0.08, min(1.0, frac)), 8 * sc),
-                1.0, 4, C(col, 0.92),
+                rl.Rectangle(cx0, by, cell_w * max(0.08, min(1.0, frac)), 8.5 * sc),
+                1.0, 4, C(col, 0.94),
             )
-        sy += 86 * sc
 
-        # Divider + Dual Movement Boards (CHAOS + STANDARD simultaneously; Dragon is CHAOS ONLY)
-        glow_line(right.x + right.width * 0.5, sy, bar_w, config.RED_ACCENT, config.CYAN_ACCENT, 0.45)
-        sy += 12 * sc
-        self.mode_rects = []
+        # 4. Right Full-Height Panel Dedicated 100% to Board Movements
+        draw_aero_panel(right, alpha=0.90, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
+        pad = 16.0 * sc
+        rb_w = right.width - pad * 2.0
+        sy = right.y + 16.0 * sc
+        legend_h = 32.0 * sc
+        avail_total_h = max(160.0, (right.y + right.height - legend_h - 10.0 * sc) - sy)
 
-        legend_h = 30.0 * sc
-        avail_total_h = max(140.0, (right.y + right.height - legend_h - 10.0 * sc) - sy)
-
-        def _draw_board_slot(slot_top: float, slot_h: float, label: str, tag: str, col, unrestricted: bool) -> rl.Rectangle:
-            hdr_h = 24.0 * sc
-            # Crisp colored pill badge for the ruleset title
-            pill_fs = max(10.0, 11.5 * sc)
+        def _draw_board_slot(slot_top: float, slot_h: float, label: str, tag: str, col, unrestricted: bool) -> None:
+            hdr_h = 26.0 * sc
+            pill_fs = max(10.0, 12.0 * sc)
             pm = measure(hf, label, pill_fs, 0.8)
-            pw = pm.x + 16.0 * sc
+            pw = pm.x + 18.0 * sc
             pr = rl.Rectangle(right.x + pad, slot_top, pw, hdr_h)
             rl.draw_rectangle_rounded(pr, 0.35, 6, C(col, 0.22))
             rl.draw_rectangle_rounded_lines_ex(pr, 0.35, 6, 1.0, C(col, 0.88))
             text(hf, label, pr.x + pr.width * 0.5, pr.y + (pr.height - pm.y) * 0.5,
                  pill_fs, C(col), spacing=0.8, shadow=False, align="center")
             if tag:
-                rem_w = max(40.0, bar_w - pw - 10.0 * sc)
-                tsz = fit_size(hf, tag, 10.0 * sc, rem_w, 0.8)
+                rem_w = max(40.0, rb_w - pw - 10.0 * sc)
+                tsz = fit_size(hf, tag, 10.5 * sc, rem_w, 0.8)
                 tm = measure(hf, tag, tsz, 0.8)
                 text(hf, tag, right.x + right.width - pad, slot_top + (hdr_h - tm.y) * 0.5,
                      tsz, C(config.TEXT_DIM), spacing=0.8, shadow=False, align="right")
 
-            b_avail_h = max(80.0, slot_h - hdr_h - 8.0 * sc)
-            bw = min(bar_w, b_avail_h / board_height(1.0))
+            b_avail_h = max(90.0, slot_h - hdr_h - 8.0 * sc)
+            bw = min(rb_w, b_avail_h / board_height(1.0))
             bh = board_height(bw)
             by_b = slot_top + hdr_h + 6.0 * sc + max(0.0, (b_avail_h - bh) * 0.45)
             brect = rl.Rectangle(right.x + (right.width - bw) * 0.5, by_b, bw, bh)
@@ -497,19 +811,16 @@ class FightersScene(BackdropScene):
             moves = [t for t in targets if b.get(*t) is None]
             caps = [t for t in targets if b.get(*t) is not None]
             draw_mini_board(self.app.font, brect, b, moves, caps, focus=focus)
-            return brect
 
         if kind is Kind.QUEEN:
-            # Dragon only exists via Soldier promotion in Chaos mode (no Standard Xiangqi board)
-            last_rect = _draw_board_slot(sy, avail_total_h, "CHAOS ONLY", "PROMOTION", config.CYAN_ACCENT, True)
+            _draw_board_slot(sy, avail_total_h, "CHAOS ONLY", "PROMOTION", config.CYAN_ACCENT, True)
         else:
-            slot_gap = 12.0 * sc
-            slot_h = max(110.0, (avail_total_h - slot_gap) * 0.5)
+            slot_gap = 14.0 * sc
+            slot_h = max(120.0, (avail_total_h - slot_gap) * 0.5)
             chaos_tag = "PROMOTES AT TOP" if kind is Kind.SOLDIER else ""
             _draw_board_slot(sy, slot_h, "CHAOS", chaos_tag, config.CYAN_ACCENT, True)
-            last_rect = _draw_board_slot(sy + slot_h + slot_gap, slot_h, "STANDARD", "", config.GOLD, False)
+            _draw_board_slot(sy + slot_h + slot_gap, slot_h, "STANDARD", "", config.GOLD, False)
 
-        # Shared minimal legend dots anchored cleanly at the bottom of the panel
         ly = right.y + right.height - 28.0 * sc
         lx0 = right.x + pad + 12.0 * sc
         rl.draw_circle_v(rl.Vector2(lx0, ly + 6 * sc), 4.5 * sc, C(config.GOLD))
@@ -517,3 +828,130 @@ class FightersScene(BackdropScene):
         lx1 = right.x + right.width * 0.52
         rl.draw_ring(rl.Vector2(lx1, ly + 6 * sc), 3.8 * sc, 5.6 * sc, 0, 360, 20, C(config.RED_ACCENT))
         text(bf, "CAPTURE", lx1 + 12 * sc, ly, 12 * sc, C(config.TEXT_DIM), spacing=1.0, shadow=False)
+
+        # 5. Far-Right Animated Edge Arrow -> Page 2 (Combat Skills)
+        _draw_edge_arrow(arrow_rect, +1, self.arrow_hover if self.page == 0 else 0.0,
+                         sc, hf, self.app.time, label="ATK")
+
+    def _draw_page2(self, ox: float = 0.0) -> None:
+        w, _, sc, arrow_rect, top_rect, col_rects, vp_rects = self._layout_page2(ox)
+        hf = self.app.font
+        bf = self.app.font
+        kind = self.current_kind
+        meta_skills = SHOWCASE_META[kind]["skills"]
+
+        # 1. Far-Left Animated Edge Arrow -> Page 1 (Character Profile)
+        _draw_edge_arrow(arrow_rect, -1, self.arrow_hover if self.page == 1 else 0.0,
+                         sc, hf, self.app.time, label="INFO")
+
+        # 2. Top Fighter Header Strip
+        draw_aero_panel(top_rect, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
+        back_reserve = self.back_btn_p2.rect.width + 26.0 * sc
+        self._draw_fighter_header(top_rect, top_rect.height, sc, right_reserve=back_reserve)
+        self.back_btn_p2.draw(self.app.font)
+
+        # 3. Three Simultaneous Live 3D Attack Columns ([LMB] | [E] | [Q])
+        lanes = self.showcase.lanes
+        scr_w = int(w)
+        for i in range(3):
+            cr = col_rects[i]
+            vp = vp_rects[i]
+            bcol = SLOT_COLORS[i]
+            sk = meta_skills[i]
+
+            draw_aero_panel(cr, alpha=0.90, accent=bcol, tint="wood", radius_px=12.0 * sc, glow=0.22)
+
+            inner_w = max(60.0, cr.width - 24.0 * sc)
+            tag_str = SLOT_TAGS[i]
+            tag_sz = fit_size(hf, tag_str, 11.5 * sc, inner_w, 0.9)
+            text(hf, tag_str, cr.x + 12.0 * sc, cr.y + 12.0 * sc, tag_sz, C(bcol), spacing=0.9, shadow=False)
+
+            stitle = sk["title"].upper()
+            tsz = fit_size(hf, stitle, 14.0 * sc, inner_w, 0.9)
+            if measure(hf, stitle, tsz, 0.9).x > inner_w:
+                stitle = ellipsize(hf, stitle, tsz, inner_w, 0.9)
+            text(hf, stitle, cr.x + 12.0 * sc, cr.y + 34.0 * sc, tsz, C(config.TEXT), spacing=0.9)
+
+            # Live 3D Showcase Viewport (supersampled + optional FXAA + rounded clip)
+            vp_rad = 8.0 * sc
+            if i < len(lanes):
+                lane = lanes[i]
+                if lane.rt is not None:
+                    blit_preview_rt(lane.rt, lane.rt_size, vp, self.app, radius_px=vp_rad)
+                    sx0 = max(0, int(vp.x))
+                    sx1 = min(scr_w, int(vp.x + vp.width))
+                    if sx1 > sx0:
+                        rl.begin_scissor_mode(sx0, int(vp.y), sx1 - sx0, int(vp.height))
+
+                        hud_w = min(190.0 * sc, vp.width * 0.62)
+                        hx = vp.x + vp.width - hud_w - 10.0 * sc
+                        hy = vp.y + 10.0 * sc
+                        hp_val = int(round(lane.state.fighters[lane.dummy.rig.side].hp))
+                        hp_lbl = f"DUMMY {hp_val}/200"
+                        hp_fs = fit_size(hf, hp_lbl, 11.0 * sc, hud_w, 0.8)
+                        text(hf, hp_lbl, hx + hud_w, hy, hp_fs, C(config.CYAN_ACCENT),
+                             spacing=0.8, shadow=False, align="right")
+                        bar = rl.Rectangle(hx, hy + hp_fs + 5.0 * sc, hud_w, 6.5 * sc)
+                        rl.draw_rectangle_rounded(bar, 1.0, 4, C((12, 16, 24), 0.85))
+                        if lane.trail_hp_ratio > lane.dummy_hp_ratio:
+                            rl.draw_rectangle_rounded(
+                                rl.Rectangle(bar.x, bar.y, bar.width * lane.trail_hp_ratio, bar.height),
+                                1.0, 4, C((255, 255, 255), 0.72),
+                            )
+                        rl.draw_rectangle_rounded(
+                            rl.Rectangle(bar.x, bar.y, bar.width * lane.dummy_hp_ratio, bar.height),
+                            1.0, 4, C(config.CYAN_ACCENT, 0.95),
+                        )
+
+                        tags = []
+                        if lane.dummy.state == State.STUN or lane.dummy.stun_t > 0.05:
+                            tags.append(("STUNNED", config.GOLD))
+                        if lane.dummy.burn_t > 0.05:
+                            tags.append(("BURNING", config.RED_ACCENT))
+                        if lane.dummy.airborne:
+                            tags.append(("AIRBORNE", config.CYAN_ACCENT))
+                        for ti, (tl, tc) in enumerate(tags[:2]):
+                            text(hf, tl, hx + hud_w, bar.y + 12.0 * sc + ti * 16.0 * sc,
+                                 10.0 * sc, C(tc), spacing=0.8, shadow=False, align="right")
+
+                        vpw, vph = max(1, int(vp.width)), max(1, int(vp.height))
+                        for pop in lane.dmg_pops:
+                            spos = rl.get_world_to_screen_ex(rl.Vector3(pop[0], pop[1], pop[2]), lane.cam, vpw, vph)
+                            text(hf, f"-{pop[3]}", vp.x + spos.x, vp.y + spos.y - pop[5] * sc,
+                                 18.0 * sc, C(bcol, pop[4]), spacing=1.0, align="center")
+
+                        rl.end_scissor_mode()
+
+            rl.draw_rectangle_rounded_lines_ex(vp, panel_roundness(vp, vp_rad), 12, 1.4, C(bcol, 0.75))
+
+            foot_y = vp.y + vp.height + 10.0 * sc
+            foot_bot = cr.y + cr.height - 10.0 * sc
+            foot_w = max(60.0, cr.width - 24.0 * sc)
+            m_fs = max(9.5, 11.0 * sc) if cr.width >= 340.0 else max(8.5, 9.5 * sc)
+            m_lines = wrap_text(hf, sk["metrics"], m_fs, foot_w, 0.8)
+            if len(m_lines) > 2:
+                m_fs = max(8.0, m_fs - 1.5)
+                m_lines = wrap_text(hf, sk["metrics"], m_fs, foot_w, 0.8)
+            cur_y = foot_y
+            for ml in m_lines[:2]:
+                text(hf, ml, cr.x + 12.0 * sc, cur_y, m_fs, C(bcol), spacing=0.8)
+                cur_y += m_fs * 1.45
+
+            cur_y += 5.0 * sc
+            rem_h = max(24.0, foot_bot - cur_y)
+            d_fs = 12.5 * sc if cr.width >= 380.0 else (10.5 * sc if cr.width >= 270.0 else 9.0 * sc)
+            d_lines = wrap_text(bf, sk["desc"], d_fs, foot_w, 0.85)
+            max_lines = max(2, int(rem_h // (d_fs * 1.42)))
+            while len(d_lines) > max_lines and d_fs > 8.0:
+                d_fs -= 1.0
+                d_lines = wrap_text(bf, sk["desc"], d_fs, foot_w, 0.85)
+                max_lines = max(2, int(rem_h // (d_fs * 1.42)))
+            for j, dl in enumerate(d_lines[:max_lines]):
+                text(bf, dl, cr.x + 12.0 * sc, cur_y + j * d_fs * 1.42, d_fs, C(config.TEXT), spacing=0.85)
+
+    def draw_ui(self) -> None:
+        w = float(rl.get_screen_width())
+        if self.slide_pos < 0.999:
+            self._draw_page1(ox=-self.slide_pos * w)
+        if self.slide_pos > 0.001:
+            self._draw_page2(ox=(1.0 - self.slide_pos) * w)

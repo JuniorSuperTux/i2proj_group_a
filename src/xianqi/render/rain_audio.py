@@ -168,7 +168,10 @@ def _synth_lava_loop(seed: int = 505) -> list[float]:
         churn_mod = 0.68 + 0.32 * math.sin(2.0 * math.pi * 2.0 * t / LOOP_SEC + 2.1)
         raw[i] = lp_deep2 * 1.45 * surge + lp_churn2 * 0.55 * churn_mod + lp_hiss * 0.075
 
-    # Thick viscous molten lava bubbles rising & popping (low-mid pitch-bending liquid bloops!)
+    out = _crossfade_loop(raw, n, xfade)
+
+    # Thick viscous molten lava bubbles rising & popping (added after crossfade so bubbles
+    # wrapping across the loop boundary remain seamless and un-chopped)
     for _ in range(42):
         start = rng.randrange(0, n)
         f0 = rng.uniform(75.0, 165.0)
@@ -179,15 +182,14 @@ def _synth_lava_loop(seed: int = 505) -> list[float]:
         ph = 0.0
         for k in range(dur_s):
             u = k / max(dur_s - 1, 1)
-            # Thick viscous rising bubble tone followed by soft molten pop
             f_inst = f0 + (f1 - f0) * (u ** 1.7)
             ph += 2.0 * math.pi * f_inst / SAMPLE_RATE
             env = math.sin(math.pi * u) ** 1.3 * math.exp(-u * 1.6)
             pop = rng.uniform(-0.18, 0.18) * math.exp(-((u - 0.78) / 0.08) ** 2)
             idx = (start + k) % n
-            raw[idx] += (math.sin(ph) * 0.85 + math.sin(ph * 1.98) * 0.20 + pop) * env * amp
+            out[idx] += (math.sin(ph) * 0.85 + math.sin(ph * 1.98) * 0.20 + pop) * env * amp
 
-    return _crossfade_loop(raw, n, xfade)
+    return out
 
 
 def _synth_wind_loop(seed: int = 606) -> list[float]:
@@ -284,7 +286,6 @@ class EnvAmbience:
     def __init__(self) -> None:
         self._loaded: set[Env] = set()
         self._thunder_loaded: bool = False
-        self._ok: bool = False
         self._snd: dict[Env, object] = {}
         self._thunder_snds: list = []
         self._keep: list = []
@@ -298,11 +299,9 @@ class EnvAmbience:
         self._prev_flash: float = 0.0
 
     def _ensure_env(self, env: Env) -> None:
-        if env in self._loaded:
+        if env in self._loaded or not C.IsAudioDeviceReady():
             return
         self._loaded.add(env)
-        if not C.IsAudioDeviceReady():
-            return
         try:
             synth = {
                 Env.SEA: _synth_rain_loop,
@@ -314,16 +313,13 @@ class EnvAmbience:
                 return
             self._snd[env] = snd
             self._keep.append(buf)
-            self._ok = True
         except Exception:
             pass
 
     def _ensure_thunder(self) -> None:
-        if self._thunder_loaded:
+        if self._thunder_loaded or not C.IsAudioDeviceReady():
             return
         self._thunder_loaded = True
-        if not C.IsAudioDeviceReady():
-            return
         try:
             # Prefer real recorded Public Domain thunderclaps (assets/sounds/thunder_*.ogg)
             paths = sorted(glob.glob(os.path.join(config.ASSET_DIR, "sounds", "thunder_*.ogg")))
@@ -333,10 +329,8 @@ class EnvAmbience:
                     self._thunder_snds.append(snd)
             if not self._thunder_snds:
                 for seed in (707, 811, 919):
-                    snd, buf = _make_sound(_synth_thunder(seed=seed))
+                    snd, _buf = _make_sound(_synth_thunder(seed=seed))
                     self._thunder_snds.append(snd)
-                    self._keep.append(buf)
-            self._ok = bool(self._thunder_snds) or self._ok
         except Exception:
             pass
 
@@ -443,7 +437,6 @@ class EnvAmbience:
         self._keep.clear()
         self._loaded.clear()
         self._thunder_loaded = False
-        self._ok = False
         self._thunder_queue.clear()
         self._last_strike_id = None
         for e in Env:

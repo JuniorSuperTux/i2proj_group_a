@@ -26,7 +26,7 @@ from .gl import GpuMesh, MeshData
 
 GRAVITY = 9.81
 REBUILD_INTERVAL = 0.25
-MAX_RESIDUE = 1800   # shards kept per round (fits comfortably in 16-bit vertex index budget)
+MAX_RESIDUE = 1000   # shards kept per round (fits cleanly inside 65,535 16-bit vertex budget)
 
 
 def _norm3(x: float, y: float, z: float) -> tuple[float, float, float]:
@@ -182,13 +182,14 @@ class DebrisSystem:
                 m.unload()
             self._shard_meshes = None
 
-    def shatter(self, pos, impact, side: Side, rng: random.Random | None = None) -> None:
+    def shatter(self, pos, impact, side: Side, rng: random.Random | None = None, quality_tier: int = 2) -> None:
         rng = rng or random
         R, H = config.PIECE_RADIUS, config.PIECE_HEIGHT
-        total = rng.randint(16, 24)
+        qs = (0.50, 0.75, 1.00, 1.15)[max(0, min(3, int(quality_tier)))]
+        total = max(8, int(round(rng.randint(16, 24) * qs)))
         # Mix of large broken chess-disc halves/quarters, medium jagged wood chunks, and small splinters
-        n_large = rng.randint(4, 6)
-        n_med = rng.randint(6, 9)
+        n_large = max(2, int(round(rng.randint(4, 6) * qs)))
+        n_med = max(3, int(round(rng.randint(6, 9) * qs)))
         for idx in range(total):
             a = rng.uniform(0, 2 * math.pi)
             if idx < n_large:

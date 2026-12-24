@@ -301,11 +301,11 @@ class ArenaWater:
         if impact_pts is None:
             impact_pts = []
         for sw in vfx.shockwaves:
-            sid = id(sw)
-            if sid in self._seen_impacts:
+            pos, age, size, _rgb = sw
+            skey = (round(pos[0], 2), round(pos[2], 2), round(self.time - age, 2))
+            if skey in self._seen_impacts:
                 continue
-            self._seen_impacts.add(sid)
-            pos, _age, size, _rgb = sw
+            self._seen_impacts.add(skey)
             wy = terrain.water_level(pos[0], pos[2])
             if wy is not None and pos[1] <= wy + 0.65:
                 if any((pos[0] - ix) ** 2 + (pos[2] - iz) ** 2 < 1.44 for ix, iz in impact_pts):
@@ -341,11 +341,12 @@ class ArenaWater:
                     self._track_tracer(terrain, eid, px, py, pz,
                                        hit_strength=0.9, skim_height=0.6, skim_strength=0.9)
 
-    def shader_payload(self) -> tuple[list[tuple[float, float, float, float]], list[tuple[float, float, float, float]]]:
-        """Pack active impulses into (u_waveA, u_waveB) lists for arena_water.fs."""
+    def shader_payload(self, max_waves: int = MAX_WAVES) -> tuple[list[tuple[float, float, float, float]], list[tuple[float, float, float, float]]]:
+        """Pack active impulses into (u_waveA, u_waveB) lists for arena_water.fs (capped by quality)."""
+        cap = max(1, min(MAX_WAVES, int(max_waves)))
         wave_a = []
         wave_b = []
-        for w in self.waves:
+        for w in list(self.waves)[-cap:]:
             if (self.time - w.start_time) < w.duration:
                 wave_a.append((w.x, w.z, w.start_time, w.amplitude))
                 wave_b.append((w.speed, w.freq, w.duration, w.wake_width))

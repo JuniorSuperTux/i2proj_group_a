@@ -13,6 +13,7 @@ out vec4 finalColor;
 uniform float u_time;
 uniform vec2 u_resolution;
 uniform float u_intensity;
+uniform int u_quality;
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -27,9 +28,11 @@ float noise(vec2 p) {
 }
 
 float fbm(vec2 p) {
+    int oct = (u_quality > 0) ? 3 : 2;
     float v = 0.0;
     float a = 0.5;
     for (int i = 0; i < 3; ++i) {
+        if (i >= oct) break;
         v += a * noise(p);
         p *= 2.03;
         a *= 0.5;
@@ -49,9 +52,11 @@ float splatter(vec2 p, vec2 centre, float radius, float seed, float grow, out fl
     float edge = radius * grow * (0.75 + 0.45 * fbm2(vec2(ang * 1.7 + seed * 13.0, seed * 7.0)));
     float r = length(q);
     float blob = 1.0 - smoothstep(edge * 0.85, edge, r);
-    // satellite droplets flung outward
+    // satellite droplets flung outward (quality-scaled)
     float drops = 0.0;
+    int maxDrops = (u_quality >= 2) ? 5 : ((u_quality == 1) ? 3 : 2);
     for (int i = 0; i < 5; ++i) {
+        if (i >= maxDrops) break;
         float a = seed * 31.0 + float(i) * 2.39;
         float dist = radius * grow * (1.25 + 0.9 * hash(vec2(seed, float(i))));
         vec2 dp = centre + vec2(cos(a), sin(a)) * dist;
@@ -100,7 +105,9 @@ void main() {
     float blood = 0.0;
     float gloss = 0.0;
     if (d > 0.45 && u_intensity > 0.10) {
+        int maxSplatters = (u_quality >= 2) ? 8 : ((u_quality == 1) ? 5 : 3);
         for (int i = 0; i < 8; ++i) {
+            if (i >= maxSplatters) break;
             float fi = float(i);
             float side = mod(fi, 4.0);
             float t = 0.15 + 0.85 * hash(vec2(fi, 4.2));

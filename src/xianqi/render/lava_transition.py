@@ -82,6 +82,7 @@ class LavaWoodTransition:
     def __init__(self, assets) -> None:
         self.assets = assets
         self.model = None
+        self._orig_shaders: list[tuple[int, object]] = []
         self._rt = None
         self._rt_size = (0, 0)
         self._loaded = False
@@ -108,7 +109,9 @@ class LavaWoodTransition:
         if m.meshCount <= 0:
             rl.unload_model(m)
             return False
+        self._orig_shaders = []
         for i in range(m.materialCount):
+            self._orig_shaders.append((i, m.materials[i].shader))
             m.materials[i].shader = sh.shader
         self.model = m
         return True
@@ -231,8 +234,12 @@ class LavaWoodTransition:
 
         sh = self.assets.burning_wood
         sw, sh_scr = rl.get_screen_width(), rl.get_screen_height()
-        rw, rh = rl.get_render_width(), rl.get_render_height()
-        rt = self._ensure_rt(max(1, rw), max(1, rh))
+        qp = getattr(self.assets, "quality_preset", None)
+        tier = max(0, min(3, int(getattr(self.assets, "quality_tier", 2))))
+        rscale = qp.render_scale if qp is not None else 1.0
+        rw = max(320, int(round(rl.get_render_width() * rscale)))
+        rh = max(180, int(round(rl.get_render_height() * rscale)))
+        rt = self._ensure_rt(rw, rh)
         aspect = max(1.0, float(rw) / max(float(rh), 1.0))
 
         # Render 3D burning wood pieces into clean transparent RT with its own 24-bit depth buffer
@@ -243,10 +250,15 @@ class LavaWoodTransition:
 
         sh.set_vec("u_viewPos", (0.0, 0.0, 0.0))
         sh.set_float("u_time", t)
+        sh.set_int("u_quality", tier)
+        sh.set_int("u_hdrMode", 1 if getattr(self.assets, "hdr_mode", False) else 0)
 
         m = self.model
         mc = m.meshCount
-        for pc in self.pieces:
+        stride = (3, 2, 1, 1)[tier]
+        for idx, pc in enumerate(self.pieces):
+            if not pc.is_hero and (idx % stride) != 0:
+                continue
             if sweep <= pc.s_enter or sweep >= pc.s_exit:
                 continue
             u = (sweep - pc.s_enter) / max(pc.s_exit - pc.s_enter, 1e-4)
@@ -281,7 +293,9 @@ class LavaWoodTransition:
         if puff is not None:
             rl.rl_disable_depth_mask()
             rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-            for sp in self.sparks:
+            for idx, sp in enumerate(self.sparks):
+                if (idx % stride) != 0:
+                    continue
                 if sweep <= sp.s_enter or sweep >= sp.s_exit:
                     continue
                 u = (sweep - sp.s_enter) / max(sp.s_exit - sp.s_enter, 1e-4)
@@ -328,6 +342,9 @@ class LavaWoodTransition:
 
     def unload(self) -> None:
         if self.model is not None:
+            for idx, orig_sh in self._orig_shaders:
+                self.model.materials[idx].shader = orig_sh
+            self._orig_shaders.clear()
             rl.unload_model(self.model)
             self.model = None
         if self._rt is not None:

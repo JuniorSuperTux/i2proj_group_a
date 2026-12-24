@@ -51,7 +51,7 @@ def _wave(samples: list[float]):
     wave.sampleSize = 16
     wave.channels = 1
     wave.data = data
-    return C.LoadSoundFromWave(wave[0]), data
+    return C.LoadSoundFromWave(wave[0])
 
 
 class _Noise:
@@ -99,20 +99,6 @@ def _hit(rng, pitch, heavy):
         slap = nz.low(1400.0 if heavy else 2200.0) * 3.2 * math.exp(-t * (26.0 if heavy else 36.0))
         crack = nz.white() * 0.55 * math.exp(-t * 170.0)
         out.append(thud * (1.1 if heavy else 0.9) + slap + crack)
-    return out
-
-
-def _step(rng, pitch):
-    n = int(SAMPLE_RATE * 0.10)
-    nz = _Noise(rng)
-    ph, out = 0.0, []
-    for i in range(n):
-        t = i / SAMPLE_RATE
-        ph += 2 * math.pi * (105.0 * pitch) * (1.0 + 0.6 * math.exp(-t * 60.0)) / SAMPLE_RATE
-        knock = math.sin(ph) * math.exp(-t * 48.0)
-        click = nz.low(3200.0) * 2.0 * math.exp(-t * 140.0)
-        scuff = nz.low(900.0) * 1.2 * math.exp(-t * 35.0)
-        out.append(knock * 0.8 + click + scuff * 0.5)
     return out
 
 
@@ -284,7 +270,6 @@ class DuelSound:
         "clang": (lambda rng, v: _clang(rng, 1.0 + 0.06 * v), 3),
         "hit": (lambda rng, v: _hit(rng, 1.0 + 0.07 * v, False), 3),
         "hit_heavy": (lambda rng, v: _hit(rng, 1.0 + 0.08 * v, True), 2),
-        "step": (lambda rng, v: _step(rng, 1.0 + 0.09 * v), 4),
         "jump": (lambda rng, v: _jump(rng, 1.0 + 0.08 * v), 2),
         "land": (lambda rng, v: _land(rng, 1.0 + 0.1 * v), 2),
         "dash": (lambda rng, v: _dash(rng, 1.0 + 0.1 * v), 2),
@@ -299,12 +284,12 @@ class DuelSound:
         "ko_boom": (lambda rng, v: _ko_boom(rng, 0.97 + 0.05 * v), 2),
     }
     BASE_VOLUME = {
-        "clang": 0.9, "hit": 0.85, "hit_heavy": 1.0, "step": 0.30, "jump": 0.45, "land": 0.55, "dash": 0.55,
+        "clang": 0.9, "hit": 0.85, "hit_heavy": 1.0, "jump": 0.45, "land": 0.55, "dash": 0.55,
         "parry_chime": 0.78, "telegraph": 0.45, "telegraph_ult": 0.62, "armor_hit": 0.58,
         "step_wet": 0.34, "step_rock": 0.34, "step_marble": 0.30, "heartbeat": 0.52, "ko_boom": 0.88,
     }
     # (30) recorded samples (file glob in assets/sounds) and their baseline-balanced mix volumes
-    FILES = {"step": ("step_dry_0*.wav", 0.45), "hit": ("hit_body_0*.wav", 0.94),
+    FILES = {"hit": ("hit_body_0*.wav", 0.94),
              "hit_heavy": ("hit_heavy_body_0*.wav", 1.0), "land": ("land_thud_0*.wav", 0.95),
              "jump": ("jump_air_0*.wav", 0.75),
              # (31) dash, menu and board sounds (assets/sounds/CREDITS.txt)
@@ -327,8 +312,6 @@ class DuelSound:
              "crossbow": ("crossbow_shot_0*.wav", 0.66),      # crossbow release
              "bolt_fly": ("bolt_flight_0*.wav", 0.18),        # the bolt whistling away
              "kunai": ("kunai_dry_0*.wav", 0.46),             # thrown blades (dry)
-             "laser": ("laser_zap_0*.wav", 0.62),             # Chariot beams
-             "peril": ("peril_*.wav", 0.0),                   # (34) danger cue when an ultimate starts
              "ult_ready": ("ult_ready_*.ogg", 0.92),          # resonant chime when ultimate reaches 100%
              "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_soft_click_0*.wav", 0.90),
              "menu_boom": ("menu_boom_*.ogg", 1.0),
@@ -343,7 +326,6 @@ class DuelSound:
     def __init__(self) -> None:
         self.ok = bool(C.IsAudioDeviceReady())
         self._sets: dict[str, list[list]] = {}
-        self._keep: list = []
         self._next: dict[str, int] = {}
         self._hold_last: dict[str, float] = {}
         if not self.ok:
@@ -365,8 +347,7 @@ class DuelSound:
                 continue                              # a recorded sample exists
             group = []
             for v in range(variants):
-                snd, data = _wave(fn(rng, v))
-                self._keep.append(data)
+                snd = _wave(fn(rng, v))
                 group.append([snd] + [C.LoadSoundAlias(snd) for _ in range(ALIASES - 1)])
             self._sets[name] = group
             self._next[name] = 0
@@ -413,11 +394,7 @@ class DuelSound:
                     C.UnloadSoundAlias(a)
                 C.UnloadSound(snds[0])
         self._sets.clear()
-        self._keep.clear()
         self._hold_last.clear()
-
-
-ClashSound = DuelSound          # old name (scene.py)
 
 
 # -- (31) one sound bank for the whole app (menu, board, duel) ------------------------------------

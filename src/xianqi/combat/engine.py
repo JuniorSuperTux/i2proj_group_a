@@ -28,18 +28,15 @@ PARRY_SYNC_WINDOW = 0.14      # s: simultaneous attack timing window for Perfect
 PARRY_MUTUAL_WINDOW = 0.045   # s: ultra-tight dead-even timing = mutual perfect parry
 PARRY_COUNTER_BONUS = 1.25    # +25% counter-attack damage after a Perfect Parry / Deflect
 PARRY_DEFLECT_STUN = 0.36     # s: stagger opening on the deflected attacker
-HITSTOP_HIT = 0.045
 HITSTOP_MAX = 0.12            # (30) hit-stop grows with the damage: 0.05 s light ... 0.12 s heavy
 HEAVY_HIT = 30.0              # (30) damage from which a hit plays the heavy thud
 # (30) footfalls: where each locomotion cycle plants a foot (fraction of the clip), measured
 # from the ankle's lowest point. A step sound plays when the playing cycle crosses one.
 STEP_PHASES = {"Anim_Run": (0.04, 0.55), "Anim_Walk": (0.28, 0.75)}
-SHAKE_A, SHAKE_K = 0.12, 25.0
+SHAKE_A = 0.12
 ULT_GAIN_DEAL, ULT_GAIN_TAKE = 12.0, 6.0
 LAG_COMP_MAX = 0.250
 GHOST_TINTS = ((0.1, 1.0, 1.0), (1.0, 0.15, 0.85), (1.0, 0.9, 0.15))   # Sandevistan cyan / magenta / yellow
-PLUNGE_TICK, PLUNGE_HITS, PLUNGE_DMG = 0.15, 3, 16.0
-HELI_TICK, HELI_DMG, HELI_R = 0.15, 6.0, 2.6
 
 TRAIL_COLORS = {
     Kind.GENERAL: (1.0, 0.55, 0.15), Kind.ADVISOR: (0.95, 0.75, 0.35), Kind.ELEPHANT: (0.8, 0.7, 0.55),
@@ -47,8 +44,8 @@ TRAIL_COLORS = {
     Kind.SOLDIER: (1.0, 0.95, 0.75), Kind.QUEEN: (1.0, 0.35, 0.05),
 }
 TEAM_RGB = {Side.RED: (255, 42, 75), Side.BLACK: (0, 229, 255)}
-ULT_AURA = {"gspear": (255, 120, 30), "pawn": (190, 240, 255), "cannon": (255, 150, 40), "chains": (255, 120, 30), "queen": (255, 110, 20),
-            "kanabo": (230, 200, 120), "spear": (200, 230, 255), "guandao": (255, 80, 60), "crossbow": (120, 255, 200)}
+ULT_AURA = {"gspear": (255, 120, 30), "pawn": (190, 240, 255), "cannon": (255, 150, 40), "queen": (255, 110, 20),
+            "spear": (200, 230, 255), "guandao": (255, 80, 60), "crossbow": (120, 255, 200)}
 
 
 class CameraShake:
@@ -126,15 +123,13 @@ class CombatEngine:
         self._once: dict = {}
         self._ghost_t: dict[int, float] = {}
         self._cast = 0
-        self._chain_burns: dict[int, list] = {}
-        self.rng = random.Random(1234)
         self.listener: Fighter | None = None           # (30) the local fighter: sounds are heard from here
         self._snd: dict[int, list] = {}                # per fighter: [airborne, state, stride, vy]
         self.predicted_hit_at = -9.0                    # (30) guest: last locally shown melee hit
         self._predicted_shell_at = -9.0                 # guest: last locally fired predicted shell
         self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
-        self._ult_prev: dict[int, tuple] = {}           # (34) (ult time left, state) last frame
         self._blade: dict[int, list] = {}               # Dragon blade: [extend last frame, rising, reeling]
+        self._net_bolt_fx_at: dict[int, float] = {}     # guest debounce for multi-arrow spread VFX/SFX
         self.water_steps: list[tuple[float, float, float, float]] = []
         self.water_impacts: list[tuple[float, float, float, float, float]] = []
 
@@ -294,6 +289,19 @@ class CombatEngine:
                 if ent is not None:
                     ent.age = P.finite(ev.get("age"), 0.0, 0.0, 60.0)
                     self.entities.append(ent)
+                    f = self.fighter_of(ent.owner)
+                    if f is not None and ent.age < 0.05:
+                        if ent.kind == "kunai" and f is not self.listener:
+                            self._sfx("kunai", f)
+                        elif ent.kind == "bolt":
+                            last_t = self._net_bolt_fx_at.get(ent.owner, -9.0)
+                            if self._clock - last_t > 0.08:
+                                self._net_bolt_fx_at[ent.owner] = self._clock
+                                aim = norm(ent.v)
+                                if hasattr(self.vfx, "bow_release"):
+                                    self.vfx.bow_release(ent.p, aim, side=ent.owner, ult=bool(ent.ult), spread=False)
+                                self._sfx("crossbow", f, 0.85)
+                                self._sfx("bolt_fly", f, 0.5)
         elif kind == "mark":
             a = ev.get("a")
             if isinstance(a, list) and len(a) == 5:
@@ -346,10 +354,7 @@ class CombatEngine:
             self.vfx.muzzle(src, aim, backblast=is_cannon, scale=1.35 if special else 1.0)
         except TypeError:
             self.vfx.muzzle(src, aim)
-        if is_cannon:
-            self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)
-        else:
-            self._sfx("laser", f, 0.7, pitch=0.8)
+        self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)
         self.vfx.projectile(src, aim, id(f), d_in, "shell", blast=(r_in, r_out, d_in, d_out),
                             self_hit=is_cannon, big=1.6 if special else 1.0)
         self.shake.kick(0.06 if special else 0.04)
@@ -513,18 +518,18 @@ class CombatEngine:
     def _parry_contact(self, a: Fighter, b: Fighter):
         """Return world clash point if both fighters' simultaneous attacks meet, else None."""
         # 1. Direct weapon OBB intersection (exact blade-on-blade contact)
-        if a.melee() and b.melee() and a.kit.kit != "chains" and b.kit.kit != "chains":
+        if a.melee() and b.melee():
             for _pa, oa in a.rig.weapon_obbs(a.hit_scale()):
                 for _pb, ob in b.rig.weapon_obbs(b.hit_scale()):
                     if obb_intersect(oa, ob):
                         return contact_point(oa, ob)
-        # 2. Simultaneous-attack timing intersection across all melee/zone/spear/dragon/chain kits
+        # 2. Simultaneous-attack timing intersection across all melee/zone/spear/dragon kits
         dt_start = abs(a.attack_started_at - b.attack_started_at)
         if dt_start > PARRY_SYNC_WINDOW:
             return None
         if not (a.active_window() or b.active_window()
-                or a.state in (State.PLUNGE, State.WHIRL)
-                or b.state in (State.PLUNGE, State.WHIRL)):
+                or a.state == State.PLUNGE
+                or b.state == State.PLUNGE):
             return None
         rel_ab = (b.position[0] - a.position[0], b.position[2] - a.position[2])
         dist = math.hypot(*rel_ab)
@@ -734,9 +739,9 @@ class CombatEngine:
         air = f.airborne
         prev = self._snd.get(k)
         if prev is None:
-            self._snd[k] = [air, f.state, None, f.velocity[1], f.position]
+            self._snd[k] = [air, f.state, None, f.velocity[1]]
             return
-        was_air, was_state, feet, was_vy, was_pos = prev
+        was_air, was_state, feet, was_vy = prev
         if f.state == State.DASH and was_state != State.DASH:
             self._sfx("dash", f)
             if f is self.listener:
@@ -765,14 +770,6 @@ class CombatEngine:
             if land_str >= 0.72 and self.authoritative:
                 self.add_mark(f.position[0], f.position[2], 0.55 * land_str,
                               "scorch" if self.env == "lava" else "stain", int(self.side_of[id(f)]))
-        # (34) danger cue: an ultimate just started (rising ult timer or an ult state), heard by
-        # both players at full volume - it is a warning
-        prev_ult, prev_st = self._ult_prev.get(k, (f.ult_left, f.state))
-        ult_states = (State.ULT_CAST, State.ULT_TARGET, State.MISSILE)
-        if f.state != State.DEATH and ((f.ult_left > prev_ult + 0.5) or (f.state in ult_states and prev_st not in ult_states)):
-            if self.sound and hasattr(self.sound, "play"):
-                self.sound.play("peril")
-        self._ult_prev[k] = (f.ult_left, f.state)
         if f.kit.kit == "queen":
             self._dragon_audio(f, k)
         # (32) slices: a whoosh each time a weapon swing enters a hit window (puppets too);
@@ -781,7 +778,7 @@ class CombatEngine:
         if act and not self._swinging.get(k, False):
             heavy = f.is_finisher() or f.state == State.SPECIAL
             kit = f.kit.kit
-            if kit in ("pawn", "queen"):
+            if kit == "pawn":
                 # (33) swords: a sharp katana cut, lower for finishers / specials
                 self._sfx("swing_sword", f, 1.0 if heavy else 0.8, pitch=random.uniform(0.85, 0.92) if heavy else None)
             else:
@@ -823,13 +820,10 @@ class CombatEngine:
                         self.water_steps = self.water_steps[-64:]
                     break
         feet = cyc
-        self._snd[k] = [air, f.state, feet, f.velocity[1], f.position]
+        self._snd[k] = [air, f.state, feet, f.velocity[1]]
 
     # -- guest: show our own melee hits at once (30) ---------------------------------------------------
     def _blade_hits(self, atk: Fighter, tgt: Fighter, spheres) -> bool:
-        if atk.kit.kit == "chains":
-            return self._whip_arc(atk, tgt) or any(
-                math.dist(c, p) < r + pr for c, r in spheres for p, pr in atk.rig.chain_spheres())
         hit = any(obb_sphere(o, c, r) for _part, o in atk.rig.weapon_obbs(atk.hit_scale()) for c, r in spheres)
         return hit or self._swept_hit(atk, spheres)
 
@@ -908,34 +902,15 @@ class CombatEngine:
                         return True
         return False
 
-    @staticmethod
-    def _whip_arc(atk: Fighter, tgt: Fighter) -> bool:
-        """General basics (20.1): the chains sweep the whole front arc, so anything in
-        it is hit - not only what the simulated links happen to touch. The sweep sits
-        at waist height: a double jump (feet > 1.6 m up) clears it."""
-        rel = (tgt.position[0] - atk.position[0], tgt.position[2] - atk.position[2])
-        d = math.hypot(*rel)
-        if d > 3.7 * atk.rig.scale or d < 1e-4:
-            return False
-        f = atk.rig.forward()
-        cos = (rel[0] * f[0] + rel[1] * f[2]) / d
-        dy = tgt.position[1] - atk.position[1]
-        return cos > math.cos(math.radians(80)) and -1.0 < dy < 1.6
-
     def _melee_hit(self, atk: Fighter, tgt: Fighter) -> None:
         dmg = atk.hit_damage()
         fwd = atk.rig.forward()
-        k = atk.kit.kit
-        if k == "kanabo" and atk.state == State.SPECIAL:            # upswing: launch + stun (19.5)
-            if self.damage(atk, tgt, dmg, knock=(0.0, 13.0, 0.0), stun=1.9, shake=0.08):
-                tgt.suspend_t = 1.9                                 # hangs at the apex for the spin (20.2)
-        else:
-            push = 6.0 if atk.is_finisher() else (4.0 if atk.state == State.SPECIAL else 2.0)
-            up = 3.0 if atk.is_finisher() else 0.0
-            self.damage(atk, tgt, dmg, knock=(fwd[0] * push, up, fwd[2] * push) if (push > 2.5) else None,
-                        shake=0.09 if atk.is_finisher() else 0.05)
-            if push <= 2.5:
-                tgt.velocity = add(tgt.velocity, mul(fwd, push))
+        push = 6.0 if atk.is_finisher() else (4.0 if atk.state == State.SPECIAL else 2.0)
+        up = 3.0 if atk.is_finisher() else 0.0
+        self.damage(atk, tgt, dmg, knock=(fwd[0] * push, up, fwd[2] * push) if (push > 2.5) else None,
+                    shake=0.09 if atk.is_finisher() else 0.05)
+        if push <= 2.5:
+            tgt.velocity = add(tgt.velocity, mul(fwd, push))
         hs = self._hitstop_for(dmg, atk.is_finisher())        # (30) bigger hits freeze longer
         atk.hitstop = max(atk.hitstop, hs)
         tgt.hitstop = max(tgt.hitstop, hs)
@@ -945,83 +920,18 @@ class CombatEngine:
         opp = self.opponent(f)
         if opp.state == State.DEATH:
             return
-        if f.state == State.WHIRL:
-            if id(opp) not in f.hit_targets and any(
-                    math.dist(c, p) < r + pr for c, r in opp.rig.hurt_spheres() for p, pr in f.rig.chain_spheres()):
-                f.hit_targets.add(id(opp))
-                a = self.away(f.position, opp.position)
-                self.damage(f, opp, 16.0, knock=(a[0] * 9.0, 6.0, a[2] * 9.0), stun=1.0, burn=(8.0, 3.0), shake=0.1)
-        elif f.state == State.PLUNGE:
+        if f.state == State.PLUNGE:
             self._plunge(f, opp)
-        elif f.state == State.HELI:
-            tick = int(f.state_time / HELI_TICK)
-            if ("heli", tick) not in f.hit_targets and math.dist(f.position, opp.position) < HELI_R:
-                f.hit_targets.add(("heli", tick))
-                self.damage(f, opp, HELI_DMG, shake=0.03)
-        if f.kit.kit == "chains" and f.state in (State.ATTACK, State.AIR_ATTACK) and f.active_window():
-            self._chain_floor_burn(f)
 
     def _plunge(self, f: Fighter, opp: Fighter) -> None:
         """Horse special "riptide" (23): the spinning launch hits whoever it passes through."""
-        if f.kit.kit == "spear":
-            if id(opp) in f.hit_targets:
-                return
-            rel = (opp.position[0] - f.position[0], opp.position[2] - f.position[2])
-            if math.hypot(*rel) < 1.5 and -1.2 < opp.position[1] - f.position[1] < 2.2:
-                f.hit_targets.add(id(opp))
-                d = f.plunge_dir
-                self.damage(f, opp, data.RIPTIDE_DMG, knock=(d[0] * 9.0, 6.0, d[2] * 9.0), shake=0.1)
+        if id(opp) in f.hit_targets:
             return
-        if "released" in f.hit_targets:
-            return
-        d = f.plunge_dir
-        rel = sub(opp.position, f.position)
-        along = rel[0] * d[0] + rel[2] * d[2]
-        side = (-d[2], 0.0, d[0])
-        lat = rel[0] * side[0] + rel[2] * side[2]
-        if opp.position[1] - f.ground > 1.3:                        # double-jumped over the spear
-            return
-        caught = "pinned" in f.hit_targets
-        if not caught and not (0.0 < along < 2.4 and abs(lat) < 0.75):
-            return
-        f.hit_targets.add("pinned")
-        tick = int(f.state_time / PLUNGE_TICK)
-        hits = sum(1 for t in f.hit_targets if isinstance(t, tuple) and t[0] == "plunge")
-        if ("plunge", tick) not in f.hit_targets and hits < PLUNGE_HITS:
-            f.hit_targets.add(("plunge", tick))
-            self.damage(f, opp, PLUNGE_DMG, controls=False, shake=0.06)
-            if abs(lat) > 0.45:                                     # poor aim: knocked to the side
-                s = 1.0 if lat > 0 else -1.0
-                opp.knock((side[0] * s * 8.0, 3.0, side[2] * s * 8.0), controls=False)
-                f.hit_targets.add("released")
-                return
-        if opp.state != State.DEATH:                                # carried on the spear point
-            opp.position = (f.position[0] + d[0] * 1.6, opp.position[1], f.position[2] + d[2] * 1.6)
-            opp.velocity = (d[0] * 18.0, opp.velocity[1], d[2] * 18.0)
-
-    def _chain_floor_burn(self, f: Fighter) -> None:
-        """General basics: where the burning chains strike the floor it burns in his colour."""
-        lst = self._chain_burns.setdefault(id(f), [])
-        if f.state_time < 0.05:
-            lst.clear()
-        if f.is_finisher() and "slam" not in f.hit_targets:        # overhead slam scorches a line ahead
-            f.hit_targets.add("slam")
-            fwd = f.rig.forward()
-            owner = int(self.side_of[id(f)])
-            for dist in (1.4, 2.5, 3.6):
-                x, z = f.position[0] + fwd[0] * dist, f.position[2] + fwd[2] * dist
-                lst.append((x, z))
-                self.spawn(E.Zone(owner, [x, z, 1.1, 12.0, 3.0]))
-                self.add_mark(x, z, 0.9, "scorch", owner)
-        for tip in f.rig.chain_tips():
-            floor_y = self.terrain.floor_y(tip[0], tip[2]) if self.terrain is not None else 0.0
-            if tip[1] > floor_y + 0.15:
-                continue
-            if all(math.hypot(tip[0] - x, tip[2] - z) > 1.1 for x, z in lst):
-                lst.append((tip[0], tip[2]))
-                owner = int(self.side_of[id(f)])
-                self.spawn(E.Zone(owner, [tip[0], tip[2], 1.0, 10.0, 3.0]))
-                self.add_mark(tip[0], tip[2], 0.8, "scorch", owner)
+        rel = (opp.position[0] - f.position[0], opp.position[2] - f.position[2])
+        if math.hypot(*rel) < 1.5 and -1.2 < opp.position[1] - f.position[1] < 2.2:
+            f.hit_targets.add(id(opp))
+            d = f.plunge_dir
+            self.damage(f, opp, data.RIPTIDE_DMG, knock=(d[0] * 9.0, 6.0, d[2] * 9.0), shake=0.1)
 
     def _floor_damage(self, dt: float) -> None:
         """Burning ground, molten lava pits, and body burns. Overlapping sources don't stack (strongest wins)."""
@@ -1059,7 +969,16 @@ class CombatEngine:
             if dps > 0.0 and not f.invulnerable:
                 mult = data.BOOST_DEFENSE if f.buff_t > 0 else 1.0
                 dmg_tick = dps * dt * mult
-                self.status[id(f)].apply_damage(dmg_tick)
+                st = self.status[id(f)]
+                prev_alive = bool(getattr(st, "alive", True))
+                st.apply_damage(dmg_tick)
+                if prev_alive and not bool(getattr(st, "alive", True)):
+                    self._emit_combat_event({
+                        "kind": "ko",
+                        "pos": tuple(f.rig.bone_world("Chest")),
+                        "loser": side,
+                        "winner": int(Side(side).opponent),
+                    })
                 burn_acc = getattr(self, "_burn_num_acc", None)
                 if burn_acc is None:
                     self._burn_num_acc = burn_acc = {}
@@ -1087,10 +1006,16 @@ class CombatEngine:
         owner = int(self.side_of[id(f)])
         opp = self.opponent(f)
         for kind, st, extra in f.events:
-            if kind == "blade":
-                self._sfx("kunai", f)                                    # (33) thrown blade
             if kind == "ult":
                 self._ult_burst(f)
+            elif kind == "blade":
+                self._sfx("kunai", f)                                    # (33) thrown blade
+                if self.authoritative:                                   # Advisor ult throw (23)
+                    src = add(f.rig.bone_world("Hand_L"), (0.0, 0.1, 0.0))
+                    aim = extra or add(src, mul(f.rig.forward(), 10.0))
+                    d = norm(sub(aim, src))
+                    src = add(src, mul(d, 0.4))
+                    self.spawn(E.Kunai(owner, [src[0], src[1], src[2], d[0], d[1], d[2]]))
             elif kind == "dash":
                 self._ghost_t[id(f)] = 0.0
                 self._puff(f, (120, 115, 110))
@@ -1116,12 +1041,6 @@ class CombatEngine:
                 self.spawn(E.ForceField(owner, [E.FIELD_ULT_LIFE]))
             elif kind == "climb":
                 self._dissolve_sparks(f)
-            elif kind == "blade" and self.authoritative:                 # Advisor ult throw (23)
-                src = add(f.rig.bone_world("Hand_L"), (0.0, 0.1, 0.0))
-                aim = extra or add(src, mul(f.rig.forward(), 10.0))
-                d = norm(sub(aim, src))
-                src = add(src, mul(d, 0.4))
-                self.spawn(E.Kunai(owner, [src[0], src[1], src[2], d[0], d[1], d[2]]))
             elif kind == "release" and self.authoritative:
                 aim = extra or f.position
                 x, z = max(-14.5, min(14.5, aim[0])), max(-14.5, min(14.5, aim[2]))
@@ -1146,8 +1065,6 @@ class CombatEngine:
                 self._general_sweep(f, opp)
             elif k == "guandao" and st == State.SPECIAL:
                 self._launch_chariot(f, owner)                            # (24): the old ult, quicker
-            elif st == State.ULT_CAST and self.authoritative:
-                self._cast_ult(f, owner, opp)
             elif st == State.SPECIAL and self.authoritative:
                 if k == "crossbow":                                      # thrown net (24)
                     src = f.rig.bone_world("Hand_R")
@@ -1164,27 +1081,6 @@ class CombatEngine:
                     self.shake.kick(0.06)
             if k == "guandao" and st == State.SPECIAL:
                 self.shake.kick(0.12)
-
-    def _cast_ult(self, f: Fighter, owner: int, opp: Fighter) -> None:
-        k = f.kit.kit
-        self._cast += 1
-        if k == "chains":
-            for x, z, delay in E.meteor_shower(opp.position, self.rng):
-                self.spawn(E.Meteor(owner, [x, z, delay]))
-        elif k == "guandao":                                       # one chariot, aimed (23)
-            aim = f.aim_point or add(f.position, mul(f.rig.forward(), 10.0))
-            d = norm((aim[0] - f.position[0], 0.0, aim[2] - f.position[2]))
-            if length(d) < 0.5:
-                d = f.rig.forward()
-            ang = math.atan2(d[2], d[0])
-            sx, sz = f.position[0] + d[0] * 1.4, f.position[2] + d[2] * 1.4
-            self.spawn(E.AimedChariot(owner, [sx, sz, ang, self._cast]))
-            self.vfx.flash(add(f.position, (d[0] * 1.6, 1.0, d[2] * 1.6)),
-                           tuple(c / 255 for c in TEAM_RGB[self.side_of[id(f)]]), 25.0, 0.3)
-        elif k == "kanabo":
-            self.spawn(E.SpikeWave(owner, []))
-        elif k == "spear":
-            self.spawn(E.Spears(owner, [f.yaw]))
 
     # -- Pawn (22): spiral-cloud slashes and the 200 degree ultimate ------------------------------------
     # (sweep start, sweep end, height start, height end) per slash, angles + = left of the facing
@@ -1324,7 +1220,7 @@ class CombatEngine:
             w = sub(c, s0)
             t = max(0.0, min(1.0, (w[0] * seg[0] + w[1] * seg[1] + w[2] * seg[2]) / L2))
             if math.dist(c, add(s0, mul(seg, t))) < r + 0.25:
-                dmg = f.kit.damage * data.FLURRY_COMBO_MULT if f.state == State.ATTACK else data.FLURRY_DMG
+                dmg = f.kit.damage * data.FLURRY_COMBO_MULT
                 self.damage(f, opp, dmg, point=add(s0, mul(seg, t)), shake=0.03)
                 return
 
@@ -1371,22 +1267,6 @@ class CombatEngine:
             a = self.away(f.position, opp.position)
             self.damage(f, opp, f.kit.damage * data.GENERAL_SPECIAL_MULT, knock=(a[0] * 7.0, 3.5, a[2] * 7.0),
                         burn=(8.0, 3.0), shake=0.12)
-
-    def _chariot_slam(self, f: Fighter, opp: Fighter) -> None:
-        """Chariot special (23): a lunging straight up-down slice with a long, narrow reach."""
-        fwd = f.rig.forward()
-        y = f.position[1]
-        reach = data.CHARIOT_SLAM_REACH
-        self.vfx.slash_residue((f.position[0], 0.0, f.position[2]), fwd, -5.0, 5.0, 0.8, reach, 2.7 + y, 0.08 + y,
-                               1.2, (1.0, 0.3, 0.2), smoke=14, glow=1.3)
-        for k in range(1, 7):                          # ground crack along the slam line
-            p = add(f.position, mul(fwd, k * reach / 6.5))
-            self.vfx.particles.append(Particle((p[0], 0.1, p[2]), (0, random.uniform(1.5, 3.0), 0), 0.8, 0.8, 0.07,
-                                               (150, 120, 100), "chunk", gravity=9.81))
-        self.shake.kick(0.14)
-        if opp.state != State.DEATH and self._in_slice(f, opp, reach, data.CHARIOT_SLAM_HALF):
-            self.damage(f, opp, f.kit.damage * data.CHARIOT_SLAM_MULT, knock=(fwd[0] * 4.0, 5.0, fwd[2] * 4.0),
-                        shake=0.12)
 
     def _bolts(self, f: Fighter, owner: int) -> None:
         """Bow arrows (20.3): leave from the bow grip toward the crosshair.
@@ -1471,7 +1351,6 @@ class CombatEngine:
         if L < 0.3:
             return
         d = (path[0] / L, 0.0, path[2] / L)
-        side = (-d[2], 0.0, d[0])
         team = tuple(x / 255 for x in TEAM_RGB[self.side_of[id(f)]])
         n = max(2, int(L / 0.9))
         for i in range(n):                                    # criss-cross slashes along the path
@@ -1535,10 +1414,6 @@ class CombatEngine:
                                  random.uniform(-0.4, 0.4)))
             v.particles.append(Particle(p, (0, random.uniform(0.6, 1.4), 0), 0.6, 0.6, 0.06,
                                         ULT_AURA.get(k, (255, 220, 120)), "ember"))
-        if k == "chains" and f.rig.war_chains and random.random() < dt * 30:
-            sim = random.choice(f.rig.war_chains)
-            p = random.choice(sim.pos[3:])
-            v.particles.append(Particle(p, (0, 0.8, 0), 0.4, 0.4, 0.06, (255, random.randint(110, 170), 30), "ember"))
         if k == "queen" and f.ult_left > 0.0 and f.state != State.DEATH:
             self._dragon_breath(f, dt)
         if k == "gspear" and f.ult_left > 0.0 and f.state != State.DEATH and self.authoritative:
@@ -1570,7 +1445,6 @@ class CombatEngine:
             for _ in range(2):                                        # speed streaks (24)
                 p = add(f.position, (random.uniform(-0.6, 0.6), random.uniform(0.4, 1.7), random.uniform(-0.6, 0.6)))
                 v.particles.append(Particle(p, mul(f.plunge_dir, -14.0), 0.18, 0.18, 0.05, (220, 245, 255), "spark"))
-        if k == "spear" and f.state == State.PLUNGE:
             a = f.state_time * 26.0                                   # riptide swirl
             d = f.plunge_dir
             side = (-d[2], 0.0, d[0])
@@ -1713,39 +1587,29 @@ class CombatEngine:
             tip = f.rig.ext_tip if f.rig.ext_tip is not None else p.tip
             self.vfx.trail((id(f), p.key, color), tip, p.base, active and vis)
 
-    # -- shells (cannon basic / special, queen special) ------------------------------------------------------
+    # -- shells (cannon basic / special) -------------------------------------------------------------------
     def _fire(self, f: Fighter, special: bool) -> None:
         if not self.authoritative and f is not self.listener:
             # Remote puppet shells arrive reliably via the host's authoritative "shell" event so
             # narrow animation windows or packet loss never make shells vanish or misfire.
             return
-        if f.kit.kit == "cannon":
-            part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
-            if part is None:
-                return
-            src = xform_point(part.matrix, part.meta["muzzle"])
-        else:
-            blades = self._socket_parts(f)
-            if not blades:
-                return
-            src = blades[0].tip
+        part = next((p for p in f.rig.weapons if p.meta.get("muzzle")), None)
+        if part is None:
+            return
+        src = xform_point(part.matrix, part.meta["muzzle"])
         aim = norm(sub(self.aim_target(f, src), src))
         r_in, r_out = data.SHELL_INNER_R, data.SHELL_OUTER_R
         d_in, d_out = data.SHELL_INNER_DMG, data.SHELL_OUTER_DMG
         if special:
             r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
             d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
-        is_cannon = f.kit.kit == "cannon"
         try:
-            self.vfx.muzzle(src, aim, backblast=is_cannon, scale=1.35 if special else 1.0)
+            self.vfx.muzzle(src, aim, backblast=True, scale=1.35 if special else 1.0)
         except TypeError:
             self.vfx.muzzle(src, aim)
-        if is_cannon:
-            self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)   # (33) mortar boom
-        else:
-            self._sfx("laser", f, 0.7, pitch=0.8)                                          # Dragon's blade shot
+        self._sfx("cannon", f, 1.0 if special else 0.8, pitch=0.9 if special else None)   # (33) mortar boom
         self.vfx.projectile(src, aim, id(f), d_in, "shell", blast=(r_in, r_out, d_in, d_out),
-                            self_hit=f.kit.kit == "cannon", big=1.6 if special else 1.0)
+                            self_hit=True, big=1.6 if special else 1.0)
         self.shake.kick(0.06 if special else 0.04)
         if self.authoritative:
             self.net_events.append({
@@ -1754,7 +1618,7 @@ class CombatEngine:
                 "p": [round(v, 3) for v in src],
                 "d": [round(v, 4) for v in aim],
                 "sp": bool(special),
-                "c": f.kit.kit == "cannon",
+                "c": True,
             })
         else:
             self._predicted_shell_at = self._clock

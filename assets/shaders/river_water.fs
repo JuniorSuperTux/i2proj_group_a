@@ -24,10 +24,11 @@ uniform vec3 u_rimColor;
 uniform vec2 u_fadeCenter;
 uniform vec2 u_fadeRange;      // (start, end) radius of the fade to void
 uniform int u_rayTracing;
+uniform int u_quality;
+uniform int u_hdrMode;
 
 uniform vec4 u_calmRect[3];
 uniform int u_calmCount;
-uniform float u_calmMargin;
 
 uniform vec4 u_discs[32];
 uniform int u_discCount;
@@ -58,7 +59,18 @@ float ign(vec2 p) {
 float shadowAt(vec4 ls) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
+    if (u_quality <= 0) {
+        return (p.z - 0.002 > texture(u_shadowMap, p.xy).r) ? 1.0 : 0.0;
+    }
     vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
+    if (u_quality == 1) {
+        float s = 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(-0.75, -0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2( 0.75, -0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(-0.75,  0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2( 0.75,  0.75) * texel).r) ? 1.0 : 0.0;
+        return s * 0.25;
+    }
     if (u_rayTracing == 0) {
         float s = 0.0;
         for (int x = -1; x <= 1; ++x)
@@ -68,12 +80,14 @@ float shadowAt(vec4 ls) {
     }
     float ang = ign(gl_FragCoord.xy) * 6.2831853;
     mat2 R2 = rot(ang);
+    int taps = (u_quality >= 3) ? 8 : 4;
     float s = 0.0;
     for (int i = 0; i < 8; ++i) {
-        vec2 off = R2 * POISSON[i] * texel * 2.1;
+        if (i >= taps) break;
+        vec2 off = R2 * POISSON[(taps == 4) ? (i * 2) : i] * texel * 2.1;
         s += (p.z - 0.002 > texture(u_shadowMap, p.xy + off).r) ? 1.0 : 0.0;
     }
-    return s / 8.0;
+    return s / float(taps);
 }
 
 vec3 sampleN(vec2 uv) { return texture(u_waterNormal, uv).rgb * 2.0 - 1.0; }
@@ -200,9 +214,14 @@ vec3 evalWaterRainRipples(vec2 w, float t) {
     const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
     const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
     vec3 l1 = _waterRippleLayer(R1 * w * 0.58, t, 0.90, 5.3);
-    vec3 l2 = _waterRippleLayer(R2 * w * 0.96, t, 1.22, 29.7);
-    vec2 g = transpose(R1) * l1.xy * 1.0 + transpose(R2) * l2.xy * 0.78;
-    return vec3(g, clamp(l1.z + l2.z * 0.8, 0.0, 1.6));
+    vec2 g = transpose(R1) * l1.xy * 1.0;
+    float e = l1.z;
+    if (u_quality >= 1) {
+        vec3 l2 = _waterRippleLayer(R2 * w * 0.96, t, 1.22, 29.7);
+        g += transpose(R2) * l2.xy * 0.78;
+        e += l2.z * 0.8;
+    }
+    return vec3(g, clamp(e, 0.0, 1.6));
 }
 
 void main() {
@@ -303,6 +322,10 @@ void main() {
         // Directional silver-cyan moonlight crescent along the expanding raindrop ripple crests
         float dirLit = clamp(dot(N.xz, normalize(L.xz + V.xz * 0.35 + vec2(1e-5))) * 1.8, 0.0, 1.0);
         lit += (u_lightColor * 0.34 + u_rimColor * 0.22) * (rainEnergy * dirLit) * (0.28 + 0.72 * fresnel) * (1.0 - 0.5 * shadow);
+    }
+
+    if (u_hdrMode == 0) {
+        lit = lit / (vec3(1.0) + max(lit - vec3(0.80), vec3(0.0)) * 0.45);
     }
 
     float d = length(w - u_fadeCenter);

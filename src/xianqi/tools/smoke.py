@@ -18,6 +18,7 @@ def install(app, out_dir: str) -> None:
 
     from ..game import Move, Side
     from ..net.link import LocalLink
+    from ..scenes.fighters import FightersScene
     from ..scenes.game import GameScene
     from ..scenes.host_lobby import HostLobbyScene
     from ..scenes.join_lobby import JoinLobbyScene
@@ -122,9 +123,9 @@ def install(app, out_dir: str) -> None:
 
     timeline = [
         (2.5, shot("01_menu.png")),
-        (2.6, go(lambda: RulesScene(app, page=6))),
-        (3.4, shot("02_rules_cannon.png")),
-        (3.5, go(lambda: RulesScene(app, page=11))),
+        (2.6, go(lambda: FightersScene(app, initial_idx=5))),
+        (3.4, shot("02_fighters_cannon.png")),
+        (3.5, go(lambda: RulesScene(app, page=0))),
         (4.2, shot("03_rules_arenas.png")),
         (4.3, go(lambda: HostLobbyScene(app))),
         (5.3, shot("04_host_lobby.png")),

@@ -45,7 +45,7 @@ BEHAVIORS = {
 
 
 class VerletChain:
-    def __init__(self, rest_nodes_world, behavior: str, seg: float | None = None) -> None:
+    def __init__(self, rest_nodes_world, behavior: str) -> None:
         self.behavior_name = behavior
         self.b = BEHAVIORS.get(behavior, BEHAVIORS["spring_damper"])
         self.pos = [tuple(p) for p in rest_nodes_world]
@@ -95,7 +95,3 @@ class VerletChain:
                     self.pos[i + 1] = sub(c, mul(d, diff * 0.5))
         # Keep above the floor.
         self.pos = [(p[0], max(p[1], 0.02), p[2]) for p in self.pos]
-
-    def snap(self, rest_nodes_world) -> None:
-        self.pos = [tuple(p) for p in rest_nodes_world]
-        self.prev = [tuple(p) for p in rest_nodes_world]

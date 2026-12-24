@@ -24,7 +24,7 @@ ZONE_DPS = 12.0
 CHARIOT_DELAY, CHARIOT_SPEED, CHARIOT_HALF_W, CHARIOT_DMG = 1.6, 26.0, 1.2, 55.0
 LASER_LIFE, LASER_W, LASER_H, LASER_DMG = 0.5, 0.7, 1.5, 40.0
 BUBBLE_R, BUBBLE_SPEED, BUBBLE_LIFE, BUBBLE_DMG = 0.5, 9.0, 5.0, 20.0
-FIELD_R, FIELD_LIFE, FIELD_PULL, FIELD_PUSH = 6.0, 3.5, 16.0, 14.0
+FIELD_R, FIELD_PULL, FIELD_PUSH = 6.0, 16.0, 14.0
 FIELD_ULT_LIFE, FIELD_PUSH_FRAME, FIELD_BURST_SEC = 1.60, 29.0, 0.42
 SPIKE_SWEEP, SPIKE_HALF_W, SPIKE_DMG, SPIKE_STUN = 1.4, 1.2, 30.0, 1.2
 SPEAR_OUT, SPEAR_HOLD, SPEAR_R, SPEAR_DMG = 0.9, 0.4, 9.0, 16.0
@@ -578,8 +578,6 @@ class AimedChariot(Ent):
             if abs(along) < 1.4 and abs(lat) < CHARIOT_HALF_W + 0.3 and eng.once(("achariot", self.cast), f):
                 eng.damage_side(self.owner, f, CHARIOT_DMG, controls=False,
                                 knock=(self.d[0] * 9, 7.5, self.d[2] * 9))
-        if self.prog > self.length + 1.0:
-            self.alive = False
 
 
 class Net(Ent):

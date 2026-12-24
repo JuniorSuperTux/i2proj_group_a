@@ -18,7 +18,9 @@ arena.
 from __future__ import annotations
 
 import math
+import random
 
+import pyray as rl
 from raylib import rl as _C
 
 from .. import config
@@ -33,7 +35,6 @@ from ..ui.widgets import (
     Toasts,
     draw_aero_panel,
     draw_piece_icon,
-    get_body_font,
     get_heading_font,
     glow_line,
     glow_text,
@@ -49,6 +50,73 @@ GEL = {
     Side.BLACK: ((0, 40, 52), (34, 38, 52), (150, 205, 225), config.CYAN_ACCENT),
 }
 MEDALLION = (14, 10, 10, 200)
+
+
+ARENA_EPITHET = {
+    "IMPERIAL PALACE": "THE THRONE SANCTUARY",
+    "RIVERSIDE": "THE RIVER CROSSING",
+    "SCARRED LAND": "THE ASHEN FRONTIER",
+    "BATTLE-SCARRED LAND": "THE ASHEN FRONTIER",
+}
+
+
+def draw_boss_arena_banner(font, title: str, w: float, h: float, sc: float,
+                           alpha: float, drift: float = 0.0) -> None:
+    """Dramatic boss-battle style arena title card (smoky ink veil + expanding carved letters
+    + antique tarnished-gold ceremonial hairline & diamond seal, no neon stripe)."""
+    if alpha <= 0.01:
+        return
+    a = max(0.0, min(1.0, alpha))
+    cx = w * 0.5
+    cy = h * 0.205
+    title_up = title.upper()
+    epithet = ARENA_EPITHET.get(title_up, "DUEL ARENA")
+
+    # Atmospheric soft smoky obsidian band fading cleanly to transparent at left/right edges
+    band_w = min(w * 0.86, 860.0 * sc)
+    band_h = 114.0 * sc
+    by = int(cy - 18.0 * sc)
+    bh = int(band_h)
+    half_bw = int(band_w * 0.5)
+    ink = (5, 4, 7, int(152 * a))
+    clear = (5, 4, 7, 0)
+    _C.DrawRectangleGradientH(int(cx - half_bw), by, half_bw, bh, clear, ink)
+    _C.DrawRectangleGradientH(int(cx), by, half_bw, bh, ink, clear)
+
+    # Expanding carved uppercase title (drifts outward softly like a Souls/Sekiro area reveal)
+    sp = (6.5 + 3.5 * max(0.0, min(1.0, drift))) * sc
+    title_sz = 36.0 * sc
+    m_t = measure(font, title_up, title_sz, sp)
+    max_tw = w - 64.0
+    if m_t.x > max_tw and m_t.x > 0:
+        scale_down = max_tw / m_t.x
+        title_sz *= scale_down
+        sp *= scale_down
+        m_t = measure(font, title_up, title_sz, sp)
+
+    # Subtle warm antique-gold back-halo + deep obsidian carved shadow + warm parchment-ivory face
+    ty = cy
+    glow_text(font, title_up, cx, ty, title_sz,
+              C((248, 236, 206), a), C((196, 134, 52), a),
+              spacing=sp, align="center", strength=0.58 * a)
+
+    # Ceremonial tarnished-gold hairline extending symmetrically from a center diamond crest (── ◆ ──)
+    line_y = ty + m_t.y + 13.0 * sc
+    line_half = min(band_w * 0.44, max(160.0 * sc, m_t.x * 0.62)) * (0.45 + 0.55 * a)
+    dia_r = 5.5 * sc
+    gold_mid = (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(215 * a))
+    gold_clear = (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], 0)
+    seg_w = max(4, int(line_half - dia_r - 8.0 * sc))
+    _C.DrawRectangleGradientH(int(cx - dia_r - 8.0 * sc - seg_w), int(line_y - 1), seg_w, 2, gold_clear, gold_mid)
+    _C.DrawRectangleGradientH(int(cx + dia_r + 8.0 * sc), int(line_y - 1), seg_w, 2, gold_mid, gold_clear)
+    # Center carved gold diamond ornament
+    _C.DrawPoly((cx, line_y), 4, dia_r, 0.0, (244, 212, 132, int(235 * a)))
+    _C.DrawPolyLinesEx((cx, line_y), 4, dia_r + 2.5 * sc, 0.0, 1.0, (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(145 * a)))
+
+    # Ceremonial epithet whisper beneath the diamond seal
+    ep_sp = (3.2 + 1.4 * max(0.0, min(1.0, drift))) * sc
+    text(font, epithet, cx, line_y + 12.0 * sc, 11.5 * sc,
+         C(INLAY_BRASS, 0.88 * a), spacing=ep_sp, align="center")
 
 
 def side_color(side: Side):
@@ -169,7 +237,6 @@ class BattleHUD:
     def push_damage_number(self, world_pos, amount: float, *, heavy: bool = False,
                            crit: bool = False, burn: bool = False) -> None:
         """Spawn a sleek glassy floating 3D damage number above the strike point."""
-        import random
         self._dmg_nums.append({
             "pos": (world_pos[0] + random.uniform(-0.22, 0.22),
                     world_pos[1] + random.uniform(0.18, 0.42),
@@ -259,8 +326,9 @@ class BattleHUD:
         top_alpha, hp_u, hp_surge, ult_u, slot_us = self.intro_timings(
             phase, phase_t, intro_skip, len(state.abilities)
         )
-        self._draw_vignette(w, h, t)
-        self._draw_overhead_emblems(sc, t, ov.get("emblems"))
+        q_tier = int(ov.get("quality_tier", 2))
+        self._draw_vignette(w, h, t, quality_tier=q_tier)
+        self._draw_overhead_emblems(sc, t, ov.get("emblems"), quality_tier=q_tier)
         cam3d = ov.get("camera")
         if cam3d is not None:
             self._draw_damage_numbers(w, h, sc, cam3d)
@@ -349,7 +417,7 @@ class BattleHUD:
                 mw = measure(hf, txt, 12 * sc, 1.0).x
                 pw = mw + 22 * sc
                 ph = 24 * sc
-                draw_aero_panel((bx, by, pw, ph) if False else __import__("pyray").Rectangle(bx, by, pw, ph),
+                draw_aero_panel(rl.Rectangle(bx, by, pw, ph),
                                 alpha=0.88, accent=col, tint="aqua", roundness=0.45, glow=0.45)
                 text(hf, txt, bx + 11 * sc, by + 5 * sc, 12 * sc, C(col), spacing=1.0, shadow=False)
                 bx += pw + 8 * sc
@@ -360,28 +428,21 @@ class BattleHUD:
             return
         if phase == "connecting":
             alpha = 1.0
+            drift = 0.15
         elif phase == "countdown":
             pt = float(ov.get("phase_t", 0.0))
-            # Display prominently while the camera dives & spins into the arena (0.0 -> 1.85s),
-            # then fade cleanly away BEFORE the camera locks in and the fight starts!
-            if pt >= 1.95:
+            alpha = min(1.0, max(0.0, pt / 0.25))
+            drift = 0.15 + 0.40 * min(1.0, pt / 2.8)
+        elif phase == "fight":
+            ft = float(ov.get("fight_t", 99.0))
+            # Linger briefly (~2.4s) into combat before dissolving softly like ash
+            if ft >= 2.40:
                 return
-            if pt < 0.18:
-                alpha = max(0.0, pt / 0.18)
-            elif pt < 1.38:
-                alpha = 1.0
-            else:
-                alpha = max(0.0, 1.0 - (pt - 1.38) / 0.57)
+            alpha = 1.0 if ft < 1.35 else max(0.0, 1.0 - (ft - 1.35) / 1.05)
+            drift = 0.55 + 0.45 * min(1.0, ft / 2.40)
         else:
             return
-        if alpha <= 0.01:
-            return
-        title = state.arena.title
-        y = h * 0.145
-        _, th = glow_text(self.fonts.ui, title, w / 2, y, 28 * sc, C(config.TEXT, alpha),
-                          C(config.GOLD, alpha), spacing=6, align="center", strength=0.80 * alpha)
-        glow_line(w / 2, y + th + 8 * sc, 380 * sc * (0.4 + 0.6 * alpha),
-                  config.RED_ACCENT, config.CYAN_ACCENT, 0.78 * alpha)
+        draw_boss_arena_banner(self.fonts.ui, state.arena.title, float(w), float(h), sc, alpha, drift=drift)
 
     def _draw_3d_countdown(self, label: str, cx: float, cy: float, size: float, sc: float, alpha: float) -> None:
         if alpha <= 0.01:
@@ -497,11 +558,12 @@ class BattleHUD:
         self._warning_tex_obj = _pil_to_texture(out, mipmaps=False)
         return self._warning_tex_obj
 
-    def _draw_overhead_emblems(self, sc: float, t: float, emblems) -> None:
+    def _draw_overhead_emblems(self, sc: float, t: float, emblems, quality_tier: int = 2) -> None:
         if not emblems:
             return
         sh = self.emblem_sh
         sh.set_float("u_time", t)
+        sh.set_int("u_quality", int(quality_tier))
         for em in emblems:
             a = em["alpha"]
             if a <= 0.01:
@@ -544,12 +606,13 @@ class BattleHUD:
             _C.DrawTexturePro(tex, src, dst, origin, rot, (255, 255, 255, 255))
             _C.EndShaderMode()
 
-    def _draw_vignette(self, w: int, h: int, t: float) -> None:
+    def _draw_vignette(self, w: int, h: int, t: float, quality_tier: int = 2) -> None:
         if self._vig < 0.005:
             return
         p = self.vignette
         p.set_float("u_time", t)
         p.set_float("u_intensity", self._vig)
+        p.set_int("u_quality", int(quality_tier))
         p.set_vec("u_resolution", (float(_C.GetRenderWidth()), float(_C.GetRenderHeight())))
         _C.BeginShaderMode(p.shader)
         draw_fullscreen_quad(w, h)
@@ -760,7 +823,6 @@ class BattleHUD:
         _C.DrawRectangleRoundedLinesEx(r, rnd, seg, max(1.2, 1.6 * sc), _rgba(INLAY_GOLD, (210 + 45 * pulse) * alpha))
 
     def _timer(self, state: BattleState, cx: float, y: float, sc: float, t: float, alpha: float = 1.0) -> None:
-        import pyray as rl
         secs = int(math.ceil(state.time_remaining))
         label = f"{secs // 60:02d}:{secs % 60:02d}"
         glow = config.GOLD
@@ -825,7 +887,7 @@ class BattleHUD:
         for i, slot in enumerate(state.abilities):
             su = slot_us[i] if slot_us is not None else 1.0
             if su > 0.01:
-                self._ability(slot, i, cx0 + i * (2 * r + gap), cy, r, sc, t, accent, reveal=su)
+                self._ability(slot, cx0 + i * (2 * r + gap), cy, r, sc, accent, reveal=su)
 
     def _rings(self, cx: float, cy: float, r: float, sc: float, alpha: float) -> None:
         c = (cx, cy)
@@ -903,7 +965,7 @@ class BattleHUD:
         kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
         self._keybind(ult.keybind, cx, cy_eff, sc, dim=not ult.full, alpha=kb_a)
 
-    def _ability(self, slot: AbilitySlot, idx: int, cx: float, cy: float, r: float, sc: float, t: float, accent,
+    def _ability(self, slot: AbilitySlot, cx: float, cy: float, r: float, sc: float, accent,
                  reveal: float = 1.0) -> None:
         e = ease_out_cubic(reveal)
         dy = (1.0 - e) * 26.0 * sc
@@ -1041,7 +1103,6 @@ class BattleHUD:
     def _draw_damage_numbers(self, w: int, h: int, sc: float, cam3d) -> None:
         if not self._dmg_nums:
             return
-        import pyray as rl
         cp, ct = cam3d.position, cam3d.target
         fx, fy, fz = ct.x - cp.x, ct.y - cp.y, ct.z - cp.z
         for item in self._dmg_nums:
@@ -1057,12 +1118,7 @@ class BattleHUD:
             alpha = min(1.0, u / 0.08) * (1.0 - max(0.0, (u - 0.58) / 0.42) ** 1.6)
             if alpha <= 0.01:
                 continue
-            is_parry = bool(item.get("parry"))
-            if is_parry:
-                base_sz = 26.0 * sc * pop
-                col = (242, 254, 255)
-                glow = (120, 240, 255)
-            elif item["crit"]:
+            if item["crit"]:
                 base_sz = 30.0 * sc * pop
                 col = (255, 252, 224)
                 glow = (125, 242, 255)
@@ -1079,8 +1135,8 @@ class BattleHUD:
                 col = (242, 249, 255)
                 glow = (145, 215, 255)
             glow_text(self.fonts.ui, item["text"], sp.x, sp.y, base_sz, C(col, alpha),
-                      C(glow, alpha), spacing=2 if is_parry else 1, align="center",
-                      strength=(0.95 if (item["crit"] or is_parry) else 0.55) * alpha)
+                      C(glow, alpha), spacing=1, align="center",
+                      strength=(0.95 if item["crit"] else 0.55) * alpha)
             if item.get("sub"):
                 text(self.fonts.ui, item["sub"], sp.x, sp.y + base_sz * 0.92, 10.5 * sc,
                      C((180, 248, 255), alpha * 0.92), spacing=3, align="center")
@@ -1109,7 +1165,6 @@ class BattleHUD:
 
     def _draw_lock_reticle(self, w: int, h: int, sc: float, t: float, cam3d, lock_pos) -> None:
         """Sleek translucent aqua-glass Frutiger Aero target lock-on ring on the locked opponent."""
-        import pyray as rl
         cp, ct = cam3d.position, cam3d.target
         if ((lock_pos[0] - cp.x) * (ct.x - cp.x) + (lock_pos[1] - cp.y) * (ct.y - cp.y)
                 + (lock_pos[2] - cp.z) * (ct.z - cp.z)) <= 0.3:

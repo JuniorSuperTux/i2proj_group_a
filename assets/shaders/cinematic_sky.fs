@@ -36,7 +36,7 @@ float hash21(vec2 p) {
     return fract(p.x * p.y);
 }
 
-float noise2(vec2 p) {
+float vnoise2(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
@@ -52,7 +52,7 @@ float fbm5(vec2 p) {
     float a = 0.5;
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
     for (int i = 0; i < 5; ++i) {
-        v += a * noise2(p);
+        v += a * vnoise2(p);
         p = rot * p * 2.04 + vec2(7.3, 4.1);
         a *= 0.5;
     }
@@ -64,7 +64,7 @@ float fbm3(vec2 p) {
     float a = 0.52;
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
     for (int i = 0; i < 3; ++i) {
-        v += a * noise2(p);
+        v += a * vnoise2(p);
         p = rot * p * 2.06 + vec2(7.3, 4.1);
         a *= 0.5;
     }
@@ -73,7 +73,7 @@ float fbm3(vec2 p) {
 
 float fbm2(vec2 p) {
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    return 0.62 * noise2(p) + 0.38 * noise2(rot * p * 2.08 + vec2(5.1, 3.7));
+    return 0.62 * vnoise2(p) + 0.38 * vnoise2(rot * p * 2.08 + vec2(5.1, 3.7));
 }
 
 float starField(vec3 rd) {
@@ -235,6 +235,12 @@ void main() {
         sky = mix(sky, blended, upperMask * 0.82);
     }
 
+    // Pre-evaluate forked lightning once per pixel when a storm bolt is active
+    vec2 lg = vec2(0.0);
+    if (u_lightningFlash > 0.005 && elev > -0.03) {
+        lg = evalForkedLightning(atan(rd.z, rd.x), elev, u_lightningAz, u_lightningSeed, u_lightningFlash);
+    }
+
     // 3. Dramatic painterly sunset storm clouds streaking across the upper sky
     if (elev > -0.02) {
         float projH = max(elev + 0.05, 0.06);
@@ -255,7 +261,7 @@ void main() {
             float w0 = fbm2(cUV * 0.85 + drift);
             vec2 warp = vec2(w0, 1.0 - w0 * 0.85);
             c1 = fbm3(cUV * 1.45 + warp * 0.95 + drift * 1.6);
-            c2 = noise2(cUV * 3.10 - warp * 0.55 - drift * 1.1 + 9.4);
+            c2 = vnoise2(cUV * 3.10 - warp * 0.55 - drift * 1.1 + 9.4);
         }
         float cloudDens = smoothstep(0.36, 0.76, c1 * 0.68 + c2 * 0.38);
         float horizonFade = smoothstep(-0.01, 0.08, elev) * (1.0 - smoothstep(0.72, 0.98, elev) * 0.30);
@@ -268,8 +274,6 @@ void main() {
         cCol += u_sunColor * rimBand * pow(max(mu, 0.0), 4.0) * 0.72;
         if (u_lightningFlash > 0.005) {
             // Storm clouds illuminated dramatically from within around the active forked lightning strike!
-            float azStorm = atan(rd.z, rd.x);
-            vec2 lg = evalForkedLightning(azStorm, elev, u_lightningAz, u_lightningSeed, u_lightningFlash);
             cCol += vec3(0.85, 1.18, 1.95) * lg.y * (0.55 + 1.35 * rimBand);
             cCol += vec3(0.18, 0.28, 0.50) * u_lightningFlash;
         }
@@ -278,8 +282,6 @@ void main() {
 
     // 3b. Blazing Jagged Forked Lightning Bolt tearing down from the storm clouds toward the sea horizon!
     if (u_lightningFlash > 0.005 && elev > -0.03 && elev < 0.60) {
-        float azBolt = atan(rd.z, rd.x);
-        vec2 lg = evalForkedLightning(azBolt, elev, u_lightningAz, u_lightningSeed, u_lightningFlash);
         // Blazing HDR white-hot plasma core + electric cyan-violet ionized sheath!
         vec3 boltCore = vec3(1.55, 1.72, 2.15) * lg.x;
         vec3 boltSheet = vec3(0.42, 0.74, 1.38) * lg.y * 0.54;

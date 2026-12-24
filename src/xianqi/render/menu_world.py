@@ -170,20 +170,29 @@ class MenuWorld:
         m = rl.matrix_multiply(m, rl.matrix_rotate(rl.Vector3(*d.tilt_axis), tilt))
         return rl.matrix_multiply(m, rl.matrix_translate(d.x, y, d.z))
 
+    def _visible_discs(self, assets) -> list[Disc]:
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+        cap = (12, 16, 20, len(self.discs))[tier]
+        return self.discs[:cap]
+
     def draw_depth(self, assets) -> None:
-        for d in self.discs:
+        for d in self._visible_discs(assets):
             assets.mesh_for(d.kind).draw(assets.depth_mat, self._transform(d))
 
     def draw_opaque(self, assets) -> None:
-        discs = [
-            (d.x, d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase), d.z, d.r if d.side is Side.RED else -d.r)
-            for d in self.discs
-        ]
+        vis = self._visible_discs(assets)
+        if getattr(assets, "ray_tracing", False):
+            discs = [
+                (d.x, d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase), d.z, d.r if d.side is Side.RED else -d.r)
+                for d in vis
+            ]
+        else:
+            discs = []
         assets.set_sdf_scene(discs=discs)
         w = assets.wood
         w.set_float("u_overlayEmissive", 0.7)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
-        for d in self.discs:
+        for d in vis:
             w.set_vec("u_uvOffset", d.uv)
             assets.draw_piece(d.kind, d.side, self._transform(d))
         w.set_vec("u_uvOffset", (0.0, 0.0))

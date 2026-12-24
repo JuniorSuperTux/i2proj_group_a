@@ -21,6 +21,8 @@ uniform vec3 u_skyAmbient;
 uniform vec3 u_rimColor;
 uniform sampler2D u_shadowMap;
 uniform int u_rayTracing;
+uniform int u_quality;
+uniform int u_hdrMode;
 
 uniform vec3 u_waterColor;
 uniform float u_waterAlpha;
@@ -40,7 +42,18 @@ uniform float u_lightning;
 float shadowAt(vec4 ls) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
+    if (u_quality <= 0) {
+        return (p.z - 0.002 > texture(u_shadowMap, p.xy).r) ? 1.0 : 0.0;
+    }
     vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
+    if (u_quality == 1) {
+        float s = 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(-0.75, -0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2( 0.75, -0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(-0.75,  0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2( 0.75,  0.75) * texel).r) ? 1.0 : 0.0;
+        return s * 0.25;
+    }
     float s = 0.0;
     for (int x = -1; x <= 1; ++x)
         for (int y = -1; y <= 1; ++y)
@@ -146,11 +159,20 @@ void main() {
             const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
             const mat2 R3 = mat2( 0.6428,  0.7660, -0.7660,  0.6428);
             vec3 l1 = _arenaRainRippleLayer(R1 * xz * 0.72, u_rainTime, 0.95, 7.1);
-            vec3 l2 = _arenaRainRippleLayer(R2 * xz * 1.24, u_rainTime, 1.28, 31.4);
-            vec3 l3 = _arenaRainRippleLayer(R3 * xz * 1.92, u_rainTime, 1.55, 67.8);
-            vec2 rg = transpose(R1) * l1.xy * 1.0 + transpose(R2) * l2.xy * 0.80 + transpose(R3) * l3.xy * 0.55;
+            vec2 rg = transpose(R1) * l1.xy * 1.0;
+            float re = l1.z;
+            if (u_quality >= 1) {
+                vec3 l2 = _arenaRainRippleLayer(R2 * xz * 1.24, u_rainTime, 1.28, 31.4);
+                rg += transpose(R2) * l2.xy * 0.80;
+                re += l2.z * 0.80;
+            }
+            if (u_quality >= 2) {
+                vec3 l3 = _arenaRainRippleLayer(R3 * xz * 1.92, u_rainTime, 1.55, 67.8);
+                rg += transpose(R3) * l3.xy * 0.55;
+                re += l3.z * 0.55;
+            }
             grad += rg * (0.48 * u_rainStrength * ripFade);
-            rainRingEnergy = (l1.z + l2.z * 0.8 + l3.z * 0.55) * u_rainStrength * ripFade;
+            rainRingEnergy = re * u_rainStrength * ripFade;
         }
     }
 
@@ -209,6 +231,10 @@ void main() {
     if (rainRingEnergy > 0.01) {
         float dirLit = clamp(dot(N.xz, normalize(L.xz + V.xz * 0.35 + vec2(1e-5))) * 1.9, 0.0, 1.0);
         lit += (u_lightColor * 0.38 + u_rimColor * 0.24) * (rainRingEnergy * dirLit) * (0.30 + 0.70 * fresnel) * (1.0 - 0.5 * shadow);
+    }
+
+    if (u_hdrMode == 0) {
+        lit = lit / (vec3(1.0) + max(lit - vec3(0.80), vec3(0.0)) * 0.45);
     }
 
     float distEdge = length(xz);

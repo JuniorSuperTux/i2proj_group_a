@@ -14,7 +14,7 @@ import pyray as rl
 from raylib import rl as _C
 
 from .. import config
-from ..battle.arena_view import HALF, SPOT_HEIGHT, ArenaView
+from ..battle.arena_view import HALF, SPOT_HEIGHT, ArenaView, unload_env_arena_resources
 from ..battle.backdrop_world import (
     draw_arena_lights_model,
     draw_cinematic_sky,
@@ -36,14 +36,14 @@ from ..ui.widgets import (
     C,
     TextButton,
     _ui_sfx,
+    blit_preview_rt,
     draw_aero_panel,
     draw_piece_disc_badge,
     fit_size,
-    get_body_font,
-    get_heading_font,
     glow_line,
     glow_text,
     measure,
+    panel_roundness,
     text,
     ui_scale,
     wrap_text,
@@ -89,6 +89,7 @@ class ArenaOrbitPreview:
 
     def __init__(self) -> None:
         self.key: tuple[Arena, Env] | None = None
+        self._views: dict[tuple[Arena, Env], ArenaView] = {}
         self.arena_view: Optional[ArenaView] = None
         self.backdrop = None
         self.lights_model = None
@@ -111,9 +112,12 @@ class ArenaOrbitPreview:
         want = (arena, env)
         if self.key == want and self.arena_view is not None:
             return
-        self._unload_arena()
         self.key = want
-        self.arena_view = ArenaView(assets, fonts, arena.title, Side.RED, ("帥", "將"), env=env, arena=arena)
+        av = self._views.get(want)
+        if av is None:
+            av = ArenaView(assets, fonts, arena.title, Side.RED, ("帥", "將"), env=env, arena=arena)
+            self._views[want] = av
+        self.arena_view = av
         self.mood = get_atmosphere(env, arena)
         self.backdrop = load_backdrop_bundle(assets, arena, env=env)
         self.lights_model = load_arena_lights_model(assets, env, arena)
@@ -130,23 +134,29 @@ class ArenaOrbitPreview:
         else:
             self.yaw = (self.yaw + dt * 0.19) % math.tau
 
-    def _ensure_rt(self, w: int, h: int) -> rl.RenderTexture2D:
-        w = max(128, int(w))
-        h = max(128, int(h))
-        if self.rt is None or self.rt_size != (w, h):
+    def _ensure_rt(self, w: int, h: int, ss: float = 2.0) -> rl.RenderTexture2D:
+        rw = max(128, min(2048, int(round(max(128, int(w)) * ss))))
+        rh = max(128, min(2048, int(round(max(128, int(h)) * ss))))
+        if self.rt is None or self.rt_size != (rw, rh):
             if self.rt is not None:
                 rl.unload_render_texture(self.rt)
-            self.rt = rl.load_render_texture(w, h)
-            self.rt_size = (w, h)
+            self.rt = rl.load_render_texture(rw, rh)
+            rl.set_texture_filter(self.rt.texture, rl.TEXTURE_FILTER_BILINEAR)
+            rl.set_texture_wrap(self.rt.texture, rl.TEXTURE_WRAP_CLAMP)
+            self.rt_size = (rw, rh)
         return self.rt
 
     def render(self, assets, t: float, w: int, h: int) -> None:
         if self.arena_view is None or self.key is None:
             return
         arena, env = self.key
-        rt = self._ensure_rt(w, h)
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+        ss = (1.0, 1.25, 1.5, 2.0)[tier]
+        rt = self._ensure_rt(w, h, ss=ss)
+        rw, rh = self.rt_size
 
         prev_env = assets.env
+        prev_hdr = getattr(assets, "hdr_mode", False)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         ty = 1.6
         px = math.sin(self.yaw) * self.dist * cp
@@ -157,6 +167,7 @@ class ArenaOrbitPreview:
         view_pos = (px, py, pz)
 
         assets.set_env(env)
+        assets.hdr_mode = False
         assets.set_calm_rects([(-18.5, 18.5, -18.5, 18.5)] if getattr(self.arena_view, "custom_model", None) is not None
                               else [(-HALF, HALF, -HALF, HALF)])
         if self.mood is not None:
@@ -176,7 +187,7 @@ class ArenaOrbitPreview:
 
         has_sky = self.mood is not None and getattr(assets, "cinematic_sky", None) is not None and assets.cinematic_sky.valid
         if not has_sky:
-            draw_void(assets, t)
+            draw_void(assets, t, size=(rw, rh))
 
         progs = [assets.wood, assets.water, assets.arena_water, assets.sky_clouds, assets.lava]
         if getattr(assets, "arena_pbr", None) is not None and assets.arena_pbr.valid:
@@ -184,12 +195,16 @@ class ArenaOrbitPreview:
         for prog in progs:
             assets.light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
+            prog.set_int("u_quality", tier)
+            prog.set_int("u_hdrMode", 0)
         assets.water.set_float("u_rainStrength", 0.0)
         assets.water.set_float("u_lightning", 0.0)
         assets.arena_water.set_float("u_rainStrength", 0.0)
         assets.arena_water.set_float("u_lightning", 0.0)
         assets.wood.set_float("u_rainStrength", 0.0)
         assets.wood.set_float("u_lightning", 0.0)
+        q_preset = getattr(assets, "quality_preset", None)
+        max_ar_l = min(14, q_preset.max_arena_lights) if q_preset is not None else 14
         if self.mood is not None and getattr(assets, "arena_pbr", None) is not None and assets.arena_pbr.valid:
             assets.arena_pbr.set_vec("u_fogColor", self.mood.fog_color)
             assets.arena_pbr.set_vec("u_fogSunColor", self.mood.fog_sun_color)
@@ -197,12 +212,13 @@ class ArenaOrbitPreview:
                 "u_fogParams",
                 (self.mood.fog_density, self.mood.fog_height_falloff, self.mood.fog_base_y, self.mood.fog_max_opacity),
             )
-            assets.arena_pbr.set_int("u_hdrMode", 1 if getattr(assets, "hdr_mode", False) else 0)
             assets.arena_pbr.set_float("u_time", t)
             assets.arena_pbr.set_float("u_rainStrength", 0.0)
             assets.arena_pbr.set_float("u_lightning", 0.0)
+            assets.arena_pbr.set_int("u_casterCount", 0)
+            assets.arena_pbr.set_int("u_ptShadowCount", 0)
             al_pos, al_col = get_arena_lights(env, arena, t)
-            al_pos, al_col = al_pos[:14], al_col[:14]
+            al_pos, al_col = al_pos[:max_ar_l], al_col[:max_ar_l]
             assets.arena_pbr.set_int("u_arenaLightCount", len(al_pos))
             if al_pos:
                 assets.arena_pbr.set_vec4_array("u_arenaLightPos", al_pos, 14)
@@ -230,15 +246,17 @@ class ArenaOrbitPreview:
         _C.rlSetClipPlanes(0.05, 1000.0)
         rl.end_texture_mode()
 
-        # Restore backdrop environment & board light state cleanly
+        # Restore backdrop environment, HDR flag & board light state cleanly
+        assets.hdr_mode = prev_hdr
         assets.set_env(prev_env)
         assets.set_calm_rects([])
         assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
 
     def _unload_arena(self) -> None:
-        if self.arena_view is not None:
-            self.arena_view.unload()
-            self.arena_view = None
+        for av in self._views.values():
+            av.unload()
+        self._views.clear()
+        self.arena_view = None
         self.backdrop = None
         self.lights_model = None
         self.mood = None
@@ -271,6 +289,10 @@ class RulesScene(BackdropScene):
 
         self.arena_kind = Arena.IMPERIAL_PALACE
         self.arena_env = app.env
+        self.hover_arena: Arena | None = None
+        self._last_hover_arena: Arena | None = None
+        self.arena_btn_hover: dict[Arena, float] = {ar: 0.0 for ar in ARENA_LIST}
+        self._pointing_cursor = False
         self.preview = ArenaOrbitPreview()
         self._vp_rect = rl.Rectangle(0, 0, 400, 300)
         self._board_rect = rl.Rectangle(0, 0, 200, 220)
@@ -280,15 +302,52 @@ class RulesScene(BackdropScene):
         self._duel_board = _board((4, 1, "K"), (4, 8, "k"))
 
         self.back_btn = TextButton("BACK", self.back, size=26, accent=config.CYAN_ACCENT, width=165)
+        self._pre_arenas: frozenset[tuple[str, str]] = frozenset()
+        self._pre_backdrops: frozenset = frozenset()
+        self._pre_lights: frozenset[tuple[str, str]] = frozenset()
+        self._preview_envs: list[str] = []
 
     def enter(self) -> None:
         super().enter()
+        assets = self.app.assets
+        self._pre_arenas = frozenset(getattr(assets, "_arena_bundles", {}).keys())
+        self._pre_backdrops = frozenset(getattr(assets, "_backdrop_bundles", {}).keys())
+        self._pre_lights = frozenset(getattr(assets, "_arena_light_models", {}).keys())
+        if hasattr(self.app, "start_background_preload") and getattr(self.app, "preloader", None) is None:
+            self.app.start_background_preload()
+        # Stream the other two battlefields in the background (prioritizing the currently viewed arena)
+        # so switching SEA / SKY / LAVA in RULES -> ARENAS is instant without stalling the UI.
+        cur_slug = "scarred_land" if self.arena_kind is Arena.BATTLE_SCARRED_LAND else self.arena_kind.value
+        self._preview_envs = [ev.value for ev in ENV_LIST if ev is not self.app.env]
+        if hasattr(self.app, "queue_env_preload"):
+            for ev in ENV_LIST:
+                if ev is not self.app.env:
+                    self.app.queue_env_preload(ev, priority_slug=cur_slug, silent=True)
         if self.tab == 0:
             self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
 
     def exit(self) -> None:
         super().exit()
+        if self._pointing_cursor:
+            rl.set_mouse_cursor(rl.MOUSE_CURSOR_DEFAULT)
+            self._pointing_cursor = False
         self.preview.unload()
+        # Release preview-only non-active environments cleanly so we don't keep extra VRAM during matches.
+        active_env = self.app.env.value
+        preloader = getattr(self.app, "preloader", None)
+        for ev_val in self._preview_envs:
+            if ev_val == active_env:
+                continue
+            if preloader is not None and hasattr(preloader, "cancel_env"):
+                preloader.cancel_env(ev_val)
+            unload_env_arena_resources(
+                self.app.assets,
+                ev_val,
+                keep_arena_keys=self._pre_arenas,
+                keep_backdrop_keys=self._pre_backdrops,
+                keep_light_keys=self._pre_lights,
+            )
+        self._preview_envs = []
 
     def back(self) -> None:
         self.app.go_menu()
@@ -321,8 +380,8 @@ class RulesScene(BackdropScene):
         vp = rl.Rectangle(stage.x + left_w + gap, stage.y, max(140.0, stage.width - left_w - gap), stage.height)
 
         # Give the 9x10 capture-zone chessboard maximum room above the 3 compact arena selectors
-        top_pad = 48.0 * sc
-        btns_h = 3 * (34.0 * sc) + 2 * (7.0 * sc) + 28.0 * sc
+        top_pad = 64.0 * sc
+        btns_h = 3 * (36.0 * sc) + 2 * (7.0 * sc) + 24.0 * sc
         avail_h = max(120.0, stage.height - top_pad - btns_h)
         bw = min(left_w - 28.0 * sc, avail_h / board_height(1.0))
         bh = board_height(bw)
@@ -332,12 +391,13 @@ class RulesScene(BackdropScene):
         return left_panel, board_rect, vp
 
     def prepare_world(self) -> None:
-        super().prepare_world()
         if self.tab == 0:
             _, _, sc, _, stage = self._layout_metrics()
             _, _, vp = self._compute_arena_rects(stage, sc)
             self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
             self.preview.render(self.app.assets, self.app.time, int(vp.width), int(vp.height))
+        # Render backdrop shadow pass AFTER the offscreen preview so the shared shadow map stays valid for draw_world()
+        super().prepare_world()
 
     def update(self, dt: float) -> None:
         super().update(dt)
@@ -372,14 +432,37 @@ class RulesScene(BackdropScene):
         if rl.is_key_pressed(rl.KEY_DOWN):
             _ui_sfx("menu_boom")
             self.tab = (self.tab + 1) % len(self.TABS)
+            if self.tab == 0:
+                self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
         elif rl.is_key_pressed(rl.KEY_UP):
             _ui_sfx("menu_boom")
             self.tab = (self.tab - 1) % len(self.TABS)
+            if self.tab == 0:
+                self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
 
+        want_hand = False
         if self.tab == 0:
             _, board_rect, vp = self._compute_arena_rects(stage, sc)
             self._board_rect = board_rect
             self._vp_rect = vp
+
+            # Hover detection across both the 9x10 capture-zone board and the 3 arena buttons
+            sq_hover = pick_square(board_rect, mouse)
+            board_hover_ar = select_arena(*sq_hover) if sq_hover is not None else None
+            btn_hover_ar: Arena | None = None
+            for r, ar in self._arena_btn_rects:
+                is_hot = rl.check_collision_point_rec(mouse, r)
+                if is_hot:
+                    btn_hover_ar = ar
+                self.arena_btn_hover[ar] = damp(self.arena_btn_hover.get(ar, 0.0), 1.0 if is_hot else 0.0, 14.0, dt)
+            self.hover_arena = board_hover_ar or btn_hover_ar
+            if self.hover_arena is not None and self.hover_arena is not self._last_hover_arena:
+                _ui_sfx("ui_hover")
+            self._last_hover_arena = self.hover_arena
+
+            env_hover = any(rl.check_collision_point_rec(mouse, r) for r, _ev in self._env_pill_rects)
+            want_hand = self.hover_arena is not None or env_hover
+
             # Check env pill clicks BEFORE orbit drag so clicking SEA/SKY/LAVA doesn't drag the camera
             pill_clicked = False
             for r, ev in self._env_pill_rects:
@@ -392,26 +475,31 @@ class RulesScene(BackdropScene):
             if not pill_clicked:
                 self.preview.update(dt, vp, mouse)
             if clicked:
-                sq = pick_square(board_rect, mouse)
-                if sq is not None:
-                    new_ar = select_arena(*sq)
-                    if new_ar is not self.arena_kind:
-                        _ui_sfx("menu_boom")
-                        self.arena_kind = new_ar
-                        self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
-                for r, ar in self._arena_btn_rects:
-                    if rl.check_collision_point_rec(mouse, r) and ar is not self.arena_kind:
-                        _ui_sfx("menu_boom")
-                        self.arena_kind = ar
-                        self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
-                        break
+                if board_hover_ar is not None and board_hover_ar is not self.arena_kind:
+                    _ui_sfx("menu_boom")
+                    self.arena_kind = board_hover_ar
+                    self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+                elif btn_hover_ar is not None and btn_hover_ar is not self.arena_kind:
+                    _ui_sfx("menu_boom")
+                    self.arena_kind = btn_hover_ar
+                    self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
         elif self.tab == 2:
+            self.hover_arena = None
+            self._last_hover_arena = None
+            want_hand = any(rl.check_collision_point_rec(mouse, r) for r, _ev in self._bf_card_rects)
             if clicked:
                 for r, ev in self._bf_card_rects:
                     if rl.check_collision_point_rec(mouse, r) and ev is not self.app.env:
                         _ui_sfx("menu_boom")
                         self.app.set_env(ev)
                         break
+        else:
+            self.hover_arena = None
+            self._last_hover_arena = None
+
+        if want_hand != self._pointing_cursor:
+            rl.set_mouse_cursor(rl.MOUSE_CURSOR_POINTING_HAND if want_hand else rl.MOUSE_CURSOR_DEFAULT)
+            self._pointing_cursor = want_hand
 
         self.back_btn.update(self.app.font, dt, mouse, clicked)
 
@@ -420,7 +508,7 @@ class RulesScene(BackdropScene):
         f = self.app.font  # PressStart2P for all English UI (NotoSans strictly for (?) tooltips)
 
         # Left vertical sidebar (Layout B)
-        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", roundness=0.05, corners=True)
+        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
         glow_text(f, "RULES", side.x + 22 * sc, side.y + 24 * sc, 24 * sc,
                   C(config.TEXT), C(config.RED_ACCENT), spacing=2.0, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 36 * sc,
@@ -436,7 +524,7 @@ class RulesScene(BackdropScene):
                     alpha=0.95 if active else 0.55 * g,
                     accent=config.GOLD if active else config.CYAN_ACCENT,
                     tint="aqua" if active else "wood",
-                    roundness=0.22,
+                    radius_px=8.0 * sc,
                     glow=0.75 if active else 0.35 * g,
                 )
             if active:
@@ -468,48 +556,65 @@ class RulesScene(BackdropScene):
         left_panel, board_rect, vp = self._compute_arena_rects(stage, sc)
 
         # Left panel: interactive 9x10 arena zone map
-        draw_aero_panel(left_panel, alpha=0.88, accent=INLAY_BRASS, tint="wood", roundness=0.05)
+        draw_aero_panel(left_panel, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
         cz_sz = fit_size(hf, "CAPTURE ZONES", 17 * sc, left_panel.width - 24 * sc, 1.5)
-        text(hf, "CAPTURE ZONES", left_panel.x + left_panel.width * 0.5, left_panel.y + 16 * sc,
+        text(hf, "CAPTURE ZONES", left_panel.x + left_panel.width * 0.5, left_panel.y + 14 * sc,
              cz_sz, C(config.GOLD), spacing=1.5, align="center", shadow=False)
-        draw_mini_board(self.app.font, board_rect, None, arena_map=True, highlight_arena=self.arena_kind)
+        hint_str = "CLICK A ZONE TO PREVIEW"
+        hint_sz = fit_size(bf, hint_str, 10.5 * sc, left_panel.width - 24 * sc, 0.9)
+        text(bf, hint_str, left_panel.x + left_panel.width * 0.5, left_panel.y + 38 * sc,
+             hint_sz, C(config.CYAN_ACCENT, 0.92), spacing=0.9, align="center", shadow=False)
+        draw_mini_board(self.app.font, board_rect, None, arena_map=True,
+                        highlight_arena=self.arena_kind, hover_arena=self.hover_arena)
 
         self._arena_btn_rects = []
-        btn_h = 34 * sc
+        btn_h = 36 * sc
         btn_gap = 7 * sc
         btn_stack_h = len(ARENA_LIST) * btn_h + (len(ARENA_LIST) - 1) * btn_gap
-        btn_y = max(board_rect.y + board_rect.height + 14 * sc, left_panel.y + left_panel.height - btn_stack_h - 14 * sc)
+        btn_y = max(board_rect.y + board_rect.height + 12 * sc, left_panel.y + left_panel.height - btn_stack_h - 14 * sc)
         btn_w = left_panel.width - 28 * sc
         bx = left_panel.x + 14 * sc
         for i, ar in enumerate(ARENA_LIST):
             r = rl.Rectangle(bx, btn_y + i * (btn_h + btn_gap), btn_w, btn_h)
             self._arena_btn_rects.append((r, ar))
             active = ar is self.arena_kind
+            hov = max(self.arena_btn_hover.get(ar, 0.0), 0.75 if self.hover_arena is ar else 0.0)
             tint = ARENA_TINT[ar]
-            draw_aero_panel(r, alpha=0.95 if active else 0.55, accent=tint, tint="aqua" if active else "wood",
-                            roundness=0.25, glow=0.8 if active else 0.0)
-            sz = fit_size(hf, ar.title, 13.5 * sc, r.width - 16 * sc, 1.0)
-            tm = measure(hf, ar.title, sz, 1.0)
-            text(hf, ar.title, r.x + r.width * 0.5, r.y + (r.height - tm.y) * 0.48, sz,
-                 C(tint if active else config.TEXT_DIM), spacing=1.0, shadow=False, align="center")
+            draw_aero_panel(r, alpha=0.95 if active else (0.64 + 0.28 * hov), accent=tint,
+                            tint="aqua" if (active or hov > 0.25) else "wood",
+                            radius_px=8.0 * sc, glow=0.85 if active else 0.55 * hov)
+            # Color-coded zone swatch on left so each button visually ties to its board zone
+            sw_s = max(9.0, 12.0 * sc)
+            sw_r = rl.Rectangle(r.x + 11.0 * sc, r.y + (r.height - sw_s) * 0.5, sw_s, sw_s)
+            rl.draw_rectangle_rounded(sw_r, 0.30, 4, C(tint, 0.92 if (active or hov > 0.2) else 0.65))
+            rl.draw_rectangle_rounded_lines_ex(sw_r, 0.30, 4, 1.0, C((255, 255, 255), 0.55 if active else 0.25))
+            # Title centered between swatch and right indicator
+            inner_x = sw_r.x + sw_r.width + 8.0 * sc
+            inner_w = max(60.0, (r.x + r.width - 24.0 * sc) - inner_x)
+            sz = fit_size(hf, ar.title, 13.0 * sc, inner_w, 0.95)
+            tm = measure(hf, ar.title, sz, 0.95)
+            text(hf, ar.title, inner_x, r.y + (r.height - tm.y) * 0.50, sz,
+                 C(tint if active else (config.TEXT if hov > 0.2 else config.TEXT_DIM)),
+                 spacing=0.95, shadow=False)
+            # Subtle clickable chevron on right
+            ch_col = C(tint if active else (config.TEXT if hov > 0.2 else config.TEXT_DIM), 0.95 if (active or hov > 0.2) else 0.45)
+            ch_sz = max(10.0, 12.0 * sc)
+            ch_m = measure(hf, ">", ch_sz, 0.5)
+            text(hf, ">", r.x + r.width - 12.0 * sc, r.y + (r.height - ch_m.y) * 0.50, ch_sz,
+                 ch_col, spacing=0.5, shadow=False, align="right")
 
-        # Right viewport: live revolving 3D RenderTexture
+        # Right viewport: live revolving 3D RenderTexture (supersampled + optional FXAA + rounded clip)
+        vp_rad = 12.0 * sc
         if self.preview.rt is not None:
-            rw, rh = self.preview.rt_size
-            rl.draw_texture_rec(
-                self.preview.rt.texture,
-                rl.Rectangle(0, 0, float(rw), -float(rh)),
-                rl.Vector2(vp.x, vp.y),
-                rl.WHITE,
-            )
-        rl.draw_rectangle_rounded_lines_ex(vp, 0.03, 8, 1.5, C(INLAY_BRASS, 0.72))
+            blit_preview_rt(self.preview.rt, self.preview.rt_size, vp, self.app, radius_px=vp_rad)
+        rl.draw_rectangle_rounded_lines_ex(vp, panel_roundness(vp, vp_rad), 12, 1.5, C(INLAY_BRASS, 0.72))
 
         # Top-left arena plate inside viewport
         zone_lbl, desc_txt = ARENA_DESC[self.arena_kind]
         ar_tint = ARENA_TINT[self.arena_kind]
         plate_w = min(380 * sc, max(180.0, vp.width - 28 * sc))
         plate = rl.Rectangle(vp.x + 14 * sc, vp.y + 14 * sc, plate_w, 66 * sc)
-        draw_aero_panel(plate, alpha=0.88, accent=ar_tint, tint="wood", roundness=0.18)
+        draw_aero_panel(plate, alpha=0.88, accent=ar_tint, tint="wood", radius_px=9.0 * sc)
         at_sz = fit_size(hf, self.arena_kind.title, 17 * sc, plate.width - 26 * sc, 1.0)
         text(hf, self.arena_kind.title, plate.x + 14 * sc, plate.y + 12 * sc, at_sz,
              C(config.TEXT), spacing=1.0)
@@ -522,7 +627,7 @@ class RulesScene(BackdropScene):
         pill_gap = 6 * sc
         bar_w = len(ENV_LIST) * pill_w + (len(ENV_LIST) - 1) * pill_gap + 14 * sc
         bar_r = rl.Rectangle(vp.x + vp.width - bar_w - 14 * sc, vp.y + 14 * sc, bar_w, pill_h + 12 * sc)
-        draw_aero_panel(bar_r, alpha=0.88, accent=INLAY_BRASS, tint="aqua", roundness=0.35)
+        draw_aero_panel(bar_r, alpha=0.88, accent=INLAY_BRASS, tint="aqua", radius_px=9.0 * sc)
         self._env_pill_rects = []
         for idx, ev in enumerate(ENV_LIST):
             pr = rl.Rectangle(bar_r.x + 7 * sc + idx * (pill_w + pill_gap), bar_r.y + 6 * sc, pill_w, pill_h)
@@ -530,8 +635,9 @@ class RulesScene(BackdropScene):
             act = ev is self.arena_env
             ecol = ENV_ACCENT[ev]
             if act:
-                rl.draw_rectangle_rounded(pr, 0.35, 6, C(ecol, 0.28))
-                rl.draw_rectangle_rounded_lines_ex(pr, 0.35, 6, 1.2, C(ecol, 0.9))
+                pr_rnd = panel_roundness(pr, 6.0 * sc)
+                rl.draw_rectangle_rounded(pr, pr_rnd, 6, C(ecol, 0.28))
+                rl.draw_rectangle_rounded_lines_ex(pr, pr_rnd, 6, 1.2, C(ecol, 0.9))
             em = measure(hf, ev.title, 12 * sc, 1.0)
             text(hf, ev.title, pr.x + pr.width * 0.5, pr.y + (pr.height - em.y) * 0.5, 12 * sc,
                  C(ecol if act else config.TEXT_DIM), spacing=1.0, shadow=False, align="center")
@@ -539,7 +645,7 @@ class RulesScene(BackdropScene):
         # Bottom caption bar (larger readable copy)
         cap_h = 62 * sc
         cap = rl.Rectangle(vp.x + 14 * sc, vp.y + vp.height - cap_h - 12 * sc, vp.width - 28 * sc, cap_h)
-        draw_aero_panel(cap, alpha=0.88, accent=INLAY_BRASS, tint="wood", roundness=0.22)
+        draw_aero_panel(cap, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=9.0 * sc)
         cap_fs = 13.5 * sc
         cap_lines = wrap_text(bf, desc_txt, cap_fs, max(120.0, cap.width - 190 * sc), 0.9)
         if len(cap_lines) > 2:
@@ -565,7 +671,7 @@ class RulesScene(BackdropScene):
 
         # Comparison table panel
         tbl = rl.Rectangle(stage.x, stage.y, left_w, stage.height)
-        draw_aero_panel(tbl, alpha=0.90, accent=INLAY_BRASS, tint="wood", roundness=0.05)
+        draw_aero_panel(tbl, alpha=0.90, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
 
         pad = 20 * sc
         tt_sz = fit_size(hf, "XIANGQI  vs  CHAOS", 26 * sc, tbl.width - pad * 2, 1.5)
@@ -643,7 +749,7 @@ class RulesScene(BackdropScene):
 
         # Right panel: Large Flying General Duel diagram
         rp = rl.Rectangle(stage.x + left_w + gap, stage.y, right_w, stage.height)
-        draw_aero_panel(rp, alpha=0.90, accent=config.RED_ACCENT, tint="aqua", roundness=0.05)
+        draw_aero_panel(rp, alpha=0.90, accent=config.RED_ACCENT, tint="aqua", radius_px=12.0 * sc)
         fg_sz = fit_size(hf, "FLYING GENERAL", 17 * sc, rp.width - 24 * sc, 1.0)
         text(hf, "FLYING GENERAL", rp.x + rp.width * 0.5, rp.y + 18 * sc, fg_sz,
              C(config.RED_ACCENT), spacing=1.0, align="center")
@@ -691,7 +797,7 @@ class RulesScene(BackdropScene):
             self._bf_card_rects.append((cr, ev))
             active = ev is self.app.env
             draw_aero_panel(cr, alpha=0.92, accent=col, tint="aqua" if ev is Env.SEA else "wood",
-                            roundness=0.05, glow=0.75 if active else 0.0, corners=active)
+                            radius_px=12.0 * sc, glow=0.75 if active else 0.0, corners=active)
 
             pad = 22 * sc
             text(hf, title, cr.x + pad, cr.y + 24 * sc, 28 * sc, C(col), spacing=2.0, shadow=False)
@@ -740,7 +846,7 @@ class RulesScene(BackdropScene):
         gap = 18 * sc
         top_h = min(230.0 * sc, stage.height * 0.35)
         diag = rl.Rectangle(stage.x, stage.y, stage.width, top_h)
-        draw_aero_panel(diag, alpha=0.90, accent=config.CYAN_ACCENT, tint="aqua", roundness=0.06)
+        draw_aero_panel(diag, alpha=0.90, accent=config.CYAN_ACCENT, tint="aqua", radius_px=12.0 * sc)
 
         cy = diag.y + diag.height * 0.44
         r = min(44.0 * sc, diag.width * 0.065)
@@ -763,7 +869,7 @@ class RulesScene(BackdropScene):
                  C(config.TEXT), spacing=0.8, align="center", shadow=False)
 
         for cx, col, title, sub in (
-            (hx, config.RED_ACCENT, "HOST", "START LOBBY"),
+            (hx, config.RED_ACCENT, "HOST", "HOST LOBBY"),
             (gx, config.CYAN_ACCENT, "GUEST", "JOIN LOBBY"),
         ):
             _C.DrawCircleV((cx, cy), r, (18, 16, 18, 220))
@@ -780,7 +886,7 @@ class RulesScene(BackdropScene):
         cw = (stage.width - gap * 2) / 3.0
         blocks = [
             ("SAME NETWORK (LAN)", config.RED_ACCENT,
-             "The host opens START LOBBY and broadcasts automatically. Guests on the same Wi-Fi or LAN see the match immediately in JOIN LOBBY."),
+             "The host opens HOST LOBBY and broadcasts automatically. Guests on the same Wi-Fi or LAN see the match immediately in JOIN LOBBY."),
             ("REMOTE PLAY (DIRECT IP)", config.CYAN_ACCENT,
              f"Playing across routers, VPN, Tailscale, or ZeroTier? Enter the host's IP address (port {config.GAME_PORT}) into Direct Address and press Enter."),
             ("MATCH SETTINGS", config.GOLD,
@@ -788,7 +894,7 @@ class RulesScene(BackdropScene):
         ]
         for i, (hdr, col, body) in enumerate(blocks):
             cr = rl.Rectangle(stage.x + i * (cw + gap), cards_y, cw, cards_h)
-            draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", roundness=0.06)
+            draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", radius_px=12.0 * sc)
             pad = 22 * sc
             inner_w = max(80.0, cr.width - pad * 2)
             hsz = fit_size(hf, hdr, 17 * sc, inner_w, 1.0)
@@ -812,7 +918,7 @@ class RulesScene(BackdropScene):
         ]
         for i, (hdr, col, body) in enumerate(steps):
             cr = rl.Rectangle(stage.x + i * (cw + gap), stage.y, cw, top_h)
-            draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", roundness=0.07)
+            draw_aero_panel(cr, alpha=0.90, accent=col, tint="wood", radius_px=12.0 * sc)
             pad = 20 * sc
             inner_w = max(80.0, cr.width - pad * 2)
             hsz = fit_size(hf, hdr, 17 * sc, inner_w, 1.2)
@@ -850,7 +956,7 @@ class RulesScene(BackdropScene):
             ("COMBAT CONTROLS", config.CYAN_ACCENT, combat_binds),
         )):
             pr = rl.Rectangle(stage.x + idx * (half_w + gap), bot_y, half_w, bot_h)
-            draw_aero_panel(pr, alpha=0.90, accent=col, tint="aqua" if idx else "wood", roundness=0.05)
+            draw_aero_panel(pr, alpha=0.90, accent=col, tint="aqua" if idx else "wood", radius_px=12.0 * sc)
             pad = 22 * sc
             text(hf, title, pr.x + pad, pr.y + 18 * sc, 18 * sc, C(col), spacing=1.4, shadow=False)
             glow_line(pr.x + pr.width * 0.5, pr.y + 48 * sc, pr.width - pad * 2, col, INLAY_BRASS, 0.55)
