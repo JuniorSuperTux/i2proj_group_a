@@ -1457,7 +1457,7 @@ class DuelScene(Scene):
             cam_fwd = norm((ct.x - cp.x, ct.y - cp.y, ct.z - cp.z))
             self._lava_bubbles.draw(view_pos, t=t, hdr_mode=bool(getattr(a, "hdr_mode", False)), cam_fwd=cam_fwd)
         if getattr(self, "lights_model", None) is not None:
-            draw_arena_lights_model(a, self.lights_model, depth_only=False, t=t)
+            draw_arena_lights_model(a, self.lights_model, depth_only=False)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
         self.skill.draw_pickups(self.sim.state, t, terrain=self.sim.terrain)
         for f in fighter_list:

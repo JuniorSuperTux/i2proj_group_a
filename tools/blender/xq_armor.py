@@ -48,6 +48,7 @@ LEATHER = "PH_Leather_Black"
 GOLD = "XQ_Armor_Gold"
 STRAW = "PH_Cloth_Straw"
 VELVET_BLACK = "PH_Cloth_VelvetBlack"
+CRIMSON = "PH_Cloth_Crimson"
 
 # distance of each garment layer from the skin (m), innermost first
 LAYER = {
@@ -79,6 +80,9 @@ _PBR = {
     VELVET_BLACK: dict(base=(0.040, 0.038, 0.046), rough=0.82, metal=0.0, sheen=0.9,
                        diff="velour_velvet_Diffuse_1k.png", norm="velour_velvet_nor_gl_1k.png",
                        rgh="velour_velvet_Rough_1k.png"),
+    CRIMSON: dict(base=(0.46, 0.035, 0.055), rough=0.78, metal=0.0, sheen=0.4,
+                  diff="rough_linen_Diffuse_1k.png", norm="rough_linen_nor_gl_1k.png",
+                  rgh="rough_linen_Rough_1k.png"),
     STRAW: dict(base=(0.86, 0.70, 0.40), rough=0.82, metal=0.0, sheen=0.25,
                 diff="rough_linen_Diffuse_1k.png", norm="rough_linen_nor_gl_1k.png",
                 rgh="rough_linen_Rough_1k.png"),
@@ -1453,7 +1457,7 @@ def _throat_guard(wb, mat=STEEL, lace=SILVER, rows=4, z_top=1.578, yc=0.004, tri
             wb.add_bmesh(_sphere(0.0042, 0.0042, 0.0042, loc=p, u=8, v=5), lace, w)
 
 
-def ninja_hood(wb, mat=CLOTH, plate=STEEL, trim=SILVER):
+def ninja_hood(wb, mat=CLOTH, plate=STEEL, trim=SILVER, wrap_only=False):
     """A ninja's hood (zukin): black cloth wrapped over the whole head, face and neck, the
     body's own head surface lifted clear of it, so it shows the nose and chin through the
     cloth. Only a narrow strip is left open for the eyes. A dark-steel brow plate sits above
@@ -1472,6 +1476,8 @@ def ninja_hood(wb, mat=CLOTH, plate=STEEL, trim=SILVER):
         h = _shell(c, (r[0] * 1.08, r[1] * 1.08, r[2] * 1.2),
                    lambda x, y, z: z < -0.95 or (y < -0.3 and 0.15 < z < 0.375), thickness=0.0, seg=(64, 40))
     wb.add_bmesh(layered(h, 0.007, 0.005, 0.006), mat, follow_body(_head_w()))
+    if wrap_only:                                        # just the wrap, worn under a hood
+        return
     # brow plate (hachigane) over the forehead, with a rivet at each end
     bp = _shell(c, (r[0] * 1.08, r[1] * 1.08, r[2] * 1.08),
                 lambda x, y, z: y > -0.25 or abs(x) > 0.62 or not (0.43 < z < 0.62), thickness=0.0, seg=(96, 64))
@@ -1663,6 +1669,305 @@ def kabuto(wb, mat=SILVER, trim=STEEL, gold=GOLD):
         wb.add_bmesh(_flat_plate(pts, base + up.cross(right) * 0.008, horn_right, up, 0.005), gold, hw)
 
 
+# ── the Advisor: a lean hooded assassin, cut from clean cloth grids ──────────
+def _lerp_curve(curve, z):
+    """A smooth curve through [(z, value), ...] sorted by z (cubic, no flat spots at the points)."""
+    if z <= curve[0][0]:
+        return curve[0][1]
+    if z >= curve[-1][0]:
+        return curve[-1][1]
+    k = next(i for i in range(len(curve) - 1) if z <= curve[i + 1][0])
+
+    def slope(i):
+        a, b = curve[max(i - 1, 0)], curve[min(i + 1, len(curve) - 1)]
+        return (b[1] - a[1]) / (b[0] - a[0])
+    (za, a), (zb, b) = curve[k], curve[k + 1]
+    h, u = zb - za, (z - za) / (zb - za)
+    return ((1 + 2 * u) * (1 - u) ** 2 * a + u * (1 - u) ** 2 * h * slope(k)
+            + u * u * (3 - 2 * u) * b + u * u * (u - 1) * h * slope(k + 1))
+
+
+def _grid_cloth(rows, closed=False, uv=3.0):
+    """A cloth sheet through rows of points (one face per cell, UVs in metres * uv)."""
+    bm = bmesh.new()
+    vs = [[bm.verts.new(q) for q in row] for row in rows]
+    layer = bm.loops.layers.uv.new("UVMap")
+    n = len(rows[0])
+    for r in range(len(rows) - 1):
+        for c in range(n if closed else n - 1):
+            d = (c + 1) % n
+            f = bm.faces.new((vs[r][c], vs[r][d], vs[r + 1][d], vs[r + 1][c]))
+            for lp, (i, j) in zip(f.loops, ((r, c), (r, c + 1), (r + 1, c + 1), (r + 1, c))):
+                lp[layer].uv = (j * 0.02 * uv, -Vector(rows[i][j % n]).z * uv)
+    bm.normal_update()
+    return bm
+
+
+def _tube(points, radius, seg=8):
+    """A round cord through `points` (hems, piping)."""
+    pts = [Vector(q) for q in points]
+    rows = []
+    for i, q in enumerate(pts):
+        t = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        a = t.cross(Vector((0, 0, 1)) if abs(t.z) < 0.9 else Vector((0, 1, 0))).normalized()
+        b = t.cross(a)
+        rows.append([q + (a * math.cos(k) + b * math.sin(k)) * radius
+                     for k in (2 * math.pi * j / seg for j in range(seg))])
+    return _grid_cloth(rows, closed=True)
+
+
+def _outward(bm, centre):
+    """Face a cloth sheet away from `centre` (a function of the point), so thickness grows out."""
+    bm.normal_update()
+    score = sum(f.normal.dot(f.calc_center_median() - centre(f.calc_center_median())) * f.calc_area()
+                for f in bm.faces)
+    if score < 0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+    bm.normal_update()
+    return bm
+
+
+def _smooth_grid(rows, times=2, wrap=False):
+    """Relax a grid of points sideways (along each row), ends kept."""
+    for _ in range(times):
+        for row in rows:
+            n = len(row)
+            old = [Vector(q) for q in row]
+            for c in range(n):
+                if wrap or 0 < c < n - 1:
+                    row[c] = old[c] * 0.5 + (old[(c - 1) % n] + old[(c + 1) % n]) * 0.25
+    return rows
+
+
+def assassin_hood(wb, mat=CLOTH, hem=STEEL):
+    """A close, deep hood: rings around the head whose front is left open in one clean arch
+    from the throat to the brow. The brow reaches past the face, so the eyes sit in shadow."""
+    rx = [(1.490, 0.080), (1.503, 0.108), (1.530, 0.100), (1.57, 0.088), (1.65, 0.093), (1.74, 0.090)]
+    fr = [(1.490, 0.080), (1.503, 0.106), (1.530, 0.100), (1.57, 0.101), (1.65, 0.120), (1.74, 0.136)]
+    bk = [(1.490, 0.080), (1.503, 0.110), (1.530, 0.104), (1.57, 0.097), (1.65, 0.112), (1.74, 0.130)]
+    z0, z1, z_dome, n_r, n_c = 1.490, 1.862, 1.740, 48, 72
+    lo, brow = 1.553, 1.806                               # the opening runs between these heights
+    rows, edge_l, edge_r = [], [], []
+    for r in range(n_r + 1):
+        k = r / n_r
+        if k < 0.55:                                      # sides, then a round crown
+            z, dome = z0 + (z_dome - z0) * k / 0.55, 1.0
+        else:
+            a_ = (k - 0.55) / 0.45 * math.pi / 2
+            z, dome = z_dome + (z1 - z_dome) * math.sin(a_), max(0.004, math.cos(a_))
+        half = 0.0
+        if lo < z < brow:
+            t = (z - lo) / (brow - lo)
+            half = 0.060 * (math.sin(math.pi * t ** 0.80) ** 0.62)
+        a, f, b = (_lerp_curve(q, z) * dome for q in (rx, fr, bk))
+        th0 = math.asin(min(0.92, half / max(a, 1e-4)))
+        row = []
+        for c in range(n_c + 1):
+            th = th0 + (2 * math.pi - 2 * th0) * c / n_c
+            sx, cy = math.sin(th), math.cos(th)
+            # the crown is pinched along the middle (a sewn ridge, not a ball)
+            pin = 1.0 - 0.30 * (1.0 - dome) * abs(sx)
+            # gathered cloth: rolls around the neck, soft folds fanning out from the throat
+            low = max(0.0, min(1.0, (1.62 - z) / 0.09))
+            roll = 1.0 + low * (0.055 * math.sin((z - 1.49) * 125.0 + 1.3 * cy) + 0.020 * math.sin(5 * th + z * 40))
+            sag = 0.014 * max(0.0, -cy) * math.sin(max(0.0, min(1.0, (z - 1.60) / 0.16)) * math.pi)
+            row.append(Vector((sx * a * pin * roll, 0.010 - cy * ((f if cy > 0 else b) * roll + sag), z + 0.014 * max(0.0, cy) * dome * max(0.0, k - 0.35))))
+        rows.append(row)
+        if half > 0:
+            edge_l.append(row[0])
+            edge_r.append(row[-1])
+    bm = _grid_cloth(rows)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=0.0008)
+    _outward(bm, lambda q: Vector((0, 0.01, 1.69)))
+    wfn = _chain_weights(["Head", "Neck", "Chest"], [1.62, 1.565, 1.510])
+    wb.add_bmesh(safe_thicken(bm, 0.006), mat, wfn)
+    loop = edge_l + edge_r[::-1] + edge_l[:1]             # a fine cord around the opening
+    wb.add_bmesh(_tube(loop, 0.0032), hem, wfn)
+
+
+def shoulder_mantle(wb, mat=LEATHER, trim=STEEL, clasp=SILVER):
+    """A short mantle: from the neck over both shoulders, pointed at the chest and between the
+    shoulder blades. Over the arms it ends on top of the arm, so it folds down with it."""
+    n_r, n_c = 14, 72
+    rows = []
+    for r in range(n_r + 1):
+        v = r / n_r
+        row = []
+        for c in range(n_c):
+            th = 2 * math.pi * c / n_c
+            sx, cy = math.sin(th), math.cos(th)
+            side = abs(sx) ** 1.8
+            hem = 1.375 - 0.045 * max(0.0, 1.0 - abs(sx) * 2.4) + (1.487 - 1.375) * side   # dips front / back
+            x = sx * (0.080 + (0.212 - 0.080) * v ** 0.85)
+            y = 0.010 - cy * (0.082 + (0.150 - 0.082) * v ** 0.7)
+            z = 1.545 + (hem - 1.545) * v ** 1.15
+            row.append(Vector((x, y, z)))
+        rows.append(row)
+    bm = _grid_cloth(rows, closed=True)
+    _outward(bm, lambda q: Vector((q.x * 0.6, 0.01, 1.36)))
+    off = LAYER["plate"] + 0.022
+    inner = [v for v in bm.verts if not v.is_boundary]
+    for _ in range(8):                                    # settle on the body like cloth
+        conform(bm, off, 0.016)
+        new = {v: v.co * 0.5 + sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges) * 0.5
+               for v in inner}
+        for v, q in new.items():
+            v.co = q
+    conform(bm, off, 0.006)                               # the hem lies close, it doesn't wing out
+    ring = [v for v in bm.verts if v.is_boundary]
+    for _ in range(6):
+        new = {v: v.co * 0.5 + sum((e.other_vert(v).co for e in v.link_edges if e.is_boundary), Vector()) * 0.25
+               for v in ring}
+        for v, q in new.items():
+            v.co = q
+    bm.verts.ensure_lookup_table()
+    rim = [bm.verts[n_r * n_c + c].co.copy() for c in range(n_c)]
+
+    def wfn(co):
+        """Chest -> collarbone -> upper arm, blended by distance from the spine: an even fold
+        over the shoulder joint (the skin's own weights jump at the armpit and crumple cloth)."""
+        def ramp(a, b):
+            t = min(1.0, max(0.0, (abs(co.x) - a) / (b - a)))
+            return t * t * (3.0 - 2.0 * t)
+        side = "L" if co.x > 0 else "R"
+        arm = 0.80 * ramp(0.10, 0.215)
+        clav = (1.0 - arm) * 0.6 * ramp(0.03, 0.14)
+        return [q for q in (("Chest", 1.0 - arm - clav), (f"Clavicle_{side}", clav), (f"UpperArm_{side}", arm))
+                if q[1] > 1e-3]
+    bm.normal_update()
+    wb.add_bmesh(safe_thicken(bm, 0.0045), mat, wfn)
+    wb.add_bmesh(_tube(rim + rim[:1], 0.0035), trim, wfn)
+    p = _on_surface((0.0, -0.12, 1.485), off + 0.008)     # one round clasp at the throat
+    n = _surface_frame(p)[1]
+    wb.add_bmesh(_along(_cyl(0.021, 0.018, 0.008, seg=28, loc=(0, 0, 0.004)), p, p + n), clasp, follow_point(p))
+    wb.add_bmesh(_sphere(0.009, 0.009, 0.009, loc=tuple(p + n * 0.008), u=14, v=10), CRIMSON, follow_point(p))
+
+
+def draped_cape(wb, mat=VELVET_BLACK, z_top=1.480, z_end=0.36, w_top=0.18, w_bot=0.64, folds=5):
+    """A cape that is worn, not hung behind: it starts on top of the shoulders (under the
+    mantle), lies on the back and falls straight from its furthest point. The part on the back
+    has the torso's own skinning and hands over smoothly to the cape bones, so no pose opens a
+    gap between the shoulders and the cloth."""
+    bvh = _BODY["bvh"]
+    n_r, n_c = 30, 28
+    off = LAYER["plate"] + 0.011
+    grid = []
+    for c in range(n_c + 1):
+        u = -1.0 + 2.0 * c / n_c
+        col, y = [], None
+        for r in range(n_r + 1):
+            v = r / n_r
+            z = z_top + (z_end - z_top) * v
+            x = u * 0.5 * (w_top + (w_bot - w_top) * v ** 0.6)
+            hit = bvh.ray_cast(Vector((min(0.15, max(-0.15, x)), 0.6, z)), Vector((0, -1, 0)), 0.7)
+            skin = hit[0].y + off if hit[0] is not None else None
+            if y is None:
+                y = skin if skin is not None else 0.06
+            else:                                         # falls straight, never back in
+                y = max(y + 0.035 * (z_top - z_end) / n_r, skin if skin is not None else -1.0)
+            col.append(Vector((x, y, z)))
+        grid.append(col)
+    rows = _smooth_grid([[grid[c][r] for c in range(n_c + 1)] for r in range(n_r + 1)], 5)
+    for r, row in enumerate(rows):
+        v = r / n_r
+        k = max(0.0, v - 0.16) / 0.84
+        for c, q in enumerate(row):
+            u = -1.0 + 2.0 * c / n_c
+            q.y += 0.024 * k * (1.0 + math.cos(u * math.pi * folds))      # folds only stand outward
+            q.y -= 0.035 * k * u * u                                       # sides curl in around the body
+            q.z -= 0.050 * k ** 4 * (1.0 - abs(u))                         # a slightly pointed hem
+    bm = _grid_cloth(rows)
+    _outward(bm, lambda q: q - Vector((0, 1, 0)))
+    skin_w = follow_torso()
+    chain = _chain_weights(["Jig_Cape_01", "Jig_Cape_02", "Jig_Cape_03"], [1.12, 0.80, 0.46])
+
+    def wfn(co):
+        t = min(1.0, max(0.0, (1.40 - co.z) / 0.26))
+        t = t * t * (3.0 - 2.0 * t)
+        acc = {}
+        for part, k in ((skin_w(co), 1.0 - t), (chain(co), t)):
+            for name, w in part:
+                if w * k > 1e-3:
+                    acc[name] = acc.get(name, 0.0) + w * k
+        best = sorted(acc.items(), key=lambda q: -q[1])[:4]
+        tot = sum(w for _n, w in best)
+        return [(n, w / tot) for n, w in best]
+    wb.add_bmesh(safe_thicken(bm, 0.005), mat, wfn)
+
+
+def coat_tails(wb, mat=CLOTH, trim=STEEL, z_top=1.005):
+    """Split coat-tails: two narrow front panels and two longer back ones. Each hangs from the
+    waist, clears the hip under it and swings with its own thigh, so legs never cut through."""
+    bvh = _BODY["bvh"]
+    n_r, n_c = 18, 12
+    for sgn, share in ((1.0, 1.0), (-1.0, 0.0)):
+        for a0, a1, z_mid, tip, layer, thigh in ((14, 84, 0.60, 0.07, 0.012, 1.0), (74, 176, 0.57, 0.07, 0.007, 0.92)):
+            cols = []
+            for c in range(n_c + 1):
+                u = c / n_c
+                col, rad = [], 0.0
+                for r in range(n_r + 1):
+                    v = r / n_r
+                    mid = 0.5 * (a0 + a1)
+                    th = math.radians(mid + (a0 + (a1 - a0) * u - mid) * (1.0 - 0.20 * v))   # tapers down
+                    d = Vector((sgn * math.sin(th), -math.cos(th), 0.0))
+                    z_bot = z_mid - tip * (1.0 - abs(2.0 * u - 1.0))
+                    z = z_top + (z_bot - z_top) * v
+                    o = Vector((0.0, 0.01, z))
+                    hit = bvh.ray_cast(o + d * 0.5, -d, 0.5)
+                    if hit[0] is not None:
+                        rad = max(rad, 0.5 - hit[3] + LAYER["plate"] + layer)
+                    rad += 0.0016
+                    col.append(o + d * rad)
+                cols.append(col)
+            rows = _smooth_grid([[cols[c][r] for c in range(n_c + 1)] for r in range(n_r + 1)], 4)
+            bm = _grid_cloth(rows)
+            _outward(bm, lambda q: Vector((0, 0.01, q.z)))
+            wfn = _tasset_w(z_top - 0.02, share, thigh=thigh, hinge=0.10)
+            wb.add_bmesh(safe_thicken(bm, 0.0045), mat, wfn)
+            out = [(q.co if hasattr(q, "co") else q) for q in
+                   [row[0] for row in rows] + rows[-1][1:-1] + [row[-1] for row in rows][::-1]]
+            wb.add_bmesh(_tube(out, 0.0024, seg=6), trim, wfn)
+
+
+def waist_sash(wb, mat=CRIMSON, strap=LEATHER, buckle=SILVER):
+    """A crimson sash wound twice round the waist, a slim belt over it and two tails in front."""
+    for z, h, lift in ((1.052, 0.050, 0.008), (1.012, 0.050, 0.012)):
+        wb.add_bmesh(layered(_band_sheet(z, h), LAYER["plate"] + lift, 0.005, 0.004), mat, follow_torso())
+    wb.add_bmesh(layered(_band_sheet(1.030, 0.024), LAYER["plate"] + 0.019, 0.004, 0.003), strap, follow_torso())
+    p = _on_surface((0.0, -0.2, 1.030), LAYER["plate"] + 0.026)
+    n = _surface_frame(p)[1]
+    ring = _along(_torus(0.024, 0.0048, (0, 0, 0), seg=36, ring=8), p, p + n)
+    wb.add_bmesh(ring, buckle, follow_point(p))
+    bvh = _BODY["bvh"]
+    for x0, w, z_end, lift in ((0.016, 0.060, 0.60, 0.022), (-0.020, 0.050, 0.70, 0.017)):
+        rows, y = [], 0.0
+        for r in range(15):
+            v = r / 14
+            z = 1.005 + (z_end - 1.005) * v
+            hit = bvh.ray_cast(Vector((x0, -0.6, z)), Vector((0, 1, 0)), 0.7)
+            if hit[0] is not None:
+                y = min(y, hit[0].y - LAYER["plate"] - lift)
+            rows.append([Vector((x0 + (u - 0.5) * w * (0.8 + 0.35 * v), y - 0.004 * math.cos((u - 0.5) * 9) * v,
+                                 z - 0.030 * (v ** 6) * u)) for u in (i / 6 for i in range(7))])
+        bm = _outward(_grid_cloth(rows), lambda q: q + Vector((0, 1, 0)))
+        wb.add_bmesh(safe_thicken(bm, 0.004), mat, _tasset_w(0.985, 0.5, thigh=0.85, hinge=0.12))
+
+
+def assassin_vest(wb, mat=LEATHER, trim=STEEL):
+    """A fitted leather vest with a stitched front and one slim strap across the chest."""
+    wb.add_bmesh(layered(_torso_sheet(1.00, 1.50), LAYER["plate"] - 0.002, 0.005, FIT_SLACK), mat, follow_torso())
+    for x in (-0.012, 0.012):                             # the front closure
+        pts = [_on_surface((x, -0.25, 1.06 + 0.30 * i / 16), LAYER["plate"] + 0.004) for i in range(17)]
+        ys = [q.y for q in pts]                           # a straight, even seam (depth smoothed)
+        for _ in range(6):
+            ys = [min(ys[i], (ys[max(i - 1, 0)] + ys[i] + ys[min(i + 1, 16)]) / 3) for i in range(17)]
+        pts = [Vector((x, ys[i], 1.06 + 0.30 * i / 16)) for i in range(17)]
+        wb.add_bmesh(_tube(pts, 0.0022, seg=6), trim, follow_torso())
+    strap = _diag_band((0, 0, 1.24), 38, 0.030, z_lo=1.03, z_hi=1.52)
+    wb.add_bmesh(layered(strap, LAYER["plate"] + 0.006, 0.004), mat, follow_torso())
+
+
 # ── the pieces ───────────────────────────────────────────────────────────────
 def build_soldier(wb):
     """Medium coverage: torso, shoulders, forearms, shins and head are plated."""
@@ -1680,30 +1985,17 @@ def build_soldier(wb):
 
 
 def build_advisor(wb):
-    """Light: a ninja hood, a breastplate the cape hangs from, bracers and hidden blades."""
-    ninja_hood(wb)
-    # a full breastplate and back plate up to the collar, so the cape is fastened to armour
-    cuirass(wb, z0=1.14, z1=1.46, back=True, ridge=True)
-    gorget(wb)
-    for s_ in ("L", "R"):
-        pauldron(wb, s_, lames=1)
-    cape(wb, mat=VELVET_BLACK, length=1.18, width_top=0.34, width_bot=0.84)     # cut like the Dragon's
-    belt(wb, mat=LEATHER)
-    for ang in (34, -34):                                    # crossed harness straps
-        if _BODY:
-            st = layered(_diag_band((0, 0, 1.29), ang, 0.026, z_lo=1.10, z_hi=1.44), LAYER["detail"], 0.004)
-            wb.add_bmesh(st, LEATHER, follow_torso())
-            continue
-        st = _box(0.026, 0.25, 0.28, loc=(0, 0.0, 1.29), rot_deg=(0, ang, 0), bevel=0.004)
-        conform(st, LAYER["detail"])
-        wb.add_bmesh(st, LEATHER, follow_body(_rigid("Chest")))
-    vambraces(wb, length=0.18)
-    boots(wb)
-    for sgn, side in ((1, "L"), (-1, "R")):                  # hidden blades on the hips
-        sh = _box(0.022, 0.04, 0.22, loc=(sgn * 0.22, 0.02, 0.88), rot_deg=(0, sgn * 18, 0), bevel=0.006)
-        wb.add_bmesh(sh, LEATHER, _rigid(f"Jig_Hip_{side}"))
-        hilt = _cyl(0.011, 0.011, 0.07, seg=10, loc=(sgn * 0.235, 0.02, 1.02), rot_deg=(0, sgn * 18, 0))
-        wb.add_bmesh(hilt, SILVER, _rigid(f"Jig_Hip_{side}"))
+    """A lean hooded assassin: a face wrap in the shadow of a deep hood, a short mantle over a
+    fitted leather vest, a crimson sash, split coat-tails and a cape that lies on the shoulders."""
+    ninja_hood(wb, wrap_only=True)
+    assassin_vest(wb)
+    draped_cape(wb)
+    shoulder_mantle(wb)
+    assassin_hood(wb)
+    waist_sash(wb)
+    coat_tails(wb)
+    vambraces(wb, mat=STEEL, trim=SILVER, length=0.20)
+    boots(wb, top=0.42)
 
 
 def build_horse(wb):
