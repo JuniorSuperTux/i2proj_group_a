@@ -14,6 +14,7 @@ uniform float u_time;
 uniform vec3 u_viewPos;
 uniform int u_flowMode;   // 0 = Riverside winding river flow, 1 = Crater convective swirl, 2 = Palace channel flow
 uniform int u_hdrMode;
+uniform int u_quality;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -38,15 +39,21 @@ float vnoise(vec2 p) {
     );
 }
 
-float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
+float fbm2(vec2 p) {
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 4; ++i) {
-        v += a * vnoise(p);
-        p = rot * p * 2.04 + vec2(1.7, 5.3);
-        a *= 0.5;
-    }
+    float v = 0.6667 * vnoise(p);
+    p = rot * p * 2.04 + vec2(1.7, 5.3);
+    v += 0.3333 * vnoise(p);
+    return v;
+}
+
+float fbm3(vec2 p) {
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float v = 0.5714 * vnoise(p);
+    p = rot * p * 2.04 + vec2(1.7, 5.3);
+    v += 0.2857 * vnoise(p);
+    p = rot * p * 2.04 + vec2(1.7, 5.3);
+    v += 0.1429 * vnoise(p);
     return v;
 }
 
@@ -77,19 +84,23 @@ vec2 magmaVelocity(vec2 xz, out float edgeCool) {
     return tang * speed;
 }
 
-// Evaluate molten fissure field & basalt crust height (matching lava.fs fractured-crust feel)
-vec2 sampleLavaField(vec2 w, vec2 vel, float t) {
+// Fast crust height estimate reusing precomputed slow flowWarp (for parallax search)
+float sampleCrustHeightFast(vec2 w, vec2 vel, float t, vec2 warpOff) {
+    vec2 p1 = w - vel * t;
+    float nMain = fbm2(p1 + warpOff);
+    float crack1 = 1.0 - smoothstep(0.0, 0.095, abs(nMain - 0.50));
+    float hotPool = smoothstep(0.50, 0.74, nMain);
+    float molten = clamp(crack1 * 0.92 + hotPool * 0.66, 0.0, 1.0);
+    return clamp(1.0 - molten * 1.05, 0.0, 1.0);
+}
+
+// Full-detail molten fissure field & basalt crust height reusing precomputed flowWarp
+vec2 sampleLavaField(vec2 w, vec2 vel, float t, vec2 warpOff) {
     vec2 p1 = w - vel * t;
     vec2 p2 = w * 2.15 - vel * (t * 0.68) + vec2(3.7, -2.1);
 
-    vec2 flowWarp = vec2(
-        fbm(p1 * 0.62 + vec2(t * 0.05, -t * 0.04)),
-        fbm(p1 * 0.62 + vec2(-t * 0.04 + 4.1, t * 0.06 + 2.3))
-    );
-    vec2 warped = p1 + (flowWarp - 0.5) * 1.9;
-
-    float nMain = fbm(warped);
-    float nSub  = fbm(p2 - (flowWarp - 0.5) * 1.1);
+    float nMain = fbm3(p1 + warpOff);
+    float nSub  = fbm2(p2 - warpOff * 0.58);
 
     float crack1 = 1.0 - smoothstep(0.0, 0.095, abs(nMain - 0.50));
     float crack2 = 1.0 - smoothstep(0.0, 0.050, abs(nSub  - 0.50));
@@ -104,6 +115,9 @@ vec2 sampleLavaField(vec2 w, vec2 vel, float t) {
 // the lava surface lighting, crust fracture, and incandescent heat.
 // Returns vec4(normalOffset.x, normalOffset.y, domeHeat, popRippleHeat)
 vec4 lavaBubbles(vec2 w, vec2 vel, float t, float moltenMask) {
+    float mask = smoothstep(0.14, 0.52, moltenMask);
+    if (mask <= 0.004) return vec4(0.0);
+
     vec2 p = (w - vel * (t * 0.75)) * 1.32;
     vec2 ip = floor(p);
     vec2 fp = fract(p);
@@ -112,21 +126,30 @@ vec4 lavaBubbles(vec2 w, vec2 vel, float t, float moltenMask) {
     float domeHeat = 0.0;
     float popRing = 0.0;
 
+    int lo = (u_quality >= 2) ? -1 : 0;
+    int hi = 1;
     for (int y = -1; y <= 1; ++y) {
+        if (y < lo || y > hi) continue;
         for (int x = -1; x <= 1; ++x) {
+            if (x < lo || x > hi) continue;
             vec2 g = vec2(float(x), float(y));
             vec2 id = ip + g;
-            vec2 rnd = hash22(id);
             float rnd3 = hash21(id + vec2(19.3, 7.1));
             if (rnd3 < 0.30) continue;
+            vec2 rnd = hash22(id);
+
+            vec2 center = g + 0.20 + 0.60 * rnd;
+            vec2 rel = fp - center;
+            float d2 = dot(rel, rel);
+            float maxR = 0.22 + 0.24 * rnd.y;
+            float bound = maxR * 1.65;
+            if (d2 > bound * bound) continue;
 
             float rate = 0.36 + 0.30 * rnd.x;
             float phase = fract(t * rate + rnd.y * 6.3);
-            vec2 center = g + 0.20 + 0.60 * rnd;
-            vec2 rel = fp - center;
-            float dist = length(rel);
+            if (phase >= 0.96) continue;
+            float dist = sqrt(d2);
 
-            float maxR = 0.22 + 0.24 * rnd.y;
             if (phase < 0.64) {
                 // Thick viscous blister dome swelling upward on the lava surface
                 float u = phase / 0.64;
@@ -136,12 +159,10 @@ vec4 lavaBubbles(vec2 w, vec2 vel, float t, float moltenMask) {
                     float q = dist / max(rCur, 0.001);
                     float dome = sqrt(max(0.0, 1.0 - q * q));
                     float darkRim = smoothstep(0.55, 0.96, q);
-                    // Pronounced 3D normal bulge across the swelling dome
                     nOff += (rel / max(rCur, 0.001)) * swell * 2.45;
-                    // Glowing core stretches brighter right before bursting, framed by stretched rim
                     domeHeat = max(domeHeat, dome * (0.48 + 0.85 * u * u) * (1.0 - 0.55 * darkRim));
                 }
-            } else if (phase < 0.96) {
+            } else {
                 // Violent pop: primary glowing shock-ring + trailing surface ripple + boiling crater splash
                 float u = (phase - 0.64) / 0.32;
                 float r1 = maxR * (0.65 + 0.85 * u);
@@ -157,7 +178,6 @@ vec4 lavaBubbles(vec2 w, vec2 vel, float t, float moltenMask) {
             }
         }
     }
-    float mask = smoothstep(0.14, 0.52, moltenMask);
     return vec4(nOff * mask, domeHeat * mask, popRing * mask);
 }
 
@@ -170,40 +190,60 @@ void main() {
     vec3 V = normalize(u_viewPos - fragPosition);
     vec2 w0 = xz * 0.62;
 
-    // 6-step parallax occlusion into deep glowing red magma cracks beneath dark basalt crust
+    // Precompute slow convective domain warp ONCE per pixel (reused across parallax & sub-magma)
+    vec2 p0 = w0 - vel * t;
+    vec2 warpOff = (vec2(
+        fbm2(p0 * 0.62 + vec2(t * 0.05, -t * 0.04)),
+        fbm2(p0 * 0.62 + vec2(-t * 0.04 + 4.1, t * 0.06 + 2.3))
+    ) - 0.5) * 1.9;
+
+    // Parallax occlusion into deep glowing red magma cracks (quality-scaled: 0 LOW, 1 MED, 2 HIGH, 3 ULTRA)
     vec2 parallaxDir = -V.xz / max(V.y, 0.30) * 0.075;
     vec2 w = w0;
-    vec2 field = sampleLavaField(w, vel, t);
-    float curLayer = 1.0;
-    float stepLayer = 1.0 / 6.0;
-    for (int i = 0; i < 6; ++i) {
-        if (curLayer <= field.y) break;
-        w += parallaxDir * stepLayer;
-        curLayer -= stepLayer;
-        field = sampleLavaField(w, vel, t);
+    int pSteps = clamp(u_quality, 0, 3);
+    if (pSteps > 0) {
+        float curLayer = 1.0;
+        float stepLayer = 1.0 / float(pSteps);
+        for (int i = 0; i < 3; ++i) {
+            if (i >= pSteps) break;
+            float hEst = sampleCrustHeightFast(w, vel, t, warpOff);
+            if (curLayer <= hEst) break;
+            w += parallaxDir * stepLayer;
+            curLayer -= stepLayer;
+        }
     }
 
+    vec2 field = sampleLavaField(w, vel, t, warpOff);
     float molten = field.x;
     float crustH = field.y;
 
-    // Prominent surface-deforming lava bubbles & expanding pop ripples
-    vec4 bub = lavaBubbles(w, vel, t, molten);
+    // Prominent surface-deforming lava bubbles & expanding pop ripples (skipped on LOW)
+    vec4 bub = (u_quality > 0) ? lavaBubbles(w, vel, t, molten) : vec4(0.0);
 
-    // Sub-surface molten magma glow peeking from deeper parallax layer
-    float subMagma = sampleLavaField(w0 + parallaxDir * 0.85, vel, t).x;
+    // Sub-surface molten magma glow peeking from deeper parallax layer (skipped on LOW)
+    float subMagma = 0.0;
+    if (u_quality > 0) {
+        float subN = fbm2((w0 + parallaxDir * 0.85) - vel * t + warpOff);
+        subMagma = clamp((1.0 - smoothstep(0.0, 0.11, abs(subN - 0.50))) * 0.90 + smoothstep(0.50, 0.74, subN) * 0.62, 0.0, 1.0);
+    }
 
     float heat = clamp(molten * (1.06 - 0.30 * edgeCool) + subMagma * 0.22 + bub.z * 0.58 + bub.w * 0.85, 0.0, 1.0);
     heat *= 0.84 + 0.16 * sin(t * 2.1 + w.x * 1.6 + w.y * 1.4);
 
-    // Perturbed basalt crust + vertex heave normal + bold boiling bubble dome/ripple normals
-    float eps = 0.024;
-    float hx = sampleLavaField(w + vec2(eps, 0.0), vel, t).y;
-    float hz = sampleLavaField(w + vec2(0.0, eps), vel, t).y;
+    // Perturbed basalt crust normal via zero-cost hardware screen-space derivatives + bubble normals
+    vec2 dwx = dFdx(w);
+    vec2 dwy = dFdy(w);
+    float dhx = dFdx(crustH);
+    float dhy = dFdy(crustH);
+    float det = dwx.x * dwy.y - dwx.y * dwy.x;
+    vec2 gradH = (abs(det) > 1e-6)
+        ? clamp(vec2(dwy.y * dhx - dwx.y * dhy, -dwy.x * dhx + dwx.x * dhy) / det, vec2(-4.0), vec2(4.0))
+        : vec2(0.0);
     vec3 baseN = normalize(fragNormal);
-    vec3 N = normalize(baseN + vec3((crustH - hx) * 2.8 + bub.x * 1.85, 0.0, (crustH - hz) * 2.8 + bub.y * 1.85));
+    vec3 N = normalize(baseN + vec3(-gradH.x * 0.22 + bub.x * 1.85, 0.0, -gradH.y * 0.22 + bub.y * 1.85));
 
     // Dark rough volcanic basalt crust
-    float rockGrain = fbm(w * 4.0 - vel * t * 0.4);
+    float rockGrain = fbm2(w * 4.0 - vel * t * 0.4);
     vec3 crust = mix(vec3(0.042, 0.022, 0.022), vec3(0.155, 0.068, 0.052), rockGrain);
     vec3 L = normalize(vec3(0.35, 0.88, -0.32));
     float diff = max(dot(N, L), 0.0);

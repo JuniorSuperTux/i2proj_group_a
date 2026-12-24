@@ -20,6 +20,8 @@ uniform vec3 u_sunDir;
 uniform vec2 u_fadeCenter;
 uniform vec2 u_fadeRange;
 uniform int u_rayTracing;
+uniform int u_quality;
+uniform int u_hdrMode;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
 float noise(vec2 p) {
@@ -28,15 +30,32 @@ float noise(vec2 p) {
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
 }
 float fbm(vec2 p) {
+    int oct = (u_quality >= 3) ? 5 : ((u_quality == 2) ? 4 : ((u_quality == 1) ? 3 : 2));
     float v = 0.0, a = 0.5;
-    for (int i = 0; i < 5; i++) { v += a * noise(p); p = p * 2.03 + vec2(1.3, 7.1); a *= 0.5; }
+    for (int i = 0; i < 5; i++) {
+        if (i >= oct) break;
+        v += a * noise(p);
+        p = p * 2.03 + vec2(1.3, 7.1);
+        a *= 0.5;
+    }
     return v;
 }
 
 float shadowAt(vec4 ls) {
     vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
+    if (u_quality <= 0) {
+        return (p.z - 0.002 > texture(u_shadowMap, p.xy).r) ? 1.0 : 0.0;
+    }
     vec2 texel = 1.0 / vec2(textureSize(u_shadowMap, 0));
+    if (u_quality == 1) {
+        float s = 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(-0.75, -0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2( 0.75, -0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2(-0.75,  0.75) * texel).r) ? 1.0 : 0.0;
+        s += (p.z - 0.002 > texture(u_shadowMap, p.xy + vec2( 0.75,  0.75) * texel).r) ? 1.0 : 0.0;
+        return s * 0.25;
+    }
     float s = 0.0;
     for (int x = -1; x <= 1; ++x)
         for (int y = -1; y <= 1; ++y)
@@ -44,11 +63,13 @@ float shadowAt(vec4 ls) {
     return s / 9.0;
 }
 
-float crustHeight(vec2 w, vec2 flow) {
-    float n = fbm(w + flow * 2.2);
-    float c1 = smoothstep(0.0, 0.045, abs(n - 0.5));
-    float c2 = smoothstep(0.0, 0.025, abs(fbm(w * 2.3 - flow) - 0.5));
-    return clamp(min(c1, 0.35 + 0.65 * c2), 0.0, 1.0);
+// Returns vec3(height, primaryNoise, secondaryCrackNoise) so callers avoid recomputing both fbms
+vec3 crustSample(vec2 w, vec2 flow) {
+    float n1 = fbm(w + flow * 2.2);
+    float n2 = fbm(w * 2.3 - flow);
+    float c1 = smoothstep(0.0, 0.045, abs(n1 - 0.5));
+    float c2 = smoothstep(0.0, 0.025, abs(n2 - 0.5));
+    return vec3(clamp(min(c1, 0.35 + 0.65 * c2), 0.0, 1.0), n1, n2);
 }
 
 void main() {
@@ -60,23 +81,25 @@ void main() {
     vec2 parallaxDir = -V.xz / max(V.y, 0.28) * 0.085;
 
     vec2 w = w0;
-    float h = crustHeight(w, flow);
-    if (u_rayTracing != 0) {
+    vec3 cs = crustSample(w, flow);
+    if (u_rayTracing != 0 && u_quality > 0) {
+        int steps = (u_quality >= 3) ? 6 : ((u_quality == 2) ? 4 : 2);
         float curLayer = 1.0;
-        float stepLayer = 1.0 / 6.0;
+        float stepLayer = 1.0 / float(steps);
         vec2 dW = parallaxDir * stepLayer;
         for (int i = 0; i < 6; ++i) {
-            if (curLayer <= h) break;
+            if (i >= steps || curLayer <= cs.x) break;
             w += dW;
             curLayer -= stepLayer;
-            h = crustHeight(w, flow);
+            cs = crustSample(w, flow);
         }
     }
 
-    float n = fbm(w + flow * 2.2);
+    float h = cs.x;
+    float n = cs.y;
     float crack = 1.0 - smoothstep(0.0, 0.045, abs(n - 0.5));
-    float crack2 = 1.0 - smoothstep(0.0, 0.022, abs(fbm(w * 2.3 - flow) - 0.5));
-    float subMagma = (u_rayTracing != 0)
+    float crack2 = 1.0 - smoothstep(0.0, 0.022, abs(cs.z - 0.5));
+    float subMagma = (u_rayTracing != 0 && u_quality >= 2)
                    ? (1.0 - smoothstep(0.0, 0.075, abs(fbm((w0 + parallaxDir * 0.85) + flow * 2.2) - 0.5)))
                    : 0.0;
     float trough = clamp(-fragWave * 0.5 + 0.5, 0.0, 1.0);
@@ -84,10 +107,10 @@ void main() {
     heat *= 0.76 + 0.24 * sin(t * 1.7 + n * 12.0);
 
     vec3 N = normalize(fragNormal);
-    if (u_rayTracing != 0) {
+    if (u_rayTracing != 0 && u_quality >= 2) {
         float eps = 0.02;
-        float hx = crustHeight(w + vec2(eps, 0.0), flow);
-        float hz = crustHeight(w + vec2(0.0, eps), flow);
+        float hx = crustSample(w + vec2(eps, 0.0), flow).x;
+        float hz = crustSample(w + vec2(0.0, eps), flow).x;
         N = normalize(fragNormal + vec3((h - hx) * 2.5, 0.0, (h - hz) * 2.5));
     }
 
@@ -101,6 +124,10 @@ void main() {
     vec3 molten = mix(vec3(0.95, 0.18, 0.02), vec3(1.35, 0.92, 0.34), heat * heat);
     molten += vec3(0.55, 0.35, 0.12) * pow(heat, 4.0);
     col = mix(col, molten * (u_isDirectional != 0 ? 1.85 : 1.38), heat);
+
+    if (u_hdrMode == 0) {
+        col = col / (vec3(1.0) + max(col - vec3(0.75), vec3(0.0)) * 0.48);
+    }
 
     float d = length(fragPosition.xz - u_fadeCenter);
     float fade = 1.0 - smoothstep(u_fadeRange.x, u_fadeRange.y, d);

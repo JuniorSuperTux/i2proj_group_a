@@ -30,10 +30,10 @@ from raylib import rl as C
 
 from .. import config
 from ..battle.data import WEAPON_GIRTH, WEAPON_REACH
-from ..combat.mathx import (add, compose, invert, mul, norm, rot_axis, rot_y, scale, sub, transform_to_matrix,
-                            translate, xform_dir, xform_point)
+from ..combat.mathx import (add, compose, cross, dot, invert, length, mul, norm, rot_axis, rot_y, scale, sub,
+                            transform_to_matrix, translate, v3, xform_dir, xform_point)
 from ..combat.obb import OBB
-from ..combat.verlet import ChainBehavior, VerletChain
+from ..combat.verlet import VerletChain
 from ..game.pieces import Kind, Side
 from .assets import PT_SHADOW_SLOT, SHADOW_SLOT
 from .gl import ShaderProgram
@@ -71,6 +71,17 @@ def load_clips_cpu(manifest: dict) -> list[tuple[str, str, object, int]]:
 
     with ThreadPoolExecutor(max_workers=8) as ex:
         return list(ex.map(_load_clip, clip_tasks))
+
+
+def load_showcase_clips_piece_cpu(piece_key: str, table: dict) -> tuple[str, list[tuple[str, object, int, dict]]]:
+    """Load per-piece cinematic showcase clips (Anim_Intro, Anim_Idle) on CPU (no GL calls)."""
+    entries: list[tuple[str, object, int, dict]] = []
+    for name, meta in table.items():
+        cnt = ffi.new("int *")
+        arr = C.LoadModelAnimations(_p(meta["file"]), cnt)
+        if cnt[0] > 0:
+            entries.append((name, arr, cnt[0], meta))
+    return piece_key, entries
 
 
 def prepare_character_cpu(pk: str, rel_path: str) -> tuple[bytes | None, list[dict], list[tuple], dict[str, bytes]]:
@@ -189,6 +200,8 @@ class CombatAssets:
         self._clips: dict[str, dict[str, object]] = {family: {} for family in self.manifest["clips"]}
         self._clip_arrays = []
         self._clips_loaded = False
+        self._showcase_clips: dict[str, dict[str, tuple[object, dict]]] = {}
+        self._showcase_clip_arrays: list[tuple[object, int]] = []
         if not defer_clips:
             self.ensure_clips()
 
@@ -214,8 +227,6 @@ class CombatAssets:
         self._vfx_resources: dict | None = None
         self._skill_shaders: tuple | None = None
         self._vignette_shader: ShaderProgram | None = None
-        self._refraction_rt = None
-        self._refraction_rt_size: tuple[int, int] = (0, 0)
 
     @property
     def lit_programs(self):
@@ -223,6 +234,36 @@ class CombatAssets:
 
     def clip_meta(self, family: str, name: str) -> dict:
         return self.manifest["clips"][family][name]
+
+    def install_showcase_clips(self, piece_key: str, entries: list[tuple[str, object, int, dict]]) -> dict[str, tuple[object, dict]]:
+        """Register CPU-preloaded showcase clips for a piece (safe against duplicates)."""
+        cached = self._showcase_clips.get(piece_key)
+        if cached is not None:
+            for _name, arr, cnt, _meta in entries:
+                if cnt > 0:
+                    C.UnloadModelAnimations(arr, cnt)
+            return cached
+        loaded: dict[str, tuple[object, dict]] = {}
+        for name, arr, cnt, meta in entries:
+            if cnt > 0:
+                self._showcase_clip_arrays.append((arr, cnt))
+                loaded[name] = (arr[0], meta)
+        self._showcase_clips[piece_key] = loaded
+        return loaded
+
+    def showcase_clips(self, piece_key: str) -> dict[str, tuple[object, dict]]:
+        """Return per-piece cinematic showcase clips (Anim_Intro, Anim_Idle), using preloaded data if ready."""
+        cached = self._showcase_clips.get(piece_key)
+        if cached is not None:
+            return cached
+        preloader = getattr(self.render, "_preloader", None)
+        if preloader is not None and hasattr(preloader, "pop_showcase_clips_cpu"):
+            entries = preloader.pop_showcase_clips_cpu(piece_key)
+            if entries is not None:
+                return self.install_showcase_clips(piece_key, entries)
+        table = self.manifest.get("showcase_clips", {}).get(piece_key, {})
+        _, entries = load_showcase_clips_piece_cpu(piece_key, table)
+        return self.install_showcase_clips(piece_key, entries)
 
     def weapon_model(self, file: str):
         if file not in self._weapon_models:
@@ -296,8 +337,16 @@ class CombatAssets:
             C.UnloadImage(img)
             return
         tex = C.LoadTextureFromImage(img)
+        rl.gen_texture_mipmaps(tex)
         C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-        C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
+        tier = max(0, min(3, int(getattr(self.render, "quality_tier", 2))))
+        filt = (
+            C.TEXTURE_FILTER_TRILINEAR,
+            C.TEXTURE_FILTER_ANISOTROPIC_4X,
+            C.TEXTURE_FILTER_ANISOTROPIC_8X,
+            C.TEXTURE_FILTER_ANISOTROPIC_16X,
+        )[tier]
+        C.SetTextureFilter(tex, filt)
         self._char_textures[name] = tex
         C.UnloadImage(img)
 
@@ -310,7 +359,9 @@ class CombatAssets:
             full_path = os.path.join(config.ASSET_DIR, rel_path)
             m = C.LoadModel(_p(rel_path))
             orig_mats = CharacterRig._parse_glb_materials(full_path)
-            self._char_models[pk] = self._build_char_entry(m, orig_mats)
+            entry = self._build_char_entry(m, orig_mats)
+            entry["shared_tex"] = False
+            self._char_models[pk] = entry
             return
         # Windows can't reopen a NamedTemporaryFile that is still open: close it first and let
         # the context manager delete it afterwards (delete_on_close=False, Python 3.12).
@@ -329,7 +380,9 @@ class CombatAssets:
                 maps[rl.MATERIAL_MAP_ROUGHNESS].texture = self._char_textures[mr]
             if nrm and nrm in self._char_textures:
                 maps[rl.MATERIAL_MAP_NORMAL].texture = self._char_textures[nrm]
-        self._char_models[pk] = self._build_char_entry(m, orig_mats)
+        entry = self._build_char_entry(m, orig_mats)
+        entry["shared_tex"] = True
+        self._char_models[pk] = entry
 
     def _load_characters(self, piece_keys: list[str]) -> None:
         missing = [pk for pk in piece_keys if pk not in self._char_models]
@@ -385,14 +438,6 @@ class CombatAssets:
             self._vignette_shader = ShaderProgram(None, "low_hp_vignette.fs")
         return self._vignette_shader
 
-    def get_refraction_rt(self, w: int, h: int):
-        if self._refraction_rt is None or self._refraction_rt_size != (w, h):
-            if self._refraction_rt is not None:
-                rl.unload_render_texture(self._refraction_rt)
-            self._refraction_rt = rl.load_render_texture(w, h)
-            self._refraction_rt_size = (w, h)
-        return self._refraction_rt
-
     def ensure_duel_ready(self, kinds=()) -> None:
         """Ensure clips, requested fighters' models/weapons, props, and shared FX are ready."""
         from ..battle import data
@@ -425,10 +470,12 @@ class CombatAssets:
         self.get_skill_shaders()
         self.get_vignette_shader()
 
-    def apply_frame(self, view_pos, t: float, flash: FlashLight, spheres=(), gels=(), emitters=()) -> None:
-        """Per-frame uniforms: spotlight + bounce (same rig as the board), view, flash light, gel capsules."""
+    def apply_frame(self, view_pos, t: float, flash: FlashLight, gels=(), emitters=()) -> None:
+        """Per-frame uniforms: spotlight + bounce, view, flash light, gel capsules, quality & HDR."""
         light = self.render.light
         rt_flag = 1 if getattr(self.render, "ray_tracing", True) else 0
+        q_tier = int(getattr(self.render, "quality_tier", 2))
+        hdr_flag = 1 if getattr(self.render, "hdr_mode", False) else 0
         gels = list(gels)[:2]
         emits = list(emitters)[:16]
         for prog in self.lit_programs:
@@ -439,8 +486,13 @@ class CombatAssets:
             prog.set_vec("u_flashColor", flash.color)
             prog.set_float("u_flashIntensity", flash.intensity)
             prog.set_int("u_rayTracing", rt_flag)
+            prog.set_int("u_quality", q_tier)
+            prog.set_int("u_hdrMode", hdr_flag)
+            prog.set_int("u_arenaLightCount", 0)
+            prog.set_int("u_ptShadowCount", 0)
         self.glow.set_vec("u_viewPos", view_pos)
         self.glow.set_float("u_time", t)
+        self.glow.set_int("u_hdrMode", hdr_flag)
         self.armor.set_float("u_roughness", 0.48)
         self.armor.set_int("u_isWeapon", 0)
         self.metal.set_float("u_roughness", 0.12)
@@ -459,17 +511,22 @@ class CombatAssets:
     def unload(self) -> None:
         for arr, n in self._clip_arrays:
             C.UnloadModelAnimations(arr, n)
+        for arr, n in self._showcase_clip_arrays:
+            C.UnloadModelAnimations(arr, n)
+        self._showcase_clip_arrays.clear()
+        self._showcase_clips.clear()
         for entry in self._char_models.values():
             m = entry["base_model"]
-            for i in range(m.materialCount):
-                for k in (
-                    rl.MATERIAL_MAP_ALBEDO,
-                    rl.MATERIAL_MAP_METALNESS,
-                    rl.MATERIAL_MAP_ROUGHNESS,
-                    rl.MATERIAL_MAP_NORMAL,
-                ):
-                    if m.materials[i].maps[k].texture.id > 1:
-                        m.materials[i].maps[k].texture.id = 0
+            if entry.get("shared_tex", True):
+                for i in range(m.materialCount):
+                    for k in (
+                        rl.MATERIAL_MAP_ALBEDO,
+                        rl.MATERIAL_MAP_METALNESS,
+                        rl.MATERIAL_MAP_ROUGHNESS,
+                        rl.MATERIAL_MAP_NORMAL,
+                    ):
+                        if m.materials[i].maps[k].texture.id > 1:
+                            m.materials[i].maps[k].texture.id = 0
             C.UnloadModel(m)
         self._char_models.clear()
         for tex in self._char_textures.values():
@@ -493,10 +550,6 @@ class CombatAssets:
         if self._vignette_shader is not None:
             self._vignette_shader.unload()
             self._vignette_shader = None
-        if self._refraction_rt is not None:
-            rl.unload_render_texture(self._refraction_rt)
-            self._refraction_rt = None
-            self._refraction_rt_size = (0, 0)
         for p in (self.gel, self.armor, self.cloth, self.glow, self.metal, self.depth_skinned):
             p.unload()
 
@@ -532,7 +585,8 @@ class BodyChain:
 
 
 class CharacterRig:
-    def __init__(self, assets: CombatAssets, kind: Kind, side: Side, piece_key: str) -> None:
+    def __init__(self, assets: CombatAssets, kind: Kind, side: Side, piece_key: str,
+                 stretch_weapons: bool = True) -> None:
         self.assets = assets
         self.kind = kind
         self.side = side
@@ -589,7 +643,6 @@ class CharacterRig:
         self.leg_time = 0.0
         self.leg_speed = 1.0
         self.rest = assets.manifest["bone_rest"]
-        self._glb_path = os.path.join(config.ASSET_DIR, info["model"])
         self._assign_materials()
         self._sub_model = ffi.new("Model *")
         self._sub_model[0] = self.model
@@ -612,10 +665,13 @@ class CharacterRig:
         self.pose_hold_t = 0.0       # brief combat follow-through linger before easing back to Idle
         self.speed = 1.0
         self.frozen = False
+        self._custom_clips: dict[str, tuple[object, dict]] = {}
 
         self.hp_ratio = 1.0
         self.hit_flash = 0.0
         self.burn_fx = 0.0
+        self.parry_glow = 0.0
+        self.parry_color = (1.0, 0.90, 0.58)
         self.shatter = 0.0
         self.visible = True
 
@@ -628,13 +684,14 @@ class CharacterRig:
             # Melee reach x2.2 (CLAUDE.md 17.2): stretch socket blades along their
             # length (weapon-local +Z, grip at the origin) and thicken them a little.
             # (the Dragon's blade is plates on a cable drawn at real size - never stretched)
-            melee = meta["attach_bone"].startswith("WeaponSocket") and not meta.get("muzzle") and piece_key != "queen"
+            melee = (stretch_weapons and meta["attach_bone"].startswith("WeaponSocket")
+                     and not meta.get("muzzle") and piece_key != "queen")
             reach = (WEAPON_GIRTH, WEAPON_GIRTH, WEAPON_REACH) if melee else (1.0, 1.0, 1.0)
             if melee:
                 steps = [scale(reach)] + steps
             local = compose(*steps, translate(add(tuple(head), tuple(meta["offset"]))))
             part = WeaponPart(key, meta, model, local, self.bone_index[meta["attach_bone"]], reach=reach)
-            w_glb = os.path.join(config.ASSET_DIR, "models", meta["file"])
+            w_glb = os.path.join(config.ASSET_DIR, meta["file"])
             glb_mats = self._parse_glb_materials(w_glb) if os.path.exists(w_glb) else []
             for i in range(model.materialCount):
                 if i < len(glb_mats) and "emissive" in glb_mats[i]:
@@ -650,9 +707,6 @@ class CharacterRig:
         self.weapon_target = 1.0
         self.weapon_alpha = 1.0
         self.special_pose = False
-        self.speed_scale = 1.0
-        # The General's two burning chains, simulated from the hands (19.5).
-        self.chain_mode = "idle"
         self.bow_drawn = False
         self.bow_draw_t = 0.0
         self.bow_charge = 0.0
@@ -662,9 +716,6 @@ class CharacterRig:
         self.bow_tip_world = None
         self.bow_combo_step = -1
         self.bow_combo_nocked = False
-        self.bow_vfx_t = 0.0
-        self.war_chains: list[VerletChain] = []
-        self._war_chains = False             # the General now fights with a spear (23)
         self.update_pose(0.0)
 
     # -- setup -------------------------------------------------------------------
@@ -752,7 +803,9 @@ class CharacterRig:
                   or name in ("rubber_boots", "fishermans_hat", "old_gas_mask", "stick_grenade")):
                 prog = self.assets.cloth
                 params["kind"] = "cloth"
-                if "Velvet" in name:
+                if "VelvetBlack" in name:          # the Advisor's black cape: a cool, neutral sheen
+                    params.update(roughness=0.74, sheen=0.70, sheen_col=(0.62, 0.66, 0.78), subsurface=0.10)
+                elif "Velvet" in name:
                     params.update(roughness=0.72, sheen=0.88, sheen_col=(1.0, 0.36, 0.44), subsurface=0.40)
                 elif "Silk" in name:
                     params.update(roughness=0.34, sheen=0.82, sheen_col=(1.0, 0.86, 0.50), subsurface=0.35)
@@ -805,6 +858,26 @@ class CharacterRig:
         "Jig_Pendant":    (5.6, 0.34, (-0.48, 0.04), (-0.35, 0.35), (-0.45, 0.45)),
     }
 
+    # Plates hanging from the hips ride on these jiggle bones. Each gets probe points along its
+    # plate's lower edge (bind-pose model space, raylib axes: x = left, y = up, z = forward),
+    # from xq_rig.JIG_BONES: Blender (x, y, z) -> raylib (x, z, -y).
+    _LEG_PROBES = {
+        "Jig_Skirt_F_01": [(-0.08, 0.80, 0.15), (0.0, 0.80, 0.15), (0.08, 0.80, 0.15),
+                           (-0.08, 0.68, 0.17), (0.0, 0.68, 0.17), (0.08, 0.68, 0.17)],
+        "Jig_Skirt_F_02": [(-0.08, 0.55, 0.18), (0.0, 0.55, 0.18), (0.08, 0.55, 0.18),
+                           (-0.08, 0.42, 0.19), (0.0, 0.42, 0.19), (0.08, 0.42, 0.19)],
+        "Jig_Skirt_B_01": [(-0.08, 0.80, -0.16), (0.0, 0.80, -0.16), (0.08, 0.80, -0.16),
+                           (-0.08, 0.68, -0.19), (0.0, 0.68, -0.19), (0.08, 0.68, -0.19)],
+        "Jig_Skirt_B_02": [(-0.08, 0.55, -0.21), (0.0, 0.55, -0.21), (0.08, 0.55, -0.21),
+                           (-0.08, 0.42, -0.23), (0.0, 0.42, -0.23), (0.08, 0.42, -0.23)],
+        "Jig_Hip_L": [(0.18, 0.80, 0.05), (0.18, 0.80, -0.05), (0.20, 0.68, 0.05), (0.20, 0.68, -0.05)],
+        "Jig_Hip_R": [(-0.18, 0.80, 0.05), (-0.18, 0.80, -0.05), (-0.20, 0.68, 0.05), (-0.20, 0.68, -0.05)],
+    }
+    # Leg collision volumes around the wearer's own legs: (top bone, bottom bone, r_top, r_bottom).
+    # Radii include the fitted armour on the leg, so a hip plate meets the greave, not the skin.
+    _LEG_CAPSULES = (("Thigh_L", "Calf_L", 0.100, 0.072), ("Calf_L", "Foot_L", 0.068, 0.054),
+                     ("Thigh_R", "Calf_R", 0.100, 0.072), ("Calf_R", "Foot_R", 0.068, 0.054))
+
     def _init_secondary_bones(self) -> None:
         sk = self.model.skeleton
         self._jigs = []
@@ -842,6 +915,8 @@ class CharacterRig:
                 translate(piv),
                 spec,
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],  # [rx, vx, ry, vy, rz, vz]
+                piv,
+                self._LEG_PROBES.get(name),      # plates that must not pass through the legs
             ])
         self._sec_init = False
         self._sec_time = 0.0
@@ -852,10 +927,55 @@ class CharacterRig:
         self._idx_chest = self.bone_index.get("Chest", -1)
         self._idx_hand_l = self.bone_index.get("Hand_L", -1)
         self._idx_hand_r = self.bone_index.get("Hand_R", -1)
-        self._idx_knee_l = self.bone_index.get("Knee_L", -1)
-        self._idx_knee_r = self.bone_index.get("Knee_R", -1)
+        # the knee is the head of the Calf bone (there is no Knee bone in the 54-bone rig)
+        self._idx_knee_l = self.bone_index.get("Calf_L", -1)
+        self._idx_knee_r = self.bone_index.get("Calf_R", -1)
+        self._leg_caps = [(self.bone_index.get(a, -1), self.bone_index.get(b, -1), ra, rb)
+                          for a, b, ra, rb in self._LEG_CAPSULES]
+        # Contact tolerance per probe (a hair, so plates resting on a leg don't jitter); any real
+        # overlap - in the default pose too - is pushed out.
+        bind_caps = []
+        for ia, ib, ra, rb in self._leg_caps:
+            if ia >= 0 and ib >= 0:
+                ta, tb = sk.bindPose[ia].translation, sk.bindPose[ib].translation
+                bind_caps.append(((float(ta.x), float(ta.y), float(ta.z)), (float(tb.x), float(tb.y), float(tb.z)), ra, rb))
+        for item in self._jigs:
+            probes = item[10]
+            if not probes:
+                item.append(None)
+                continue
+            allow = []
+            for pt in probes:
+                pen = 0.0
+                for a, b, ra, rb in bind_caps:
+                    h = self._capsule_push(pt, a, b, ra, rb)
+                    if h:
+                        pen = max(pen, h[0])
+                allow.append(0.003)                # tiny contact tolerance only (no rest overlap kept)
+            item.append(allow)
         self._idx_thigh_l = self.bone_index.get("Thigh_L", -1)
         self._idx_thigh_r = self.bone_index.get("Thigh_R", -1)
+        self._idx_foot_l = self.bone_index.get("Foot_L", -1)
+        self._idx_foot_r = self.bone_index.get("Foot_R", -1)
+        self.foot_ik_terrain = None
+        self._ik_pelvis_y = 0.0
+        self._ik_foot_dy = [0.0, 0.0]
+        self._ik_chains = []
+        for sfx, th, ca, ft in (
+            ("L", self._idx_thigh_l, self._idx_knee_l, self._idx_foot_l),
+            ("R", self._idx_thigh_r, self._idx_knee_r, self._idx_foot_r),
+        ):
+            if th >= 0 and ca >= 0 and ft >= 0:
+                sk_ik = self.model.skeleton
+                desc = []
+                for bi in range(sk_ik.boneCount):
+                    j = int(sk_ik.bones[bi].parent)
+                    while j >= 0:
+                        if j == ft:
+                            desc.append(bi)
+                            break
+                        j = int(sk_ik.bones[j].parent)
+                self._ik_chains.append((th, ca, ft, tuple(desc)))
 
     @staticmethod
     def _spring_axis(x: float, v: float, target: float, w: float, zeta: float,
@@ -930,7 +1050,7 @@ class CharacterRig:
             imp_kick = 0.018 * ay - 0.08 * vch[1]
 
             for item in self._jigs:
-                _, _, kind_code, param, w, _, _, (_, zeta, rxl, ryl, rzl), st = item
+                _, _, kind_code, param, w, _, _, (_, zeta, rxl, ryl, rzl), st = item[:9]
                 wave_a = 0.045 + 0.028 * min(speed, 7.0)
 
                 if kind_code == 0:
@@ -992,11 +1112,77 @@ class CharacterRig:
                     st[4], st[5] = self._spring_axis(st[4], st[5], tz, w, zeta, rzl[0], rzl[1], h)
 
         mats = self.model.boneMatrices
-        for idx, parent, _, _, _, p_inv, p_fwd, _, st in self._jigs:
+        caps = self._leg_capsules_now(pose)
+        for idx, parent, _, _, _, p_inv, p_fwd, _, st, piv, probes, allow in self._jigs:
             r_spring = compose(C.MatrixRotateZ(st[4]), C.MatrixRotateY(st[2]), C.MatrixRotateX(st[0]))
             d_b = compose(p_inv, r_spring, p_fwd, self.bone_delta(parent))
+            if probes and caps:
+                d_b = self._collide_with_legs(d_b, piv, probes, caps, st, allow)
             self._deltas[idx] = d_b
             mats[idx] = d_b
+
+    def _leg_capsules_now(self, pose) -> list:
+        """The wearer's leg capsules in current model space: [(a, b, r_a, r_b)]."""
+        out = []
+        for ia, ib, ra, rb in getattr(self, "_leg_caps", ()):
+            if ia < 0 or ib < 0:
+                continue
+            ta, tb = pose[ia].translation, pose[ib].translation
+            out.append(((float(ta.x), float(ta.y), float(ta.z)), (float(tb.x), float(tb.y), float(tb.z)), ra, rb))
+        return out
+
+    @staticmethod
+    def _capsule_push(p, a, b, ra, rb):
+        """(penetration depth, point on the capsule surface to move p to) or None."""
+        ab = sub(b, a)
+        L2 = max(dot(ab, ab), 1e-8)
+        t = max(0.0, min(1.0, dot(sub(p, a), ab) / L2))
+        q = add(a, mul(ab, t))
+        r = ra + (rb - ra) * t
+        d = sub(p, q)
+        dist = length(d)
+        if dist >= r:
+            return None
+        if dist < 1e-6:
+            return None
+        return r - dist, add(q, mul(d, r / dist))
+
+    def _collide_with_legs(self, d_b, piv, probes, caps, st, allow=None):
+        """Self-collision for a hip plate: if any probe on the plate's edge is inside the wearer's
+        leg capsules, swing the plate about its hinge (the jiggle bone's pivot) just far enough to
+        rest on the leg, and stop its spring there - so a lifted knee pushes the plate up instead
+        of passing through it. Two passes settle plates touching two capsules."""
+        for _ in range(2):
+            pc = xform_point(d_b, piv)
+            worst = None
+            for k, pt in enumerate(probes):
+                cur = xform_point(d_b, pt)
+                slack = allow[k] if allow else 0.0
+                for a, b, ra, rb in caps:
+                    hit = self._capsule_push(cur, a, b, ra - slack, rb - slack)
+                    if hit is not None and (worst is None or hit[0] > worst[0]):
+                        worst = (hit[0], cur, hit[1])
+            if worst is None:
+                return d_b
+            va, vb = sub(worst[1], pc), sub(worst[2], pc)
+            na, nb = length(va), length(vb)
+            if na < 1e-5 or nb < 1e-5:
+                return d_b
+            axis = cross(va, vb)
+            if length(axis) < 1e-7:
+                return d_b
+            ang = math.acos(max(-1.0, min(1.0, dot(va, vb) / (na * nb))))
+            axis = norm(axis)
+            best = None
+            for sgn in (1.0, -1.0):                    # pick the rotation sense that reaches the surface
+                rot = compose(translate((-pc[0], -pc[1], -pc[2])),
+                              C.MatrixRotate(v3(*axis), sgn * ang * 1.05), translate(pc))
+                err = length(sub(xform_point(rot, worst[1]), worst[2]))
+                if best is None or err < best[0]:
+                    best = (err, rot)
+            d_b = compose(d_b, best[1])
+            st[1] = st[3] = st[5] = 0.0                # the plate rests on the leg: no bounce back through
+        return d_b
 
     # -- animation -----------------------------------------------------------------
     @staticmethod
@@ -1046,19 +1232,38 @@ class CharacterRig:
         self.clip_time = phase * self.clip_length()
         self.speed = speed
 
+    def use_showcase_clips(self) -> bool:
+        """Bind per-piece cinematic Anim_Intro and Anim_Idle clips to this rig."""
+        clips = self.assets.showcase_clips(self.piece_key)
+        for name, (anim, meta) in clips.items():
+            self._custom_clips[name] = (anim, meta)
+        return bool(clips)
+
+    def _clip_entry(self, clip: str) -> tuple[object, dict]:
+        custom = self._custom_clips.get(clip)
+        if custom is not None:
+            return custom
+        return self.assets.clips[self.family][clip], self.assets.clip_meta(self.family, clip)
+
+    def _clip_meta(self, clip: str) -> dict:
+        custom = self._custom_clips.get(clip)
+        if custom is not None:
+            return custom[1]
+        return self.assets.clip_meta(self.family, clip)
+
     def clip_length(self, clip: str | None = None) -> float:
-        meta = self.assets.clip_meta(self.family, clip or self.clip)
+        meta = self._clip_meta(clip or self.clip)
         return (meta["frames"] - 1) / meta["fps"]
 
     def clip_frame(self) -> float:
         return self.clip_time * self.assets.manifest["fps"]
 
     def clip_done(self) -> bool:
-        meta = self.assets.clip_meta(self.family, self.clip)
+        meta = self._clip_meta(self.clip)
         return not meta["loop"] and self.clip_time >= self.clip_length()
 
     def _frame_of(self, clip: str, t: float) -> float:
-        meta = self.assets.clip_meta(self.family, clip)
+        meta = self._clip_meta(clip)
         n = meta["frames"] - 1
         f = t * meta["fps"]
         return (f % n) if meta["loop"] else min(f, float(n))
@@ -1073,7 +1278,7 @@ class CharacterRig:
             else:
                 self.fade = min(1.0, self.fade + dt / max(1e-3, self.fade_sec))
         clips = self.assets.clips[self.family]
-        cur = clips[self.clip]
+        cur, _ = self._clip_entry(self.clip)
         legs_local = None
         if self.leg_w > 1e-3 and self.leg_clip in clips:
             if not self.frozen:
@@ -1083,7 +1288,7 @@ class CharacterRig:
             hip_inv = invert(transform_to_matrix(pose[self._hips_bone]))
             legs_local = [(b, compose(transform_to_matrix(pose[b]), hip_inv)) for b in self._legs]
         if self.prev_clip and self.fade < 1.0:
-            prev = clips[self.prev_clip]
+            prev, _ = self._clip_entry(self.prev_clip)
             # Cubic smoothstep blend feels much more natural & less robotic than raw linear fade
             f_blend = self.fade * self.fade * (3.0 - 2.0 * self.fade)
             C.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),
@@ -1103,6 +1308,7 @@ class CharacterRig:
                 self.flinch_t = -1.0
         if abs(a) > 1e-3:
             self._tilt_upper(a)
+        self._apply_foot_ik(dt)
         self._deltas.clear()
         self._step_secondary_bones(dt)
 
@@ -1127,6 +1333,128 @@ class CharacterRig:
             t.translation.x, t.translation.y, t.translation.z = p
             t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w = q.x, q.y, q.z, q.w
             mats[b] = compose(self.bind_inv[b], transform_to_matrix(t))
+
+    def _apply_foot_ik(self, dt: float) -> None:
+        """2-Bone analytical Foot IK & pelvis slope grounding on hills and stairs."""
+        chains = getattr(self, "_ik_chains", None)
+        if not chains or len(chains) != 2:
+            return
+        terrain = getattr(self, "foot_ik_terrain", None)
+        flat_arena = terrain is None or (terrain.height_fn is None and not terrain.boxes)
+        if flat_arena and abs(self._ik_pelvis_y) < 1e-4 and abs(self._ik_foot_dy[0]) < 1e-4 and abs(self._ik_foot_dy[1]) < 1e-4:
+            return
+        pose = self.model.currentPose
+        mats = self.model.boneMatrices
+        inv_s = 1.0 / max(self.scale, 1e-3)
+        k_smooth = min(1.0, max(0.0, dt) * 16.0) if dt > 0.0 else 1.0
+
+        want_pelvis = 0.0
+        want_dy = [0.0, 0.0]
+        if not flat_arena and abs(self.roll) < 1e-3 and self.shatter < 0.25:
+            root_y = self.position[1]
+            for idx, (_th, _ca, ft, _desc) in enumerate(chains):
+                ft_t = pose[ft].translation
+                wp = xform_point(self.world, (ft_t.x, ft_t.y, ft_t.z))
+                gy = terrain.surface_y(wp[0], wp[2])
+                delta_w = max(-0.34, min(0.34, gy - root_y))
+                want_dy[idx] = delta_w * inv_s
+            want_pelvis = min(0.0, want_dy[0], want_dy[1])
+
+        self._ik_pelvis_y += (want_pelvis - self._ik_pelvis_y) * k_smooth
+        for idx in (0, 1):
+            self._ik_foot_dy[idx] += (want_dy[idx] - self._ik_foot_dy[idx]) * k_smooth
+
+        pelvis_dy = self._ik_pelvis_y
+        max_leg = max(abs(self._ik_foot_dy[0] - pelvis_dy), abs(self._ik_foot_dy[1] - pelvis_dy))
+        if abs(pelvis_dy) < 0.004 and max_leg < 0.005:
+            return
+
+        # Drop pelvis (and full rig) so the downhill foot always stays planted on slopes
+        if abs(pelvis_dy) >= 0.004:
+            bc_ik = self.model.skeleton.boneCount
+            for b in range(bc_ik):
+                t = pose[b]
+                t.translation.y += pelvis_dy
+                mats[b] = compose(self.bind_inv[b], transform_to_matrix(t))
+
+        # Analytical 2-bone IK per leg for any foot raised onto an uphill slope or step
+        for idx, (th, ca, ft, foot_desc) in enumerate(chains):
+            lift = self._ik_foot_dy[idx] - pelvis_dy
+            if abs(lift) < 0.006:
+                continue
+            p_th = (pose[th].translation.x, pose[th].translation.y, pose[th].translation.z)
+            p_ca = (pose[ca].translation.x, pose[ca].translation.y, pose[ca].translation.z)
+            p_ft = (pose[ft].translation.x, pose[ft].translation.y, pose[ft].translation.z)
+            u_vec = sub(p_ca, p_th)
+            l_vec = sub(p_ft, p_ca)
+            L1 = length(u_vec)
+            L2 = length(l_vec)
+            if L1 < 1e-4 or L2 < 1e-4:
+                continue
+            tgt = (p_ft[0], p_ft[1] + lift, p_ft[2])
+            to_t = sub(tgt, p_th)
+            dist = length(to_t)
+            min_d = abs(L1 - L2) + 0.04
+            max_d = (L1 + L2) - 0.015
+            if dist < 1e-4:
+                continue
+            d_clamped = max(min_d, min(max_d, dist))
+            dir_t = mul(to_t, 1.0 / dist)
+            tgt_clamped = add(p_th, mul(dir_t, d_clamped))
+
+            # Pole vector: keep the knee bending naturally in its existing forward plane (+Z in model space)
+            pole = (p_ca[0] - p_th[0], p_ca[1] - p_th[1], (p_ca[2] - p_th[2]) + 0.18)
+            proj = pole[0] * dir_t[0] + pole[1] * dir_t[1] + pole[2] * dir_t[2]
+            bend_dir = sub(pole, mul(dir_t, proj))
+            b_len = length(bend_dir)
+            if b_len < 1e-4:
+                bend_dir = (0.0, 0.0, 1.0)
+            else:
+                bend_dir = mul(bend_dir, 1.0 / b_len)
+
+            cos_a = max(-1.0, min(1.0, (L1 * L1 + d_clamped * d_clamped - L2 * L2) / (2.0 * L1 * d_clamped)))
+            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+            new_ca = add(p_th, add(mul(dir_t, L1 * cos_a), mul(bend_dir, L1 * sin_a)))
+            new_u = sub(new_ca, p_th)
+            new_l = sub(tgt_clamped, new_ca)
+
+            q_th = self._quat_between(u_vec, new_u)
+            q_ca = self._quat_between(l_vec, new_l)
+
+            r_th = C.QuaternionMultiply(q_th, pose[th].rotation)
+            pose[th].rotation.x, pose[th].rotation.y, pose[th].rotation.z, pose[th].rotation.w = r_th.x, r_th.y, r_th.z, r_th.w
+            mats[th] = compose(self.bind_inv[th], transform_to_matrix(pose[th]))
+
+            pose[ca].translation.x, pose[ca].translation.y, pose[ca].translation.z = new_ca
+            r_ca = C.QuaternionMultiply(q_ca, pose[ca].rotation)
+            pose[ca].rotation.x, pose[ca].rotation.y, pose[ca].rotation.z, pose[ca].rotation.w = r_ca.x, r_ca.y, r_ca.z, r_ca.w
+            mats[ca] = compose(self.bind_inv[ca], transform_to_matrix(pose[ca]))
+
+            d_ft = sub(tgt_clamped, p_ft)
+            pose[ft].translation.x, pose[ft].translation.y, pose[ft].translation.z = tgt_clamped
+            mats[ft] = compose(self.bind_inv[ft], transform_to_matrix(pose[ft]))
+            for bi in foot_desc:
+                tb = pose[bi]
+                tb.translation.x += d_ft[0]
+                tb.translation.y += d_ft[1]
+                tb.translation.z += d_ft[2]
+                mats[bi] = compose(self.bind_inv[bi], transform_to_matrix(tb))
+
+    @staticmethod
+    def _quat_between(a, b):
+        """Shortest-arc quaternion rotating direction `a` onto direction `b`."""
+        na, nb = norm(a), norm(b)
+        dot = max(-1.0, min(1.0, na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]))
+        if dot > 0.9999:
+            return C.QuaternionIdentity()
+        cx = na[1] * nb[2] - na[2] * nb[1]
+        cy = na[2] * nb[0] - na[0] * nb[2]
+        cz = na[0] * nb[1] - na[1] * nb[0]
+        c_len = math.sqrt(cx * cx + cy * cy + cz * cz)
+        if c_len < 1e-5:
+            return C.QuaternionFromAxisAngle((1.0, 0.0, 0.0), math.pi)
+        ang = math.acos(dot)
+        return C.QuaternionFromAxisAngle((cx / c_len, cy / c_len, cz / c_len), ang)
 
     def _tilt_upper(self, a: float) -> None:
         """Rotate the upper body about the Spine_02 joint around the model's lateral
@@ -1212,8 +1540,6 @@ class CharacterRig:
     def update_attachments(self, dt: float) -> None:
         a = self.weapon_alpha
         self.weapon_alpha = min(1.0, a + dt * 4.0) if self.weapon_target > a else max(0.0, a - dt * 3.5)
-        if self._war_chains:
-            self._step_war_chains(dt)
         for part in self.weapons:
             if part.dropped is not None:
                 self._update_dropped(part, dt)
@@ -1292,7 +1618,9 @@ class CharacterRig:
                 C.DrawMesh(seg.model.meshes[i], mat, m)
             if prev is not None and math.dist(prev, root) > 0.03:     # glowing cable between plates
                 C.DrawCylinderEx(prev, root, 0.016, 0.016, 6, (255, 215, 110, 255))
+                C.rlDisableDepthMask()
                 C.DrawCylinderEx(prev, root, 0.04, 0.04, 6, (255, 150, 40, 60))
+                C.rlEnableDepthMask()
             prev = tip
 
     def _init_chains(self) -> None:
@@ -1306,47 +1634,6 @@ class CharacterRig:
             rest = [xform_point(m, n) for n in meta["nodes"]]
             self.body_chains.append(BodyChain(meta, idx, VerletChain(rest, meta["behavior"])))
         self._chains_ready = True
-
-    # -- the General's war chains -------------------------------------------------------
-    CHAIN_NODES, CHAIN_SEG = 15, 0.26
-    CHAIN_MODES = {
-        "idle": ChainBehavior(gravity=1.0, damping=0.05, stiffness=0.0, iterations=6),
-        "swing": ChainBehavior(gravity=0.5, damping=0.03, stiffness=0.14, iterations=6),
-        "whirl": ChainBehavior(gravity=0.15, damping=0.03, stiffness=0.22, iterations=6),
-    }
-
-    def _chain_rest(self, side: str):
-        hand = self.bone_world("Hand_" + side)
-        chest = self.bone_world("Chest")
-        out = sub(hand, chest)
-        out = norm((out[0], 0.0, out[2])) if abs(out[0]) + abs(out[2]) > 1e-4 else self.forward()
-        if self.chain_mode == "swing":                     # lash forward through the front arc (20.1)
-            f = self.forward()
-            out = norm((out[0] * 0.6 + f[0], 0.0, out[2] * 0.6 + f[2]))
-        drop = {"whirl": -0.12, "swing": -0.28}.get(self.chain_mode, -0.55)
-        d = norm((out[0], drop, out[2]))
-        return [add(hand, mul(d, self.CHAIN_SEG * i)) for i in range(self.CHAIN_NODES)]
-
-    def _step_war_chains(self, dt: float) -> None:
-        if not self.war_chains:
-            self.war_chains = [VerletChain(self._chain_rest(s), "pendulum") for s in ("R", "L")]
-        b = self.CHAIN_MODES.get(self.chain_mode, self.CHAIN_MODES["idle"])
-        for sim, s in zip(self.war_chains, ("R", "L")):
-            sim.b = b
-            rest = self._chain_rest(s)
-            vel = sub(rest[0], sim.pos[0])
-            sim.step(dt, rest, mul(vel, 1.0 / max(dt, 1e-4)))
-
-    def chain_spheres(self):
-        """Hit volume of the war chains: the outer two thirds of each chain."""
-        out = []
-        for sim in self.war_chains:
-            for p in sim.pos[4:]:
-                out.append((p, 0.2))
-        return out
-
-    def chain_tips(self):
-        return [sim.pos[-1] for sim in self.war_chains]
 
     def weapon_obbs(self, hit_scale: float = 1.0) -> list[tuple[WeaponPart, OBB]]:
         """Weapon hit boxes. The part matrix already carries the blade stretch, so
@@ -1433,8 +1720,9 @@ class CharacterRig:
             return
         a = self.assets
         team_col = TEAM_RGB[self.side]
-        for prog in (a.gel, a.armor, a.cloth, a.glow):
+        for prog in (a.gel, a.armor, a.glow):
             prog.set_vec("u_teamColor", team_col)
+        for prog in (a.gel, a.armor, a.cloth, a.glow):
             prog.set_float("u_hitFlash", self.hit_flash)
         for prog in (a.gel, a.armor, a.cloth):
             prog.set_float("u_burn", self.burn_fx)
@@ -1444,6 +1732,7 @@ class CharacterRig:
             prog.set_float("u_dissolve", self.shatter)
             prog.set_vec("u_dissolveColor", team_col)
         a.armor.set_int("u_isWeapon", 0)
+        a.armor.set_float("u_parryGlow", 0.0)
         a.armor.set_float("u_emissive", 0.0)
         if opp_gel is not None:
             a.gel.set_vec("u_oppGelBase", opp_gel[0])
@@ -1491,13 +1780,10 @@ class CharacterRig:
         self.draw_weapons()
         self._draw_extension()
         self.draw_chains()
-        if self.war_chains and self.weapon_alpha > 0.3:
-            _draw_war_chains(self.war_chains, self.weapon_alpha)
         self._draw_bow_string()
 
     def _draw_bow_string(self) -> None:
         """3D bowstring + nocked arrow(s). Charge ring/emblem sigil is rendered by VFXSystem."""
-        self.bow_vfx_t += 1.0 / 60.0
         self.bow_tip_world = None
         for part in self.weapons:
             tips = part.meta.get("bow_tips")
@@ -1619,6 +1905,8 @@ class CharacterRig:
         prog.set_vec("u_dissolveColor", TEAM_RGB[self.side])
         prog.set_float("u_roughness", 0.12)
         prog.set_int("u_isWeapon", 1)
+        prog.set_float("u_parryGlow", float(getattr(self, "parry_glow", 0.0)))
+        prog.set_vec("u_parryColor", getattr(self, "parry_color", (1.0, 0.90, 0.58)))
         for part in self.weapons:
             if not self.part_visible(part):
                 continue
@@ -1647,6 +1935,7 @@ class CharacterRig:
                 C.DrawMesh(m.meshes[i], mat, part.matrix)
         prog.set_float("u_roughness", 0.12)
         prog.set_float("u_dissolve", 0.0)
+        prog.set_float("u_parryGlow", 0.0)
 
     def draw_chains(self) -> None:
         mats = self.assets.manifest["materials"]
@@ -1667,35 +1956,6 @@ class CharacterRig:
         # Shared GPU meshes/textures are owned by CombatAssets; per-instance CFFI buffers
         # (materials, maps, currentPose, boneMatrices) are garbage-collected automatically.
         pass
-
-
-def _draw_war_chains(chains, alpha: float) -> None:
-    """Iron chains glowing red-hot toward the ends (19.5, 20.1): each segment is split
-    into short alternating links (a flat oval and a thin cross bar), with a molten
-    core that brightens toward the tip."""
-    for sim in chains:
-        pts = sim.pos
-        n = len(pts)
-        for i in range(n - 1):
-            a, b = pts[i], pts[i + 1]
-            for k in range(3):                             # three links per simulated segment
-                u0, u1 = k / 3.0, (k + 0.82) / 3.0
-                p0 = add(mul(a, 1 - u0), mul(b, u0))
-                p1 = add(mul(a, 1 - u1), mul(b, u1))
-                heat = i / n
-                col = (int(70 + 120 * heat), int(52 + 30 * heat), int(46 - 10 * heat), 255)
-                if k % 2 == 0:
-                    C.DrawCylinderEx(p0, p1, 0.028, 0.028, 5, col)
-                else:
-                    C.DrawCylinderEx(p0, p1, 0.016, 0.016, 4, col)
-                    C.DrawSphere(p0, 0.034, col)
-        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-        for i in range(3, n - 1):
-            heat = (i - 3) / max(1, n - 4)
-            C.DrawCylinderEx(pts[i], pts[i + 1], 0.05, 0.05, 6,
-                             (255, int(70 + 110 * heat), 20, int((25 + 70 * heat) * alpha)))
-        C.DrawSphere(pts[-1], 0.09, (255, 170, 60, int(120 * alpha)))
-        rl.end_blend_mode()
 
 
 # ---------------------------------------------------------------------------
@@ -1724,12 +1984,14 @@ def _draw_chain(sim: VerletChain, meta: dict, color, part: WeaponPart) -> None:
         return
     if b == "flame":
         t = sim.time
+        C.rlDisableDepthMask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         for i, p in enumerate(pts[1:], start=1):
             flick = 0.6 + 0.4 * math.sin(t * 23.0 + i * 1.7)
             C.DrawSphere(p, 0.045 * flick, (255, 120, 20, 140))
             C.DrawSphere(add(p, (0, 0.04, 0)), 0.028 * flick, (255, 220, 120, 160))
         rl.end_blend_mode()
+        C.rlEnableDepthMask()
         return
     for i in range(len(pts) - 1):
         if b == "ring_clatter":
@@ -1744,8 +2006,10 @@ def _draw_chain(sim: VerletChain, meta: dict, color, part: WeaponPart) -> None:
     if b in ("spring_damper", "pendulum"):
         C.DrawSphere(tip, 0.035 if b == "spring_damper" else 0.028, color)
     elif b == "fuse_wiggle":
+        C.rlDisableDepthMask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
         flick = 0.5 + 0.5 * math.sin(sim.time * 40.0)
         C.DrawSphere(tip, 0.02 + 0.015 * flick, (255, 200, 80, 255))
         C.DrawSphere(tip, 0.05, (255, 120, 20, 60))
         rl.end_blend_mode()
+        C.rlEnableDepthMask()

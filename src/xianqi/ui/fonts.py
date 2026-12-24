@@ -21,14 +21,20 @@ from ..game.pieces import ALL_GLYPHS
 
 log = logging.getLogger("xianqi.fonts")
 
-CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌龍禁止超越"
+CJK_EXTRA = "楚河漢界將帥兵卒車馬炮包相象仕士俥傌龍立入禁止超越"
 UI_EXTRA = "·•—–←→↑↓★◆◇×…“”‘’°‹›"
-BARRIER_CJK = "禁止超越"
+BARRIER_CJK = "立入禁止"
 
 _WIN = os.environ.get("WINDIR", "C:/Windows")
 _FONTS = os.path.join(_WIN, "Fonts")
 
-TITLE_CANDIDATES = []
+BODY_CANDIDATES = [
+    os.path.join(config.FONT_DIR, "NotoSans-Medium.ttf"),
+    os.path.join(config.FONT_DIR, "NotoSans-Regular.ttf"),
+    "/usr/share/fonts/noto/NotoSans-Medium.ttf",
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/TTF/adobe/SourceSansPro-Regular.ttf",
+]
 
 UI_CANDIDATES = [
     os.path.join(config.FONT_DIR, "PressStart2P-Regular.ttf"),
@@ -97,11 +103,13 @@ class FontSet:
     button: object
     _buffers: list
     mono_cjk: object = None
+    body: object = None
+    heading: object = None
 
     def unload(self) -> None:
         default_id = rl.get_font_default().texture.id
         seen: set[int] = {default_id}
-        for f in (self.title, self.ui, self.glyph, self.cjk, self.button, self.mono_cjk):
+        for f in (self.title, self.ui, self.glyph, self.cjk, self.button, self.mono_cjk, self.body, self.heading):
             if f is not None and f.texture.id not in seen:
                 seen.add(f.texture.id)
                 rl.unload_font(f)
@@ -142,15 +150,21 @@ def _load(paths, size: int, codepoints: list[int], keep: list, pixel: bool = Fal
 def load_fonts(extra_ui_text: str = "") -> FontSet:
     keep: list = []
     default = rl.get_font_default()
-    # Title and big buttons retain the original raylib default font
+    latin_cps = _codepoints(UI_EXTRA, latin=True)
+
+    # Retro identity: title and big buttons use the raylib default font
     title = default
     button = default
 
-    # UI: PressStart2P-Regular for english text outside of big buttons
+    # UI: PressStart2P-Regular for all English UI text outside big buttons
     ui_cps = list(range(32, 127))
     ui = _load(UI_CANDIDATES, 64, ui_cps, keep, pixel=True) or default
+    heading = ui
 
-    # CJK: Noto Serif CJK Bold for chinese characters and symbols
+    # Body: Noto Sans Medium STRICTLY for popup (?) tooltips
+    body = _load(BODY_CANDIDATES, 48, latin_cps, keep, pixel=False) or ui
+
+    # CJK: Noto Serif CJK Bold for Chinese characters and symbols
     cjk_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA + UI_EXTRA + extra_ui_text, latin=True)
     cjk = _load(CJK_CANDIDATES, 64, cjk_cps, keep) or default
 
@@ -162,8 +176,11 @@ def load_fonts(extra_ui_text: str = "") -> FontSet:
     mono_cps = _codepoints(BARRIER_CJK, latin=True)
     mono_cjk = _load(MONO_CJK_CANDIDATES, 112, mono_cps, keep) or cjk
 
-    font_set = FontSet(title=title, ui=ui, glyph=glyph, cjk=cjk, button=button, _buffers=keep, mono_cjk=mono_cjk)
-    from .widgets import set_cjk_font, set_ui_font
+    font_set = FontSet(title=title, ui=ui, glyph=glyph, cjk=cjk, button=button, _buffers=keep,
+                       mono_cjk=mono_cjk, body=body, heading=heading)
+    from .widgets import set_body_font, set_cjk_font, set_heading_font, set_ui_font
     set_cjk_font(cjk)
     set_ui_font(ui if ui is not default else None)
+    set_body_font(body)
+    set_heading_font(ui)
     return font_set

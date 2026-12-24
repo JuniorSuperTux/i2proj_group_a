@@ -38,6 +38,10 @@ class Scene:
         """Handle ESC key press. Return True if consumed."""
         return False
 
+    def is_capturing_input(self) -> bool:
+        """Return True while capturing a keybind, typing in text inputs, or showing a modal."""
+        return False
+
 
 class SceneManager:
     FADE = 0.28
@@ -127,7 +131,7 @@ class SceneManager:
         name = type(cur).__name__ if cur is not None else ""
         if name == "MainMenuScene":
             bgm.play("menu", ducked=bool(getattr(cur, "confirm_quit", False)))
-        elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "SettingsScene"):
+        elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "FightersScene", "SettingsScene", "LicensesScene"):
             bgm.play("menu", ducked=True)
         elif name == "DuelScene":
             bgm.play("combat", ducked=getattr(cur, "overlay", None) is not None)

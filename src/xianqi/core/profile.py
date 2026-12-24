@@ -6,9 +6,11 @@ import getpass
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from typing import Optional
 
 from .. import config
+from .inputs import ACTIONS_BY_ID, MOUSE_SPEED_DEFAULT, VALID_CODES, clamp_mouse_speed
 
 log = logging.getLogger("xianqi.profile")
 
@@ -36,6 +38,8 @@ class Profile:
     unrestricted_movement: bool = True
     default_side: str = "red"  # "red" | "black"
     default_piece_style: str = "text"  # "text" (Chinese characters) | "icon" (minimalist icons)
+    mouse_speed: int = MOUSE_SPEED_DEFAULT
+    keybinds: dict[str, Optional[str]] = field(default_factory=dict)
 
     @staticmethod
     def load(path: str = config.PROFILE_PATH) -> "Profile":
@@ -64,6 +68,16 @@ class Profile:
             ps_val = data.get("default_piece_style")
             if isinstance(ps_val, str) and ps_val.lower() in ("text", "icon"):
                 p.default_piece_style = ps_val.lower()
+            ms_val = data.get("mouse_speed")
+            if isinstance(ms_val, (int, float)) and not isinstance(ms_val, bool):
+                p.mouse_speed = clamp_mouse_speed(ms_val)
+            kb_val = data.get("keybinds")
+            if isinstance(kb_val, dict):
+                cleaned: dict[str, Optional[str]] = {}
+                for aid, code in kb_val.items():
+                    if aid in ACTIONS_BY_ID and (code is None or (isinstance(code, str) and code in VALID_CODES)):
+                        cleaned[aid] = code
+                p.keybinds = cleaned
         except (OSError, ValueError):
             pass
         if p.default_env not in ("sea", "sky", "lava", "last"):

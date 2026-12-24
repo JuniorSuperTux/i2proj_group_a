@@ -87,7 +87,7 @@ class ShaderProgram:
             l = self.loc(f"{name}[0]")
         if l < 0:
             return
-        n = min(len(values), max_count)
+        n = min(len(values), max_count, 32)
         if n <= 0:
             return
         buf = self._buf_fv
@@ -119,6 +119,7 @@ class ShaderProgram:
         self._vals.clear()
         if self.valid:
             rl.unload_shader(self.shader)
+            self.valid = False
 
 
 def color_f(c, scale: float = 1.0) -> tuple[float, float, float]:
@@ -269,10 +270,14 @@ def load_depth_target(size: int):
 
 
 def unload_depth_target(target) -> None:
+    if target is None:
+        return
     if target.id > 0:
         C.rlUnloadFramebuffer(target.id)
+        target.id = 0
     if target.depth.id > 0:
         C.rlUnloadTexture(target.depth.id)
+        target.depth.id = 0
 
 
 def load_post_target(w: int, h: int, hdr: bool = False):
@@ -350,8 +355,10 @@ def unload_hdr_color_target(target) -> None:
         return
     if target.id > 0:
         C.rlUnloadFramebuffer(target.id)
+        target.id = 0
     if target.texture.id > 0:
         C.rlUnloadTexture(target.texture.id)
+        target.texture.id = 0
 
 
 def unload_post_target(target) -> None:
@@ -359,10 +366,13 @@ def unload_post_target(target) -> None:
         return
     if target.id > 0:
         C.rlUnloadFramebuffer(target.id)
+        target.id = 0
     if target.texture.id > 0:
         C.rlUnloadTexture(target.texture.id)
+        target.texture.id = 0
     if target.depth.id > 0:
         C.rlUnloadTexture(target.depth.id)
+        target.depth.id = 0
 
 
 def render_to_texture(width: int, height: int, draw_fn, mipmaps: bool = True, flip: bool = True, clear=(0, 0, 0, 0)):
@@ -399,6 +409,13 @@ def white_texture():
         _WHITE = rl.load_texture_from_image(img)
         rl.unload_image(img)
     return _WHITE
+
+
+def unload_white_texture() -> None:
+    global _WHITE
+    if _WHITE is not None:
+        rl.unload_texture(_WHITE)
+        _WHITE = None
 
 
 def draw_fullscreen_quad(w: float, h: float, color=rl.WHITE) -> None:

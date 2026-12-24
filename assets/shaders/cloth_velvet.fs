@@ -11,7 +11,6 @@ out vec4 finalColor;
 
 uniform vec4 colDiffuse;
 uniform sampler2D texture0;       // Albedo / Diffuse
-uniform sampler2D texture1;       // Metallic (unused on cloth, kept for uniform layout)
 uniform sampler2D texture2;       // Tangent-space normal map (+Y GL)
 uniform sampler2D u_roughnessMap; // Roughness map (G channel)
 uniform int u_hasAlbedoMap;
@@ -31,7 +30,7 @@ uniform vec3 u_sunDir;
 uniform vec3 u_skyAmbient;
 uniform vec3 u_rimColor;
 uniform float u_rimStrength;
-uniform float u_sunIntensity;
+uniform int u_hdrMode;
 
 uniform float u_roughness;
 uniform float u_sheenStrength;    // 0.15 leather, 0.45 linen, 0.85 velvet/satin
@@ -43,7 +42,6 @@ uniform float u_burn;
 uniform float u_dissolve;
 uniform vec3 u_dissolveColor;
 uniform int u_rayTracing;
-uniform vec3 u_teamColor;
 
 uniform vec3 u_flashPos;
 uniform vec3 u_flashColor;
@@ -91,7 +89,7 @@ float dnoise(vec3 p) {
     return mix(a, b, f.z);
 }
 
-vec3 perturbNormal(vec3 N, vec3 V, vec2 uv) {
+vec3 perturbNormal(vec3 N, vec2 uv) {
     vec3 mapN = texture(texture2, uv).xyz * 2.0 - 1.0;
     mapN.xy *= 0.95;
     vec3 dp1 = dFdx(fragPosition);
@@ -160,8 +158,8 @@ void main() {
     vec3 N = normalize(fragNormal);
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(u_viewPos - fragPosition);
-    if (u_hasNormalMap != 0) {
-        N = perturbNormal(N, V, fragTexCoord);
+    if (u_hasNormalMap != 0 && u_quality > 0) {
+        N = perturbNormal(N, fragTexCoord);
     }
     vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(u_spotlightPos - fragPosition);
     vec3 H = normalize(L + V);
@@ -285,6 +283,9 @@ void main() {
         if (n < u_dissolve) discard;
         float edge = 1.0 - smoothstep(u_dissolve, u_dissolve + 0.12, n);
         color += u_dissolveColor * edge * 5.5;
+    }
+    if (u_hdrMode == 0) {
+        color = color / (vec3(1.0) + max(color - vec3(0.85), vec3(0.0)) * 0.42);
     }
     finalColor = vec4(color, 1.0);
 }

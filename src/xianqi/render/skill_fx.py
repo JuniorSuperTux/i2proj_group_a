@@ -63,10 +63,13 @@ class SkillRenderer:
         right = norm(cross(fwd, (0.0, 1.0, 0.0)))
         up = cross(right, fwd)
         f = self.field_sh
+        ra = getattr(self.ca, "render", None)
         f.set_float("u_time", self.time)
         f.set_vec("u_fieldColor", color)
         f.set_float("u_intensity", intensity)
         f.set_int("u_mode", mode)
+        f.set_int("u_quality", int(getattr(ra, "quality_tier", 2)) if ra is not None else 2)
+        f.set_int("u_hdrMode", 1 if (ra is not None and getattr(ra, "hdr_mode", False)) else 0)
         r = mul(right, radius * 1.08)
         u = mul(up, radius * 1.08)
         C.BeginShaderMode(f.shader)
@@ -82,15 +85,21 @@ class SkillRenderer:
     # -- helpers ------------------------------------------------------------------------
     def _build_floor_grid(self, terrain, x: float, z: float, r: float, lift: float):
         """Subdivide a floor decal over [x-r, x+r] x [z-r, z+r] so it conforms to slopes & low platforms."""
+        quad_cache = getattr(self, "_quad_cache", None)
+        if quad_cache is None:
+            quad_cache = self._quad_cache = {}
         flat_cache = getattr(self, "_flat_cache", None)
         if flat_cache is None:
             flat_cache = self._flat_cache = {}
         if getattr(self, "_quad_terrain", None) is not terrain:
-            self._quad_cache.clear()
+            quad_cache.clear()
             flat_cache.clear()
             self._quad_terrain = terrain
-        n = 4 if r <= 1.2 else (8 if r <= 2.8 else (10 if r <= 5.0 else 12))
-        key = (id(terrain), getattr(terrain, "version", 0), round(x, 2), round(z, 2), round(r, 2), round(lift, 3))
+        ra = getattr(getattr(self, "ca", None), "render", None)
+        tier = max(0, min(3, int(getattr(ra, "quality_tier", 2))))
+        max_n = (6, 8, 10, 12)[tier]
+        n = min(max_n, 4 if r <= 1.2 else (8 if r <= 2.8 else (10 if r <= 5.0 else 12)))
+        key = (id(terrain), getattr(terrain, "version", 0), n, round(x, 2), round(z, 2), round(r, 2), round(lift, 3))
         cached = self._quad_cache.pop(key, None)
         if cached is not None:
             self._quad_cache[key] = cached
@@ -361,28 +370,45 @@ class SkillRenderer:
         for i in range(segs):
             C.DrawLine3D(pts[i], pts[(i + 1) % segs], color)
 
-    _METAL_PROPS = frozenset({"mini_nuke", "atomic_bomb", "siege_missile", "rpg_rocket"})
+    _METAL_PROPS = frozenset({"atomic_bomb", "siege_missile", "rpg_rocket"})
+
+    def _draw_metal_model(self, model, m, *, is_weapon: bool, roughness: float, min_metal: float,
+                          emissive: float, emissive_col, team_col=None) -> None:
+        prog = self.ca.metal
+        prog.set_int("u_hasAlbedoMap", 0)
+        prog.set_int("u_hasNormalMap", 0)
+        prog.set_int("u_hasMRMap", 0)
+        prog.set_float("u_hitFlash", 0.0)
+        prog.set_float("u_dissolve", 0.0)
+        prog.set_float("u_burn", 0.0)
+        prog.set_float("u_parryGlow", 0.0)
+        prog.set_vec("u_emissiveColor", emissive_col)
+        if team_col is not None:
+            prog.set_vec("u_teamColor", team_col)
+        prog.set_int("u_isWeapon", 1 if is_weapon else 0)
+        prog.set_float("u_roughness", roughness)
+        for i in range(model.meshCount):
+            mat = model.materials[model.meshMaterial[i]]
+            mat.shader = prog.shader
+            metal = float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)
+            prog.set_float("u_metallic", max(min_metal, metal))
+            prog.set_float("u_emissive", emissive)
+            C.DrawMesh(model.meshes[i], mat, m)
+        prog.set_float("u_emissive", 0.0)
 
     def prop(self, name: str, m, emissive: float = 0.0, emissive_col=(1.0, 0.45, 0.08)) -> None:
         model = self.ca.prop(name)
         if model is None:
             return
-        prog = self.ca.metal
         is_ord = name in self._METAL_PROPS
-        prog.set_float("u_hitFlash", 0.0)
-        prog.set_float("u_dissolve", 0.0)
-        prog.set_vec("u_emissiveColor", emissive_col)
-        prog.set_int("u_isWeapon", 1 if is_ord else 0)
-        prog.set_float("u_roughness", 0.15 if is_ord else 0.48)
-        for i in range(model.meshCount):
-            mi = model.meshMaterial[i]
-            mat = model.materials[mi]
-            mat.shader = prog.shader
-            metal = float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)
-            prog.set_float("u_metallic", max(0.80, metal) if is_ord else metal)
-            prog.set_float("u_emissive", emissive)
-            C.DrawMesh(model.meshes[i], mat, m)
-        prog.set_float("u_emissive", 0.0)
+        self._draw_metal_model(
+            model, m,
+            is_weapon=is_ord,
+            roughness=0.15 if is_ord else 0.48,
+            min_metal=0.80 if is_ord else 0.0,
+            emissive=emissive,
+            emissive_col=emissive_col,
+        )
 
     def prop_depth(self, name: str, m, depth_mat) -> None:
         model = self.ca.prop(name)
@@ -393,36 +419,44 @@ class SkillRenderer:
 
     # -- per frame ------------------------------------------------------------------------
     def update(self, dt: float, engine) -> None:
-        """Particles that belong to entities (meteor trails, chariot dust, spike debris...)."""
+        """Particles that belong to entities (framerate-independent and quality-scaled)."""
         self.time += dt
         ter = getattr(engine, "terrain", None)
         if ter is not None:
             self._terrain = ter
         v = self.vfx
+        tier = max(0, min(3, int(getattr(getattr(self.ca, "render", None), "quality_tier", 2))))
+        rate_k = dt * 60.0 * (0.40, 0.65, 0.88, 1.00)[tier]
+
+        def _take(base_per_60hz: float) -> int:
+            f = base_per_60hz * rate_k
+            n = int(f)
+            return n + (1 if random.random() < (f - n) else 0)
+
         for e in engine.entities:
-            if e.kind == "meteor" and e.delay <= e.age < e.delay + E.METEOR_FALL and random.random() < 0.9:
+            if e.kind == "meteor" and e.delay <= e.age < e.delay + E.METEOR_FALL and random.random() < 0.9 * rate_k:
                 p = self._meteor_pos(e, ter)
                 v.particles.append(Particle(p, (random.uniform(-1, 1), 2.0, random.uniform(-1, 1)), 0.5, 0.5, 0.35,
                                             (255, random.randint(100, 170), 30), "ember", grow=0.5))
                 v.particles.append(Particle(p, (0, 1.0, 0), 1.0, 1.0, 0.4, (70, 60, 55), "smoke", grow=1.0))
-            elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL:
+            elif e.kind == "mmeteor" and e.age < E.MiniMeteor.FALL and random.random() < rate_k:
                 p = self._mini_pos(e, ter)
                 v.particles.append(Particle(p, (random.uniform(-0.5, 0.5), 1.0, random.uniform(-0.5, 0.5)), 0.3, 0.3,
                                             0.18, (255, random.randint(110, 180), 30), "ember", grow=0.4))
             elif e.kind == "kunai":
                 team = TEAM8.get(e.owner, (190, 240, 255))              # team smoke trail (25)
-                for _ in range(2):
+                for _ in range(_take(2.0)):
                     p = add(e.p, (random.uniform(-0.05, 0.05), random.uniform(-0.05, 0.05), random.uniform(-0.05, 0.05)))
                     v.particles.append(Particle(p, (random.uniform(-0.2, 0.2), 0.35, random.uniform(-0.2, 0.2)),
                                                 0.7, 0.7, random.uniform(0.07, 0.12), team, "smoke", grow=0.7))
-                if random.random() < 0.6:
+                if random.random() < 0.6 * rate_k:
                     v.particles.append(Particle(e.p, (0, 0.3, 0), 0.25, 0.25, 0.04, (190, 240, 255), "spark"))
-            elif e.kind in ("chariot", "achariot") and e.age >= e.delay_t and random.random() < 0.8:
+            elif e.kind in ("chariot", "achariot") and e.age >= e.delay_t and random.random() < 0.8 * rate_k:
                 p = e.pos()
                 by = ter.floor_y(p[0], p[2]) if ter is not None else 0.0
                 v.particles.append(Particle((p[0] + random.uniform(-1, 1), by + 0.1, p[2] + random.uniform(-1, 1)),
                                             (0, 0.8, 0), 0.9, 0.9, 0.45, (150, 130, 105), "smoke", grow=1.2))
-            elif e.kind == "spikes" and random.random() < 0.7:
+            elif e.kind == "spikes" and random.random() < 0.7 * rate_k:
                 fr = e.front()
                 if fr is not None:
                     axis, c = fr
@@ -435,16 +469,17 @@ class SkillRenderer:
                 u = e.age / E.BOMB_DELAY
                 by = ter.floor_y(e.x, e.z) if ter is not None else 0.0
                 y = by + 24.0 * (1.0 - u) ** 1.6 + 0.8
-                tail_p = (e.x + random.uniform(-0.18, 0.18), y + 1.8, e.z + random.uniform(-0.18, 0.18))
-                v.particles.append(Particle(tail_p, (random.uniform(-0.6, 0.6), 2.5, random.uniform(-0.6, 0.6)),
-                                            0.85, 0.85, 0.34, (195, 195, 200), "smoke", grow=1.15))
-                if random.random() < 0.75:
+                if random.random() < rate_k:
+                    tail_p = (e.x + random.uniform(-0.18, 0.18), y + 1.8, e.z + random.uniform(-0.18, 0.18))
+                    v.particles.append(Particle(tail_p, (random.uniform(-0.6, 0.6), 2.5, random.uniform(-0.6, 0.6)),
+                                                0.85, 0.85, 0.34, (195, 195, 200), "smoke", grow=1.15))
+                if random.random() < 0.75 * rate_k:
                     nose_p = (e.x + random.uniform(-0.35, 0.35), y - 0.8, e.z + random.uniform(-0.35, 0.35))
                     v.particles.append(Particle(nose_p, (random.uniform(-1.5, 1.5), 4.0, random.uniform(-1.5, 1.5)),
                                                 0.28, 0.28, 0.08, (255, random.randint(140, 220), 65), "ember"))
             elif e.kind == "net":
                 if e.caught is None and not e.landed:
-                    if random.random() < 0.75:
+                    if random.random() < 0.75 * rate_k:
                         r = e.radius()
                         a = random.uniform(0.0, math.tau)
                         sp = (e.p[0] + math.cos(a) * r * 0.85, e.p[1] + random.uniform(-0.12, 0.12),
@@ -452,7 +487,7 @@ class SkillRenderer:
                         v.particles.append(Particle(sp, (random.uniform(-0.6, 0.6), random.uniform(-0.3, 0.8),
                                                          random.uniform(-0.6, 0.6)),
                                                     0.30, 0.30, 0.04, (255, 215, 115), "spark", gravity=2.0))
-                elif e.caught is not None and random.random() < 0.35:
+                elif e.caught is not None and random.random() < 0.35 * rate_k:
                     a = random.uniform(0.0, math.tau)
                     y0 = e.caught.position[1]
                     sp = (e.p[0] + math.cos(a) * 0.72, y0 + random.uniform(0.15, 1.95), e.p[2] + math.sin(a) * 0.72)
@@ -460,7 +495,7 @@ class SkillRenderer:
                                                 0.40, 0.40, 0.045, (255, 215, 110), "ember"))
             elif e.kind == "field" and not e.pushed:
                 c = e.center(engine)
-                for _ in range(3):
+                for _ in range(_take(3.0)):
                     a = random.uniform(0, 2 * math.pi)
                     rad = random.uniform(2.0, E.FIELD_R)
                     p = (c[0] + math.cos(a) * rad, c[1] + random.uniform(0.25, 1.6), c[2] + math.sin(a) * rad)
@@ -510,20 +545,15 @@ class SkillRenderer:
         return (e.x - 2.0 * (1 - u), by + 12.0 * (1 - u) + 0.3, e.z - 1.5 * (1 - u))
 
     def _model(self, model, m, emissive=0.0, col=(1.0, 0.45, 0.08)) -> None:
-        prog = self.ca.metal
-        prog.set_float("u_hitFlash", 0.0)
-        prog.set_float("u_dissolve", 0.0)
-        prog.set_vec("u_emissiveColor", col)
-        prog.set_vec("u_teamColor", col)
-        prog.set_int("u_isWeapon", 1)
-        prog.set_float("u_roughness", 0.12)
-        for i in range(model.meshCount):
-            mat = model.materials[model.meshMaterial[i]]
-            mat.shader = prog.shader
-            prog.set_float("u_metallic", max(0.84, float(mat.maps[rl.MATERIAL_MAP_METALNESS].value)))
-            prog.set_float("u_emissive", emissive)
-            C.DrawMesh(model.meshes[i], mat, m)
-        prog.set_float("u_emissive", 0.0)
+        self._draw_metal_model(
+            model, m,
+            is_weapon=True,
+            roughness=0.12,
+            min_metal=0.84,
+            emissive=emissive,
+            emissive_col=col,
+            team_col=col,
+        )
 
     @staticmethod
     def _aim_matrix(d, pos, s=1.0):
@@ -533,7 +563,7 @@ class SkillRenderer:
         return compose(scale((s, s, s)), rot_axis("X", pitch), rot_y(yaw), translate(pos))
 
     def _draw_rider_props(self, engine) -> None:
-        """Advisor's floating blades and the Horse's war horse (23)."""
+        """Advisor's floating blades."""
         t = self.time
         for f in engine.fighters:
             if f.state == State.DEATH:
@@ -548,8 +578,6 @@ class SkillRenderer:
                             + 0.07 * math.sin(t * 3.0 + k), f.position[2] + math.cos(a) * 0.75)
                     d = (math.sin(a) * 0.93, 0.36, math.cos(a) * 0.93)
                     self._model(self.blade_model, self._aim_matrix(d, base, 0.85), emissive=0.6, col=team)
-            if f.mounted:
-                self._draw_horse(f)
             if f.state == State.MISSILE:
                 self._draw_missile(f)
 
@@ -563,16 +591,6 @@ class SkillRenderer:
         c = add(f.position, (0.0, 1.0, 0.0))
         self.prop("siege_missile", compose(rot_axis("Z", math.degrees(f.state_time * 4.0)),
                                            self._aim_matrix(f.missile_dir, c, s)), emissive=0.0)
-
-    def _draw_horse(self, f) -> None:
-        body = compose(rot_y(f.yaw), translate((f.position[0], f.position[1], f.position[2])))
-        self.prop("horse", body)
-        g = f.gallop * 2.6
-        run = min(1.0, math.hypot(f.velocity[0], f.velocity[2]) / 3.0)
-        for (x, z), ph in (((0.19, 0.62), 0.0), ((-0.19, 0.62), math.pi), ((0.19, -0.60), math.pi * 0.5),
-                           ((-0.19, -0.60), math.pi * 1.5)):
-            swing = 38.0 * run * math.sin(g + ph)
-            self.prop("horse_leg", compose(rot_axis("X", swing), translate((x, 0.98, z)), body))
 
     def _meteor_pos(self, e, terrain=None):
         u = min(1.0, max(0.0, (e.age - e.delay) / E.METEOR_FALL))
@@ -964,8 +982,12 @@ class SkillRenderer:
             return
         ter = terrain if terrain is not None else self._terrain
         axis, c = fr
-        for i in range(-16, 17):
-            for k, off in enumerate((-0.9, -0.3, 0.3, 0.9)):
+        tier = max(0, min(3, int(getattr(getattr(self.ca, "render", None), "quality_tier", 2))))
+        step = 2 if tier == 0 else 1
+        offs = (-0.6, 0.6) if tier == 0 else (-0.9, -0.3, 0.3, 0.9)
+        collars: list[tuple[tuple, float]] = []
+        for i in range(-16, 17, step):
+            for k, off in enumerate(offs):
                 h = 1.6 * max(0.0, 1.0 - abs(off) / 1.3) * (0.7 + 0.3 * math.sin(i * 1.7 + k))
                 if axis == "z":
                     px, pz = i * 0.95 + 0.3 * k, c + off
@@ -974,4 +996,9 @@ class SkillRenderer:
                 py = ter.surface_y(px, pz) if ter is not None else 0.0
                 base = (px, py, pz)
                 C.DrawCylinderEx(base, add(base, (0.0, h, 0.0)), 0.26, 0.0, 6, (150, 130, 110, 255))
+                collars.append((base, h))
+        if collars and tier > 0:
+            C.rlDisableDepthMask()
+            for base, h in collars:
                 C.DrawCylinderEx(base, add(base, (0.0, h * 0.4, 0.0)), 0.3, 0.2, 6, (255, 150, 60, 60))
+            C.rlEnableDepthMask()

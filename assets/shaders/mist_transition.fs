@@ -14,6 +14,7 @@ uniform vec3 u_mistDark;
 uniform vec3 u_mistMid;
 uniform vec3 u_mistBright;
 uniform vec3 u_accentGlow;
+uniform int u_quality;
 
 float hash11(float p) {
     p = fract(p * 0.1031);
@@ -46,10 +47,12 @@ float vnoise(vec2 p) {
 }
 
 float fbm4(vec2 p) {
+    int oct = (u_quality >= 2) ? 4 : ((u_quality == 1) ? 3 : 2);
     float v = 0.0;
     float a = 0.52;
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
     for (int i = 0; i < 4; ++i) {
+        if (i >= oct) break;
         v += a * vnoise(p);
         p = rot * p * 2.04 + vec2(7.3, 4.1);
         a *= 0.48;
@@ -58,10 +61,12 @@ float fbm4(vec2 p) {
 }
 
 float fbm5(vec2 p) {
+    int oct = (u_quality >= 3) ? 5 : ((u_quality == 2) ? 4 : ((u_quality == 1) ? 3 : 2));
     float v = 0.0;
     float a = 0.52;
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
     for (int i = 0; i < 5; ++i) {
+        if (i >= oct) break;
         v += a * vnoise(p);
         p = rot * p * 2.03 + vec2(5.7, 3.3);
         a *= 0.48;
@@ -87,7 +92,9 @@ vec4 renderSkyClouds(vec2 q, float s, float halfW) {
 
     // 1. 30 individual sculpted cumulus clouds; EVERY cloud starts strictly outside +halfW
     //    and exits strictly past -halfW so s=0.0 has ZERO pop-in anywhere on screen!
+    int maxClouds = (u_quality >= 2) ? 30 : ((u_quality == 1) ? 20 : 14);
     for (int i = 0; i < 30; ++i) {
+        if (i >= maxClouds) break;
         float fi = float(i);
         float layer = floor(fi / 7.5);                  // 0 = distant sheer .. 3 = close foreground
         float h1 = hash11(fi * 17.3 + 1.9);
@@ -181,24 +188,26 @@ vec4 renderSeaMist(vec2 q, float s, float halfW) {
     vec3 accCol = vec3(0.0);
     float accA = 0.0;
 
-    // 4 continuous curl-warped fluid water-vapor layers drifting right -> left at parallax speeds
+    // 2..4 continuous curl-warped fluid water-vapor layers drifting right -> left at parallax speeds
+    int maxLayers = (u_quality >= 2) ? 4 : ((u_quality == 1) ? 3 : 2);
     for (int l = 0; l < 4; ++l) {
+        if (l >= maxLayers) break;
         float fl = float(l);
         float speed = 1.65 + fl * 1.15;
         vec2 scale = vec2(1.25 + fl * 0.55, 2.35 + fl * 0.85);
         vec2 p = q * scale + vec2(s * speed + fl * 3.7, -s * (0.14 + 0.08 * fl) + fl * 2.1);
 
-        // Two-stage fluid curl warping -> silky organic 水氣/水霧 tendrils
+        // Two-stage fluid curl warping -> silky organic 水氣/水霧 tendrils (1-stage on LOW)
         vec2 w1 = vec2(
             fbm4(p * 0.85 + vec2(1.7, 4.3)),
             fbm4(p * 0.85 + vec2(6.2, 2.1) - vec2(s * 0.6, 0.0))
         );
-        vec2 w2 = vec2(
+        vec2 w2 = (u_quality > 0) ? vec2(
             fbm4(p * 1.55 + w1 * 1.35 + vec2(3.1, 7.4)),
             fbm4(p * 1.55 - w1 * 1.10 + vec2(8.5, 1.9))
-        );
+        ) : w1;
         float vapor = fbm5(p + w2 * 1.30);
-        float fineWisp = fbm4(p * 2.65 + w1 * 1.75 - vec2(s * 0.95, 0.0));
+        float fineWisp = (u_quality > 0) ? fbm4(p * 2.65 + w1 * 1.75 - vec2(s * 0.95, 0.0)) : vapor;
 
         // Stagger layers gently so gossamer filaments appear first, thicker vapor builds behind them
         float layerPhase = clamp((dirEnv - fl * 0.045) / max(1.0 - fl * 0.045, 0.2), 0.0, 1.0);

@@ -1,13 +1,11 @@
 """Arena-duel tuning derived from the shared kit table (CLAUDE.md Sections 10, 13).
 
-`game.kits.KITS` stays the single source of truth for HP / hover / block; this
-module only parses it into numbers the real-time combat code needs and holds the
-round constants of Section 13.
+`game.kits.KITS` stays the single source of truth for HP / ultimate cost; this
+module holds the real-time combat constants and per-piece duel kits.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from ..game.kits import KITS
@@ -16,9 +14,6 @@ from ..game.pieces import GLYPHS, NAMES, Kind, Side
 # -- Round rules (CLAUDE.md 13.3) -------------------------------------------
 ROUND_DURATION_SEC = 180.0          # attacker wins if the round is still open after this (17.1)
 LOW_HP_VIGNETTE_THRESHOLD = 0.30    # Section 13.2
-JADE_ORB_SPAWN_INTERVAL_SEC = 45.0  # (legacy name) see PICKUPS below
-JADE_ORB_HEAL = 35
-JADE_ORB_MAX_ACTIVE = 3
 
 # Pickups (19.6): heal pill every 20 s (green), enhancement soda can every 15 s (blue).
 PILL_INTERVAL_SEC = 20.0
@@ -45,26 +40,13 @@ WEAPON_GIRTH = 1.2          # cross-section multiplier so long blades don't look
 SPECIAL_HIT_SCALE = 1.5     # sword-kit / General special: bigger slash hit box
 SPECIAL_DAMAGE_SCALE = 1.5
 
-# Ultimates (17.4): every Q is a timed buff on a full 100-point gauge.
-ULT_SWORD_SEC = 6.0         # sword kit: BASIC and SPECIAL cooldowns halved
-ULT_CANNON_SEC = 5.0        # cannon: every shot fires twice
-ULT_GENERAL_SEC = 5.0       # general: invulnerable
+# Dragon ultimate duration (seconds).
 ULT_QUEEN_SEC = 6.5         # Dragon (23): 6.5 s of flame breath
-CANNON_DOUBLE_SHOT_GAP = 0.12
 
 # Cannon shells (17.5): two damage rings around the blast centre.
 SHELL_INNER_R, SHELL_OUTER_R = 1.5, 3.5
 SHELL_INNER_DMG, SHELL_OUTER_DMG = 50.0, 25.0
 SHELL_SPECIAL_RADIUS = 2.0  # special shell: radii x2, damage x1.5
-
-# General special wave (17.6) and Queen flames (17.7).
-WAVE_DAMAGE = 30.0
-WAVE_SPEED = 20.0
-WAVE_RANGE = 20.0
-WAVE_RADIUS = 1.8
-QUEEN_FLAME_SEC = 3.0
-QUEEN_FLAME_DPS = 15.0
-QUEEN_ULT_DAMAGE = 45.0
 
 # Ultimate gauge (CLAUDE.md 16.4): passive recharge on top of the per-attack /
 # per-hit gains, so a full gauge takes ~40 s without landing anything.
@@ -81,9 +63,6 @@ class FighterStats:
     kind: Kind
     max_hp: int
     ult_cost: int
-    block_reduction: float     # 0..1 (first figure of the kit's "Block Red.")
-    hover_time: float          # tau_hover (s)
-    hover_ext: float           # delta tau per air attack (s)
 
     @property
     def name(self) -> str:
@@ -93,13 +72,8 @@ class FighterStats:
         return GLYPHS[self.kind][int(side)]
 
 
-def _block(text: str) -> float:
-    m = re.search(r"(\d+)\s*%", text)
-    return int(m.group(1)) / 100.0 if m else 0.75
-
-
 STATS: dict[Kind, FighterStats] = {
-    k: FighterStats(k, kit.hp, kit.ult_cost, _block(kit.block), kit.hover, kit.hover_ext)
+    k: FighterStats(k, kit.hp, kit.ult_cost)
     for k, kit in KITS.items()
 }
 
@@ -111,7 +85,7 @@ def stats(kind: Kind) -> FighterStats:
 # -- Duel kits (CLAUDE.md 17, 19) ---------------------------------------------
 @dataclass(frozen=True)
 class DuelKit:
-    kit: str          # chains | spear | guandao | pawn | crossbow | cannon | kanabo | queen
+    kit: str          # spear | guandao | pawn | crossbow | cannon | gspear | queen
     move: float       # x RUN_SPEED (ground and air control)
     dash: float       # x DASH_DISTANCE
     damage: float     # base damage per basic hit (tier, 19.4); cannon: inner-ring blast
@@ -123,22 +97,19 @@ class DuelKit:
 
     @property
     def family(self) -> str:
-        return {"chains": "chains", "spear": "polearm", "guandao": "polearm", "crossbow": "crossbow",
+        return {"spear": "polearm", "guandao": "polearm", "crossbow": "crossbow",
                 "cannon": "cannon", "pawn": "sword", "queen": "csword", "gspear": "polearm"}.get(self.kit, "blade")
 
     @property
     def combo(self) -> tuple:
         """Damage multipliers of the basic chain; the last step is the finisher."""
-        if self.kit in ("chains", "pawn", "queen") or self.kit in SPEAR_KITS:  # 3-step chains (22, 23)
-            return COMBO_MULT_3
         if self.kit in ("cannon", "crossbow"):
             return (1.0,)
-        return COMBO_MULT_4
+        return COMBO_MULT_3
 
 
 # Basic-attack chain (19.4): consecutive presses cycle the steps in order; a pause
 # longer than COMBO_RESET_SEC restarts at step 1. The finisher hits hardest.
-COMBO_MULT_4 = (1.0, 1.1, 1.25, 2.0)
 COMBO_MULT_3 = (1.0, 1.15, 2.0)
 COMBO_RESET_SEC = 0.8
 
@@ -189,14 +160,13 @@ DRAGON_BREATH_TICK, DRAGON_BREATH_DMG = 0.2, 6.0     # 30 DPS while inside
 # Advisor ult (23): six floating blades, LMB throws one at the crosshair.
 ADVISOR_BLADES = 6
 KUNAI_SPEED, KUNAI_DMG = 24.0, 34.0         # slow enough to see each blade fly (24)
-# Spear kits (23): left, right, then a Dragon Flurry of stabs as the third basic.
+# Spear kits (23): left, right, then a 4-stab Dragon Flurry as the third basic.
 SPEAR_KITS = ("gspear", "guandao", "spear")
-FLURRY_COMBO_MULT = 0.5       # x base damage per stab in the combo flurry (6 stabs)
+FLURRY_COMBO_MULT = 0.5       # x base damage per stab in the combo flurry (4 stabs)
 GENERAL_SPECIAL_REACH, GENERAL_SPECIAL_HALF, GENERAL_SPECIAL_MULT = 7.0, 100.0, 4.0
 MINI_METEOR_EVERY = 0.22      # s between aimed meteors during the General's ult
-CHARIOT_SLAM_REACH, CHARIOT_SLAM_HALF, CHARIOT_SLAM_MULT, CHARIOT_LUNGE = 6.0, 16.0, 2.2, 13.0
+CHARIOT_LUNGE = 13.0
 RIPTIDE_SEC, RIPTIDE_SPEED, RIPTIDE_UP, RIPTIDE_DMG = 0.40, 24.0, 4.5, 32.0   # much faster (24)
-MOUNT_SPEED = 1.3             # (war horse retired in 24)
 HORSE_BUFF_SPEED = 1.35       # Horse ult (24): faster ...
 HORSE_BUFF_CD = 0.25          # ... and dash cooldown x0.25
 PHANTOM_DASH_REACH = 0.7      # m around the dash path that the vanishing slashes cut (26)
@@ -209,13 +179,9 @@ MISSILE_R, MISSILE_DMG = 4.5, 75.0
 NET_SPEED, NET_R, NET_STUN, NET_SLOW = 17.0, 1.4, 1.5, 1.5   # Elephant special (24)
 SLOW_FACTOR = 0.45            # movement while slowed
 BOW_ULT_CHARGE, BOW_ULT_MULT = 0.3, 2.0      # Elephant ult: full charge in 0.3 s, double damage
-MOUNT_DASH_CD = 0.75          # dash cooldown x0.75 while mounted
-MOUNT_SEAT = 0.62             # m the rider is lifted onto the saddle
 DRAGON_SWING_SPEED = 0.75     # basic / air swings play 25% slower
-# Horse "Dragon Flurry" (22): rapid stabs into a cone; every stab hits whoever is in it.
+# Spear combo 3rd hit "Dragon Flurry" (22, 24): 4 rapid stabs along animated lines.
 FLURRY_REACH = 3.5
-FLURRY_HALF = 28.0
-FLURRY_DMG = 7.0
 # Ult wind charge (22): a smoky crescent of wind leaves the slice's outer edge, keeps the
 # slice's arc length (so its angle narrows as it flies out) in a thinner band, flies half
 # the slice's length further, and hits each enemy it passes once for half the ult damage.

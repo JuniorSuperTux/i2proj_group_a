@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Iterator, Optional
 
-from .board import COLS, ROWS, Board, Move, Square, baseline, in_bounds, own_territory
+from .board import Board, Move, Square, baseline, in_bounds, own_territory
 from .pieces import Kind, Piece, Side
 
 ORTHO = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -52,10 +52,10 @@ def _slide(board: Board, x: int, y: int, side: Side, dirs) -> Iterator[Square]:
             ny += dy
 
 
-def _step(board: Board, x: int, y: int, side: Side, deltas) -> Iterator[Square]:
+def _step(board: Board, x: int, y: int, side: Side, deltas, allowed=in_bounds) -> Iterator[Square]:
     for dx, dy in deltas:
         nx, ny = x + dx, y + dy
-        if in_bounds(nx, ny):
+        if allowed(nx, ny):
             occ = board.get(nx, ny)
             if occ is None or occ.side is not side:
                 yield nx, ny
@@ -92,29 +92,15 @@ def piece_targets(board: Board, x: int, y: int, unrestricted: bool = True) -> li
     out: list[Square] = []
 
     if k is Kind.GENERAL:
-        if unrestricted:
-            out.extend(_step(board, x, y, side, ORTHO))
-        else:
-            for dx, dy in ORTHO:
-                nx, ny = x + dx, y + dy
-                if in_palace_for_side(side, nx, ny):
-                    occ = board.get(nx, ny)
-                    if occ is None or occ.side is not side:
-                        out.append((nx, ny))
+        allowed = in_bounds if unrestricted else (lambda nx, ny: in_palace_for_side(side, nx, ny))
+        out.extend(_step(board, x, y, side, ORTHO, allowed))
         fg = flying_general_target(board, side)
         if fg is not None and fg not in out:
             out.append(fg)
 
     elif k is Kind.ADVISOR:
-        if unrestricted:
-            out.extend(_step(board, x, y, side, DIAG))
-        else:
-            for dx, dy in DIAG:
-                nx, ny = x + dx, y + dy
-                if in_palace_for_side(side, nx, ny):
-                    occ = board.get(nx, ny)
-                    if occ is None or occ.side is not side:
-                        out.append((nx, ny))
+        allowed = in_bounds if unrestricted else (lambda nx, ny: in_palace_for_side(side, nx, ny))
+        out.extend(_step(board, x, y, side, DIAG, allowed))
 
     elif k is Kind.ELEPHANT:
         for dx, dy in DIAG:
@@ -238,6 +224,6 @@ def is_legal(board: Board, move: Move, strict: bool = False, unrestricted: bool 
 
 
 __all__ = [
-    "COLS", "ROWS", "in_palace_for_side", "flying_general_target", "piece_targets", "pseudo_moves", "is_attacked",
+    "in_palace_for_side", "flying_general_target", "piece_targets", "pseudo_moves", "is_attacked",
     "in_check", "apply_unchecked", "legal_targets", "legal_moves", "is_legal", "promotes",
 ]

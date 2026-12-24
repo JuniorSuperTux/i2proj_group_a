@@ -82,6 +82,7 @@ class LavaWoodTransition:
     def __init__(self, assets) -> None:
         self.assets = assets
         self.model = None
+        self._orig_shaders: list[tuple[int, object]] = []
         self._rt = None
         self._rt_size = (0, 0)
         self._loaded = False
@@ -108,7 +109,9 @@ class LavaWoodTransition:
         if m.meshCount <= 0:
             rl.unload_model(m)
             return False
+        self._orig_shaders = []
         for i in range(m.materialCount):
+            self._orig_shaders.append((i, m.materials[i].shader))
             m.materials[i].shader = sh.shader
         self.model = m
         return True
@@ -196,23 +199,23 @@ class LavaWoodTransition:
         ))
         self.pieces = pieces
 
-        # 90 glowing red-orange ember sparks flying alongside the 3D burning wood pieces
+        # 150 glowing orange-gold ember sparks flying alongside the 3D burning wood pieces
         sparks: list[_Spark] = []
         spark_cols = (
-            (255, 78, 16),
-            (255, 128, 28),
-            (255, 188, 62),
-            (235, 48, 12),
+            (255, 108, 24),
+            (255, 158, 42),
+            (255, 214, 92),
+            (255, 76, 18),
         )
-        for _ in range(90):
-            depth = rng.uniform(1.4, 15.0)
+        for _ in range(150):
+            depth = rng.uniform(1.2, 15.0)
             dur = rng.uniform(0.26, 0.52)
             t_mid = max(dur * 0.5 + 0.004, min(1.0 - dur * 0.5 - 0.004,
                         0.50 + rng.triangular(-0.44, 0.44, 0.0)))
             half_h = depth * TAN_HALF_FOV
             sparks.append(_Spark(
                 depth=depth,
-                size=rng.uniform(0.045, 0.16) * (0.65 + 0.06 * depth),
+                size=rng.uniform(0.065, 0.22) * (0.68 + 0.06 * depth),
                 s_enter=t_mid - dur * 0.5,
                 s_exit=t_mid + dur * 0.5,
                 y0=rng.uniform(-1.05, 0.90) * half_h,
@@ -231,8 +234,12 @@ class LavaWoodTransition:
 
         sh = self.assets.burning_wood
         sw, sh_scr = rl.get_screen_width(), rl.get_screen_height()
-        rw, rh = rl.get_render_width(), rl.get_render_height()
-        rt = self._ensure_rt(max(1, rw), max(1, rh))
+        qp = getattr(self.assets, "quality_preset", None)
+        tier = max(0, min(3, int(getattr(self.assets, "quality_tier", 2))))
+        rscale = qp.render_scale if qp is not None else 1.0
+        rw = max(320, int(round(rl.get_render_width() * rscale)))
+        rh = max(180, int(round(rl.get_render_height() * rscale)))
+        rt = self._ensure_rt(rw, rh)
         aspect = max(1.0, float(rw) / max(float(rh), 1.0))
 
         # Render 3D burning wood pieces into clean transparent RT with its own 24-bit depth buffer
@@ -243,10 +250,15 @@ class LavaWoodTransition:
 
         sh.set_vec("u_viewPos", (0.0, 0.0, 0.0))
         sh.set_float("u_time", t)
+        sh.set_int("u_quality", tier)
+        sh.set_int("u_hdrMode", 1 if getattr(self.assets, "hdr_mode", False) else 0)
 
         m = self.model
         mc = m.meshCount
-        for pc in self.pieces:
+        stride = (3, 2, 1, 1)[tier]
+        for idx, pc in enumerate(self.pieces):
+            if not pc.is_hero and (idx % stride) != 0:
+                continue
             if sweep <= pc.s_enter or sweep >= pc.s_exit:
                 continue
             u = (sweep - pc.s_enter) / max(pc.s_exit - pc.s_enter, 1e-4)
@@ -281,7 +293,9 @@ class LavaWoodTransition:
         if puff is not None:
             rl.rl_disable_depth_mask()
             rl.begin_blend_mode(rl.BLEND_ADDITIVE)
-            for sp in self.sparks:
+            for idx, sp in enumerate(self.sparks):
+                if (idx % stride) != 0:
+                    continue
                 if sweep <= sp.s_enter or sweep >= sp.s_exit:
                     continue
                 u = (sweep - sp.s_enter) / max(sp.s_exit - sp.s_enter, 1e-4)
@@ -301,6 +315,18 @@ class LavaWoodTransition:
         C.rlSetClipPlanes(0.05, 1000.0)
         rl.end_texture_mode()
 
+        # Warm glowing ember-heat haze behind the 3D burning wood storm so peak cover feels fiery, never pitch black
+        heat_bell = math.sin(max(0.0, min(1.0, sweep)) * math.pi)
+        heat_bell = heat_bell * heat_bell
+        if heat_bell > 0.01:
+            rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+            rl.draw_rectangle_gradient_v(
+                0, 0, sw, sh_scr,
+                rl.Color(235, 62, 12, int(72 * heat_bell)),
+                rl.Color(255, 138, 32, int(115 * heat_bell)),
+            )
+            rl.end_blend_mode()
+
         # Composite transparent 3D wood-ember frame cleanly over the live scene
         rl.begin_blend_mode(rl.BLEND_ALPHA)
         rl.draw_texture_pro(
@@ -316,6 +342,9 @@ class LavaWoodTransition:
 
     def unload(self) -> None:
         if self.model is not None:
+            for idx, orig_sh in self._orig_shaders:
+                self.model.materials[idx].shader = orig_sh
+            self._orig_shaders.clear()
             rl.unload_model(self.model)
             self.model = None
         if self._rt is not None:

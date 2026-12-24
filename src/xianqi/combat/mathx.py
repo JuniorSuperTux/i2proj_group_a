@@ -13,15 +13,8 @@ import random
 from raylib import ffi
 from raylib import rl as C
 
-Vec3 = tuple  # (x, y, z)
-
-
 def v3(x: float, y: float, z: float):
     return ffi.new("Vector3 *", (x, y, z))[0]
-
-
-def tup(v) -> tuple[float, float, float]:
-    return (v.x, v.y, v.z)
 
 
 def add(a, b):
@@ -53,10 +46,6 @@ def norm(a):
     return (0.0, 0.0, 0.0) if L < 1e-9 else (a[0] / L, a[1] / L, a[2] / L)
 
 
-def lerp3(a, b, t: float):
-    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
-
-
 def rand_unit(rng: random.Random | None = None):
     r = rng or random
     while True:
@@ -67,9 +56,6 @@ def rand_unit(rng: random.Random | None = None):
 
 
 # ── Matrices ────────────────────────────────────────────────────────────────
-IDENTITY = C.MatrixIdentity()
-
-
 def compose(*ms):
     out = ms[0]
     for m in ms[1:]:

@@ -30,7 +30,7 @@ uniform vec3 u_sunDir;
 uniform vec3 u_skyAmbient;
 uniform vec3 u_rimColor;
 uniform float u_rimStrength;
-uniform float u_sunIntensity;
+uniform int u_hdrMode;
 
 uniform float u_metallic;        // glTF metalness
 uniform float u_roughness;       // 0.12 = honed weapon blade, 0.48 = brushed forged armor
@@ -40,6 +40,8 @@ uniform vec3 u_emissiveColor;
 uniform float u_time;
 uniform float u_hitFlash;
 uniform float u_burn;
+uniform float u_parryGlow;       // 0..1 live weapon-edge steel glint & counter-charge surge (replaces parry text)
+uniform vec3 u_parryColor;       // warm incandescent white-gold / prismatic aqua steel glint tint
 uniform float u_dissolve;        // 0 = solid, 1 = gone (weapon vanish / appear, 19.2)
 uniform vec3 u_dissolveColor;    // glowing edge colour (team)
 uniform int u_rayTracing;
@@ -136,7 +138,7 @@ float ptShadowChar(int idx, vec3 worldPos, vec3 N, vec3 L) {
     return (p.z - bias > d) ? 0.78 : 0.0;
 }
 
-vec3 perturbNormal(vec3 N, vec3 V, vec2 uv) {
+vec3 perturbNormal(vec3 N, vec2 uv) {
     vec3 mapN = texture(texture2, uv).xyz * 2.0 - 1.0;
     mapN.xy *= 0.85;
     vec3 dp1 = dFdx(fragPosition);
@@ -162,8 +164,8 @@ void main() {
     }
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(u_viewPos - fragPosition);
-    if (u_hasNormalMap != 0) {
-        N = perturbNormal(N, V, fragTexCoord);
+    if (u_hasNormalMap != 0 && u_quality > 0) {
+        N = perturbNormal(N, fragTexCoord);
     }
     vec3 L = (u_isDirectional != 0) ? normalize(u_sunDir) : normalize(u_spotlightPos - fragPosition);
     vec3 H = normalize(L + V);
@@ -175,7 +177,7 @@ void main() {
         baseRough = clamp(mix(baseRough, texture(u_roughnessMap, fragTexCoord).g, 0.78), 0.06, 0.92);
         mapMetal = clamp(mix(u_metallic, texture(texture1, fragTexCoord).b, 0.75), 0.0, 1.0);
     }
-    float brush = dnoise(fragPosition * vec3(42.0, 14.0, 42.0));
+    float brush = (u_quality > 0) ? dnoise(fragPosition * vec3(42.0, 14.0, 42.0)) : 0.5;
     float rough = clamp(baseRough + (brush - 0.5) * (isWeapon ? 0.04 : 0.10), 0.06, 0.88);
     float smoothK = 1.0 - rough;
 
@@ -207,8 +209,7 @@ void main() {
 
     float side = 1.0 - clamp(N.y, 0.0, 1.0);
     vec3 skyFill = (u_isDirectional != 0) ? u_skyAmbient : vec3(0.07, 0.06, 0.10);
-    vec3 ambient = albedo * skyFill * 1.15
-                 + albedo * u_bounceColor * (0.55 + 0.85 * side);
+    vec3 ambient = albedo * skyFill * 1.15 + albedo * u_bounceColor * (0.55 + 0.85 * side);
 
     // Subtle directional fill without washing armor plates out into shiny plastic.
     vec3 fill = albedo * u_lightColor * spot * (0.14 + 0.12 * NdotV) * (1.0 - 0.55 * effMetal);
@@ -345,12 +346,28 @@ void main() {
         vec3 redHot = mix(vec3(1.35, 0.14, 0.015), vec3(2.55, 0.72, 0.08), band * throb);
         color += redHot * (heatRim * 1.40 + (0.22 + 0.38 * throb) * band) * b;
     }
+    if (isWeapon && u_parryGlow > 0.004) {
+        float pg = clamp(u_parryGlow, 0.0, 1.4);
+        // Travelling mirror-bright tempered-steel sheen sweeping along the blade length
+        float sweepPhase = fragPosition.y * 9.5 + fragPosition.x * 5.0 + fragPosition.z * 5.0 - u_time * 13.5;
+        float glintBand = pow(0.5 + 0.5 * sin(sweepPhase), 6.0);
+        // Crisp Fresnel razor-edge gleam along the honed steel bevel
+        float edgeSheen = pow(1.0 - max(dot(N, V), 0.0), 2.0);
+        // High-frequency incandescent steel sparkle on the initial parry impact burst (pg > 0.65)
+        float impactBurst = smoothstep(0.55, 1.0, pg);
+        vec3 hotCore = vec3(1.65, 1.56, 1.38);
+        vec3 glintCol = mix(u_parryColor, hotCore, 0.45 * glintBand + 0.40 * impactBurst);
+        color += glintCol * (edgeSheen * 1.65 + glintBand * 1.45 + impactBurst * 0.95) * pg;
+    }
     color = mix(color, vec3(1.5), u_hitFlash * 0.6);
     if (u_dissolve > 0.0) {
         float n = 0.65 * dnoise(fragPosition * 14.0) + 0.35 * dhash(floor(fragPosition * 40.0));
         if (n < u_dissolve) discard;
         float edge = 1.0 - smoothstep(u_dissolve, u_dissolve + 0.12, n);
         color += u_dissolveColor * edge * 6.0;
+    }
+    if (u_hdrMode == 0) {
+        color = color / (vec3(1.0) + max(color - vec3(0.85), vec3(0.0)) * 0.42);
     }
     finalColor = vec4(color, 1.0);
 }

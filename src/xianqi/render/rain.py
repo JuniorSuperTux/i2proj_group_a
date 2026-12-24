@@ -233,13 +233,15 @@ def _upload_rain_lights(
     lights_pos: Sequence[Sequence[float]],
     lights_col: Sequence[Sequence[float]],
     lightning: float,
+    quality_tier: int = 2,
 ) -> None:
     prog.set_vec("u_sunDir", mood.sun_dir)
     prog.set_vec("u_sunColor", mood.sun_color)
     prog.set_vec("u_skyAmbient", mood.sky_ambient)
     prog.set_vec("u_rimColor", mood.rim_color)
     prog.set_float("u_lightning", float(lightning))
-    n = min(8, len(lights_pos), len(lights_col))
+    max_lights = (3, 5, 8, 8)[max(0, min(3, int(quality_tier)))]
+    n = min(max_lights, len(lights_pos), len(lights_col))
     prog.set_int("u_lightCount", n)
     if n > 0:
         prog.set_vec4_array("u_lightPos", lights_pos[:n], 8)
@@ -299,7 +301,7 @@ def draw_sea_board_rain(
     sh.set_vec("u_resolution", (rw, rh))
     sh.set_float("u_tanHalfFov", tan_half)
     sh.set_float("u_floorY", config.WATER_LEVEL)
-    _upload_rain_lights(sh, mood, lights_pos, lights_col, lightning)
+    _upload_rain_lights(sh, mood, lights_pos, lights_col, lightning, quality_tier)
 
     rl.rl_draw_render_batch_active()
     rl.rl_disable_depth_mask()
@@ -342,12 +344,13 @@ def draw_sea_board_rain(
         sp_sh.set_vec("u_camPos", cam_pos)
         sp_sh.set_float("u_baseSize", 0.14)
         sp_sh.set_float("u_opacity", 0.38 * fade)
-        _upload_rain_lights(sp_sh, mood, lights_pos, lights_col, lightning)
+        _upload_rain_lights(sp_sh, mood, lights_pos, lights_col, lightning, quality_tier)
         _draw_mesh_partial(sp_mesh, sp_mat, dens)
 
     rl.rl_draw_render_batch_active()
     rl.end_blend_mode()
     rl.rl_enable_backface_culling()
+    rl.rl_enable_depth_mask()
 
 
 def draw_sea_combat_rain(
@@ -387,7 +390,7 @@ def draw_sea_combat_rain(
     sh.set_float("u_tanHalfFov", tan_half)
     sh.set_float("u_floorY", -0.6)
     sh.set_vec("u_boardFade", (0.0, 0.0, 0.0, 1.0))
-    _upload_rain_lights(sh, mood, lights_pos, lights_col, lightning)
+    _upload_rain_lights(sh, mood, lights_pos, lights_col, lightning, quality_tier)
 
     rl.rl_draw_render_batch_active()
     rl.rl_disable_depth_mask()
@@ -433,9 +436,10 @@ def draw_sea_combat_rain(
         sp_sh.set_vec("u_camPos", cam_pos)
         sp_sh.set_float("u_baseSize", 0.25)
         sp_sh.set_float("u_opacity", 0.62 * fade)
-        _upload_rain_lights(sp_sh, mood, lights_pos, lights_col, lightning)
+        _upload_rain_lights(sp_sh, mood, lights_pos, lights_col, lightning, quality_tier)
         _draw_mesh_partial(arena_splash_mesh, sp_mat, dens)
 
     rl.rl_draw_render_batch_active()
     rl.end_blend_mode()
     rl.rl_enable_backface_culling()
+    rl.rl_enable_depth_mask()

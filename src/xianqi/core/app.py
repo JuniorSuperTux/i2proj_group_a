@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -22,6 +23,7 @@ from ..render.menu_world import MenuWorld
 from ..render.world import update_void_cache
 from ..ui.fonts import load_fonts
 from .hdr import SystemHDRController
+from .inputs import InputBindings
 from .profile import Profile
 from .quality import get_quality_preset, parse_quality
 from .scene import Scene, SceneManager
@@ -43,6 +45,8 @@ class CombatPreloader:
         self._clips_future: Future | None = None
         self._clips_pending: list | None = None
         self._clips_consumed = False
+        self._showcase_futures: dict[str, Future] = {}
+        self._showcase_pending: dict[str, list] = {}
         self._char_futures: dict[str, Future] = {}
         self._char_cpu: dict[str, tuple] = {}
         self._char_png_futures: dict[str, Future] = {}
@@ -50,10 +54,15 @@ class CombatPreloader:
         self._char_reqs: dict[str, list[str]] = {}
         self._queued_char_models: set[str] = set()
         self._arena_futures: dict[tuple[str, str], Future] = {}
+        self._discard_arena_futures: list[Future] = []
         self._arena_cpu: dict[tuple[str, str], dict] = {}
         self._arena_tex_imgs: dict[str, object] = {}
         self._queued_arena_models: set[tuple[str, str]] = set()
+        self._queued_backdrops: set[tuple[str, str]] = set()
+        self._queued_arena_lights: set[tuple[str, str]] = set()
+        self._queued_sky_panos: set[str] = set()
         self._gpu_tasks: deque[tuple[str, object]] = deque()
+        self._show_hud: bool = True
         self.alpha: float = 0.0
         self.progress: float = 0.0
         self._peak_work: int = 1
@@ -67,6 +76,7 @@ class CombatPreloader:
         return (
             len(self._gpu_tasks)
             + (4 if (self._clips_future is not None or self._clips_pending is not None) else 0)
+            + len(self._showcase_futures)
             + len(self._char_futures) * 3
             + len(self._char_png_futures)
             + len(self._char_cpu)
@@ -77,10 +87,16 @@ class CombatPreloader:
     def start(self) -> None:
         if self._started:
             return
-        from ..render.characters import MANIFEST_PATH, load_clips_cpu, prepare_character_cpu
+        from ..render.characters import (
+            MANIFEST_PATH,
+            load_clips_cpu,
+            load_showcase_clips_piece_cpu,
+            prepare_character_cpu,
+        )
 
         self._started = True
         self._done = False
+        self._show_hud = True
         self._hold_done = 0.25
         with open(MANIFEST_PATH, encoding="utf-8") as f:
             manifest = json.load(f)
@@ -88,6 +104,9 @@ class CombatPreloader:
         self._clips_future = self._ex.submit(load_clips_cpu, manifest)
         for pk, pinfo in manifest.get("pieces", {}).items():
             self._char_futures[pk] = self._ex.submit(prepare_character_cpu, pk, pinfo["model"])
+        for pk, table in manifest.get("showcase_clips", {}).items():
+            if table:
+                self._showcase_futures[pk] = self._ex.submit(load_showcase_clips_piece_cpu, pk, table)
         self.queue_env(self.app.env.value)
         for wmeta in manifest.get("weapons", {}).values():
             if "file" in wmeta:
@@ -99,7 +118,7 @@ class CombatPreloader:
         if self.tick not in self.app.frame_hooks:
             self.app.frame_hooks.append(self.tick)
 
-    def queue_env(self, env_val: str) -> None:
+    def queue_env(self, env_val: str, priority_slug: str | None = None, silent: bool = False) -> None:
         if not self._started or self._ex is None:
             return
         from ..battle.arena_view import prepare_arena_cpu
@@ -108,29 +127,109 @@ class CombatPreloader:
         bundles = self.app.assets._arena_bundles
         was_done = self._done
         added = False
-        for slug in ("imperial_palace", "riverside", "scarred_land"):
+        slugs = ["imperial_palace", "riverside", "scarred_land"]
+        if priority_slug in slugs:
+            slugs.remove(priority_slug)
+            slugs.insert(0, priority_slug)
+        for slug in slugs:
             key = (slug, env_val)
             if key in bundles or key in self._arena_futures or key in self._arena_cpu:
                 continue
             self._arena_futures[key] = self._ex.submit(prepare_arena_cpu, slug, env_val, existing_tex, False)
             added = True
-        if env_val not in self.app.assets.sky_panos:
+        if env_val not in self.app.assets.sky_panos and env_val not in self._queued_sky_panos:
+            self._queued_sky_panos.add(env_val)
             self._gpu_tasks.append(("sky_pano", env_val))
             added = True
-        for slug in ("imperial_palace", "riverside", "scarred_land"):
-            if (slug, env_val) not in getattr(self.app.assets, "_backdrop_bundles", {}):
-                self._gpu_tasks.append(("backdrop", (slug, env_val)))
+        for slug in slugs:
+            bkey = (slug, env_val)
+            if bkey not in getattr(self.app.assets, "_backdrop_bundles", {}) and bkey not in self._queued_backdrops:
+                self._queued_backdrops.add(bkey)
+                self._gpu_tasks.append(("backdrop", bkey))
                 added = True
-            if env_val == "lava" and (slug, env_val) not in getattr(self.app.assets, "_arena_light_models", {}):
-                self._gpu_tasks.append(("arena_lights", (slug, env_val)))
+            if (
+                env_val == "lava"
+                and bkey not in getattr(self.app.assets, "_arena_light_models", {})
+                and bkey not in self._queued_arena_lights
+            ):
+                self._queued_arena_lights.add(bkey)
+                self._gpu_tasks.append(("arena_lights", bkey))
                 added = True
         if added:
+            if not silent:
+                self._show_hud = True
+            elif was_done:
+                self._show_hud = False
             self._done = False
             self._hold_done = 0.25
             if was_done:
                 self._peak_work = 1
                 self.progress = 0.0
             self._peak_work = max(self._peak_work, self._pending_units(), 1)
+
+    def cancel_env(self, env_val: str) -> None:
+        """Cancel pending background preload tasks for a preview-only environment without leaking images."""
+        for key in [k for k in list(self._arena_futures) if k[1] == env_val]:
+            fut = self._arena_futures.pop(key)
+            if fut.cancel():
+                continue
+            if fut.done():
+                d = fut.result()
+                if d:
+                    for _, img in d["decoded_images"]:
+                        C.UnloadImage(img)
+                    d["decoded_images"].clear()
+            else:
+                self._discard_arena_futures.append(fut)
+
+        dropped_tex: set[str] = set()
+        for key in [k for k in list(self._arena_cpu) if k[1] == env_val]:
+            d = self._arena_cpu.pop(key)
+            for _, img in d["decoded_images"]:
+                C.UnloadImage(img)
+            d["decoded_images"].clear()
+            for tk in d.get("mat_albedo_keys", ()):
+                if tk is not None:
+                    dropped_tex.add(tk)
+            self._queued_arena_models.discard(key)
+
+        still_needed_tex: set[str] = set()
+        for d in self._arena_cpu.values():
+            for tk in d.get("mat_albedo_keys", ()):
+                if tk is not None:
+                    still_needed_tex.add(tk)
+        unload_tex_keys = dropped_tex - still_needed_tex
+        for tk in unload_tex_keys:
+            img = self._arena_tex_imgs.pop(tk, None)
+            if img is not None:
+                C.UnloadImage(img)
+
+        kept_tasks: deque[tuple[str, object]] = deque()
+        for kind, payload in self._gpu_tasks:
+            if kind == "arena_model" and isinstance(payload, tuple) and payload[1] == env_val:
+                self._queued_arena_models.discard(payload)
+                continue
+            if kind == "backdrop" and isinstance(payload, tuple) and payload[1] == env_val:
+                self._queued_backdrops.discard(payload)
+                continue
+            if kind == "arena_lights" and isinstance(payload, tuple) and payload[1] == env_val:
+                self._queued_arena_lights.discard(payload)
+                continue
+            if kind == "sky_pano" and payload == env_val:
+                self._queued_sky_panos.discard(env_val)
+                continue
+            if kind == "arena_tex" and payload in unload_tex_keys:
+                continue
+            kept_tasks.append((kind, payload))
+        self._gpu_tasks = kept_tasks
+
+    def pop_showcase_clips_cpu(self, pk: str):
+        if pk in self._showcase_pending:
+            return self._showcase_pending.pop(pk)
+        if pk in self._showcase_futures:
+            _, entries = self._showcase_futures.pop(pk).result()
+            return entries
+        return None
 
     def pop_clips_cpu(self):
         if self._clips_consumed:
@@ -187,6 +286,28 @@ class CombatPreloader:
             if not self._clips_consumed:
                 self._clips_pending = fut.result()
                 self._gpu_tasks.appendleft(("clips", None))
+
+        for pk in list(self._showcase_futures):
+            fut = self._showcase_futures[pk]
+            if not fut.done():
+                continue
+            del self._showcase_futures[pk]
+            _, entries = fut.result()
+            ca.install_showcase_clips(pk, entries)
+
+        if self._discard_arena_futures:
+            still_running: list[Future] = []
+            for fut in self._discard_arena_futures:
+                if fut.done():
+                    if not fut.cancelled():
+                        d = fut.result()
+                        if d:
+                            for _, img in d["decoded_images"]:
+                                C.UnloadImage(img)
+                            d["decoded_images"].clear()
+                else:
+                    still_running.append(fut)
+            self._discard_arena_futures = still_running
 
         for pk in list(self._char_futures):
             fut = self._char_futures[pk]
@@ -279,18 +400,22 @@ class CombatPreloader:
                 if img is not None:
                     upload_arena_texture(app.assets, payload, img)
             elif kind == "arena_model":
+                self._queued_arena_models.discard(payload)
                 cpu_data = self._arena_cpu.pop(payload, None)
                 if cpu_data is not None:
                     finalize_arena_model(app.assets, cpu_data)
             elif kind == "sky_pano":
+                self._queued_sky_panos.discard(payload)
                 app.assets.get_sky_pano(payload)
             elif kind == "backdrop":
+                self._queued_backdrops.discard(payload)
                 from ..battle.backdrop_world import load_backdrop_bundle
                 from ..game.arena import Arena
                 slug, env_val = payload if isinstance(payload, tuple) else (payload, None)
                 ar = Arena.BATTLE_SCARRED_LAND if slug == "scarred_land" else Arena(slug)
                 load_backdrop_bundle(app.assets, ar, env=env_val)
             elif kind == "arena_lights":
+                self._queued_arena_lights.discard(payload)
                 from ..battle.backdrop_world import load_arena_lights_model
                 from ..game.arena import Arena
                 slug, env_val = payload
@@ -302,9 +427,12 @@ class CombatPreloader:
             not self._gpu_tasks
             and self._clips_future is None
             and self._clips_pending is None
+            and not self._showcase_futures
+            and not self._showcase_pending
             and not self._char_futures
             and not self._char_png_futures
             and not self._arena_futures
+            and not self._discard_arena_futures
             and not self._char_cpu
             and not self._arena_cpu
         ):
@@ -318,7 +446,9 @@ class CombatPreloader:
             self._peak_work = rem
         tgt = 1.0 if self._done else max(0.05, min(0.99, 1.0 - rem / max(1, self._peak_work)))
         self.progress = damp(self.progress, tgt, 10.0, dt)
-        if not self._done:
+        if not self._show_hud:
+            self.alpha = max(0.0, self.alpha - dt / 0.20)
+        elif not self._done:
             self._hold_done = 0.25
             self.alpha = min(1.0, self.alpha + dt / 0.16)
         elif self._hold_done > 0.0:
@@ -379,6 +509,18 @@ class CombatPreloader:
                     if cnt > 0:
                         C.UnloadModelAnimations(arr, cnt)
         self._clips_future = None
+        for entries in self._showcase_pending.values():
+            for _nm, arr, cnt, _meta in entries:
+                if cnt > 0:
+                    C.UnloadModelAnimations(arr, cnt)
+        self._showcase_pending.clear()
+        for fut in self._showcase_futures.values():
+            if fut.done() and not fut.cancelled():
+                _, entries = fut.result()
+                for _nm, arr, cnt, _meta in entries:
+                    if cnt > 0:
+                        C.UnloadModelAnimations(arr, cnt)
+        self._showcase_futures.clear()
         for fut in self._char_png_futures.values():
             if fut.done() and not fut.cancelled():
                 _, img = fut.result()
@@ -387,7 +529,7 @@ class CombatPreloader:
         for img in self._char_png_imgs.values():
             C.UnloadImage(img)
         self._char_png_imgs.clear()
-        for fut in self._arena_futures.values():
+        for fut in list(self._arena_futures.values()) + self._discard_arena_futures:
             if fut.done() and not fut.cancelled():
                 d = fut.result()
                 if d:
@@ -395,6 +537,7 @@ class CombatPreloader:
                         C.UnloadImage(img)
                     d["decoded_images"].clear()
         self._arena_futures.clear()
+        self._discard_arena_futures.clear()
         for d in self._arena_cpu.values():
             for _, img in d["decoded_images"]:
                 C.UnloadImage(img)
@@ -426,6 +569,7 @@ class App:
         audio.install()                                 # (31) one sound bank for menu, board and duel
 
         self.profile = Profile.load()
+        self.inputs = InputBindings.from_profile(self.profile)
         self.fonts = load_fonts()
         self.assets = RenderAssets(self.fonts, deferred=True)   # built by the boot screen (CLAUDE.md 11.5)
         self.assets.ray_tracing = self.profile.ray_tracing
@@ -450,6 +594,7 @@ class App:
             self.hdr_ctrl.apply(True, hwnd=self._window_handle())
         self.show_fps = False
         self.quit_requested = False
+        self._windowed_size: Optional[tuple[int, int]] = None
         self._post_rt = None
         self._post_size = (0, 0)
         self._post_hdr_rt = None
@@ -463,6 +608,11 @@ class App:
         self._bloom_size = (0, 0)
         self.cinematic_mood = None
         self.cinematic_letterbox = 0.0
+        self.cinematic_hit_pulse = 0.0
+        self.cinematic_hit_pulse_color = (0.45, 0.96, 1.0)
+        self.cinematic_ssao_scale = 1.0
+        self.cinematic_fog_scale = 1.0
+        self.cinematic_aero_sheen = 0.42
         self._rt_half = None
         self._rt_half_size = (0, 0)
         self._ui_rt = None
@@ -534,19 +684,34 @@ class App:
         self.profile.save()
         self.queue_env_preload(self.env)
 
+    def _prune_unused_targets(self) -> None:
+        if not (self.ray_tracing and self.rt_half_res) and self._rt_half is not None:
+            rl.unload_render_texture(self._rt_half)
+            self._rt_half = None
+            self._rt_half_size = (0, 0)
+        if not (self.ray_tracing and not self.rt_half_res) and self._hdr_lit_rt is not None:
+            unload_hdr_color_target(self._hdr_lit_rt)
+            self._hdr_lit_rt = None
+        if (not self.fxaa and not self.ray_tracing
+                and self.quality_preset.render_scale >= 0.999 and self._post_rt is not None):
+            unload_post_target(self._post_rt)
+            self._post_rt = None
+            self._post_size = (0, 0)
+
     def set_fxaa(self, enabled: bool) -> None:
         self.fxaa = bool(enabled)
         self.profile.fxaa = self.fxaa
+        self._prune_unused_targets()
         self.profile.save()
 
     def set_ray_tracing(self, enabled: bool) -> None:
         self.ray_tracing = bool(enabled)
         self.profile.ray_tracing = self.ray_tracing
         self.assets.set_ray_tracing(self.ray_tracing)
+        self._prune_unused_targets()
         self.profile.save()
 
     def _window_handle(self):
-        import sys
         if sys.platform != "win32":
             return None
         try:
@@ -557,7 +722,7 @@ class App:
     def set_hdr(self, enabled: bool) -> None:
         self.hdr = bool(enabled)
         self.profile.hdr = self.hdr
-        self.assets.hdr_mode = self.hdr
+        self.assets.set_hdr_mode(self.hdr)
         self.profile.save()
         self.hdr_ctrl.apply(self.hdr, hwnd=self._window_handle())
 
@@ -577,20 +742,14 @@ class App:
             self.profile.rt_half_res = self.rt_half_res
             self.profile.fxaa = self.fxaa
             self.assets.set_ray_tracing(self.ray_tracing)
-            if not self.rt_half_res and self._rt_half is not None:
-                rl.unload_render_texture(self._rt_half)
-                self._rt_half = None
-                self._rt_half_size = (0, 0)
+        self._prune_unused_targets()
         self.profile.save()
 
     def set_rt_half_res(self, enabled: bool) -> None:
         """Half-res (True) or full-res (False) RT; only takes effect while global illumination is on."""
         self.rt_half_res = bool(enabled)
         self.profile.rt_half_res = self.rt_half_res
-        if not self.rt_half_res and self._rt_half is not None:
-            rl.unload_render_texture(self._rt_half)    # free the half-res buffer when it is no longer used
-            self._rt_half = None
-            self._rt_half_size = (0, 0)
+        self._prune_unused_targets()
         self.profile.save()
 
     @property
@@ -614,13 +773,6 @@ class App:
         self.profile.save()
 
     @property
-    def preferred_side(self):
-        return self.default_side
-
-    def set_preferred_side(self, side) -> None:
-        self.set_default_side(side)
-
-    @property
     def default_piece_style(self) -> str:
         return "icon" if self.profile.default_piece_style == "icon" else "text"
 
@@ -633,15 +785,45 @@ class App:
     def reset_piece_style_to_default(self) -> None:
         self.assets.set_piece_style(self.default_piece_style)
 
+    def set_mouse_speed(self, speed: int | float, *, save: bool = True) -> int:
+        val = self.inputs.set_mouse_speed(speed)
+        self.profile.mouse_speed = val
+        if save:
+            self.profile.save()
+        return val
+
+    def reset_mouse_speed(self) -> int:
+        val = self.inputs.reset_mouse_speed()
+        self.profile.mouse_speed = val
+        self.profile.save()
+        return val
+
+    def set_keybind(self, action_id: str, code: Optional[str]):
+        conflicts = self.inputs.set_bind(action_id, code)
+        self.profile.keybinds = self.inputs.to_profile_dict()
+        self.profile.save()
+        return conflicts
+
+    def unset_keybind(self, action_id: str) -> None:
+        self.inputs.unset_bind(action_id)
+        self.profile.keybinds = self.inputs.to_profile_dict()
+        self.profile.save()
+
+    def reset_keybind(self, action_id: str):
+        conflicts = self.inputs.reset_bind(action_id)
+        self.profile.keybinds = self.inputs.to_profile_dict()
+        self.profile.save()
+        return conflicts
+
     def start_background_preload(self) -> None:
         if self.preloader is None:
             self.preloader = CombatPreloader(self)
         self.preloader.start()
 
-    def queue_env_preload(self, env) -> None:
+    def queue_env_preload(self, env, priority_slug: str | None = None, silent: bool = False) -> None:
         if self.preloader is not None:
             val = env.value if hasattr(env, "value") else str(env)
-            self.preloader.queue_env(val)
+            self.preloader.queue_env(val, priority_slug=priority_slug, silent=silent)
 
     def shutdown_preload(self) -> None:
         if self.preloader is not None:
@@ -687,7 +869,10 @@ class App:
         return self._ui_rt
 
     def _post_target(self):
-        w, h = rl.get_screen_width(), rl.get_screen_height()
+        sw, sh = rl.get_screen_width(), rl.get_screen_height()
+        scale = self.quality_preset.render_scale
+        w = max(320, int(round(sw * scale)))
+        h = max(180, int(round(sh * scale)))
         if self._post_rt is None or self._post_size != (w, h):
             if self._post_rt is not None:
                 unload_post_target(self._post_rt)
@@ -773,7 +958,7 @@ class App:
             sh.set_vec("u_viewPos", self.assets.cam_view_pos)
             sh.set_vec("u_lightPos", self.assets.light.pos)
             sh.set_int("u_rayTracing", 1)
-            sh.set_int("u_fxaa", 1 if (full_rt and preset.tier >= 3 and self.fxaa) else 0)
+            sh.set_int("u_fxaa", 0)
             sh.set_int("u_rtFull", 1 if full_rt else 0)
             sh.set_int("u_quality", preset.tier)
             if half_rt:
@@ -890,26 +1075,43 @@ class App:
         cpost.set_float("u_vignetteStrength", mood.vignette_strength)
         cpost.set_float("u_letterbox", self.cinematic_letterbox)
         cpost.set_int("u_hdrMode", 1 if self.hdr else 0)
-        fxaa_already_ran = full_rt and preset.tier >= 3 and self.fxaa
-        cpost.set_int("u_fxaa", 1 if (self.fxaa and not fxaa_already_ran) else 0)
+        cpost.set_int("u_fxaa", 1 if self.fxaa else 0)
         cpost.set_int("u_useRtHalf", 1 if (rt_half is not None) else 0)
         cpost.set_int("u_quality", preset.tier)
-        dream_blur = float(getattr(mood, "dream_blur", 0.0))
-        lens_flare = float(getattr(mood, "lens_flare", 0.95))
+        fx_scale = 0.0 if preset.tier <= 0 else (0.65 if preset.tier == 1 else 1.0)
+        dream_blur = float(getattr(mood, "dream_blur", 0.0)) * fx_scale
+        lens_flare = float(getattr(mood, "lens_flare", 0.95)) * (1.0 if preset.tier >= 2 else (0.65 if preset.tier == 1 else 0.0))
         cpost.set_float("u_dreamBlur", dream_blur)
         cpost.set_float("u_lensFlare", lens_flare)
         cpost.set_vec("u_sunScreenUV", sun_uv)
         cpost.set_float("u_sunVisible", sun_vis)
         cpost.set_vec("u_sunColor", mood.sun_color)
-        cpost.set_float("u_rainLens", float(getattr(mood, "rain_lens", 0.0)))
+        cpost.set_float("u_rainLens", float(getattr(mood, "rain_lens", 0.0)) * fx_scale)
         cpost.set_float("u_time", self.time)
+        cpost.set_mat("u_invVP", self.assets.cam_inv_vp)
+        cpost.set_vec("u_viewPos", self.assets.cam_view_pos)
+        cpost.set_vec("u_sunDir", mood.sun_dir)
+        fog_scale = float(getattr(self, "cinematic_fog_scale", 1.0))
+        cpost.set_vec("u_heightFogColor", mood.fog_color)
+        cpost.set_vec("u_heightFogSunColor", mood.fog_sun_color)
+        cpost.set_vec("u_heightFogParams", (
+            float(mood.fog_density) * fog_scale,
+            float(mood.fog_height_falloff),
+            float(mood.fog_base_y),
+            float(getattr(mood, "post_fog_max", 0.36)) * min(1.2, fog_scale),
+        ))
+        ssao_base = 0.0 if preset.tier <= 0 else (0.28 if preset.tier == 1 else (0.38 if preset.tier == 2 else 0.48))
+        cpost.set_float("u_ssaoStrength", ssao_base * float(getattr(self, "cinematic_ssao_scale", 1.0)))
+        cpost.set_float("u_aeroSheen", float(getattr(mood, "aero_sheen", getattr(self, "cinematic_aero_sheen", 0.42))))
+        cpost.set_float("u_hitPulse", float(getattr(self, "cinematic_hit_pulse", 0.0)))
+        cpost.set_vec("u_hitPulseColor", getattr(self, "cinematic_hit_pulse_color", (0.45, 0.96, 1.0)))
         if rt_half is not None:
             cpost.set_vec("u_halfRes", (float(rt_half.texture.width), float(rt_half.texture.height)))
             rl.rl_active_texture_slot(RT_HALF_SLOT)
             rl.rl_enable_texture(rt_half.texture.id)
-        if rt_half is not None or dream_blur > 0.005 or lens_flare > 0.005:
-            rl.rl_active_texture_slot(DEPTH_SLOT)
-            rl.rl_enable_texture(rt.depth.id)
+        # Depth texture is always needed for unified height fog, SSAO, half-RT bilateral upsample, DoF & sun flare occlusion
+        rl.rl_active_texture_slot(DEPTH_SLOT)
+        rl.rl_enable_texture(rt.depth.id)
         rl.rl_active_texture_slot(BLOOM_SLOT)
         rl.rl_enable_texture(bloom_a.texture.id)
         rl.rl_active_texture_slot(ANAM_SLOT)
@@ -937,35 +1139,73 @@ class App:
         return self._rt_half
 
     def check_escape(self) -> bool:
-        """Rising-edge ESC detection combining pressed, queued, and key-down edge."""
+        """Rising-edge ESC detection combining IsKeyPressed, IsKeyDown edge, and key queue.
+
+        Always drains Raylib's keyPressedQueue each frame so an ESC press already caught
+        by IsKeyPressed/IsKeyDown never lingers in the queue and double-fires after release.
+        """
         esc_down = rl.is_key_down(rl.KEY_ESCAPE)
         pressed = rl.is_key_pressed(rl.KEY_ESCAPE) or (esc_down and not self._esc_prev)
-        if not pressed and not self._esc_prev:
+        queued_esc = False
+        k = rl.get_key_pressed()
+        while k != 0:
+            if k == rl.KEY_ESCAPE:
+                queued_esc = True
             k = rl.get_key_pressed()
-            while k != 0:
-                if k == rl.KEY_ESCAPE:
-                    pressed = True
-                    break
-                k = rl.get_key_pressed()
+        if queued_esc and not self._esc_prev:
+            pressed = True
         self._esc_prev = esc_down
         return pressed
 
+    def is_fullscreen(self) -> bool:
+        """Return True when the window is in either native fullscreen or borderless fullscreen."""
+        return bool(rl.is_window_fullscreen() or rl.is_window_state(rl.FLAG_BORDERLESS_WINDOWED_MODE))
+
+    def toggle_fullscreen(self) -> None:
+        """Toggle fullscreen cleanly across Wayland/X11/Windows without right/bottom black bars."""
+        if sys.platform.startswith("linux"):
+            if rl.is_window_state(rl.FLAG_BORDERLESS_WINDOWED_MODE):
+                rl.toggle_borderless_windowed()
+            elif rl.is_window_fullscreen():
+                rl.toggle_fullscreen()
+                if self._windowed_size is not None:
+                    rl.set_window_size(self._windowed_size[0], self._windowed_size[1])
+            else:
+                sw, sh = rl.get_screen_width(), rl.get_screen_height()
+                if sw >= 320 and sh >= 200:
+                    self._windowed_size = (sw, sh)
+                mon = rl.get_current_monitor()
+                mw, mh = rl.get_monitor_width(mon), rl.get_monitor_height(mon)
+                # Resize Raylib's screen dimensions to the monitor's native mode BEFORE ToggleFullscreen
+                # so GLFW/Wayland (Sway, Hyprland, GNOME) requests a full-resolution surface instead of
+                # pinning the old windowed dimensions into the top-left corner with black bars.
+                if mw > 0 and mh > 0:
+                    rl.set_window_size(mw, mh)
+                rl.toggle_fullscreen()
+        else:
+            rl.toggle_borderless_windowed()
+
     def frame(self, dt: float) -> None:
         self.time += dt
-        if rl.is_key_pressed(rl.KEY_F2):
-            self.set_fxaa(not self.fxaa)
-        if rl.is_key_pressed(rl.KEY_F3):
-            self.show_fps = not self.show_fps
-        if rl.is_key_pressed(rl.KEY_F4):
-            self.set_ray_tracing(not self.ray_tracing)
-        if rl.is_key_pressed(rl.KEY_F5):
-            self.set_hdr(not self.hdr)
-        if rl.is_key_pressed(rl.KEY_F11):
-            rl.toggle_borderless_windowed()
-        if self.check_escape():
+        cur_scene = self.scenes.current
+        capturing = cur_scene is not None and cur_scene.is_capturing_input()
+        if not capturing:
+            if self.inputs.is_pressed("sys_fxaa"):
+                self.set_fxaa(not self.fxaa)
+            if self.inputs.is_pressed("sys_fps"):
+                self.show_fps = not self.show_fps
+            if self.inputs.is_pressed("sys_ray_tracing"):
+                self.set_ray_tracing(not self.ray_tracing)
+            if self.inputs.is_pressed("sys_hdr"):
+                self.set_hdr(not self.hdr)
+            if self.inputs.is_pressed("sys_fullscreen"):
+                self.toggle_fullscreen()
+        if self.check_escape() and not self.scenes.transitioning:
             scene = self.scenes.current
             if scene is not None:
                 scene.handle_escape()
+        if self.cinematic_hit_pulse > 0.0:
+            self.cinematic_hit_pulse = max(0.0, self.cinematic_hit_pulse - dt * 3.8)
         self.scenes.update(dt)
         scene = self.scenes.current
         from ..render.rain_audio import rain_audio
@@ -981,58 +1221,76 @@ class App:
             scene.prepare_world()
             if self.cinematic_mood is not None and self.assets.ready and getattr(self.assets, "cinematic_post", None) is not None and self.assets.cinematic_post.valid:
                 self._draw_cinematic_world(scene)
-            elif (self.fxaa or self.ray_tracing) and self.assets.ready:
+            elif (self.fxaa or self.ray_tracing or self.quality_preset.render_scale < 0.999) and self.assets.ready:
+                sw, sh_scr = rl.get_screen_width(), rl.get_screen_height()
                 rt = self._post_target()
                 rl.begin_texture_mode(rt[0])
                 rl.clear_background(rl.Color(*config.VOID_BG))
                 scene.draw_world()
                 rl.end_texture_mode()
                 w, h = rt.texture.width, rt.texture.height
-                sh = self.assets.raytrace
-                sh.set_vec("u_resolution", (float(w), float(h)))
-                sh.set_mat("u_vp", self.assets.cam_vp)
-                sh.set_mat("u_invVP", self.assets.cam_inv_vp)
-                sh.set_vec("u_viewPos", self.assets.cam_view_pos)
-                sh.set_vec("u_lightPos", self.assets.light.pos)
-                sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
-                sh.set_int("u_fxaa", 1 if self.fxaa else 0)
-                sh.set_int("u_quality", self.quality_preset.tier)
-                half_rt = self.ray_tracing and self.rt_half_res
-                sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
-                if half_rt:
-                    rt_half = self._rt_half_target(w, h)
-                    hw, hh = rt_half.texture.width, rt_half.texture.height
-                    sh.set_vec("u_halfRes", (float(hw), float(hh)))
-                    sh.set_int("u_pass", 1)
-                    rl.begin_texture_mode(rt_half)
-                    rl.clear_background(rl.Color(0, 0, 0, 255))
+                if self.fxaa or self.ray_tracing:
+                    sh = self.assets.raytrace
+                    sh.set_vec("u_resolution", (float(w), float(h)))
+                    sh.set_mat("u_vp", self.assets.cam_vp)
+                    sh.set_mat("u_invVP", self.assets.cam_inv_vp)
+                    sh.set_vec("u_viewPos", self.assets.cam_view_pos)
+                    sh.set_vec("u_lightPos", self.assets.light.pos)
+                    sh.set_int("u_rayTracing", 1 if self.ray_tracing else 0)
+                    sh.set_int("u_fxaa", 1 if self.fxaa else 0)
+                    sh.set_int("u_quality", self.quality_preset.tier)
+                    half_rt = self.ray_tracing and self.rt_half_res
+                    sh.set_int("u_rtFull", 1 if (self.ray_tracing and not self.rt_half_res) else 0)
+                    if half_rt:
+                        rt_half = self._rt_half_target(w, h)
+                        hw, hh = rt_half.texture.width, rt_half.texture.height
+                        sh.set_vec("u_halfRes", (float(hw), float(hh)))
+                        sh.set_int("u_pass", 1)
+                        rl.begin_texture_mode(rt_half)
+                        rl.clear_background(rl.Color(0, 0, 0, 255))
+                        rl.rl_active_texture_slot(DEPTH_SLOT)
+                        rl.rl_enable_texture(rt.depth.id)
+                        rl.rl_active_texture_slot(0)
+                        C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
+                        rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+                        rl.begin_shader_mode(sh.shader)
+                        rl.draw_texture_pro(
+                            rt.texture,
+                            rl.Rectangle(0, 0, float(w), -float(h)),
+                            rl.Rectangle(0, 0, float(hw), float(hh)),
+                            rl.Vector2(0, 0),
+                            0.0,
+                            rl.WHITE,
+                        )
+                        rl.end_shader_mode()
+                        rl.end_blend_mode()
+                        rl.end_texture_mode()
+                        rl.rl_active_texture_slot(RT_HALF_SLOT)
+                        rl.rl_enable_texture(rt_half.texture.id)
+                    # u_pass 2 = composite half-res RT over the full-res scene; 0 = single-pass full-res RT
+                    sh.set_int("u_pass", 2 if half_rt else 0)
                     rl.rl_active_texture_slot(DEPTH_SLOT)
                     rl.rl_enable_texture(rt.depth.id)
                     rl.rl_active_texture_slot(0)
-                    C.rlSetBlendFactorsSeparate(GL_ONE, 0, GL_ONE, 0, GL_FUNC_ADD, GL_FUNC_ADD)
-                    rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
                     rl.begin_shader_mode(sh.shader)
                     rl.draw_texture_pro(
                         rt.texture,
                         rl.Rectangle(0, 0, float(w), -float(h)),
-                        rl.Rectangle(0, 0, float(hw), float(hh)),
+                        rl.Rectangle(0, 0, float(sw), float(sh_scr)),
                         rl.Vector2(0, 0),
                         0.0,
                         rl.WHITE,
                     )
                     rl.end_shader_mode()
-                    rl.end_blend_mode()
-                    rl.end_texture_mode()
-                    rl.rl_active_texture_slot(RT_HALF_SLOT)
-                    rl.rl_enable_texture(rt_half.texture.id)
-                # u_pass 2 = composite half-res RT over the full-res scene; 0 = single-pass full-res RT
-                sh.set_int("u_pass", 2 if half_rt else 0)
-                rl.rl_active_texture_slot(DEPTH_SLOT)
-                rl.rl_enable_texture(rt.depth.id)
-                rl.rl_active_texture_slot(0)
-                rl.begin_shader_mode(sh.shader)
-                rl.draw_texture_rec(rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0), rl.WHITE)
-                rl.end_shader_mode()
+                else:
+                    rl.draw_texture_pro(
+                        rt.texture,
+                        rl.Rectangle(0, 0, float(w), -float(h)),
+                        rl.Rectangle(0, 0, float(sw), float(sh_scr)),
+                        rl.Vector2(0, 0),
+                        0.0,
+                        rl.WHITE,
+                    )
             else:
                 scene.draw_world()
 

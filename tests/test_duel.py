@@ -409,6 +409,7 @@ class BarrierHoloBandTests(unittest.TestCase):
             TOP_BAND_LO_FROM_TOP,
             WARNING_CJK,
             WARNING_EN,
+            WARNING_SEP,
             _perimeter_arc_lengths,
             default_barrier_profile,
         )
@@ -416,7 +417,8 @@ class BarrierHoloBandTests(unittest.TestCase):
 
         # Warning glyphs are present in CJK fallback & barrier set.
         self.assertEqual(WARNING_EN, "DO NOT PASS")
-        self.assertEqual(WARNING_CJK, "禁止超越")
+        self.assertEqual(WARNING_CJK, "立入禁止")
+        self.assertEqual(WARNING_SEP, ">>>>")
         for ch in BARRIER_CJK:
             self.assertIn(ch, CJK_EXTRA)
 
@@ -841,7 +843,7 @@ class DuelNetcodeTests(unittest.TestCase):
                 pos=(i * 0.1, 0.0, 0.0), vel=(6.0, 0.0, 0.0),
                 yaw=math.pi - 0.05 if i < 5 else -math.pi + 0.05,
                 state=State.RUN, state_time=ts, clip_time=ts,
-                hover=0.0, hitstop=0.0, stun=0.0, flash=0.0, aim=None,
+                hitstop=0.0, stun=0.0, flash=0.0, aim=None,
                 suspend_t=0.0,
             )
             # Inject alternating +/- 6 ms jitter to verify adaptive delay widens cleanly.
@@ -861,7 +863,7 @@ class DuelNetcodeTests(unittest.TestCase):
         buf2 = SnapshotBuffer()
         buf2.push(0.0, dict(pos=(ARENA_HALF - 0.1, 2.0, 0.0), vel=(10.0, 4.0, 0.0), yaw=0.0,
                             state=State.AIRBORNE, state_time=0.1, clip_time=0.1,
-                            hover=0.0, hitstop=0.0, stun=0.0, flash=0.0, aim=None, suspend_t=0.0), 0.0)
+                            hitstop=0.0, stun=0.0, flash=0.0, aim=None, suspend_t=0.0), 0.0)
         # Advance far past latest_ts -> capped at MAX_EXTRAP_SEC, clamped inside ARENA_HALF, pulled by gravity.
         out = buf2.sample(0.5)
         self.assertLessEqual(out["pos"][0], ARENA_HALF)
@@ -1124,3 +1126,275 @@ class BattleHUDIntroTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KitSoundTimingTests(unittest.TestCase):
+    """Dragon whip-sword: lash once as the blade starts to shoot out, reel-in once as it
+    starts the slow retract (driven by rig.extend, so puppets sound the same)."""
+
+    def test_dragon_lash_then_retract_once_each(self):
+        from types import SimpleNamespace
+
+        from xianqi.combat.engine import CombatEngine
+        from xianqi.combat.fighter import State
+
+        played = []
+        eng = SimpleNamespace(_blade={}, _sfx=lambda name, f, *a, **k: played.append(name))
+        rig = SimpleNamespace(extend=0.0)
+        f = SimpleNamespace(rig=rig, state=State.ATTACK)
+        # shoot out fast over the wind-up, hold, then reel in at 1.3 /s (60 fps)
+        ext = [0.0] * 3 + [min(1.0, 0.18 * i) for i in range(1, 8)] + [1.0] * 27
+        x = 1.0
+        while x > 0.0:
+            x = max(0.0, x - 1.3 / 60)
+            ext.append(x)
+        for e in ext + [0.0] * 5:
+            rig.extend = e
+            CombatEngine._dragon_audio(eng, f, 1)
+        self.assertEqual(played, ["dragon_lash", "dragon_retract"])
+
+    def test_new_swing_dip_is_not_a_retract(self):
+        from types import SimpleNamespace
+
+        from xianqi.combat.engine import CombatEngine
+        from xianqi.combat.fighter import State
+
+        played = []
+        eng = SimpleNamespace(_blade={}, _sfx=lambda name, f, *a, **k: played.append(name))
+        rig = SimpleNamespace(extend=1.0)
+        f = SimpleNamespace(rig=rig, state=State.ATTACK)
+        CombatEngine._dragon_audio(eng, f, 1)
+        # a new swing snaps the blade back fast (14 /s), then it shoots out again
+        for e in (0.77, 0.54, 0.31, 0.08, 0.0, 0.2, 0.6, 1.0):
+            rig.extend = e
+            CombatEngine._dragon_audio(eng, f, 1)
+        self.assertEqual(played, ["dragon_lash"])
+
+
+class CheckZoomTests(unittest.TestCase):
+    def test_check_zooms_to_one_framing_and_never_stacks(self):
+        from types import SimpleNamespace
+
+        from xianqi.render.world import OrbitCamera
+        from xianqi.scenes.game import BOARD_CAM_DIST, CHECK_CAM_DIST, CHECK_CAM_PITCH, GameScene
+
+        cam = OrbitCamera()
+        cam.goal_dist, cam.goal_pitch, cam.shake = BOARD_CAM_DIST, 1.05, 0.0
+        scene = SimpleNamespace(camera=cam)
+        GameScene._trigger_camera_drama(scene, 0.85)
+        self.assertAlmostEqual(cam.goal_dist, CHECK_CAM_DIST)
+        self.assertAlmostEqual(cam.goal_pitch, CHECK_CAM_PITCH)
+        shake = cam.shake
+        self.assertGreater(shake, 0.0)
+        GameScene._trigger_camera_drama(scene, 0.95)          # a second check: nothing happens
+        self.assertAlmostEqual(cam.goal_dist, CHECK_CAM_DIST)
+        self.assertEqual(cam.shake, shake)
+
+
+class HipPlateLegCollisionTests(unittest.TestCase):
+    """Hip / skirt plates treat the wearer's own legs as solid: a plate edge pushed into a leg
+    capsule swings about its hinge onto the leg's surface instead of passing through."""
+
+    def test_capsule_push(self):
+        from xianqi.render.characters import CharacterRig
+        hit = CharacterRig._capsule_push((0.05, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0), 0.1, 0.1)
+        self.assertIsNotNone(hit)
+        self.assertAlmostEqual(hit[0], 0.05, places=5)
+        self.assertAlmostEqual(hit[1][0], 0.1, places=5)
+        self.assertIsNone(CharacterRig._capsule_push((0.2, 0.0, 0.0), (0, 1, 0), (0, -1, 0), 0.1, 0.1))
+
+    def test_plate_swings_out_of_the_leg_and_stops(self):
+        from types import SimpleNamespace
+
+        from raylib import rl as C
+
+        from xianqi.combat.mathx import xform_point
+        from xianqi.render.characters import CharacterRig
+        rig = SimpleNamespace(_capsule_push=CharacterRig._capsule_push)
+        piv = (0.0, 1.0, 0.25)                           # the plate's hinge, in front of the leg
+        probes = [(0.0, 0.5, 0.05)]                      # its lower edge, pushed into the leg
+        caps = [((0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 0.10, 0.10)]
+        st = [0.0, 3.0, 0.0, 2.0, 0.0, 1.0]
+        out = CharacterRig._collide_with_legs(rig, C.MatrixIdentity(), piv, probes, caps, st)
+        p = xform_point(out, probes[0])
+        self.assertGreaterEqual((p[0] ** 2 + p[2] ** 2) ** 0.5, 0.099)      # on or outside the leg
+        self.assertEqual((st[1], st[3], st[5]), (0.0, 0.0, 0.0))            # its spring stopped
+
+
+class AAACombatOverhaulTests(unittest.TestCase):
+    """Tests for blocking removal, simultaneous Perfect Parry / Deflect, camera choreography,
+    post-FX height fog + SSAO uniforms, K.O. slow-mo, and new dynamic audio recipes."""
+
+    def test_blocking_removed_from_hud_state_and_fighter(self):
+        from xianqi.battle.data import stats
+        from xianqi.battle.state import default_abilities
+        from xianqi.combat.fighter import Intent, State
+        from xianqi.game.pieces import Kind
+
+        slots = default_abilities()
+        labels = [s.label for s in slots]
+        self.assertEqual(labels, ["BASIC", "SPECIAL", "DASH"])
+        self.assertNotIn("BLOCK", labels)
+        self.assertFalse(hasattr(State, "BLOCK"))
+        self.assertFalse(hasattr(Intent(), "block"))
+        self.assertFalse(hasattr(stats(Kind.SOLDIER), "block_reduction"))
+
+    def test_simultaneous_attack_triggers_mutual_perfect_parry(self):
+        import math
+
+        from xianqi.combat.fighter import Intent
+        from xianqi.game.pieces import Kind, Side
+
+        sim = _make_headless_sim(Side.RED, True, red_kind=Kind.SOLDIER, black_kind=Kind.ADVISOR)
+        a, b = sim.fighters[Side.RED], sim.fighters[Side.BLACK]
+        a.position, b.position = (-0.75, 0.0, 0.0), (0.75, 0.0, 0.0)
+        a.yaw, b.yaw = math.pi / 2, -math.pi / 2
+        hp_a0, hp_b0 = sim.state.fighters[Side.RED].hp, sim.state.fighters[Side.BLACK].hp
+
+        # Both start attacking on the exact same tick -> Mutual Perfect Parry!
+        sim.step(1 / 60, {Side.RED: Intent(light=True), Side.BLACK: Intent(light=True)})
+        for _ in range(30):
+            sim.step(1 / 60, {})
+            if sim.engine.clash_count > 0:
+                break
+
+        self.assertEqual(sim.engine.clash_count, 1)
+        self.assertEqual(sim.engine.last_parry_winner, -1)
+        self.assertEqual(sim.state.fighters[Side.RED].hp, hp_a0)
+        self.assertEqual(sim.state.fighters[Side.BLACK].hp, hp_b0)
+        self.assertGreater(a.counter_buff_t, 0.0)
+        self.assertGreater(b.counter_buff_t, 0.0)
+        self.assertTrue(any(ev.get("kind") == "parry" for ev in sim.engine.combat_events))
+
+    def test_reactive_simultaneous_attack_awards_perfect_deflect_and_counter_bonus(self):
+        import math
+
+        from xianqi.combat.engine import PARRY_COUNTER_BONUS
+        from xianqi.combat.fighter import Intent, State
+        from xianqi.game.pieces import Kind, Side
+
+        sim = _make_headless_sim(Side.RED, True, red_kind=Kind.SOLDIER, black_kind=Kind.SOLDIER)
+        a, b = sim.fighters[Side.RED], sim.fighters[Side.BLACK]
+        a.position, b.position = (-0.75, 0.0, 0.0), (0.75, 0.0, 0.0)
+        a.yaw, b.yaw = math.pi / 2, -math.pi / 2
+
+        # RED attacks first; BLACK reacts 75 ms later (inside 140 ms window, outside 45 ms mutual window)
+        sim.step(1 / 60, {Side.RED: Intent(light=True)})
+        for _ in range(4):
+            sim.step(1 / 60, {})
+        sim.step(1 / 60, {Side.BLACK: Intent(light=True)})
+        for _ in range(30):
+            sim.step(1 / 60, {})
+            if sim.engine.clash_count > 0:
+                break
+
+        self.assertEqual(sim.engine.clash_count, 1)
+        self.assertEqual(sim.engine.last_parry_winner, int(Side.BLACK))
+        self.assertGreater(b.counter_buff_t, 0.0)
+        self.assertEqual(a.state, State.STUN)
+
+        # BLACK's counter hit consumes counter_buff_t and deals +25% bonus crit damage
+        sim.engine.combat_events.clear()
+        hp_before = sim.state.fighters[Side.RED].hp
+        sim.engine.damage(b, a, 20.0)
+        self.assertAlmostEqual(hp_before - sim.state.fighters[Side.RED].hp, 20.0 * PARRY_COUNTER_BONUS, places=3)
+        self.assertEqual(b.counter_buff_t, 0.0)
+        self.assertTrue(any(ev.get("kind") == "hit" and ev.get("crit") for ev in sim.engine.combat_events))
+
+    def test_camera_fov_punch_soft_lock_and_ko_orbit(self):
+        from xianqi.battle.camera import ThirdPersonCamera
+
+        cam = ThirdPersonCamera(yaw=0.0)
+        cam.kick_fov(-8.0, boom=-0.30, roll_deg=3.0, hold=0.08)
+        self.assertLess(cam.fov_kick, -2.0)
+        self.assertLess(cam._boom_kick, 0.0)
+        self.assertGreater(cam._roll_rad, 0.0)
+        for _ in range(4):
+            cam.update(1 / 60, (0.0, 0.0, 0.0), 1.0)
+        peak_fov = cam.fov_kick
+        self.assertLess(peak_fov, -5.0)
+        for _ in range(45):
+            cam.update(1 / 60, (0.0, 0.0, 0.0), 1.0)
+        self.assertGreater(cam.fov_kick, peak_fov)  # smoothly recovers back toward 0
+
+        cam.locked = True
+        cam.apply_soft_lock(0.2, (0.0, 0.0, 0.0), (4.0, 0.0, 0.0))
+        self.assertGreater(cam.yaw, 0.2)
+
+        cam.apply_ko_orbit(0.5, (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0))
+        self.assertLess(cam.cam.fovy, 58.0)
+
+    def test_ko_slowmo_curve_and_post_shader_uniforms_and_audio_recipes(self):
+        import os
+
+        from xianqi import config
+        from xianqi.battle.duel import DuelDriver
+        from xianqi.combat.audio import DuelSound
+        from xianqi.render.atmosphere import get_atmosphere, get_board_atmosphere
+        from xianqi.render.environment import Env
+
+        drv = DuelDriver(None)
+        drv._set_phase("result")
+        drv.phase_t = 0.02
+        self.assertAlmostEqual(drv.slow, 0.03)
+        drv.phase_t = 0.40
+        self.assertAlmostEqual(drv.slow, 0.16)
+        drv.phase_t = 2.50
+        self.assertAlmostEqual(drv.slow, 0.0)
+
+        with open(os.path.join(config.ASSET_DIR, "shaders", "cinematic_post.fs"), "r", encoding="utf-8") as fh:
+            src = fh.read()
+        for sym in ("u_invVP", "u_heightFogParams", "u_ssaoStrength", "u_hitPulse", "u_aeroSheen"):
+            self.assertIn(sym, src)
+
+        for env in (Env.SEA, Env.SKY, Env.LAVA):
+            m = get_atmosphere(env)
+            mb = get_board_atmosphere(env)
+            self.assertGreater(m.post_fog_max, 0.0)
+            self.assertGreater(m.aero_sheen, 0.0)
+            self.assertLess(mb.post_fog_max, m.post_fog_max)
+
+        for key in ("parry_chime", "telegraph", "telegraph_ult", "armor_hit",
+                    "step_wet", "step_rock", "step_marble", "heartbeat", "ko_boom"):
+            self.assertIn(key, DuelSound.RECIPES)
+
+    def test_burning_wood_embers_glb_no_duplicate_color_attr(self):
+        import json
+        import os
+        import struct
+
+        from xianqi import config
+
+        path = os.path.join(config.ASSET_DIR, "models", "vfx", "burning_wood_embers.glb")
+        with open(path, "rb") as fh:
+            magic, _ver, _length = struct.unpack("<4sII", fh.read(12))
+            self.assertEqual(magic, b"glTF")
+            jlen, jtype = struct.unpack("<I4s", fh.read(8))
+            self.assertEqual(jtype, b"JSON")
+            jdata = json.loads(fh.read(jlen).decode("utf-8"))
+        self.assertGreaterEqual(len(jdata.get("meshes", [])), 5)
+        for m in jdata["meshes"]:
+            for pr in m["primitives"]:
+                attrs = pr["attributes"]
+                self.assertIn("COLOR_0", attrs)
+                self.assertNotIn("COLOR_1", attrs)
+
+    def test_perf_optimizations_and_fullscreen_helper(self):
+        import os
+
+        from xianqi import config
+        from xianqi.core.app import App
+
+        self.assertTrue(callable(getattr(App, "toggle_fullscreen", None)))
+        self.assertTrue(callable(getattr(App, "is_fullscreen", None)))
+
+        with open(os.path.join(config.ASSET_DIR, "shaders", "cinematic_post.fs"), "r", encoding="utf-8") as fh:
+            post_src = fh.read()
+        self.assertIn("linEyeZ(", post_src)
+        self.assertIn("SSAO6", post_src)
+
+        with open(os.path.join(config.ASSET_DIR, "shaders", "raymarch_fireball.fs"), "r", encoding="utf-8") as fh:
+            fb_src = fh.read()
+        self.assertIn("Empty-space skip", fb_src)
+        self.assertIn("sphereHalf", fb_src)
+

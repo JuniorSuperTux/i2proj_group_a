@@ -12,7 +12,7 @@ silhouetted in dramatic backlight during combat and the duel intro.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..game.arena import Arena
 from ..render.environment import Env
@@ -74,6 +74,9 @@ class AtmospherePreset:
     lightning_az: float = -1.5708
     # Subtle peripheral camera-lens rainwater droplets (Sea combat arenas only; 0 = off)
     rain_lens: float = 0.0
+    # Unified screen-space thin height fog max opacity & dreamy Frutiger Aero sheen
+    post_fog_max: float = 0.34
+    aero_sheen: float = 0.42
 
 
 _BASE_BY_ENV: dict[Env, dict] = {
@@ -130,10 +133,12 @@ _BASE_BY_ENV: dict[Env, dict] = {
         sky_star_strength=0.68,
         fog_color=(0.09, 0.20, 0.32),
         fog_sun_color=(0.48, 0.84, 1.18),
-        fog_density=0.0044,
-        fog_height_falloff=0.088,
-        fog_base_y=0.2,
+        fog_density=0.0052,
+        fog_height_falloff=0.095,
+        fog_base_y=0.35,
         fog_max_opacity=0.80,
+        post_fog_max=0.36,
+        aero_sheen=0.52,
         bloom_threshold=1.02,
         bloom_intensity=0.38,
         anamorphic_tint=(0.48, 0.88, 1.22),
@@ -167,10 +172,12 @@ _BASE_BY_ENV: dict[Env, dict] = {
         sky_star_strength=0.22,
         fog_color=(0.30, 0.10, 0.07),
         fog_sun_color=(1.32, 0.42, 0.12),
-        fog_density=0.0044,
-        fog_height_falloff=0.082,
-        fog_base_y=-0.6,
+        fog_density=0.0050,
+        fog_height_falloff=0.090,
+        fog_base_y=-0.35,
         fog_max_opacity=0.80,
+        post_fog_max=0.34,
+        aero_sheen=0.24,
         bloom_threshold=1.02,
         bloom_intensity=0.44,
         anamorphic_tint=(1.28, 0.42, 0.14),
@@ -230,10 +237,12 @@ _ENV_ARENA_OVERRIDES: dict[tuple[Env, Arena], dict] = {
         sky_star_strength=0.34,
         fog_color=(0.48, 0.42, 0.66),
         fog_sun_color=(1.14, 0.86, 0.84),
-        fog_density=0.0033,
-        fog_height_falloff=0.078,
-        fog_base_y=-2.2,
+        fog_density=0.0042,
+        fog_height_falloff=0.085,
+        fog_base_y=-1.2,
         fog_max_opacity=0.76,
+        post_fog_max=0.38,
+        aero_sheen=0.68,
         bloom_threshold=0.98,
         bloom_intensity=0.44,
         anamorphic_tint=(1.12, 0.86, 0.96),
@@ -266,10 +275,12 @@ _ENV_ARENA_OVERRIDES: dict[tuple[Env, Arena], dict] = {
         sky_star_strength=0.42,
         fog_color=(0.42, 0.50, 0.72),
         fog_sun_color=(0.98, 0.86, 1.06),
-        fog_density=0.0038,
-        fog_height_falloff=0.080,
-        fog_base_y=-1.2,
+        fog_density=0.0046,
+        fog_height_falloff=0.085,
+        fog_base_y=-0.8,
         fog_max_opacity=0.78,
+        post_fog_max=0.40,
+        aero_sheen=0.72,
         bloom_threshold=0.98,
         bloom_intensity=0.42,
         anamorphic_tint=(0.86, 1.02, 1.24),
@@ -302,10 +313,12 @@ _ENV_ARENA_OVERRIDES: dict[tuple[Env, Arena], dict] = {
         sky_star_strength=0.28,
         fog_color=(0.52, 0.44, 0.68),
         fog_sun_color=(1.10, 0.84, 0.92),
-        fog_density=0.0034,
-        fog_height_falloff=0.078,
-        fog_base_y=-2.0,
+        fog_density=0.0042,
+        fog_height_falloff=0.085,
+        fog_base_y=-1.2,
         fog_max_opacity=0.76,
+        post_fog_max=0.38,
+        aero_sheen=0.70,
         bloom_threshold=0.96,
         bloom_intensity=0.44,
         anamorphic_tint=(1.10, 0.80, 1.00),
@@ -380,6 +393,8 @@ _BOARD_BY_ENV: dict[Env, dict] = {
         mote_rise=0.16,
         dream_blur=0.20,
         lens_flare=0.82,
+        post_fog_max=0.22,
+        aero_sheen=0.45,
     ),
     Env.SKY: dict(
         name="Celestial Pastel Board",
@@ -416,6 +431,8 @@ _BOARD_BY_ENV: dict[Env, dict] = {
         mote_rise=0.18,
         dream_blur=0.52,
         lens_flare=0.92,
+        post_fog_max=0.22,
+        aero_sheen=0.62,
     ),
     Env.LAVA: dict(
         name="Volcanic Caldera Board",
@@ -452,6 +469,8 @@ _BOARD_BY_ENV: dict[Env, dict] = {
         mote_rise=0.65,
         dream_blur=0.24,
         lens_flare=0.90,
+        post_fog_max=0.22,
+        aero_sheen=0.20,
     ),
 }
 
@@ -519,6 +538,8 @@ def lerp_atmosphere(a: AtmospherePreset, b: AtmospherePreset, t: float) -> Atmos
         lightning_seed=b.lightning_seed if k >= 0.5 else a.lightning_seed,
         lightning_az=b.lightning_az if k >= 0.5 else a.lightning_az,
         rain_lens=lf(a.rain_lens, b.rain_lens),
+        post_fog_max=lf(a.post_fog_max, b.post_fog_max),
+        aero_sheen=lf(a.aero_sheen, b.aero_sheen),
     )
 
 
@@ -532,7 +553,6 @@ def apply_lightning_mood(
     f = max(0.0, min(1.0, float(flash)))
     if f <= 0.005:
         return base
-    from dataclasses import replace
 
     # Blazing electric storm-light surge dramatically lighting up the entire combat battlefield,
     # fighters, wet board, ocean & monuments while keeping storm-cloud contrast so the bolt pops!

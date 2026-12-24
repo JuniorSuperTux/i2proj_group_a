@@ -75,7 +75,6 @@ class AbilitySlot:
     keybind: str
     cooldown: float
     remaining: float = 0.0
-    reserved: bool = False     # bound but not implemented yet (RMB block)
 
     @property
     def ready(self) -> bool:
@@ -86,7 +85,7 @@ class AbilitySlot:
         return 0.0 if self.cooldown <= 0 else max(0.0, min(1.0, self.remaining / self.cooldown))
 
     def try_trigger(self) -> bool:
-        if not self.ready or self.reserved:
+        if not self.ready:
             return False
         self.remaining = self.cooldown
         return True
@@ -122,13 +121,6 @@ class UltGauge:
 
 
 @dataclass
-class JadeOrb:
-    x: float
-    z: float
-    spawned_at: float
-
-
-@dataclass
 class Pickup:
     """Arena pickup (19.6): "heal" pill (green, every 20 s) or "boost" soda can (blue, every 15 s)."""
     x: float
@@ -138,12 +130,11 @@ class Pickup:
 
 
 def default_abilities() -> list[AbilitySlot]:
-    """Duel controls (CLAUDE.md 15.5, 17): LMB basic, E special, SHIFT dash,
-    Q ultimate (gauge); RMB block is bound and shown but reserved for later."""
+    """Duel controls: LMB basic, E special, SHIFT dash, Q ultimate (gauge).
+    Simultaneous attacks trigger Perfect Parry / Deflect."""
     return [
         AbilitySlot("BASIC", "LMB", data.COOLDOWN_BASIC),
         AbilitySlot("SPECIAL", "E", data.COOLDOWN_SPECIAL),
-        AbilitySlot("BLOCK", "RMB", 0.0, reserved=True),
         AbilitySlot("DASH", "SHIFT", data.COOLDOWN_DASH),
     ]
 
@@ -162,8 +153,6 @@ class BattleState:
     time_remaining: float = data.ROUND_DURATION_SEC
     elapsed: float = 0.0
     result: BattleResult = BattleResult.ONGOING
-    orbs: list[JadeOrb] = field(default_factory=list)        # legacy (unused since 19.6)
-    next_orb_in: float = data.JADE_ORB_SPAWN_INTERVAL_SEC
     pickups: list[Pickup] = field(default_factory=list)
     next_pill_in: float = data.PILL_INTERVAL_SEC
     next_can_in: float = data.CAN_INTERVAL_SEC
@@ -225,8 +214,8 @@ class BattleState:
             return self.defender
         return None
 
-    def update(self, dt: float) -> list[JadeOrb]:
-        """Advance timers. Returns orbs spawned this frame."""
+    def update(self, dt: float) -> list[Pickup]:
+        """Advance timers. Returns pickups spawned this frame."""
         if self.finished:
             return []
         self.elapsed += dt
@@ -272,19 +261,6 @@ class BattleState:
     def spawn_orb(self) -> Pickup | None:
         """Debug key O: a heal pill right now."""
         return self.spawn_pickup("heal")
-
-    def _legacy_spawn_orb(self) -> JadeOrb | None:
-        if len(self.orbs) >= data.JADE_ORB_MAX_ACTIVE:
-            return None
-        lim = self.arena_half_extent - 3.0
-        orb = JadeOrb(self.rng.uniform(-lim, lim), self.rng.uniform(-lim, lim), self.elapsed)
-        self.orbs.append(orb)
-        return orb
-
-    def collect_orb(self, orb: JadeOrb, fighter: FighterStatus) -> None:
-        if orb in self.orbs:
-            self.orbs.remove(orb)
-            fighter.heal(data.JADE_ORB_HEAL)
 
     def skip_time(self, seconds: float) -> None:
         self.time_remaining = max(0.0, self.time_remaining - seconds)

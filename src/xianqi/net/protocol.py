@@ -51,6 +51,8 @@ class T:
     REMATCH_ACCEPT = "rematch_ok"  # both {}
     CHAT = "chat"                # both {text}
     BYE = "bye"                  # both {}
+    CLOCK = "clock"              # h->c {r, b, active} (authoritative chess clock sync)
+    TIMEOUT = "timeout"          # h->c {loser, r, b}  (reliable timeout loss)
     # Arena duel (CLAUDE.md Section 15)
     DUEL_START = "d_start"       # h->c {id, mv, ply, seed, env}                  reliable
     DUEL_READY = "d_ready"       # c->h {id}                                      reliable (assets loaded)
@@ -115,7 +117,7 @@ def hello(name: str, resume: str = "") -> dict:
 
 
 def welcome(side: int, host_name: str, resumed: bool = False, env: str | None = None,
-            piece_style: str | None = None) -> dict:
+            piece_style: str | None = None, timer_minutes: int | None = None) -> dict:
     msg = {"t": T.WELCOME, "side": side, "host_name": clean_name(host_name)}
     if resumed:
         msg["resumed"] = True
@@ -123,6 +125,8 @@ def welcome(side: int, host_name: str, resumed: bool = False, env: str | None = 
         msg["env"] = clean_env(env)
     if piece_style is not None:
         msg["piece_style"] = clean_piece_style(piece_style)
+    if timer_minutes is not None:
+        msg["timer_minutes"] = clean_timer_minutes(timer_minutes)
     return msg
 
 
@@ -132,6 +136,7 @@ def reject(reason: str) -> dict:
 
 BATTLEFIELDS = ("sea", "sky", "lava")
 PIECE_STYLES = ("text", "icon")
+TIMER_OPTIONS: tuple[int, ...] = (0, 3, 5, 10, 15, 20)  # minutes; 0 = disabled
 
 
 def clean_env(v) -> str:
@@ -144,8 +149,23 @@ def clean_piece_style(v) -> str:
     return v if v in PIECE_STYLES else "text"
 
 
+def clean_timer_minutes(v) -> int:
+    if isinstance(v, bool):
+        return 0
+    try:
+        m = int(v)
+    except (ValueError, TypeError):
+        return 0
+    return m if m in TIMER_OPTIONS else 0
+
+
+def format_timer_label(minutes: int) -> str:
+    m = clean_timer_minutes(minutes)
+    return "DISABLED" if m <= 0 else f"{m} MIN"
+
+
 def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "", unrestricted: bool = True,
-          guest_side: int = 1, piece_style: str = "text") -> dict:
+          guest_side: int = 1, piece_style: str = "text", timer_minutes: int = 0) -> dict:
     return {
         "t": T.START,
         "start_fen": start_fen,
@@ -155,6 +175,7 @@ def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "", u
         "unrestricted": bool(unrestricted),
         "side": int(guest_side),
         "piece_style": clean_piece_style(piece_style),
+        "timer_minutes": clean_timer_minutes(timer_minutes),
     }
 
 
@@ -162,16 +183,43 @@ def move_req(mv: str, ply: int) -> dict:
     return {"t": T.MOVE_REQ, "mv": mv, "ply": ply}
 
 
-def move(mv: str, ply: int, state_hash: str) -> dict:
-    return {"t": T.MOVE, "mv": mv, "ply": ply, "hash": state_hash}
+def move(mv: str, ply: int, state_hash: str, clock: tuple[float, float] | None = None) -> dict:
+    msg = {"t": T.MOVE, "mv": mv, "ply": ply, "hash": state_hash}
+    if clock is not None:
+        msg["clock"] = [round(max(0.0, float(clock[0])), 2), round(max(0.0, float(clock[1])), 2)]
+    return msg
 
 
-def move_reject(reason: str, start_fen: str, moves: list[str]) -> dict:
-    return {"t": T.MOVE_REJECT, "reason": reason, "start_fen": start_fen, "moves": list(moves)}
+def move_reject(reason: str, start_fen: str, moves: list[str], clock: tuple[float, float] | None = None) -> dict:
+    msg = {"t": T.MOVE_REJECT, "reason": reason, "start_fen": start_fen, "moves": list(moves)}
+    if clock is not None:
+        msg["clock"] = [round(max(0.0, float(clock[0])), 2), round(max(0.0, float(clock[1])), 2)]
+    return msg
 
 
-def sync(start_fen: str, moves: list[str]) -> dict:
-    return {"t": T.SYNC, "start_fen": start_fen, "moves": list(moves)}
+def sync(start_fen: str, moves: list[str], clock: tuple[float, float] | None = None) -> dict:
+    msg = {"t": T.SYNC, "start_fen": start_fen, "moves": list(moves)}
+    if clock is not None:
+        msg["clock"] = [round(max(0.0, float(clock[0])), 2), round(max(0.0, float(clock[1])), 2)]
+    return msg
+
+
+def clock_sync(red_s: float, black_s: float, active_side: int) -> dict:
+    return {
+        "t": T.CLOCK,
+        "r": round(max(0.0, float(red_s)), 2),
+        "b": round(max(0.0, float(black_s)), 2),
+        "active": int(active_side),
+    }
+
+
+def timeout(loser_side: int, red_s: float, black_s: float) -> dict:
+    return {
+        "t": T.TIMEOUT,
+        "loser": int(loser_side),
+        "r": round(max(0.0, float(red_s)), 2),
+        "b": round(max(0.0, float(black_s)), 2),
+    }
 
 
 def hover(sel, cur) -> dict:

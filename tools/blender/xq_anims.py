@@ -122,23 +122,37 @@ def P(base, **over):
     return out
 
 
-def _hand(theta, lift=0.0, radius=0.42, height=1.12, back=False, side="R"):
-    """Hand spec on the front sweep arc (theta 0 = ahead, - = right, + = left)."""
-    t = math.radians(theta)
-    d = V(math.sin(t), -math.cos(t), lift)
-    th = math.radians(theta * 0.55)
-    p = V(math.sin(th) * radius, -0.02 - math.cos(th) * radius, height + lift * 0.25)
-    n = V(0, 0, 1) if back else V(0, 0, -1)
+def _hand(theta, lift=0.0, radius=0.42, height=1.12, back=False, side="R", wrist_lag=0.0, roll_tilt=0.0):
+    """Hand spec on an organic front sweep arc (theta 0 = ahead, - = right, + = left)."""
+    t = math.radians(theta + wrist_lag)
+    d = V(math.sin(t), -math.cos(t), lift).normalized()
+    th = math.radians(theta * 0.56)
+    fwd_proj = 0.07 * max(0.0, math.cos(th))
+    p = V(math.sin(th) * radius, -0.02 - math.cos(th) * radius - fwd_proj, height + lift * 0.28)
+    base_n = V(0, 0, 1) if back else V(0, 0, -1)
+    if abs(roll_tilt) > 1e-4:
+        side_v = V(math.cos(t), math.sin(t), 0.0)
+        n = (base_n * math.cos(roll_tilt) + side_v * math.sin(roll_tilt)).normalized()
+    else:
+        n = base_n
     h = (p, d, n)
     return mirror_hand(h) if side == "L" else h
 
 
-def swing_pose(g, theta, lift=0.0, lunge=0.0, step=0.0, radius=0.42, height=1.12, air=False, back=False):
-    """One key of a two-handed sweep: the chest turns with the blade so the whole
-    sweep stays in front of the fighter (CLAUDE.md 18.3)."""
-    pose = P(g, hR=_hand(theta, lift, radius, height, back), chest=[("Z", max(-46.0, min(46.0, theta * 0.48)))],
-             spine=[("X", 6 + 10 * lunge)], head=[("Z", -theta * 0.25)],
-             hips=(0, 0.04 - 0.14 * lunge, -0.07 - 0.05 * lunge))
+def swing_pose(g, theta, lift=0.0, lunge=0.0, step=0.0, radius=0.42, height=1.12, air=False, back=False,
+               *, hips_theta=None, wrist_lag=0.0, bank=0.0, roll_tilt=0.0):
+    """One key of an organic two-handed sweep: pelvis leads chest torque, torso banks into
+    the swing arc, and hands punch outward through the strike apex."""
+    h_th = theta if hips_theta is None else hips_theta
+    hips_z = max(-36.0, min(36.0, h_th * 0.30))
+    chest_z = max(-48.0, min(48.0, theta * 0.44))
+    pose = P(g,
+             hR=_hand(theta, lift, radius, height, back, wrist_lag=wrist_lag, roll_tilt=roll_tilt),
+             hipsrot=[("Z", hips_z), ("Y", bank * 0.35)],
+             chest=[("Z", chest_z), ("Y", bank)],
+             spine=[("X", 7 + 13 * lunge + 5 * max(0.0, -lift))],
+             head=[("Z", -(hips_z + chest_z) * 0.45), ("X", -5 * lunge)],
+             hips=(0.03 * max(-1.0, min(1.0, theta / 90.0)), 0.04 - 0.18 * lunge, -0.07 - 0.07 * max(0.0, lunge)))
     return _legs(pose, air, step)
 
 
@@ -146,23 +160,50 @@ def _legs(pose, air, step=0.0):
     if air:
         pose.update(fL=(0.12, -0.15, 0.50), fR=(-0.12, 0.10, 0.40), hips=(0, 0, 0.0))
     else:
-        pose.update(fL=(0.17, -0.12 - 0.28 * step, 0.09), fR=(-0.14, 0.16 + 0.04 * step, 0.09))
+        pose.update(fL=(0.17, -0.12 - 0.32 * step, 0.09), fR=(-0.14, 0.16 + 0.06 * step, 0.09))
     return pose
 
 
 def _sweep(g, th0, th1, lift0, lift1, wind_lift, length=36, t_wind=7, t0=10, t1=20, back=False, air=False,
-           lunge=1.0, radius=0.42, height=1.12, keys=6):
-    """Wind-up at th0, sweep to th1 between frames t0..t1, hold, recover to guard."""
-    S = lambda th, lf, ln, st: swing_pose(g, th, lift=lf, lunge=ln, step=st, radius=radius, height=height,
-                                          air=air, back=back)
+           lunge=1.0, radius=0.42, height=1.12, keys=8, arc_dip=-0.20):
+    """Organic two-handed whip-snap sweep (polearm / blade): deep coil -> hip-first explosive
+    elliptical arc with parabolic dip & wrist snap -> heavy overshoot -> human recovery settle."""
+    sgn = 1.0 if th1 >= th0 else -1.0
+    slope_tilt = max(-0.48, min(0.48, (lift1 - lift0) * 0.45 * sgn))
+    S = lambda th, lf, ln, st, r=radius, **kw: swing_pose(
+        g, th, lift=lf, lunge=ln, step=st, radius=r, height=height, air=air, back=back, **kw
+    )
+    w0 = th0 + (th0 - th1) * 0.16
     out = [(0, g if not air else _legs(dict(g), True)),
-           (t_wind, S(th0 + (th0 - th1) * 0.12, wind_lift, -0.3 * lunge, 0.0))]
+           (t_wind, S(w0, wind_lift, -0.35 * lunge, 0.0, radius * 0.80,
+                      hips_theta=w0 * 0.90, wrist_lag=-24.0 * sgn, bank=-6.0 * sgn, roll_tilt=slope_tilt * 0.5))]
+    seen = {0, t_wind}
     for i in range(keys + 1):
         u = i / keys
         f = round(t0 + (t1 - t0) * u)
-        out.append((f, S(th0 + (th1 - th0) * u, lift0 + (lift1 - lift0) * u, lunge * min(1.0, 0.2 + u * 1.4),
-                         min(1.0, u * 1.6))))
-    out.append((min(length - 6, t1 + 6), S(th1 + (th1 - th0) * 0.04, lift1 + 0.03, lunge * 0.6, 1.0)))
+        if f in seen:
+            continue
+        seen.add(f)
+        e = xq_motion._whip_ease(u)
+        e_hips = xq_motion._whip_ease(min(1.0, u * 1.24))
+        bell = math.sin(math.pi * u)
+        th = th0 + (th1 - th0) * e
+        th_h = th0 + (th1 - th0) * e_hips
+        lf = lift0 + (lift1 - lift0) * e + arc_dip * bell
+        r_dyn = radius * (0.82 + 0.36 * (bell ** 0.85) + 0.08 * e)
+        w_lag = (-24.0 + 40.0 * min(1.0, max(0.0, (u - 0.18) / 0.62))) * sgn
+        out.append((f, S(th, lf, lunge * (-0.10 + 1.35 * min(1.0, u * 1.35)), min(1.0, u * 1.5),
+                         r_dyn, hips_theta=th_h, wrist_lag=w_lag, bank=(9.0 * bell + 4.0 * e) * sgn,
+                         roll_tilt=slope_tilt * (0.7 + 0.5 * bell))))
+    ft = min(length - 5, t1 + 5)
+    if ft not in seen:
+        th_over = th1 + (th1 - th0) * 0.14
+        out.append((ft, S(th_over, lift1 - 0.06, lunge * 0.85, 1.0, radius * 0.92,
+                          hips_theta=th_over * 0.92, wrist_lag=18.0 * sgn, bank=6.0 * sgn, roll_tilt=slope_tilt * 0.3)))
+    rt = min(length - 2, ft + max(2, (length - ft) // 2))
+    if rt > ft and rt < length:
+        out.append((rt, S(th1 * 0.45, lift1 * 0.45, lunge * 0.3, 0.5, radius * 0.90,
+                          hips_theta=th1 * 0.4, wrist_lag=3.0 * sgn, bank=2.0 * sgn)))
     out.append((length, g if not air else _legs(dict(g), True)))
     return (length, out)
 

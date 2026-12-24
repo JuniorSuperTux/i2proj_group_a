@@ -795,7 +795,7 @@ class TestTerrainConformingEffects(unittest.TestCase):
         vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
         vfx.nukes, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], []
         vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
-        vfx.cones, vfx.ghosts, vfx.gales = [], [], []
+        vfx.ghosts = []
         vfx.time = 0.0
 
         state = BattleState.create(Kind.CANNON, Kind.GENERAL, seed=4)
@@ -825,14 +825,6 @@ class TestTerrainConformingEffects(unittest.TestCase):
         vfx.burn((1.0, 0.0, 1.0), int(Side.RED))
         self.assertEqual(len(vfx.burns), 1)
         self.assertAlmostEqual(vfx.burns[0].pos[1], 3.215, places=3)
-
-        # _chain_floor_burn checks chain_tips relative to terrain floor_y
-        blk.rig.chain_tips = lambda: [(6.0, 4.5, 6.0)]
-        eng._chain_floor_burn(blk)
-        self.assertFalse(any(e.kind == "zone" and abs(e.x - 6.0) < 0.1 for e in eng.entities))
-        blk.rig.chain_tips = lambda: [(6.0, 3.25, 6.0)]
-        eng._chain_floor_burn(blk)
-        self.assertTrue(any(e.kind == "zone" and abs(e.x - 6.0) < 0.1 for e in eng.entities))
 
         # Aerial camera tracks elevated floor_y
         cam = ThirdPersonCamera(0.0)
@@ -1007,7 +999,7 @@ class TestSoldierUltForceField(unittest.TestCase):
         vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
         vfx.nukes, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], []
         vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
-        vfx.cones, vfx.ghosts, vfx.gales = [], [], []
+        vfx.ghosts = []
         vfx.time = 0.0
         return vfx
 
@@ -1471,7 +1463,7 @@ class TestSolidRocksAndVisualOverhauls(unittest.TestCase):
         vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
         vfx.nukes, vfx.fireballs, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], [], []
         vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
-        vfx.cones, vfx.ghosts, vfx.gales, vfx.bow_bursts, vfx.bow_sigils = [], [], [], [], []
+        vfx.ghosts, vfx.bow_bursts, vfx.bow_sigils = [], [], []
         vfx.time = 0.0
 
         state = BattleState.create(Kind.ELEPHANT, Kind.SOLDIER, seed=9)
@@ -1573,7 +1565,7 @@ class TestSolidRocksAndVisualOverhauls(unittest.TestCase):
         vfx.particles, vfx.projectiles, vfx.trails = [], [], {}
         vfx.nukes, vfx.fireballs, vfx.burns, vfx.shockwaves, vfx.flashes = [], [], [], [], []
         vfx.sparks, vfx.arcs, vfx.slashes, vfx.stabs = [], [], [], []
-        vfx.cones, vfx.ghosts, vfx.gales, vfx.bow_bursts, vfx.bow_sigils = [], [], [], [], []
+        vfx.ghosts, vfx.bow_bursts, vfx.bow_sigils = [], [], []
         vfx.time = 0.0
 
         state = BattleState.create(Kind.ELEPHANT, Kind.GENERAL, seed=11)
@@ -1650,6 +1642,25 @@ class TestSolidRocksAndVisualOverhauls(unittest.TestCase):
                 self.assertTrue(climbed, f"{rname} ({dname}) never entered CLIMB (pos={f.position})")
                 self.assertTrue(reached, f"{rname} ({dname}) failed to reach summit {top_y} (pos={f.position}, state={f.state})")
                 self.assertAlmostEqual(f.position[1], top_y, places=2)
+
+    def test_showcase_intro_and_idle_clips_manifest(self):
+        import json
+        import os
+        from xianqi import config
+        from xianqi.battle import data
+
+        with open(os.path.join(config.ASSET_DIR, "models", "manifest.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        sc_clips = manifest.get("showcase_clips", {})
+        for kind, pkey in data.PIECE_KEY.items():
+            self.assertIn(pkey, sc_clips, f"missing showcase_clips entry for {kind}")
+            entry = sc_clips[pkey]
+            for cname, expect_loop in (("Anim_Intro", False), ("Anim_Idle", True)):
+                self.assertIn(cname, entry, f"{pkey} missing {cname}")
+                meta = entry[cname]
+                self.assertEqual(meta["loop"], expect_loop)
+                self.assertGreater(meta["frames"], 60)
+                self.assertTrue(os.path.exists(os.path.join(config.ASSET_DIR, meta["file"])), meta["file"])
 
 
 if __name__ == "__main__":

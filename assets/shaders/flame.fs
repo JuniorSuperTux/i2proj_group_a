@@ -14,6 +14,7 @@ out vec4 finalColor;
 uniform float u_time;
 uniform vec3 u_viewPos;
 uniform int u_hdrMode;
+uniform int u_quality;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -32,15 +33,21 @@ float vnoise(vec2 p) {
     );
 }
 
-float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
+float fbm2(vec2 p) {
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 4; ++i) {
-        v += a * vnoise(p);
-        p = rot * p * 2.04 + vec2(1.7, 3.1);
-        a *= 0.5;
-    }
+    float v = 0.6667 * vnoise(p);
+    p = rot * p * 2.04 + vec2(1.7, 3.1);
+    v += 0.3333 * vnoise(p);
+    return v;
+}
+
+float fbm3(vec2 p) {
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float v = 0.5714 * vnoise(p);
+    p = rot * p * 2.04 + vec2(1.7, 3.1);
+    v += 0.2857 * vnoise(p);
+    p = rot * p * 2.04 + vec2(1.7, 3.1);
+    v += 0.1429 * vnoise(p);
     return v;
 }
 
@@ -73,13 +80,27 @@ void main() {
     float angCoord = fragTexCoord.x * 6.2831853;
     vec2 baseUv = vec2(sin(angCoord) * 1.45 + cos(angCoord) * 1.45 + fragSeed * 0.7, tip * 3.1);
 
-    // Domain warp: rising curl eddies twist the flame tongues organically
-    vec2 warp = vec2(
-        fbm(baseUv * 1.35 + vec2(fragSeed, -t * 3.4)) - 0.5,
-        fbm(baseUv * 1.65 + vec2(-fragSeed * 0.6 + 4.2, -t * 4.7)) - 0.5
-    );
-    float turb1 = fbm(baseUv * 1.9 + warp * 1.15 + vec2(0.0, -t * 5.2));
-    float turb2 = fbm(baseUv * 4.1 - warp * 0.85 + vec2(t * 0.9, -t * 8.4));
+    // Domain warp: rising curl eddies twist the flame tongues organically (quality-scaled)
+    float turb1;
+    float turb2;
+    if (u_quality <= 0) {
+        turb1 = fbm2(baseUv * 1.9 + vec2(fragSeed, -t * 5.2));
+        turb2 = vnoise(baseUv * 3.8 + vec2(t * 0.8, -t * 8.0));
+    } else if (u_quality == 1) {
+        vec2 warp = vec2(
+            vnoise(baseUv * 1.35 + vec2(fragSeed, -t * 3.4)) - 0.5,
+            vnoise(baseUv * 1.65 + vec2(-fragSeed * 0.6 + 4.2, -t * 4.7)) - 0.5
+        );
+        turb1 = fbm2(baseUv * 1.9 + warp * 1.15 + vec2(0.0, -t * 5.2));
+        turb2 = vnoise(baseUv * 4.1 - warp * 0.85 + vec2(t * 0.9, -t * 8.4));
+    } else {
+        vec2 warp = vec2(
+            fbm2(baseUv * 1.35 + vec2(fragSeed, -t * 3.4)) - 0.5,
+            fbm2(baseUv * 1.65 + vec2(-fragSeed * 0.6 + 4.2, -t * 4.7)) - 0.5
+        );
+        turb1 = fbm3(baseUv * 1.9 + warp * 1.15 + vec2(0.0, -t * 5.2));
+        turb2 = fbm2(baseUv * 4.1 - warp * 0.85 + vec2(t * 0.9, -t * 8.4));
+    }
     float flameNoise = turb1 * 0.66 + turb2 * 0.34;
 
     // Shape density: solid anchored base -> ragged licking tongues -> feathery evaporating tips

@@ -9,9 +9,12 @@ uniform vec3 u_ringColor;
 void main() {
     vec2 uv = fragTexCoord - vec2(0.5);
     float r = length(uv);
+    float dr = max(fwidth(r), 1e-4);
 
-    float ring1 = smoothstep(0.42, 0.44, r) - smoothstep(0.46, 0.48, r);
-    float ring2 = smoothstep(0.36, 0.37, r) - smoothstep(0.38, 0.39, r);
+    float w1 = max(0.02, dr * 1.15);
+    float w2 = max(0.01, dr * 1.15);
+    float ring1 = (smoothstep(0.44 - w1, 0.44, r) - smoothstep(0.46, 0.46 + w1, r)) * clamp(0.02 / w1, 0.4, 1.0);
+    float ring2 = (smoothstep(0.37 - w2, 0.37, r) - smoothstep(0.38, 0.38 + w2, r)) * clamp(0.01 / w2, 0.4, 1.0);
 
     float angle = atan(uv.y, uv.x);
     float rotatingDashes = sin(angle * 10.0 + u_time * 5.0);

@@ -78,6 +78,20 @@ class MenuWorld:
             ))
         self.repel: tuple | None = None
 
+    def blast(self, point: tuple[float, float] | None, strength: float = 5.5) -> None:
+        """Radial velocity & spin impulse from a clicked UI node's world projection."""
+        if point is None:
+            return
+        px, pz = point
+        for d in self.discs:
+            dx, dz = d.x - px, d.z - pz
+            dist = math.hypot(dx, dz) + 0.6
+            imp = strength / (dist * 0.55 + 0.8)
+            inv = 1.0 / max(1e-4, math.hypot(dx, dz))
+            d.vx += dx * inv * imp
+            d.vz += dz * inv * imp
+            d.spin = max(-MAX_SPIN, min(MAX_SPIN, d.spin + (1.8 if (dx * dz) >= 0 else -1.8)))
+
     def update(self, dt: float) -> None:
         dt = min(dt, 1 / 30)
         self.time += dt
@@ -156,20 +170,29 @@ class MenuWorld:
         m = rl.matrix_multiply(m, rl.matrix_rotate(rl.Vector3(*d.tilt_axis), tilt))
         return rl.matrix_multiply(m, rl.matrix_translate(d.x, y, d.z))
 
+    def _visible_discs(self, assets) -> list[Disc]:
+        tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
+        cap = (12, 16, 20, len(self.discs))[tier]
+        return self.discs[:cap]
+
     def draw_depth(self, assets) -> None:
-        for d in self.discs:
+        for d in self._visible_discs(assets):
             assets.mesh_for(d.kind).draw(assets.depth_mat, self._transform(d))
 
     def draw_opaque(self, assets) -> None:
-        discs = [
-            (d.x, d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase), d.z, d.r if d.side is Side.RED else -d.r)
-            for d in self.discs
-        ]
+        vis = self._visible_discs(assets)
+        if getattr(assets, "ray_tracing", False):
+            discs = [
+                (d.x, d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase), d.z, d.r if d.side is Side.RED else -d.r)
+                for d in vis
+            ]
+        else:
+            discs = []
         assets.set_sdf_scene(discs=discs)
         w = assets.wood
         w.set_float("u_overlayEmissive", 0.7)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
-        for d in self.discs:
+        for d in vis:
             w.set_vec("u_uvOffset", d.uv)
             assets.draw_piece(d.kind, d.side, self._transform(d))
         w.set_vec("u_uvOffset", (0.0, 0.0))

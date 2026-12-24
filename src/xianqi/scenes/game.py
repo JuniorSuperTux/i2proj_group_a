@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 import math
 from typing import Optional
 
@@ -20,25 +19,44 @@ from ..battle.backdrop_world import (
     load_board_backdrop_bundle,
     load_board_sanctuary_model,
 )
+from ..core.inputs import DEFAULT_INPUTS
 from ..core.scene import Scene
-from ..game import Kind, Move, MoveRecord, Side, Status
+from ..game import Kind, Move, Side
 from ..game.arena import select_arena
 from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
 from ..combat.audio import sfx
 from ..render.atmosphere import apply_lightning_mood, get_atmosphere, get_board_atmosphere, get_board_lights, lerp_atmosphere
+from ..render.board_clock import BoardClockView, board_target_x, clock_anchor_xz
 from ..render.board_view import BoardView
-from ..render.environment import Env, spec as env_spec
+from ..render.environment import Env
 from ..render.rain import draw_sea_board_rain, sea_lightning_state
 from ..render.rain_audio import env_ambience
-from ..render.world import OrbitCamera, draw_void, draw_water, render_world, shadow_pass
-from ..ui.widgets import C, TextButton, Toasts, draw_piece_icon, get_cjk_font, glow_line, glow_text, text, ui_scale
+from ..render.world import OrbitCamera, draw_void, draw_water, shadow_pass
+from ..ui.widgets import (
+    C,
+    TextButton,
+    Toasts,
+    _ui_sfx,
+    draw_aero_panel,
+    draw_piece_icon,
+    draw_slanted_panel,
+    fit_size,
+    get_cjk_font,
+    glow_line,
+    glow_text,
+    text,
+    ui_scale,
+    wrap_text,
+)
 
 DRAG_THRESHOLD_PX = 6.0
 SNAP_RADIUS = layout.SNAP_RADIUS   # CLAUDE.md 12.3
 BOARD_CAM_TARGET_Y = -1.35
 BOARD_CAM_PITCH = 1.05
 BOARD_CAM_DIST = 17.3
+CHECK_CAM_DIST = 15.6     # the single framing a check / Flying General alignment zooms to
+CHECK_CAM_PITCH = 0.97
 RED_F = (1.0, 0.16, 0.29)
 CYAN_F = (0.0, 0.9, 1.0)
 GOLD_F = (1.0, 0.78, 0.36)
@@ -54,6 +72,7 @@ class GameScene(Scene):
         self.link = link
         self.env = getattr(link, "env", Env.SEA)
         self.view = BoardView(self.env)
+        self._clock_view = BoardClockView(self.env)
         self.toasts = Toasts()
         self.selected: Optional[tuple] = None
         self.targets: list = []
@@ -74,9 +93,9 @@ class GameScene(Scene):
 
         local = link.local_sides
         self.view_side = Side.BLACK if local == frozenset({Side.BLACK}) else Side.RED
-        self.camera = OrbitCamera(target=(layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z),
+        self.camera = OrbitCamera(target=(self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z),
                                   yaw=self._yaw_for(self.view_side), pitch=1.30, dist=23.0, fovy=40.0)
-        self.camera.set_goal(pitch=BOARD_CAM_PITCH, dist=BOARD_CAM_DIST)
+        self.camera.set_goal(pitch=BOARD_CAM_PITCH, dist=self._board_cam_dist())
         if link.online:
             mine = link.local_sides and next(iter(link.local_sides))
             self.view.markers.local_color = RED_F if mine is Side.RED else CYAN_F
@@ -98,9 +117,15 @@ class GameScene(Scene):
             span=11.0, y_range=(0.18, 4.8),
         )
         self._had_duel_target = False
-        self.resign_btn = TextButton("RESIGN", self.ask_resign, size=22)
-        self.menu_btn = TextButton("MENU", self.open_menu, size=22, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT)
+        self.resign_btn = TextButton("RESIGN", self.ask_resign, size=20, width=124)
+        self.menu_btn = TextButton("MENU", self.open_menu, size=20, accent=config.CYAN_ACCENT,
+                                   accent2=config.RED_ACCENT, width=116)
         self.overlay_btns: list[TextButton] = []
+        self._pause_t = 0.0
+        self._pause_settings_open = False
+        self._settings_t = 0.0
+        self._settings_view = None
+        self._resign_from_pause = False
 
     def _ensure_cinematic_assets(self) -> None:
         a = getattr(self.app, "assets", None)
@@ -111,42 +136,59 @@ class GameScene(Scene):
         if self._board_sanctuary is None:
             self._board_sanctuary = load_board_sanctuary_model(a, self.env)
 
-    @staticmethod
-    def _sea_lightning_flash(t: float) -> float:
-        """Subtle occasional distant storm sheet-lightning double-flash on the Sea board."""
-        period = 9.8
-        phase = t % period
-        if phase > 0.65:
-            return 0.0
-        f1 = math.exp(-((phase - 0.10) / 0.055) ** 2)
-        f2 = 0.72 * math.exp(-((phase - 0.28) / 0.075) ** 2)
-        return min(1.0, f1 + f2) * 0.85
-
     def _trigger_camera_drama(self, strength: float = 0.85) -> None:
-        """Brief dramatic camera zoom/tilt beat on Check or Flying General alignment."""
-        self.camera.set_goal(
-            dist=max(13.8, self.camera.goal_dist - 1.5 * strength),
-            pitch=max(0.84, self.camera.goal_pitch - 0.08 * strength),
+        """Camera beat on Check or Flying General alignment: zoom to ONE fixed framing.
+
+        Repeated checks never stack (each used to zoom a little further in); if the camera
+        is already at the check framing, nothing happens - no zoom and no shake."""
+        cam = self.camera
+        if (abs(cam.goal_dist - CHECK_CAM_DIST) < 0.05 and abs(cam.goal_pitch - CHECK_CAM_PITCH) < 0.01):
+            return
+        cam.set_goal(dist=CHECK_CAM_DIST, pitch=CHECK_CAM_PITCH)
+        cam.add_shake(0.08 * strength)
+
+    def _board_center_x(self) -> float:
+        return board_target_x(self.view_side, getattr(self.link, "clock_enabled", False))
+
+    def _board_cam_dist(self) -> float:
+        return BOARD_CAM_DIST + (1.15 if getattr(self.link, "clock_enabled", False) else 0.0)
+
+    def _clock_running(self) -> bool:
+        """True only while a player is actively on the board to move with no animations running."""
+        return (
+            bool(getattr(self.link, "clock_enabled", False))
+            and not self.match.over
+            and self._round_intro is None
+            and self._duel_intro is None
+            and not self._suspended
+            and getattr(self.link, "duel", None) is None
+            and not getattr(self.link, "awaiting_duel", False)
+            and not self.view.busy
+            and not getattr(self.app.scenes, "transitioning", False)
+            and self.overlay not in ("over", "peer_left")
         )
-        self.camera.add_shake(0.08 * strength)
 
     def _start_round_intro(self) -> None:
-        """Circle panoramically around the board & surrounding backdrop while smoothly zooming in."""
+        """Fast, fluid, cinematic sweeping crane reveal with velvet-smooth asymptotic landing."""
         end_yaw = self._yaw_for(self.view_side)
-        start_yaw = end_yaw + 2.35   # ~135 deg sweeping arc showcasing the surrounding backdrop monuments
-        start_pitch = 0.38           # low panoramic horizon angle so the backdrop fills the view
-        start_dist = 33.0
-        start_ty = 1.65
-        start_fovy = 48.0
+        start_yaw = end_yaw + 1.90   # ~109 deg sweeping reveal showcasing the backdrop
+        start_pitch = 0.42           # low dramatic horizon glance that lifts naturally into play view
+        start_dist = 27.5
+        start_ty = 1.35
+        start_fovy = 47.0
+        end_tx = self._board_center_x()
+        end_dist = self._board_cam_dist()
         self._round_intro = {
             "t": 0.0,
-            "dur": 3.8,
+            "dur": 2.65,
             "start_yaw": start_yaw,
             "end_yaw": end_yaw,
             "start_pitch": start_pitch,
             "end_pitch": BOARD_CAM_PITCH,
             "start_dist": start_dist,
-            "end_dist": BOARD_CAM_DIST,
+            "end_dist": end_dist,
+            "start_tx": layout.CENTER_X,
+            "end_tx": end_tx,
             "start_ty": start_ty,
             "end_ty": BOARD_CAM_TARGET_Y,
             "start_fovy": start_fovy,
@@ -164,7 +206,7 @@ class GameScene(Scene):
         if self._round_intro is None:
             return
         self._round_intro = None
-        self.camera.target = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+        self.camera.target = [self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z]
         self.camera.fovy = 40.0
         self.camera.goal_yaw = self.camera.yaw
         self.camera.goal_pitch = min(1.45, max(0.35, self.camera.pitch))
@@ -178,7 +220,7 @@ class GameScene(Scene):
                 "yaw": ri["end_yaw"],
                 "pitch": ri["end_pitch"],
                 "dist": ri["end_dist"],
-                "target": [layout.CENTER_X, ri["end_ty"], layout.CENTER_Z],
+                "target": [ri.get("end_tx", self._board_center_x()), ri["end_ty"], layout.CENTER_Z],
                 "fovy": ri["end_fovy"],
             }
             self._round_intro = None
@@ -213,10 +255,10 @@ class GameScene(Scene):
                 dist = saved["dist"]
                 fovy = saved["fovy"]
             else:
-                tgt = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+                tgt = [self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z]
                 yaw = self._yaw_for(self.view_side)
                 pitch = BOARD_CAM_PITCH
-                dist = BOARD_CAM_DIST
+                dist = self._board_cam_dist()
                 fovy = 40.0
             self.camera.fovy = fovy
             self.camera.target = tgt
@@ -239,6 +281,7 @@ class GameScene(Scene):
         if self._suspended:
             return            # the duel scene keeps the link alive and hands it back
         env_ambience.set_env(None, 0.0)
+        self.view.debris.unload()
         self.app.cinematic_mood = None
         self.app.cinematic_letterbox = 0.0
         if getattr(self.app, "assets", None) is not None and getattr(self.app.assets, "ready", False):
@@ -254,6 +297,10 @@ class GameScene(Scene):
         self._cancel_drag()
         self._clear_selection()
         self.overlay = None
+        self._pause_settings_open = False
+        self._resign_from_pause = False
+        self._pause_t = 0.0
+        self._settings_t = 0.0
         att_sq = (duel.move.fx, duel.move.fy)
         def_sq = (duel.move.tx, duel.move.ty)
         local_side = getattr(self.link, "local_side", duel.attacker_side)
@@ -347,17 +394,44 @@ class GameScene(Scene):
     # -- actions ------------------------------------------------------------
     def open_menu(self) -> None:
         if self.overlay is None:
+            self._cancel_round_intro()
             self.overlay = "menu"
+            self._pause_settings_open = False
+            self._resign_from_pause = False
             self._build_overlay()
+
+    def _open_pause_settings(self) -> None:
+        if self.overlay != "menu":
+            return
+        if self._settings_view is None:
+            from .settings import SettingsScene
+
+            self._settings_view = SettingsScene(
+                self.app, on_back=self._close_pause_settings, embedded=True
+            )
+        self._pause_settings_open = True
+
+    def _close_pause_settings(self) -> None:
+        self._pause_settings_open = False
 
     def ask_resign(self) -> None:
         if self.overlay is None and not self.match.over:
+            self._resign_from_pause = False
+            self.overlay = "resign"
+            self._build_overlay()
+
+    def _ask_resign_from_pause(self) -> None:
+        if not self.match.over:
+            self._pause_settings_open = False
+            self._resign_from_pause = True
             self.overlay = "resign"
             self._build_overlay()
 
     def _do_resign(self) -> None:
         side = self.match.turn if not self.link.online else next(iter(self.link.local_sides))
         self.link.resign(side)
+        self._pause_settings_open = False
+        self._resign_from_pause = False
         self.overlay = None
 
     def _rematch(self) -> None:
@@ -368,14 +442,59 @@ class GameScene(Scene):
         self.app.go_menu()
 
     def _close_overlay(self) -> None:
+        if self.overlay == "resign" and self._resign_from_pause:
+            self._resign_from_pause = False
+            self.overlay = "menu"
+            self._build_overlay()
+            return
+        self._pause_settings_open = False
+        self._resign_from_pause = False
         self.overlay = None
+
+    def _pause_slate_u(self) -> float:
+        u_p = max(0.0, min(1.0, self._pause_t))
+        ease_p = u_p * u_p * (3.0 - 2.0 * u_p)
+        u_s = max(0.0, min(1.0, self._settings_t))
+        ease_s = u_s * u_s * (3.0 - 2.0 * u_s)
+        return ease_p * (1.0 - ease_s)
+
+    def _layout_pause_btns(self, w: float, h: float, sc: float) -> None:
+        slate_u = self._pause_slate_u()
+        slide_x = (1.0 - slate_u) * (-72.0 * sc)
+        bx = 64.0 * sc + slide_x
+        top = h * 0.36
+        for i, b in enumerate(self.overlay_btns):
+            b.layout(bx, top + i * 62.0 * sc)
+
+    def _overlay_card_rect(self, w: float, h: float, sc: float) -> rl.Rectangle:
+        n_btns = max(1, len(self.overlay_btns))
+        card_w = min(float(w) - 36.0, 660.0 * sc)
+        card_h = max(360.0 * sc, (230.0 + n_btns * 72.0) * sc)
+        return rl.Rectangle(w * 0.5 - card_w * 0.5, (h - card_h) * 0.5, card_w, card_h)
+
+    def _layout_overlay_btns(self, w: float, h: float, sc: float) -> rl.Rectangle:
+        card = self._overlay_card_rect(w, h, sc)
+        n_btns = max(1, len(self.overlay_btns))
+        step = 68.0 * sc
+        start_y = card.y + card.height - 46.0 * sc - (n_btns - 1) * step
+        for i, b in enumerate(self.overlay_btns):
+            b.layout(w * 0.5, start_y + i * step)
+        return card
 
     def _build_overlay(self) -> None:
         o = self.overlay
         if o == "menu":
             leave_label = "FORFEIT & LEAVE" if self.link.online and not self.match.over else "LEAVE MATCH"
-            self.overlay_btns = [TextButton("RESUME", self._close_overlay, size=32),
-                                 TextButton(leave_label, self._leave, size=28, accent=config.CYAN_ACCENT)]
+            btns = [
+                TextButton("RESUME", self._close_overlay, size=32, accent=config.RED_ACCENT, width=290, align="left"),
+                TextButton("SETTINGS", self._open_pause_settings, size=30, accent=config.GOLD, width=290, align="left"),
+            ]
+            if not self.match.over:
+                btns.append(TextButton("RESIGN", self._ask_resign_from_pause, size=30,
+                                       accent=config.CYAN_ACCENT, width=290, align="left"))
+            btns.append(TextButton(leave_label, self._leave, size=30,
+                                   accent=(255, 92, 92, 255), width=290, align="left"))
+            self.overlay_btns = btns
         elif o == "resign":
             self.overlay_btns = [TextButton("YES, RESIGN", self._do_resign, size=32),
                                  TextButton("KEEP FIGHTING", self._close_overlay, size=28, accent=config.CYAN_ACCENT)]
@@ -396,25 +515,94 @@ class GameScene(Scene):
             self.overlay_btns = [TextButton("MAIN MENU", self._leave, size=32)]
         else:
             self.overlay_btns = []
-        w, h = rl.get_screen_width(), rl.get_screen_height()
+        w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
-        for i, b in enumerate(self.overlay_btns):
-            b.layout(w / 2, h * 0.58 + i * 70 * sc)
+        if o == "menu":
+            self._layout_pause_btns(w, h, sc)
+        else:
+            self._layout_overlay_btns(w, h, sc)
+
+    def is_capturing_input(self) -> bool:
+        return bool(
+            self.overlay == "menu"
+            and self._pause_settings_open
+            and self._settings_view is not None
+            and self._settings_view.is_capturing_input()
+        )
 
     def handle_escape(self) -> bool:
         if self._duel_intro is not None:
             return True
-        if self.overlay in ("menu", "resign"):
+        if self.overlay == "menu":
+            if self._pause_settings_open and self._settings_view is not None:
+                return self._settings_view.handle_escape()
+            _ui_sfx("menu_boom")
             self._close_overlay()
             return True
-        elif self.overlay is None:
+        if self.overlay == "resign":
+            _ui_sfx("menu_boom")
+            self._close_overlay()
+            return True
+        if self.overlay is None:
             if self.dragging:
                 self._cancel_drag()
             if self.selected:
                 self._clear_selection()
+            _ui_sfx("menu_boom")
             self.open_menu()
             return True
         return False
+
+    def _apply_pause_camera(self, w: float, h: float) -> None:
+        """Smoothly rotate to a flat 2D-parallel overhead view when paused, and center it for Settings."""
+        u_p = max(0.0, min(1.0, self._pause_t))
+        if u_p <= 0.001:
+            return
+        ease_p = u_p * u_p * (3.0 - 2.0 * u_p)
+        u_s = max(0.0, min(1.0, self._settings_t))
+        ease_s = u_s * u_s * (3.0 - 2.0 * u_s)
+
+        yaw_flat = self._yaw_for(self.view_side)
+        fov_flat = 36.0
+        tan_half = math.tan(math.radians(fov_flat * 0.5))
+        aspect = max(0.5, float(w) / max(1.0, float(h)))
+
+        board_half_x = (layout.BOUNDS[1] - layout.BOUNDS[0]) * 0.5
+        board_half_z = (layout.BOUNDS[3] - layout.BOUNDS[2]) * 0.5
+        dist_for_h = (board_half_z / 0.78) / tan_half
+        avail_w_frac = 0.58 + (0.86 - 0.58) * ease_s
+        dist_for_w = (board_half_x / (0.5 * avail_w_frac)) / max(1e-4, tan_half * aspect)
+        flat_dist = max(dist_for_h, dist_for_w)
+
+        half_h_span = flat_dist * tan_half * aspect
+        pause_shift = 0.34 * half_h_span * (1.0 - ease_s)
+        right_x = math.cos(yaw_flat)
+        right_z = -math.sin(yaw_flat)
+
+        t0_x, t0_y, t0_z = self.camera.target
+        t1_x = layout.CENTER_X - right_x * pause_shift
+        t1_y = 0.0
+        t1_z = layout.CENTER_Z - right_z * pause_shift
+
+        tx = t0_x + (t1_x - t0_x) * ease_p
+        ty = t0_y + (t1_y - t0_y) * ease_p
+        tz = t0_z + (t1_z - t0_z) * ease_p
+
+        cur_yaw = self.camera.yaw
+        d_yaw = (yaw_flat - cur_yaw + math.pi) % (2.0 * math.pi) - math.pi
+        y = cur_yaw + d_yaw * ease_p
+        p = self.camera.pitch + (math.pi * 0.5 - self.camera.pitch) * ease_p
+        d = self.camera.dist + (flat_dist - self.camera.dist) * ease_p
+        cp, sp = math.cos(p), math.sin(p)
+
+        self.camera.cam.position = rl.Vector3(
+            tx + d * cp * math.sin(y),
+            ty + d * sp,
+            tz + d * cp * math.cos(y),
+        )
+        self.camera.cam.target = rl.Vector3(tx, ty, tz)
+        self.camera.cam.up = rl.Vector3(-sp * math.sin(y), cp, -sp * math.cos(y))
+        self.camera.cam.fovy = self.camera.fovy + (fov_flat - self.camera.fovy) * ease_p
 
     # -- link events ------------------------------------------------------------
     def _on_link_events(self) -> None:
@@ -435,6 +623,8 @@ class GameScene(Scene):
                 self.over_timer = 0.0
                 if k == "new_game":
                     self.overlay = None
+                    self._pause_settings_open = False
+                    self._resign_from_pause = False
                     self._start_round_intro()
                     self.toasts.push("NEW BATTLE", "the board is reset", config.GOLD)
             elif k == "hover":
@@ -442,6 +632,8 @@ class GameScene(Scene):
                 self.peer_hover = ev.data.get("cur")
             elif k == "peer_left":
                 self.peer_hover = self.peer_selected = None
+                self._pause_settings_open = False
+                self._resign_from_pause = False
                 if self.match.over:
                     self._build_overlay()
                 else:
@@ -456,6 +648,12 @@ class GameScene(Scene):
             elif k == "resigned":
                 side = ev.data["side"]
                 self.toasts.push(f"{side.label} RESIGNS", "", side_color(side))
+            elif k == "timeout":
+                side = ev.data["side"]
+                sfx("piece_break", 0.85)
+                self.toasts.push(f"{side.label} OUT OF TIME",
+                                 f"{side.opponent.label} WINS ON TIME",
+                                 side_color(side.opponent), 2.6)
             elif k == "notice":
                 self._say(ev.data.get("text", ""))
             elif k == "duel_start":
@@ -522,8 +720,27 @@ class GameScene(Scene):
 
     # -- update -----------------------------------------------------------------
     def update(self, dt: float) -> None:
+        q = getattr(self.app, "quality_preset", None)
+        q_tier = q.tier if q is not None else 2
+        mote_ratio = q.mote_ratio if q is not None else 1.0
+        self.view.quality_tier = q_tier
+        self.view.splash.quality_tier = q_tier
+        if hasattr(self.link, "tick_clock"):
+            self.link.tick_clock(dt, self._clock_running())
         self._on_link_events()
         self._on_view_events(self.view.update(dt))
+        if hasattr(self.link, "clock_remaining"):
+            self._clock_view.update(
+                dt,
+                env=self.env,
+                enabled=bool(getattr(self.link, "clock_enabled", False)),
+                timer_minutes=int(getattr(self.link, "timer_minutes", 0)),
+                red_secs=self.link.clock_remaining.get(Side.RED, 0.0),
+                black_secs=self.link.clock_remaining.get(Side.BLACK, 0.0),
+                active_side=self.match.turn,
+                running=self._clock_running(),
+                view_side=self.view_side,
+            )
         if self._duel_intro is not None:
             intro = self._duel_intro
             intro["t"] += dt
@@ -545,7 +762,7 @@ class GameScene(Scene):
             # Slide widescreen black cinematic letterbox bars in immediately when the capture happens!
             lb = min(1.0, intro["t"] / 0.28)
             self.app.cinematic_letterbox = lb * lb * (3.0 - 2.0 * lb)
-            self.motes.update(dt, self.mood)
+            self.motes.update(dt, self.mood, ratio=mote_ratio)
             if self.view.duel_intro is not None:
                 self.view.duel_intro["progress"] = p
             sp, ep = intro["start_pos"], intro["end_pos"]
@@ -578,33 +795,55 @@ class GameScene(Scene):
             self.mood = self._base_mood
             env_ambience.set_env(Env.SKY, 0.26)
         self.app.cinematic_mood = self.mood
-        self.motes.update(dt, self.mood)
+        self.motes.update(dt, self.mood, ratio=mote_ratio)
+        # Smooth pause camera + embedded settings transitions
+        pause_goal = 1.0 if self.overlay == "menu" else 0.0
+        self._pause_t += (pause_goal - self._pause_t) * min(1.0, dt * 8.0)
+        if abs(self._pause_t - pause_goal) < 0.002:
+            self._pause_t = pause_goal
+
+        settings_goal = 1.0 if (self.overlay == "menu" and self._pause_settings_open) else 0.0
+        self._settings_t += (settings_goal - self._settings_t) * min(1.0, dt * 9.0)
+        if abs(self._settings_t - settings_goal) < 0.002:
+            self._settings_t = settings_goal
+
         if self._round_intro is not None:
             ri = self._round_intro
             ri["t"] += dt
             p = min(1.0, ri["t"] / ri["dur"])
-            # Graceful orbit & zoom ease-out; keep pitch low early so the surrounding backdrop shines,
-            # then smoothly lift into the playable board angle toward the end of the arc.
+            # Quartic asymptotic landing: velocity, acceleration, and jerk all decay smoothly to 0
+            # at p=1.0 so the transition from spinning to still is completely seamless.
             inv = 1.0 - p
-            e_orbit = 1.0 - inv ** 2.4
-            u_lift = max(0.0, min(1.0, (p - 0.14) / 0.86))
-            e_lift = u_lift * u_lift * (3.0 - 2.0 * u_lift)
-            self.camera.yaw = self.camera.goal_yaw = ri["start_yaw"] + (ri["end_yaw"] - ri["start_yaw"]) * e_orbit
-            self.camera.dist = self.camera.goal_dist = ri["start_dist"] + (ri["end_dist"] - ri["start_dist"]) * e_orbit
+            e_yaw = 1.0 - inv ** 4.0
+            e_dist = 1.0 - inv ** 3.8
+            e_lift = 1.0 - inv ** 3.6
+            self.camera.yaw = self.camera.goal_yaw = ri["start_yaw"] + (ri["end_yaw"] - ri["start_yaw"]) * e_yaw
+            self.camera.dist = self.camera.goal_dist = ri["start_dist"] + (ri["end_dist"] - ri["start_dist"]) * e_dist
             self.camera.pitch = self.camera.goal_pitch = ri["start_pitch"] + (ri["end_pitch"] - ri["start_pitch"]) * e_lift
+            self.camera.target[0] = ri["start_tx"] + (ri["end_tx"] - ri["start_tx"]) * e_dist
             self.camera.target[1] = ri["start_ty"] + (ri["end_ty"] - ri["start_ty"]) * e_lift
-            self.camera.fovy = ri["start_fovy"] + (ri["end_fovy"] - ri["start_fovy"]) * e_lift
+            base_fov = ri["start_fovy"] + (ri["end_fovy"] - ri["start_fovy"]) * e_dist
+            # sin^2 has exact 0.0 derivative at p=0 and p=1 (no abrupt zoom stop!)
+            breath = math.sin(p * math.pi)
+            self.camera.fovy = base_fov + 2.6 * (breath * breath)
             self.camera.update(0.0)
             if p >= 1.0:
+                self.camera.fovy = ri["end_fovy"]
+                self.camera.target[0] = ri["end_tx"]
                 self._round_intro = None
         else:
+            goal_tx = self._board_center_x()
+            self.camera.target[0] += (goal_tx - self.camera.target[0]) * min(1.0, dt * 7.0)
             self.camera.update(dt)
+        self._apply_pause_camera(float(rl.get_screen_width()), float(rl.get_screen_height()))
         self.toasts.update(dt)
         self.notice_t = max(0.0, self.notice_t - dt)
 
         if self.match.over and self.overlay in (None, "menu", "resign") and not self.view.busy:
             self.over_timer += dt
             if self.over_timer > 0.9:
+                self._pause_settings_open = False
+                self._resign_from_pause = False
                 self.overlay = "over"
                 self._build_overlay()
                 self._clear_selection()
@@ -615,14 +854,29 @@ class GameScene(Scene):
         if self.app.scenes.transitioning:
             return
 
-        if self.overlay is not None:
-            w, h = rl.get_screen_width(), rl.get_screen_height()
+        if self.overlay == "menu":
+            w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
             sc = ui_scale()
-            for i, b in enumerate(self.overlay_btns):
-                b.layout(w / 2, h * 0.58 + i * 70 * sc)
+            if self._pause_settings_open and self._settings_view is not None:
+                self._settings_view.update(dt)
+            else:
+                self._layout_pause_btns(w, h, sc)
+                if self._settings_t < 0.35:
+                    for b in self.overlay_btns:
+                        if b.update(font, dt, mouse, clicked):
+                            break
+            self.hover = None
+        elif self.overlay is not None:
+            w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
+            sc = ui_scale()
+            self._layout_overlay_btns(w, h, sc)
+            for b in self.overlay_btns:
                 b.update(font, dt, mouse, clicked)
             self.hover = None
         else:
+            inputs = getattr(self.app, "inputs", DEFAULT_INPUTS)
+            sel_pressed = inputs.is_pressed("board_select")
+            sel_down = inputs.is_down("board_select")
             w, h = rl.get_screen_width(), rl.get_screen_height()
             sc = ui_scale()
             self.resign_btn.enabled = not self.match.over
@@ -634,7 +888,7 @@ class GameScene(Scene):
             self.cursor_world = hit
             self.oob = not over_ui and (hit is None or not layout.in_bounds(*hit))
             self.hover = None if over_ui else self.view.pick(self.camera, mouse)
-            if clicked and not ui_hit and not over_ui:
+            if sel_pressed and not ui_hit and not over_ui:
                 self._press(mouse, hit)
             if self.scripted_drag is not None:
                 sq, pt = self.scripted_drag
@@ -646,7 +900,7 @@ class GameScene(Scene):
                 self.drag_point = pt
                 self.oob = not layout.in_bounds(*pt)
             elif self.press is not None:
-                if rl.is_mouse_button_down(rl.MOUSE_BUTTON_LEFT):
+                if sel_down:
                     pm = self.press["mouse"]
                     if not self.dragging and math.hypot(mouse.x - pm[0], mouse.y - pm[1]) > DRAG_THRESHOLD_PX:
                         self.dragging = True
@@ -659,26 +913,27 @@ class GameScene(Scene):
                         self.hover = None
                 else:
                     self._release(self.drag_point if self.dragging else hit)
-            if rl.is_mouse_button_pressed(rl.MOUSE_BUTTON_RIGHT):
+            if inputs.is_pressed("board_orbit"):
                 if self.dragging:
                     self._cancel_drag()
                 self._clear_selection()
-            if rl.is_mouse_button_down(rl.MOUSE_BUTTON_RIGHT):
+            if inputs.is_down("board_orbit"):
                 d = rl.get_mouse_delta()
                 if abs(d.x) + abs(d.y) > 0:
                     self._cancel_round_intro()
-                    self.camera.orbit(-d.x * 0.006, d.y * 0.004)
+                    sens = inputs.mouse_sensitivity_scale()
+                    self.camera.orbit(-d.x * 0.006 * sens, d.y * 0.004 * sens)
             wheel = rl.get_mouse_wheel_move()
             if wheel:
                 self._cancel_round_intro()
                 self.camera.zoom(wheel)
-            if rl.is_key_pressed(rl.KEY_V):
+            if inputs.is_pressed("board_flip"):
                 self._cancel_round_intro()
                 self._face(self.view_side.opponent)
-            if rl.is_key_pressed(rl.KEY_R):
+            if inputs.is_pressed("board_reset_cam"):
                 self._cancel_round_intro()
-                self.camera.target = [layout.CENTER_X, BOARD_CAM_TARGET_Y, layout.CENTER_Z]
-                self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=BOARD_CAM_PITCH, dist=BOARD_CAM_DIST)
+                self.camera.target = [self._board_center_x(), BOARD_CAM_TARGET_Y, layout.CENTER_Z]
+                self.camera.set_goal(yaw=self._yaw_for(self.view_side), pitch=BOARD_CAM_PITCH, dist=self._board_cam_dist())
         self._update_markers()
         self.link.send_hover(self.selected, self.hover)
 
@@ -707,8 +962,13 @@ class GameScene(Scene):
         elif res is PENDING_DUEL:
             self._say("Capture! Entering the arena ...")
 
+    def _allows_overboard(self) -> bool:
+        return bool(getattr(self.match, "unrestricted", True))
+
     def _cast(self, sq, hit) -> None:
         self._clear_selection()
+        if not self._allows_overboard():
+            return
         if self.link.submit_drown(sq, hit) is None:
             self._say("That piece cannot be cast now")
 
@@ -724,8 +984,11 @@ class GameScene(Scene):
             self._move_to(self.selected, sq)
             return
         if self.selected and (hit is None or not layout.in_bounds(*hit)):
-            # Click-select: clicking outside the chessboard casts the piece into the sea.
-            self._cast(self.selected, hit)
+            if self._allows_overboard():
+                # Click-select: clicking outside the chessboard casts the piece into the sea (Chaos mode only).
+                self._cast(self.selected, hit)
+            else:
+                self._clear_selection()
             return
         if sq is not None and self._own_movable(sq):
             was = self.selected == sq
@@ -754,7 +1017,10 @@ class GameScene(Scene):
             self._clear_selection()
             return
         if hit is None or not layout.in_bounds(*hit):
-            self._cast(sq, hit)            # dropped beyond the board: into the sea
+            if self._allows_overboard():
+                self._cast(sq, hit)        # dropped beyond the board: into the sea (Chaos mode only)
+            else:
+                self._clear_selection()
             return
         target, is_origin = self._snap(hit, sq)
         if target is None or is_origin:
@@ -797,8 +1063,12 @@ class GameScene(Scene):
             a.set_env(self.env)
         self._ensure_cinematic_assets()
         self.app.cinematic_mood = self.mood
-        a.set_calm_rects(a.board_calm_rects())
-        a.light.set_directional_sun(self.mood, layout.CENTER_X, layout.CENTER_Z, ortho_half=14.5)
+        calm = list(a.board_calm_rects())
+        if self._clock_view.enabled and self.env in (Env.SEA, Env.LAVA):
+            cx, cz = clock_anchor_xz(self.view_side)
+            calm.append((cx - 1.75, cx + 1.75, cz - 1.75, cz + 1.75))
+        a.set_calm_rects(calm)
+        a.light.set_directional_sun(self.mood, layout.CENTER_X, layout.CENTER_Z, ortho_half=15.5)
         fade_alpha, _ = self.view._intro_state()
         layers = [self.view]
         if fade_alpha > 0.02 and self._board_sanctuary is not None:
@@ -810,6 +1080,14 @@ class GameScene(Scene):
                     draw_board_sanctuary_model(assets, sanct, depth_only=True, y_offset=sanct_y)
 
             layers.append(_SanctDepth())
+        if self._clock_view.enabled and fade_alpha > 0.02:
+            clock_v = self._clock_view
+
+            class _ClockDepth:
+                def draw_depth(self_, assets):
+                    clock_v.draw_depth(assets, fade=fade_alpha)
+
+            layers.append(_ClockDepth())
         shadow_pass(a, layers)
 
     def draw_world(self) -> None:
@@ -834,6 +1112,9 @@ class GameScene(Scene):
             draw_void(a, t)
 
         fade_alpha, _ = self.view._intro_state()
+        q = getattr(self.app, "quality_preset", None)
+        q_tier = q.tier if q is not None else 2
+        max_bl = q.max_arena_lights if q is not None else 8
         hdr_flag = 1 if getattr(a, "hdr_mode", False) else 0
         progs = [a.wood, a.water, a.sky_clouds, a.lava]
         if getattr(a, "arena_pbr", None) is not None and a.arena_pbr.valid:
@@ -841,6 +1122,8 @@ class GameScene(Scene):
         for prog in progs:
             light.apply(prog)
             prog.set_vec("u_viewPos", view_pos)
+            prog.set_int("u_quality", q_tier)
+            prog.set_int("u_hdrMode", hdr_flag)
         for prog in (a.water, a.sky_clouds, a.lava):
             prog.set_vec("u_fogColor", mood.fog_color)
             prog.set_vec("u_fogSunColor", mood.fog_sun_color)
@@ -860,7 +1143,6 @@ class GameScene(Scene):
         a.wood.set_float("u_causticStrength", caustic_str * fade_alpha)
         a.wood.set_float("u_boardRimStrength", fade_alpha)
         a.wood.set_float("u_boardFocusStrength", fade_alpha)
-        a.wood.set_int("u_hdrMode", hdr_flag)
         sea_rain = fade_alpha if self.env is Env.SEA else 0.0
         sea_lightning = float(getattr(mood, "lightning_flash", 0.0)) if self.env is Env.SEA else 0.0
         a.wood.set_float("u_rainStrength", sea_rain)
@@ -868,16 +1150,16 @@ class GameScene(Scene):
         a.water.set_float("u_rainStrength", sea_rain)
         a.water.set_float("u_lightning", sea_lightning)
 
-        # Configure arena_pbr for the sculpted sanctuary undercarriage + 8 corner shrine lanterns
-        q = getattr(self.app, "quality_preset", None)
-        q_tier = q.tier if q is not None else 2
+        # Configure arena_pbr for the sculpted sanctuary undercarriage + corner shrine lanterns (capped by quality)
         bl_pos, bl_col = get_board_lights(self.env, t, scale=fade_alpha)
+        bl_pos, bl_col = bl_pos[:max_bl], bl_col[:max_bl]
         # Cast warm yellowish corner-lantern light pools ONLY on the Sea chessboard (keep Sky/Lava untouched)
         if self.env is Env.SEA and bl_pos:
-            a.wood.set_int("u_boardLightCount", len(bl_pos))
+            wood_bl_n = min(8, len(bl_pos))
+            a.wood.set_int("u_boardLightCount", wood_bl_n)
             a.wood.set_float("u_boardLightBoost", 1.05)
-            a.wood.set_vec4_array("u_boardLightPos", bl_pos, 8)
-            a.wood.set_vec4_array("u_boardLightCol", bl_col, 8)
+            a.wood.set_vec4_array("u_boardLightPos", bl_pos[:wood_bl_n], 8)
+            a.wood.set_vec4_array("u_boardLightCol", bl_col[:wood_bl_n], 8)
         else:
             a.wood.set_int("u_boardLightCount", 0)
             a.wood.set_float("u_boardLightBoost", 0.0)
@@ -885,8 +1167,6 @@ class GameScene(Scene):
             a.arena_pbr.set_vec("u_fogColor", mood.fog_color)
             a.arena_pbr.set_vec("u_fogSunColor", mood.fog_sun_color)
             a.arena_pbr.set_vec("u_fogParams", (mood.fog_density, mood.fog_height_falloff, mood.fog_base_y, mood.fog_max_opacity))
-            a.arena_pbr.set_int("u_hdrMode", hdr_flag)
-            a.arena_pbr.set_int("u_quality", q_tier)
             a.arena_pbr.set_float("u_time", t)
             a.arena_pbr.set_float("u_rainStrength", sea_rain)
             a.arena_pbr.set_float("u_lightning", sea_lightning)
@@ -911,6 +1191,8 @@ class GameScene(Scene):
         else:
             backdrop_fade = 1.0
 
+        self._clock_view.prepare_shaders(a, view_pos, t, q_tier, hdr_flag, sea_rain, sea_lightning)
+
         RL_C.rlSetClipPlanes(0.20, 1600.0)
         rl.begin_mode_3d(self.camera.cam)
         a.capture_camera(view_pos)
@@ -928,12 +1210,20 @@ class GameScene(Scene):
                 core_emissive=((1.05, 0.84, 0.40) if self.env is Env.SEA else None),
             )
         self.view.draw_opaque(a)
+        if self._clock_view.enabled and fade_alpha > 0.02:
+            self._clock_view.draw_opaque(a, fade=fade_alpha)
         if has_cinematic_sky:
             draw_cinematic_sky(a, mood, t, in_3d=True)
         if water_fade[1] > 0.005:
             draw_water(a, t, fade=water_fade)
         rl.rl_disable_depth_mask()
         self.view.draw_transparent(a)
+        if self._clock_view.enabled and fade_alpha > 0.02:
+            self._clock_view.draw_transparent(
+                a, self.camera.cam, fade=fade_alpha,
+                rain_str=sea_rain, lightning=sea_lightning,
+                mote_ratio=(q.mote_ratio if q is not None else 1.0),
+            )
         if bl_pos and fade_alpha > 0.05 and self.env is Env.SEA:
             # Soft yellowish volumetric light shafts beaming inward across the Sea chessboard corners
             draw_sea_board_light_rays(a, bl_pos, bl_col, t, fade=fade_alpha)
@@ -988,166 +1278,250 @@ class GameScene(Scene):
         a.wood.set_float("u_boardLightBoost", 0.0)
 
     def draw_ui(self) -> None:
-        ui_a = 1.0
-        if self._duel_intro is not None:
-            u = min(1.0, self._duel_intro["t"] / 0.42)
-            ui_a = 1.0 - u * u * (3.0 - 2.0 * u)
-            if ui_a <= 0.005:
-                return
         f = self.app.font
         w, h = rl.get_screen_width(), rl.get_screen_height()
         sc = ui_scale()
+        ui_a = 1.0
+        if self._duel_intro is not None:
+            intro = self._duel_intro
+            u = min(1.0, intro["t"] / 0.42)
+            ui_a = 1.0 - u * u * (3.0 - 2.0 * u)
+            # Reveal boss-battle style target arena title smoothly as the camera dives in
+            ban_a = max(0.0, min(1.0, (intro["t"] - 0.22) / 0.36))
+            if ban_a > 0.01:
+                from ..battle.hud import draw_boss_arena_banner
+                draw_boss_arena_banner(f, intro["target_arena"].title, float(w), float(h), sc,
+                                       ban_a, drift=0.15 * ban_a)
+            if ui_a <= 0.005:
+                return
         m = self.match
-        rl.draw_rectangle_gradient_v(0, 0, w, int(150 * sc), rl.Color(3, 3, 5, int(150 * ui_a)), rl.Color(3, 3, 5, 0))
+        u_p = max(0.0, min(1.0, self._pause_t))
+        pause_ease = u_p * u_p * (3.0 - 2.0 * u_p)
+        hud_a = ui_a * (1.0 - pause_ease)
 
-        icon_mode = self._is_icon_mode()
+        if hud_a > 0.01:
+            rl.draw_rectangle_gradient_v(0, 0, w, int(150 * sc), rl.Color(3, 3, 5, int(150 * hud_a)), rl.Color(3, 3, 5, 0))
 
-        # Players (top-left)
-        y = 20 * sc
-        gen_ico = self._ui_icon(Kind.GENERAL) if icon_mode else None
-        for side in (Side.RED, Side.BLACK):
-            active = m.turn is side and not m.over
-            col = side_color(side)
-            if gen_ico is not None:
-                draw_piece_icon(gen_ico, 40 * sc, y + 6 * sc, 35 * sc, col,
-                                alpha=(ui_a if active else 0.45 * ui_a), glow=active)
-            else:
-                glyph = "帥" if side is Side.RED else "將"
-                if active:
-                    glow_text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, ui_a), C(col, ui_a), align="center",
-                              strength=0.8 * ui_a)
+            icon_mode = self._is_icon_mode()
+
+            # Players (top-left)
+            y = 20 * sc
+            gen_ico = self._ui_icon(Kind.GENERAL) if icon_mode else None
+            for side in (Side.RED, Side.BLACK):
+                active = m.turn is side and not m.over
+                col = side_color(side)
+                if gen_ico is not None:
+                    draw_piece_icon(gen_ico, 40 * sc, y + 6 * sc, 35 * sc, col,
+                                    alpha=(hud_a if active else 0.45 * hud_a), glow=active)
                 else:
-                    text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, 0.45 * ui_a), align="center")
-            name = self.link.names.get(side, side.label)
-            tag = f" ({self._local_label(side).lower()})" if self.link.online else ""
-            text(f, f"{name.upper()}{tag}", 74 * sc, y, 13 * sc,
-                 C(config.TEXT, ui_a) if active else C(config.TEXT_DIM, ui_a), spacing=1)
-            y += 38 * sc
+                    glyph = "帥" if side is Side.RED else "將"
+                    if active:
+                        glow_text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, hud_a), C(col, hud_a), align="center",
+                                  strength=0.8 * hud_a)
+                    else:
+                        text(f, glyph, 40 * sc, y - 4 * sc, 20 * sc, C(col, 0.45 * hud_a), align="center")
+                name = self.link.names.get(side, side.label)
+                tag = f" ({self._local_label(side).lower()})" if self.link.online else ""
+                text(f, f"{name.upper()}{tag}", 74 * sc, y, 13 * sc,
+                     C(config.TEXT, hud_a) if active else C(config.TEXT_DIM, hud_a), spacing=1)
+                y += 38 * sc
 
-        # Turn banner (top-centre)
-        if not m.over:
-            if self.link.online:
-                mine = m.turn in self.link.local_sides
-                banner = "YOUR MOVE" if mine else "OPPONENT'S MOVE"
-            else:
-                banner = f"{m.turn.label} TO MOVE"
-            glow_text(f, banner, w / 2, 16 * sc, 22 * sc, C(config.TEXT, ui_a), C(side_color(m.turn), ui_a),
-                      spacing=3, strength=0.7 * ui_a)
-            sub = f"MOVE {m.ply // 2 + 1}"
-            if m.in_check(m.turn):
-                sub += "  ·  CHECK"
-            mode_tag = "CHAOS" if getattr(m, "unrestricted", True) else "STANDARD"
-            sub += f"  ·  {mode_tag}"
-            text(f, sub, w / 2, 46 * sc, 11 * sc, C(config.TEXT_DIM, ui_a), spacing=2, align="center")
+            # Turn banner crest (top-centre) in PressStart2P
+            if not m.over:
+                if self.link.online:
+                    mine = m.turn in self.link.local_sides
+                    banner = "YOUR MOVE" if mine else "OPPONENT'S MOVE"
+                else:
+                    banner = f"{m.turn.label} TO MOVE"
+                tcol = side_color(m.turn)
+                crest = rl.Rectangle(w * 0.5 - 185 * sc, 12 * sc, 370 * sc, 58 * sc)
+                draw_aero_panel(crest, alpha=0.84 * hud_a, accent=tcol, tint="aqua", roundness=0.26, glow=0.35 * hud_a)
+                glow_text(f, banner, w / 2, 20 * sc, 18 * sc, C(config.TEXT, hud_a), C(tcol, hud_a),
+                          spacing=2.0, strength=0.65 * hud_a)
+                sub = f"MOVE {m.ply // 2 + 1}"
+                if m.in_check(m.turn):
+                    sub += " · CHECK"
+                mode_tag = "CHAOS" if getattr(m, "unrestricted", True) else "STANDARD"
+                sub += f" · {mode_tag}"
+                text(f, sub, w / 2, 46 * sc, 10 * sc, C(config.TEXT_DIM, hud_a), spacing=1.5, align="center")
 
-        # Connection (top-right)
-        status = self.link.status_text
-        text(f, status, w - 24 * sc, 20 * sc, 12 * sc,
-             C(config.CYAN_ACCENT, ui_a) if self.link.peer_connected else C(config.RED_ACCENT, ui_a),
-             spacing=2, align="right")
+            # Connection (top-right)
+            status = self.link.status_text
+            text(f, status, w - 24 * sc, 20 * sc, 12 * sc,
+                 C(config.CYAN_ACCENT, hud_a) if self.link.peer_connected else C(config.RED_ACCENT, hud_a),
+                 spacing=2, align="right")
 
-        # Move log (right)
-        text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 12 * sc, C(config.TEXT_FAINT, ui_a), spacing=2, align="right")
-        # Fixed columns: move number | piece glyph/icon (matched visual height) | notation
-        hist = m.history[-16:]
-        base = len(m.history) - len(hist)
-        size = 12 * sc
-        row_h = 28 * sc
-        x_num = w - 278 * sc
-        x_glyph = x_num + 54 * sc
-        x_txt = x_glyph + 26 * sc
-        cjk = get_cjk_font() or f
-        ly = 80 * sc
-        if hist:
-            scrim_x = int(x_num - 18 * sc)
-            scrim_w = int(w - scrim_x)
-            rl.draw_rectangle_gradient_h(
-                scrim_x, int(ly - 6 * sc), scrim_w, int(len(hist) * row_h + 12 * sc),
-                rl.Color(3, 3, 5, 0), rl.Color(3, 3, 5, int(125 * ui_a)),
-            )
-        for i, rec in enumerate(hist):
-            n = base + i
-            fade = (0.52 + 0.48 * (i + 1) / len(hist)) * ui_a
-            scol = side_color(rec.piece.side)
-            col = C(scol, fade)
-            cy = ly + row_h / 2
-            if i == len(hist) - 1:
-                rl.draw_rectangle(int(x_num - 8 * sc), int(ly + 3 * sc), max(2, int(2.5 * sc)), int(row_h - 6 * sc),
-                                  C(scol, 0.85 * ui_a))
-            if n % 2 == 0:
-                text(f, f"{n // 2 + 1}.", x_num, cy - size / 2, size, C(config.TEXT_DIM, fade))
-            ico = self._ui_icon(rec.piece.kind) if icon_mode else None
-            if ico is not None:
-                draw_piece_icon(ico, x_glyph, cy, 27 * sc, scol, alpha=fade)
-            else:
-                gs = 31 * sc                              # ~23 px visual height, matched 1:1 with tight icon
-                gm = rl.measure_text_ex(cjk, rec.piece.glyph, gs, 0)
-                gp = rl.Vector2(x_glyph - gm.x / 2, cy - gm.y / 2)
-                for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                    rl.draw_text_ex(cjk, rec.piece.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs, 0, C((6, 5, 10), fade))
-                rl.draw_text_ex(cjk, rec.piece.glyph, gp, gs, 0, col)
-            rest = rec.notation.split(" ", 1)[1] if " " in rec.notation else rec.notation
-            text(f, rest.replace("↓", " v").replace("✗", "×"), x_txt, cy - size / 2, size, col)
-            ly += row_h
-
-        # Captured pieces (bottom-left): what each side has taken
-        by = h - 72 * sc
-        for side in (Side.RED, Side.BLACK):
-            taken = [r.captured for r in m.history if r.captured is not None and r.piece.side is side]
-            lw, _ = text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT, ui_a), spacing=1)
-            gx = 24 * sc + lw + 16 * sc
-            for p in taken[-10:]:
-                pcol = side_color(p.side)
-                ico = self._ui_icon(p.kind) if icon_mode else None
+            # Move log (right)
+            text(f, "BATTLE LOG", w - 24 * sc, 54 * sc, 12 * sc, C(config.TEXT_FAINT, hud_a), spacing=2, align="right")
+            # Fixed columns: move number | piece glyph/icon (matched visual height) | notation
+            hist = m.history[-16:]
+            base = len(m.history) - len(hist)
+            size = 12 * sc
+            row_h = 28 * sc
+            x_num = w - 278 * sc
+            x_glyph = x_num + 54 * sc
+            x_txt = x_glyph + 26 * sc
+            cjk = get_cjk_font() or f
+            ly = 80 * sc
+            if hist:
+                scrim_x = int(x_num - 18 * sc)
+                scrim_w = int(w - scrim_x)
+                rl.draw_rectangle_gradient_h(
+                    scrim_x, int(ly - 6 * sc), scrim_w, int(len(hist) * row_h + 12 * sc),
+                    rl.Color(3, 3, 5, 0), rl.Color(3, 3, 5, int(125 * hud_a)),
+                )
+            for i, rec in enumerate(hist):
+                n = base + i
+                fade = (0.52 + 0.48 * (i + 1) / len(hist)) * hud_a
+                scol = side_color(rec.piece.side)
+                col = C(scol, fade)
+                cy = ly + row_h / 2
+                if i == len(hist) - 1:
+                    rl.draw_rectangle(int(x_num - 8 * sc), int(ly + 3 * sc), max(2, int(2.5 * sc)), int(row_h - 6 * sc),
+                                      C(scol, 0.85 * hud_a))
+                if n % 2 == 0:
+                    text(f, f"{n // 2 + 1}.", x_num, cy - size / 2, size, C(config.TEXT_DIM, fade))
+                ico = self._ui_icon(rec.piece.kind) if icon_mode else None
                 if ico is not None:
-                    draw_piece_icon(ico, gx + 12 * sc, by + 5 * sc, 29 * sc, pcol, alpha=0.92 * ui_a)
+                    draw_piece_icon(ico, x_glyph, cy, 27 * sc, scol, alpha=fade)
                 else:
-                    gs_cap = 33 * sc
-                    gm = rl.measure_text_ex(cjk, p.glyph, gs_cap, 0)
-                    gp = rl.Vector2(gx + 12 * sc - gm.x / 2, by + 5 * sc - gm.y / 2)
+                    gs = 31 * sc                              # ~23 px visual height, matched 1:1 with tight icon
+                    gm = rl.measure_text_ex(cjk, rec.piece.glyph, gs, 0)
+                    gp = rl.Vector2(x_glyph - gm.x / 2, cy - gm.y / 2)
                     for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                        rl.draw_text_ex(cjk, p.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs_cap, 0, C((6, 5, 10), 0.9 * ui_a))
-                    rl.draw_text_ex(cjk, p.glyph, gp, gs_cap, 0, C(pcol, 0.92 * ui_a))
-                gx += 28 * sc
-            by += 30 * sc
+                        rl.draw_text_ex(cjk, rec.piece.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs, 0, C((6, 5, 10), fade))
+                    rl.draw_text_ex(cjk, rec.piece.glyph, gp, gs, 0, col)
+                rest = rec.notation.split(" ", 1)[1] if " " in rec.notation else rec.notation
+                text(f, rest.replace("↓", " v").replace("✗", "×"), x_txt, cy - size / 2, size, col)
+                ly += row_h
 
-        # Controls hint + notice (bottom-centre)
-        if self.notice_t > 0:
-            text(f, self.notice, w / 2, h - 70 * sc, 14 * sc, C(config.GOLD, min(1.0, self.notice_t) * ui_a),
-                 align="center")
-        text(f, f"LMB move  ·  drop off = void  ·  RMB orbit  ·  WHEEL zoom  ·  V flip  ·  ESC menu",
-             w / 2, h - 22 * sc, 10 * sc, C(config.TEXT_FAINT, ui_a), spacing=1, align="center")
+            # Captured pieces (bottom-left): what each side has taken
+            by = h - 72 * sc
+            for side in (Side.RED, Side.BLACK):
+                taken = [r.captured for r in m.history if r.captured is not None and r.piece.side is side]
+                lw, _ = text(f, f"{side.label} TOOK", 24 * sc, by, 10 * sc, C(config.TEXT_FAINT, hud_a), spacing=1)
+                gx = 24 * sc + lw + 16 * sc
+                for p in taken[-10:]:
+                    pcol = side_color(p.side)
+                    ico = self._ui_icon(p.kind) if icon_mode else None
+                    if ico is not None:
+                        draw_piece_icon(ico, gx + 12 * sc, by + 5 * sc, 29 * sc, pcol, alpha=0.92 * hud_a)
+                    else:
+                        gs_cap = 33 * sc
+                        gm = rl.measure_text_ex(cjk, p.glyph, gs_cap, 0)
+                        gp = rl.Vector2(gx + 12 * sc - gm.x / 2, by + 5 * sc - gm.y / 2)
+                        for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            rl.draw_text_ex(cjk, p.glyph, rl.Vector2(gp.x + ox, gp.y + oy), gs_cap, 0, C((6, 5, 10), 0.9 * hud_a))
+                        rl.draw_text_ex(cjk, p.glyph, gp, gs_cap, 0, C(pcol, 0.92 * hud_a))
+                    gx += 28 * sc
+                by += 30 * sc
 
-        if self.overlay is None:
-            self.resign_btn.draw(f, alpha=ui_a)
-            self.menu_btn.draw(f, alpha=ui_a)
+            # Controls hint + notice (bottom-centre)
+            if self.notice_t > 0:
+                text(f, self.notice, w / 2, h - 70 * sc, 14 * sc, C(config.GOLD, min(1.0, self.notice_t) * hud_a),
+                     align="center")
+            inputs = getattr(self.app, "inputs", DEFAULT_INPUTS)
+            sel_lbl = inputs.label("board_select")
+            orb_lbl = inputs.label("board_orbit")
+            flip_lbl = inputs.label("board_flip")
+            hint_line = (
+                f"{sel_lbl} move  ·  drop off = void  ·  {orb_lbl} orbit  ·  WHEEL zoom  ·  {flip_lbl} flip  ·  ESC menu"
+                if self._allows_overboard()
+                else f"{sel_lbl} move  ·  {orb_lbl} orbit  ·  WHEEL zoom  ·  {flip_lbl} flip  ·  ESC menu"
+            )
+            text(f, hint_line, w / 2, h - 22 * sc, 10 * sc, C(config.TEXT_FAINT, hud_a), spacing=1, align="center")
 
-        self.toasts.draw(f, w / 2, h * 0.36, alpha=ui_a)
+            if self.overlay is None:
+                self.resign_btn.draw(f, alpha=hud_a)
+                self.menu_btn.draw(f, alpha=hud_a)
 
-        # Out-of-bounds feedback next to the cursor (CLAUDE.md 11.3).
-        if self.overlay is None and self.oob and (self.dragging or self.selected) and not m.over:
-            mp = rl.get_mouse_position()
-            piece = m.board.get(*(self.press["sq"] if self.dragging and self.press else self.selected))
-            if piece is not None:
-                verb = "RELEASE" if self.dragging else "CLICK"
-                warn = " - YOU LOSE THE BATTLE" if piece.kind is Kind.GENERAL else ""
-                pulse = 0.75 + 0.25 * math.sin(self.app.time * 8.0)
-                accent = config.RED_ACCENT if warn else config.CYAN_ACCENT
-                ico = self._ui_icon(piece.kind) if icon_mode else None
-                if ico is not None:
-                    draw_piece_icon(ico, mp.x + 36 * sc, mp.y + 26 * sc, 30 * sc, accent, alpha=pulse, glow=True)
-                    text(f, f"{verb} TO CAST {piece.name.upper()} INTO THE {self._abyss}{warn}",
-                         mp.x + 56 * sc, mp.y + 18 * sc, 17 * sc, C(accent, pulse), spacing=2)
-                else:
-                    text(f, f"{verb} TO CAST {piece.glyph} INTO THE {self._abyss}{warn}", mp.x + 22 * sc, mp.y + 18 * sc, 17 * sc,
-                         C(accent, pulse), spacing=2)
+            self.toasts.draw(f, w / 2, h * 0.36, alpha=hud_a)
 
-        if self.overlay is not None:
+            # Out-of-bounds feedback next to the cursor (Chaos mode only).
+            if self._allows_overboard() and self.overlay is None and self.oob and (self.dragging or self.selected) and not m.over:
+                mp = rl.get_mouse_position()
+                piece = m.board.get(*(self.press["sq"] if self.dragging and self.press else self.selected))
+                if piece is not None:
+                    verb = "RELEASE" if self.dragging else "CLICK"
+                    warn = " — INSTANT DEFEAT" if piece.kind is Kind.GENERAL else ""
+                    pulse = 0.78 + 0.22 * math.sin(self.app.time * 8.0)
+                    accent = config.RED_ACCENT if warn else config.CYAN_ACCENT
+                    ico = self._ui_icon(piece.kind) if icon_mode else None
+                    if ico is not None:
+                        draw_piece_icon(ico, mp.x + 36 * sc, mp.y + 26 * sc, 30 * sc, accent, alpha=pulse * hud_a, glow=True)
+                        text(f, f"{verb} TO CAST {piece.name.upper()} INTO THE {self._abyss}{warn}",
+                             mp.x + 56 * sc, mp.y + 18 * sc, 15 * sc, C(accent, pulse * hud_a), spacing=1.5)
+                    else:
+                        text(f, f"{verb} TO CAST {piece.glyph} INTO THE {self._abyss}{warn}", mp.x + 22 * sc, mp.y + 18 * sc, 15 * sc,
+                             C(accent, pulse * hud_a), spacing=1.5)
+
+        if self._pause_t > 0.01 and self.overlay in (None, "menu"):
+            self._draw_pause_overlay(f, float(w), float(h), sc)
+        elif self.overlay is not None and self.overlay != "menu":
             self._draw_overlay(f, w, h, sc)
 
+    def _draw_pause_overlay(self, f, w: float, h: float, sc: float) -> None:
+        slate_u = self._pause_slate_u()
+        if slate_u > 0.01:
+            rl.draw_rectangle_gradient_h(
+                0, 0, int(w * 0.56), int(h),
+                rl.Color(3, 4, 7, int(170 * slate_u)), rl.Color(3, 4, 7, 0),
+            )
+            slide_x = (1.0 - slate_u) * (-72.0 * sc)
+            slate_w = max(390.0 * sc, w * 0.39)
+            slant = w * 0.075
+            draw_slanted_panel(slide_x, 0.0, slate_w, h, slant, alpha=slate_u, accent=config.RED_ACCENT)
+
+            lx = 58.0 * sc + slide_x
+            hy = h * 0.14
+            if self.link.online:
+                rl.draw_circle_v(rl.Vector2(lx + 5 * sc, hy - 14 * sc), 4.5 * sc, C(config.CYAN_ACCENT, slate_u))
+                text(f, "LIVE MATCH", lx + 16 * sc, hy - 20 * sc, 11 * sc, C(config.CYAN_ACCENT, slate_u), spacing=1.5)
+            glow_text(f, "PAUSED", lx, hy, 40 * sc, C(config.TEXT, slate_u), C(config.RED_ACCENT, slate_u),
+                      spacing=4.0, align="left", strength=0.65 * slate_u)
+            mode_tag = "CHAOS" if self._allows_overboard() else "STANDARD"
+            sub = f"{self.env.title} · {mode_tag}"
+            text(f, sub, lx + 2 * sc, hy + 54 * sc, 13 * sc, C(config.GOLD, slate_u), spacing=1.0)
+            glow_line(lx + 145 * sc, hy + 84 * sc, 290 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.8 * slate_u)
+
+            self._layout_pause_btns(w, h, sc)
+            for b in self.overlay_btns:
+                b.draw(f, alpha=slate_u)
+
+            if self.link.online:
+                text(f, "MATCH CONTINUES WHILE PAUSED",
+                     lx, h - 44 * sc, 10 * sc, C(config.TEXT_FAINT, slate_u), spacing=1.0)
+
+        u_s = max(0.0, min(1.0, self._settings_t))
+        if u_s > 0.01 and self._settings_view is not None:
+            ease_s = u_s * u_s * (3.0 - 2.0 * u_s)
+            rl.draw_rectangle(0, 0, int(w), int(h), rl.Color(3, 4, 7, int(105 * ease_s)))
+            if ease_s < 0.995 and self.app.scenes.ui_alpha >= 0.999 and hasattr(self.app, "_ui_target"):
+                ui_rt = self.app._ui_target()
+                rl.begin_texture_mode(ui_rt)
+                rl.clear_background(rl.Color(0, 0, 0, 0))
+                self._settings_view.draw_ui()
+                rl.end_texture_mode()
+                rw, rh = float(ui_rt.texture.width), float(ui_rt.texture.height)
+                dy = (1.0 - ease_s) * 18.0 * sc
+                rl.draw_texture_pro(
+                    ui_rt.texture,
+                    rl.Rectangle(0.0, 0.0, rw, -rh),
+                    rl.Rectangle(0.0, dy, w, h),
+                    rl.Vector2(0.0, 0.0),
+                    0.0,
+                    rl.Color(255, 255, 255, int(255 * ease_s)),
+                )
+            else:
+                self._settings_view.draw_ui()
+
     def _draw_overlay(self, f, w, h, sc) -> None:
-        rl.draw_rectangle(0, 0, w, h, rl.Color(3, 3, 5, 170))
+        rl.draw_rectangle(0, 0, w, h, rl.Color(3, 4, 7, 175))
         m = self.match
+        card = self._layout_overlay_btns(float(w), float(h), sc)
+        inner_w = max(160.0, card.width - 64.0 * sc)
+        n_btns = max(1, len(self.overlay_btns))
+        div_y = card.y + card.height - 46.0 * sc - (n_btns - 1) * 68.0 * sc - 42.0 * sc
         if self.overlay == "over":
             winner = m.winner()
             if winner is None:
@@ -1157,24 +1531,38 @@ class GameScene(Scene):
                 col = side_color(winner)
             else:
                 title, col = f"{winner.label} VICTORY", side_color(winner)
-            glow_text(f, title, w / 2, h * 0.30, 96 * sc, C(config.TEXT), C(col), spacing=10)
+            draw_aero_panel(card, alpha=0.94, accent=col, tint="wood", roundness=0.08, glow=0.45, corners=True)
+            t_sz = fit_size(f, title, 46 * sc, inner_w, 4.0)
+            ty = card.y + 30 * sc
+            _, th = glow_text(f, title, w / 2, ty, t_sz, C(config.TEXT), C(col), spacing=4.0)
             sub = m.end_reason.upper()
             if winner is not None:
-                sub = f"{self.link.names.get(winner, winner.label).upper()} WINS   ·   {sub}"
-            text(f, sub, w / 2, h * 0.30 + 120 * sc, 20 * sc, C(config.TEXT_DIM), spacing=4, align="center")
-            text(f, f"{m.ply} MOVES PLAYED", w / 2, h * 0.30 + 152 * sc, 15 * sc, C(config.TEXT_FAINT), spacing=4,
-                 align="center")
+                sub = f"{self.link.names.get(winner, winner.label).upper()} WINS · {sub}"
+            sub_fs = 13.0 * sc
+            sub_lines = wrap_text(f, sub, sub_fs, inner_w, 1.2)
+            if len(sub_lines) > 2:
+                sub_fs = fit_size(f, sub_lines, 11.5 * sc, inner_w, 1.0, min_size=9.5)
+                sub_lines = wrap_text(f, sub, sub_fs, inner_w, 1.0)
+            sy = ty + th + 18 * sc
+            for ln in sub_lines[:3]:
+                text(f, ln, w / 2, sy, sub_fs, C(config.TEXT_DIM), spacing=1.2, align="center")
+                sy += sub_fs * 1.60
+            text(f, f"{m.ply} MOVES PLAYED", w / 2, min(sy + 4 * sc, div_y - 20 * sc), 11 * sc, C(config.TEXT_FAINT),
+                 spacing=1.5, align="center")
         elif self.overlay == "peer_left":
-            glow_text(f, "OPPONENT DISCONNECTED", w / 2, h * 0.34, 60 * sc, C(config.TEXT), C(config.RED_ACCENT), spacing=6)
-            text(f, self.link.peer_left_reason if hasattr(self.link, "peer_left_reason") else "", w / 2,
-                 h * 0.34 + 84 * sc, 20 * sc, C(config.TEXT_DIM), align="center")
+            draw_aero_panel(card, alpha=0.94, accent=config.RED_ACCENT, tint="wood", roundness=0.08, corners=True)
+            t_sz = fit_size(f, "OPPONENT LEFT", 34 * sc, inner_w, 3.0)
+            ty = card.y + 40 * sc
+            _, th = glow_text(f, "OPPONENT LEFT", w / 2, ty, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
+            reason = (self.link.peer_left_reason if hasattr(self.link, "peer_left_reason") else "").upper()
+            sy = ty + th + 20 * sc
+            for ln in wrap_text(f, reason, 13 * sc, inner_w, 1.2)[:3]:
+                text(f, ln, w / 2, sy, 13 * sc, C(config.TEXT_DIM), spacing=1.2, align="center")
+                sy += 21 * sc
         elif self.overlay == "resign":
-            glow_text(f, "RESIGN THE BATTLE?", w / 2, h * 0.36, 60 * sc, C(config.TEXT), C(config.RED_ACCENT), spacing=6)
-        else:
-            glow_text(f, "PAUSED", w / 2, h * 0.36, 72 * sc, C(config.TEXT), C(config.CYAN_ACCENT), spacing=10)
-            if self.link.online:
-                text(f, "The match continues while this menu is open.", w / 2, h * 0.36 + 92 * sc, 18 * sc,
-                     C(config.TEXT_DIM), align="center")
-        glow_line(w / 2, h * 0.52, 420 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.6)
+            draw_aero_panel(card, alpha=0.94, accent=config.RED_ACCENT, tint="wood", roundness=0.08, corners=True)
+            t_sz = fit_size(f, "RESIGN MATCH?", 34 * sc, inner_w, 3.0)
+            glow_text(f, "RESIGN MATCH?", w / 2, card.y + 62 * sc, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
+        glow_line(w / 2, div_y, min(380 * sc, inner_w), config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
         for b in self.overlay_btns:
             b.draw(f)

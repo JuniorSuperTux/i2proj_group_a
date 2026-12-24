@@ -6,10 +6,7 @@ Weapon VFX & persistent element effects (CLAUDE.md 14.7, Section 7).
     BurnDecal        Queen ground burns, R = 1.2 m, 3.0 s, 10 DPS (burn_decal.fs)
     DragonArc        General crescent expanding forward at 18 m/s (dragon_arc.fs)
     muzzle           Cannon point light I = 25, (1.0, 0.6, 0.2), 0.08 s + smoke burst
-    gale ripples     Horse screen-space refraction (gale_refraction.fs, needs scene RT)
-    shockwave        Elephant expanding ground ring + stone splinters
-    ghosts / bolts   Advisor shadow-blur after-images + cyan crossbow tracers
-    focus cone       Soldier piercing focus beam on the target's weak point
+    ghosts / bolts   Sandevistan dash after-images + bow release bursts & sigils
 """
 
 from __future__ import annotations
@@ -119,68 +116,36 @@ class WeaponTrail:
                 self.samples.pop()
 
 
-def _normal_from_height(img):
-    """Flow normal map for the gale shader, computed once from the noise image."""
-    w, h = img.width, img.height
-    cols = C.LoadImageColors(img)
-    hgt = [cols[k].r / 255.0 for k in range(w * h)]
-    C.UnloadImageColors(cols)
-    out = C.GenImageColor(w, h, (128, 128, 255, 255))
-    buf = bytearray(w * h * 4)
-    idx = 0
-    for y in range(h):
-        row = y * w
-        ym1 = ((y - 1) % h) * w
-        yp1 = ((y + 1) % h) * w
-        for x in range(w):
-            dx = hgt[row + (x + 1) % w] - hgt[row + (x - 1) % w]
-            dy = hgt[yp1 + x] - hgt[ym1 + x]
-            nx, ny = -dx * 4.0, -dy * 4.0
-            inv_l = 1.0 / math.sqrt(nx * nx + ny * ny + 1.0)
-            buf[idx] = int((nx * inv_l * 0.5 + 0.5) * 255.0)
-            buf[idx + 1] = int((ny * inv_l * 0.5 + 0.5) * 255.0)
-            buf[idx + 2] = int((inv_l * 0.5 + 0.5) * 255.0)
-            buf[idx + 3] = 255
-            idx += 4
-    ffi.memmove(out.data, bytes(buf), w * h * 4)
-    tex = C.LoadTextureFromImage(out)
-    C.UnloadImage(out)
-    C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
-    C.SetTextureFilter(tex, C.TEXTURE_FILTER_BILINEAR)
-    return tex
-
-
 def create_vfx_gpu_resources() -> dict:
-    """Create shared shaders and procedural noise/normal textures for VFXSystem."""
+    """Create shared shaders and procedural noise texture for VFXSystem."""
     img = C.GenImagePerlinNoise(128, 128, 0, 0, 6.0)
     noise_tex = C.LoadTextureFromImage(img)
     C.SetTextureWrap(noise_tex, C.TEXTURE_WRAP_REPEAT)
     C.SetTextureFilter(noise_tex, C.TEXTURE_FILTER_BILINEAR)
-    normal_tex = _normal_from_height(img)
     C.UnloadImage(img)
+    burn_sh = ShaderProgram(None, "burn_decal.fs")
+    burn_sh.set_int("u_noiseTex", 0)
     return {
         "trail_sh": ShaderProgram(None, "weapon_trail.fs"),
         "spark_sh": ShaderProgram(None, "clash_spark.fs"),
-        "burn_sh": ShaderProgram(None, "burn_decal.fs"),
-        "gale_sh": ShaderProgram(None, "gale_refraction.fs"),
+        "burn_sh": burn_sh,
         "arc_sh": ShaderProgram(None, "dragon_arc.fs"),
         "soft_sh": ShaderProgram(None, "soft_particle.fs"),
         "fireball_sh": ShaderProgram(None, "raymarch_fireball.fs"),
         "bow_sigil_sh": ShaderProgram(None, "bow_charge_sigil.fs"),
         "noise_tex": noise_tex,
-        "normal_tex": normal_tex,
     }
 
 
 def unload_vfx_gpu_resources(res: dict) -> None:
-    for key in ("trail_sh", "spark_sh", "burn_sh", "gale_sh", "arc_sh", "soft_sh", "fireball_sh", "bow_sigil_sh"):
+    for key in ("trail_sh", "spark_sh", "burn_sh", "arc_sh", "soft_sh", "fireball_sh", "bow_sigil_sh"):
         res[key].unload()
     C.UnloadTexture(res["noise_tex"])
-    C.UnloadTexture(res["normal_tex"])
 
 
 class VFXSystem:
     def __init__(self, assets=None) -> None:
+        self._render_assets = getattr(assets, "render", None) if assets is not None else None
         if assets is not None and hasattr(assets, "get_vfx_resources"):
             res = assets.get_vfx_resources()
             self._owns_gpu = False
@@ -191,16 +156,15 @@ class VFXSystem:
         self.trail_sh = res["trail_sh"]
         self.spark_sh = res["spark_sh"]
         self.burn_sh = res["burn_sh"]
-        self.gale_sh = res["gale_sh"]
         self.arc_sh = res["arc_sh"]
         self.soft_sh = res["soft_sh"]
         self.fireball_sh = res["fireball_sh"]
         self.bow_sigil_sh = res["bow_sigil_sh"]
         self.noise_tex = res["noise_tex"]
-        self.normal_tex = res["normal_tex"]
 
         self.trails: dict[tuple, WeaponTrail] = {}
         self.particles: list[Particle] = []
+        self.steel_sparks: list[Particle] = []
         self.sparks: list[list] = []            # [pos, age]
         self.burns: list[BurnDecal] = []
         self.arcs: list[list] = []              # [origin, forward, age, life]
@@ -208,21 +172,25 @@ class VFXSystem:
         self.stabs: list[list] = []             # faint spear after-images: [a, b, width, age, life, color]
         self.shockwaves: list[list] = []        # [pos, age]
         self.projectiles: list[Projectile] = []
-        self.cones: list[list] = []             # [start, end, age]
         self.ghosts: list[list] = []            # [rig, pos, yaw, tint, life, age]
         self.nukes: list[list] = []             # [pos, radius, age]
         self.fireballs: list[list] = []         # [pos, radius, age, max_life]
-        self.gales: list[list] = []             # [world_pos, age]
         self.bow_bursts: list[list] = []        # [pos, age, life, col_f, max_size]
         self.bow_sigils: list[tuple] = []       # per-frame [(pos, charge, full_t, col_f, size)]
         self.flashes: list[Flash] = []
         self.time = 0.0
         self._terrain = None
 
-    @staticmethod
-    def _normal_from_height(img):
-        """Flow normal map for the gale shader, computed once from the noise image."""
-        return _normal_from_height(img)
+    @property
+    def quality_tier(self) -> int:
+        ra = getattr(self, "_render_assets", None)
+        return max(0, min(3, int(getattr(ra, "quality_tier", 2)))) if ra is not None else 2
+
+    def _q_scale(self) -> float:
+        return (0.40, 0.65, 0.88, 1.00)[self.quality_tier]
+
+    def _q_count(self, n: int, floor: int = 1) -> int:
+        return max(floor, int(round(n * self._q_scale())))
 
     def unload(self) -> None:
         if self._owns_gpu:
@@ -230,13 +198,13 @@ class VFXSystem:
             self._owns_gpu = False
 
     def clear(self) -> None:
-        for lst in (self.particles, self.sparks, self.burns, self.arcs, self.slashes, self.stabs, self.shockwaves,
-                    self.projectiles,
-                    self.cones, self.ghosts, self.gales, self.flashes, self.nukes,
-                    getattr(self, "fireballs", []), self.bow_bursts):
-            lst.clear()
-        self.bow_sigils.clear()
-        self.trails.clear()
+        for attr in ("particles", "steel_sparks", "sparks", "burns", "arcs",
+                     "slashes", "stabs", "shockwaves", "projectiles",
+                     "ghosts", "flashes", "nukes", "fireballs", "bow_bursts",
+                     "bow_sigils", "trails"):
+            col = getattr(self, attr, None)
+            if col is not None:
+                col.clear()
 
     # ── Spawners ────────────────────────────────────────────────────────────
     def trail(self, key, tip, base, active: bool) -> None:
@@ -246,12 +214,115 @@ class VFXSystem:
         self.flashes.append(Flash(pos, color, intensity, duration, duration))
 
     def clash(self, pos) -> None:
-        self.sparks.append([pos, 0.0])
-        self.flash(pos, (1.0, 0.85, 0.5), 25.0, 0.12)
-        for _ in range(28):
+        """Photorealistic high-carbon steel-on-steel clash burst:
+        - Razor-sharp white-hot contact core + cinema anamorphic lens spike
+        - Quality-scaled incandescent steel spark needles with gravity & floor bounce
+        - Subtle warm golden-white flash light (zero floating cartoon rings)."""
+        self.sparks.append([pos, 0.0, (1.50, 1.22, 0.68), 1.10])
+        self.flash(pos, (1.0, 0.90, 0.64), 22.0, 0.16)
+        steel = getattr(self, "steel_sparks", None)
+        if steel is None:
+            steel = self.steel_sparks = []
+        n_steel = self._q_count(68, 22)
+        for i in range(n_steel):
             d = rand_unit()
-            self.particles.append(Particle(pos, mul(d, random.uniform(3.0, 9.0)), 0.35, 0.35, 0.03,
-                                           (255, 220, 140), "spark", gravity=6.0))
+            vy = d[1] * random.uniform(2.5, 9.0) + random.uniform(1.2, 4.4)
+            spd = random.uniform(4.8, 16.5)
+            vel = (d[0] * spd, vy, d[2] * spd)
+            life = random.uniform(0.28, 0.72)
+            col = (255, 250, 232) if (i % 6 != 0) else (212, 246, 255)
+            steel.append(Particle(pos, vel, life, life, random.uniform(0.0045, 0.0092),
+                                  col, "steel_spark", gravity=15.5))
+        for _ in range(self._q_count(14, 5)):
+            d = rand_unit()
+            vel = mul(d, random.uniform(1.8, 5.4))
+            life = random.uniform(0.16, 0.30)
+            self.particles.append(Particle(pos, vel, life, life, random.uniform(0.012, 0.022),
+                                           (255, 240, 185), "glitter", gravity=4.0))
+
+    def blade_charge_sparks(self, base, tip, dt: float, intensity: float = 1.0) -> None:
+        """Emit live sizzling steel sparks & bright metallic glint beads directly off a parry-charged weapon."""
+        if dt <= 0.0 or random.random() > min(1.0, dt * 42.0 * intensity):
+            return
+        u = random.uniform(0.15, 0.98)
+        p = (base[0] + (tip[0] - base[0]) * u,
+             base[1] + (tip[1] - base[1]) * u,
+             base[2] + (tip[2] - base[2]) * u)
+        d = rand_unit()
+        vel = (d[0] * random.uniform(0.9, 3.2), random.uniform(0.8, 2.6), d[2] * random.uniform(0.9, 3.2))
+        life = random.uniform(0.18, 0.38)
+        steel = getattr(self, "steel_sparks", None)
+        if steel is None:
+            steel = self.steel_sparks = []
+        col = (255, 246, 200) if random.random() < 0.75 else (185, 245, 255)
+        steel.append(Particle(p, vel, life, life, random.uniform(0.0042, 0.0078),
+                              col, "steel_spark", gravity=10.5))
+
+    def telegraph_glint(self, pos, kind: str = "heavy") -> None:
+        """Crisp ~160 ms weapon-tip star flare warning before heavy/special/ult strikes."""
+        if kind == "ult":
+            col = (1.85, 0.36, 0.88)
+            flash_c = (1.0, 0.26, 0.58)
+            sz = 0.88
+        else:
+            col = (1.55, 1.38, 0.78)
+            flash_c = (1.0, 0.90, 0.58)
+            sz = 0.64
+        self.sparks.append([pos, 0.08, col, sz])
+        self.flash(pos, flash_c, 16.0 if kind == "ult" else 11.0, 0.11)
+
+    def biome_step(self, pos, env: str, strength: float = 1.0, kind: str = "step") -> None:
+        """Biome-matched footstep, dash-kick, and landing bursts (Sea spray / Lava ash / Sky cloud wisps)."""
+        s = max(0.25, min(2.0, float(strength)))
+        env_l = str(env or "sea").lower()
+        n = 5 if kind == "step" else (12 if kind == "dash" else 14)
+        base_p = (pos[0], pos[1] + 0.05, pos[2])
+        if env_l == "sea":
+            # Translucent glossy aqua water sprays & mist beads
+            for _ in range(n):
+                ang = random.uniform(0.0, math.tau)
+                spd = random.uniform(0.7, 2.4 if kind == "step" else 4.2) * s
+                vy = random.uniform(1.0, 2.8 if kind == "step" else 4.0) * s
+                col = (180, 240, 255) if random.random() < 0.65 else (235, 252, 255)
+                self.particles.append(Particle(base_p, (math.cos(ang) * spd, vy, math.sin(ang) * spd),
+                                               random.uniform(0.24, 0.44), 0.44,
+                                               random.uniform(0.025, 0.052) * s, col, "droplet", gravity=10.5))
+            if kind in ("dash", "land"):
+                self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, 0.36 * s, (150, 236, 255)])
+        elif env_l == "lava":
+            # Glowing volcanic embers & fine scorched cinder kicks
+            for i in range(n):
+                ang = random.uniform(0.0, math.tau)
+                spd = random.uniform(0.8, 2.6 if kind == "step" else 4.4) * s
+                vy = random.uniform(0.9, 2.6 if kind == "step" else 3.8) * s
+                if i % 3 == 0:
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd, vy, math.sin(ang) * spd),
+                                                   random.uniform(0.28, 0.52), 0.52,
+                                                   random.uniform(0.03, 0.058) * s,
+                                                   (255, random.randint(110, 190), 36), "ember", gravity=4.2))
+                else:
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd * 0.6, vy * 0.5, math.sin(ang) * spd * 0.6),
+                                                   random.uniform(0.32, 0.56), 0.56,
+                                                   random.uniform(0.08, 0.15) * s, (85, 62, 52), "smoke", grow=0.22))
+            if kind in ("dash", "land"):
+                self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, 0.36 * s, (255, 145, 58)])
+        else:
+            # Sky: dreamy iridescent pastel cloud-vapor wisps & pearlescent motes
+            for i in range(n):
+                ang = random.uniform(0.0, math.tau)
+                spd = random.uniform(0.5, 2.0 if kind == "step" else 3.6) * s
+                vy = random.uniform(0.4, 1.5 if kind == "step" else 2.2) * s
+                if i % 3 == 0:
+                    col = random.choice(((210, 244, 255), (255, 232, 248), (242, 250, 255)))
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd, vy, math.sin(ang) * spd),
+                                                   random.uniform(0.30, 0.52), 0.52,
+                                                   random.uniform(0.03, 0.055) * s, col, "glitter", gravity=0.6))
+                else:
+                    self.particles.append(Particle(base_p, (math.cos(ang) * spd * 0.7, vy * 0.6, math.sin(ang) * spd * 0.7),
+                                                   random.uniform(0.30, 0.50), 0.50,
+                                                   random.uniform(0.09, 0.16) * s, (226, 238, 255), "wisp", grow=0.26))
+            if kind in ("dash", "land"):
+                self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, 0.38 * s, (200, 240, 255)])
 
     def muzzle(self, pos, forward, backblast: bool = False, scale: float = 1.0) -> None:
         self.flash(pos, (1.0, 0.65, 0.22), 34.0 * scale, 0.11)
@@ -455,19 +526,6 @@ class VFXSystem:
         """A faint spear after-image from a to b that fades out (Horse flurry, 22)."""
         self.stabs.append([a, b, width, 0.0, life, color])
 
-    def shockwave(self, pos) -> None:
-        self.shockwaves.append([(pos[0], pos[1] + 0.02, pos[2]), 0.0, 1.0, (200, 170, 130)])
-        for _ in range(26):
-            d = norm((random.uniform(-1, 1), 0.0, random.uniform(-1, 1)))
-            v = add(mul(d, random.uniform(2.0, 5.0)), (0, random.uniform(2.5, 6.0), 0))
-            g = random.randint(40, 70)
-            self.particles.append(Particle((pos[0], pos[1] + 0.05, pos[2]), v, 1.1, 1.1, random.uniform(0.04, 0.1),
-                                           (g + 20, g + 10, g), "chunk", gravity=9.81))
-        for _ in range(14):
-            d = norm((random.uniform(-1, 1), 0.0, random.uniform(-1, 1)))
-            self.particles.append(Particle((pos[0], pos[1] + 0.1, pos[2]), add(mul(d, 2.5), (0, 0.6, 0)), 1.3, 1.3, 0.35,
-                                           (110, 95, 80), "smoke", grow=1.0))
-
     def burn(self, pos, owner: int, life: float = BURN_LIFE, dps: float = BURN_DPS) -> None:
         if any(math.hypot(b.pos[0] - pos[0], b.pos[2] - pos[2]) < 0.7 for b in self.burns):
             return
@@ -476,25 +534,14 @@ class VFXSystem:
 
     def projectile(self, pos, direction, owner: int, damage: float, kind: str, blast=None,
                    self_hit: bool = False, big: float = 1.0, speed: float = 24.0, life: float = 1.6) -> None:
-        if kind == "bolt":
-            self.projectiles.append(Projectile(pos, mul(norm(direction), 32.0), owner, damage, (0, 229, 255), "bolt",
-                                               life=0.9, radius=0.15))
-        elif kind == "wave":
-            d = norm((direction[0], 0.0, direction[2]))
-            self.projectiles.append(Projectile(pos, mul(d, speed), owner, damage, (255, 190, 70), "wave",
-                                               life=life, radius=0.0, big=big))
-        else:
-            # Flat trajectory: RPG rockets accelerate cleanly out of the tube while staying dead-on the crosshair.
-            d_n = norm(direction)
-            is_rpg = bool(self_hit)
-            init_spd = speed * 0.74 if is_rpg else speed
-            self.projectiles.append(Projectile(pos, mul(d_n, init_spd), owner, damage, (255, 145, 38),
-                                               "shell", life=life, gravity=0.0, radius=0.25 * big,
-                                               blast=blast or (0.0, 0.0, 0.0, 0.0), self_hit=self_hit, big=big,
-                                               base_speed=speed, is_rpg=is_rpg))
-
-    def focus_cone(self, start, end) -> None:
-        self.cones.append([start, end, 0.0])
+        # Flat trajectory: RPG rockets accelerate cleanly out of the tube while staying dead-on the crosshair.
+        d_n = norm(direction)
+        is_rpg = bool(self_hit)
+        init_spd = speed * 0.74 if is_rpg else speed
+        self.projectiles.append(Projectile(pos, mul(d_n, init_spd), owner, damage, (255, 145, 38),
+                                           "shell", life=life, gravity=0.0, radius=0.25 * big,
+                                           blast=blast or (0.0, 0.0, 0.0, 0.0), self_hit=self_hit, big=big,
+                                           base_speed=speed, is_rpg=is_rpg))
 
     def ghost(self, rig, pos, yaw, tint=(0.0, 0.0, 0.0), life: float = 0.3) -> None:
         self.ghosts.append([rig, pos, yaw, tint, life, 0.0])
@@ -505,37 +552,33 @@ class VFXSystem:
         """Cannon ult atomic bomb detonation: blinding nuclear flash, Wilson shock dome, base surge & mushroom cloud."""
         self.nukes.append([(pos[0], pos[1], pos[2]), radius, 0.0])
         self.flash((pos[0], pos[1] + 4.5, pos[2]), (1.0, 0.86, 0.58), 95.0, 0.95)
-        # Triple concentric nuclear Mach-stem shockwave rings
         self.shockwaves.append([(pos[0], pos[1] + 0.04, pos[2]), 0.0, radius / 1.9, (255, 245, 210)])
         self.shockwaves.append([(pos[0], pos[1] + 0.08, pos[2]), 0.0, radius / 2.6, (255, 165, 65)])
         self.shockwaves.append([(pos[0], pos[1] + 0.12, pos[2]), 0.0, radius / 3.4, (255, 95, 30)])
-        # Ground base-surge radial ash/dust cloud rolling outward across the floor
-        for _ in range(56):
+        for _ in range(self._q_count(32, 12)):
             ang = random.uniform(0.0, math.tau)
             spd = random.uniform(4.5, 13.5)
             v = (math.cos(ang) * spd, random.uniform(0.2, 2.2), math.sin(ang) * spd)
             g = random.randint(42, 86)
             self.particles.append(Particle(add(pos, (math.cos(ang) * 0.8, 0.35, math.sin(ang) * 0.8)), v,
-                                           3.6, 3.6, random.uniform(0.65, 1.20), (g + 24, g + 10, g),
-                                           "smoke", grow=1.75))
-        # Convective rising stem smoke + nuclear ash billowing high into the mushroom cap
-        for _ in range(44):
+                                           2.7, 2.7, random.uniform(0.65, 1.15), (g + 24, g + 10, g),
+                                           "smoke", grow=1.05))
+        for _ in range(self._q_count(24, 10)):
             ang = random.uniform(0.0, math.tau)
             r0 = random.uniform(0.2, 1.8)
             v = (math.cos(ang) * random.uniform(0.3, 2.0), random.uniform(5.5, 12.5),
                  math.sin(ang) * random.uniform(0.3, 2.0))
             g = random.randint(36, 78)
             self.particles.append(Particle(add(pos, (math.cos(ang) * r0, 0.6, math.sin(ang) * r0)), v,
-                                           3.8, 3.8, random.uniform(0.55, 1.05), (g + 28, g + 8, g - 6),
-                                           "smoke", grow=1.55))
-        # Blazing incandescent nuclear embers & fallout sparks
-        for _ in range(75):
+                                           2.8, 2.8, random.uniform(0.55, 1.00), (g + 28, g + 8, g - 6),
+                                           "smoke", grow=0.95))
+        for _ in range(self._q_count(52, 18)):
             d = norm((random.uniform(-1, 1), random.uniform(0.15, 1.3), random.uniform(-1, 1)))
             col = (255, 245, 190) if random.random() < 0.3 else (255, random.randint(95, 180), 30)
             self.particles.append(Particle(add(pos, (0, 1.2, 0)), mul(d, random.uniform(7.0, 20.0)),
                                            random.uniform(1.0, 1.8), 1.8, random.uniform(0.09, 0.17),
                                            col, "ember", gravity=6.5))
-        for _ in range(32):
+        for _ in range(self._q_count(32, 12)):
             d = norm((random.uniform(-1, 1), random.uniform(0.2, 1.1), random.uniform(-1, 1)))
             self.particles.append(Particle(add(pos, (0, 0.8, 0)), mul(d, random.uniform(9.0, 22.0)),
                                            0.95, 0.95, 0.06, (255, 235, 150), "spark", gravity=9.0))
@@ -544,7 +587,7 @@ class VFXSystem:
         """Pickup feedback (19.6): a ring of glow and plus signs floating upward."""
         self.shockwaves.append([(pos[0], pos[1] + 0.05, pos[2]), 0.0, 0.45, color])
         self.flash(add(pos, (0, 1.0, 0)), tuple(c / 255 for c in color), 14.0, 0.4)
-        for _ in range(16):
+        for _ in range(self._q_count(16, 6)):
             p = add(pos, (random.uniform(-0.6, 0.6), random.uniform(0.2, 1.6), random.uniform(-0.6, 0.6)))
             self.particles.append(Particle(p, (0, random.uniform(0.6, 1.3), 0), 1.2, 1.2, 0.11, color, "plus"))
 
@@ -552,19 +595,16 @@ class VFXSystem:
         """Spawn ring and ember burst as a piece materializes into a fighter."""
         self.shockwaves.append([(pos[0], pos[1] + 0.05, pos[2]), 0.0, 0.55, color])
         self.flash(add(pos, (0, 1.0, 0)), tuple(c / 255 for c in color), 16.0, 0.45)
-        for _ in range(24):
+        for _ in range(self._q_count(24, 10)):
             ang = random.uniform(0.0, math.tau)
             r = random.uniform(0.15, 0.75)
             p = add(pos, (math.cos(ang) * r, random.uniform(0.1, 1.4), math.sin(ang) * r))
             v = (math.cos(ang) * random.uniform(0.4, 1.4), random.uniform(1.0, 2.6), math.sin(ang) * random.uniform(0.4, 1.4))
             self.particles.append(Particle(p, v, 0.9, 0.9, random.uniform(0.05, 0.09), color, "ember", gravity=-0.6))
 
-    def gale(self, world_pos) -> None:
-        self.gales.append([world_pos, 0.0])
-
     def water_splash(self, pos, strength: float = 1.0) -> None:
         """Emit upward water spray droplets at (x, y, z) on water entry / impact."""
-        n = max(4, min(28, int(8 + 14 * strength)))
+        n = self._q_count(max(4, min(28, int(8 + 14 * strength))), 3)
         for _ in range(n):
             ang = random.uniform(0.0, 2.0 * math.pi)
             out = random.uniform(0.5, 2.4) * (0.6 + 0.4 * strength)
@@ -595,23 +635,53 @@ class VFXSystem:
             px = p.pos[0] + vx * dt
             py = p.pos[1] + vy * dt
             pz = p.pos[2] + vz * dt
-            if kind == "blood" and py < 0.02 and vy < 0.0:
-                py = 0.02
-                vx = vy = vz = 0.0
-                p.gravity = 0.0   # splat
-                if p.life > 0.22:
-                    p.life = 0.22
-            elif kind == "chunk" and py < 0.03:
-                py = 0.03
-                vx *= 0.5
-                vy *= -0.3
-                vz *= 0.5
+            if kind == "blood":
+                fy = terrain.surface_y(px, pz) if terrain is not None else 0.0
+                if py < fy + 0.02 and vy < 0.0:
+                    py = fy + 0.02
+                    vx = vy = vz = 0.0
+                    p.gravity = 0.0   # splat
+                    if p.life > 0.22:
+                        p.life = 0.22
+            elif kind == "chunk":
+                fy = terrain.surface_y(px, pz) if terrain is not None else 0.0
+                if py < fy + 0.03:
+                    py = fy + 0.03
+                    vx *= 0.5
+                    vy *= -0.3
+                    vz *= 0.5
             p.vel = (vx, vy, vz)
             p.pos = (px, py, pz)
             p.size += p.grow * dt
+        max_p = (360, 620, 850, MAX_PARTICLES)[self.quality_tier]
         self.particles = [p for p in self.particles if p.life > 0]
-        if len(self.particles) > MAX_PARTICLES:          # worst-case ult moments stay cheap
-            self.particles = self.particles[-MAX_PARTICLES:]
+        if len(self.particles) > max_p:
+            self.particles = self.particles[-max_p:]
+        steel_sparks = getattr(self, "steel_sparks", None)
+        if steel_sparks:
+            drag = math.exp(-dt * 2.4)
+            alive_sparks = []
+            for p in steel_sparks:
+                p.life -= dt
+                if p.life <= 0.0:
+                    continue
+                vx = p.vel[0] * drag
+                vy = p.vel[1] - p.gravity * dt
+                vz = p.vel[2] * drag
+                px = p.pos[0] + vx * dt
+                py = p.pos[1] + vy * dt
+                pz = p.pos[2] + vz * dt
+                floor_y = terrain.surface_y(px, pz) if terrain is not None else 0.0
+                if py < floor_y + 0.025 and vy < 0.0:
+                    py = floor_y + 0.025
+                    vy = -vy * 0.42
+                    vx *= 0.74
+                    vz *= 0.74
+                p.vel = (vx, vy, vz)
+                p.pos = (px, py, pz)
+                alive_sparks.append(p)
+            max_s = (52, 96, 132, 160)[self.quality_tier]
+            self.steel_sparks = alive_sparks[-max_s:] if len(alive_sparks) > max_s else alive_sparks
         for g in self.ghosts:
             g[5] += dt
         self.ghosts = [g for g in self.ghosts if g[5] < g[4]]
@@ -626,10 +696,9 @@ class VFXSystem:
         for b in self.bow_bursts:
             b[1] += dt
         self.bow_bursts = [b for b in self.bow_bursts if b[1] < b[2]]
-        for lst, limit in ((self.sparks, 0.15), (self.cones, 0.6), (self.gales, 0.4)):
-            for e in lst:
-                e[-1] += dt
-            lst[:] = [e for e in lst if e[-1] < limit]
+        for e in self.sparks:
+            e[1] += dt
+        self.sparks = [e for e in self.sparks if e[1] < 0.28]
         for e in self.shockwaves:
             e[1] += dt
         self.shockwaves = [e for e in self.shockwaves if e[1] < 0.6]
@@ -642,9 +711,10 @@ class VFXSystem:
         for st in self.stabs:
             st[3] += dt
         self.stabs = [st for st in self.stabs if st[3] < st[4]]
+        qs = self._q_scale()
         for b in self.burns:
             b.life -= dt
-            if random.random() < dt * 14:
+            if random.random() < dt * 14 * qs:
                 off = (random.uniform(-0.8, 0.8), 0.0, random.uniform(-0.8, 0.8))
                 self.particles.append(Particle(add(b.pos, off), (0, random.uniform(0.6, 1.6), 0), 0.6, 0.6, 0.07,
                                                (255, random.randint(90, 180), 20), "ember"))
@@ -652,6 +722,7 @@ class VFXSystem:
         for f in self.flashes:
             f.life -= dt
         self.flashes = [f for f in self.flashes if f.life > 0]
+        rate_k = dt * 60.0 * qs
         for pr_ in self.projectiles:
             if pr_.done:
                 continue
@@ -668,25 +739,28 @@ class VFXSystem:
             if pr_.kind == "shell":
                 d_s = norm(pr_.vel)
                 tail_p = sub(pr_.pos, mul(d_s, 0.52 * pr_.big))
-                # Sleek glowing emissive rocket exhaust wisps + delicate warm heat-haze trail
-                for _ in range(2):
+                # Framerate-independent rocket exhaust wisps + embers
+                wisp_f = 2.0 * rate_k
+                wisp_n = int(wisp_f) + (1 if random.random() < (wisp_f - int(wisp_f)) else 0)
+                for _ in range(wisp_n):
                     drift = (random.uniform(-0.45, 0.45), random.uniform(0.15, 0.60), random.uniform(-0.45, 0.45))
                     off_t = sub(tail_p, mul(d_s, random.uniform(0.0, 0.38) * pr_.big))
                     wcol = (255, 215, 115) if random.random() < 0.4 else (255, random.randint(105, 168), 32)
                     self.particles.append(Particle(off_t, add(mul(d_s, -2.8), drift),
                                                    0.36, 0.36, random.uniform(0.08, 0.15) * pr_.big,
                                                    wcol, "wisp", grow=0.28 * pr_.big))
-                if random.random() < 0.50:
+                if random.random() < 0.50 * rate_k:
                     drift = (random.uniform(-0.35, 0.35), random.uniform(0.25, 0.65), random.uniform(-0.35, 0.35))
                     self.particles.append(Particle(tail_p, add(mul(d_s, -1.6), drift),
                                                    0.52, 0.52, random.uniform(0.09, 0.14) * pr_.big,
                                                    (190, 138, 96), "smoke", grow=0.35 * pr_.big))
-                for _ in range(2):
+                emb_n = int(wisp_f) + (1 if random.random() < (wisp_f - int(wisp_f)) else 0)
+                for _ in range(emb_n):
                     ev = add(mul(d_s, -random.uniform(4.8, 9.5)), mul(rand_unit(), 1.1 * pr_.big))
                     ecol = (255, 244, 180) if random.random() < 0.4 else (255, random.randint(115, 185), 32)
                     self.particles.append(Particle(tail_p, ev, 0.20, 0.20,
                                                    random.uniform(0.04, 0.075) * pr_.big, ecol, "ember"))
-                if random.random() < 0.65:
+                if random.random() < 0.65 * rate_k:
                     sv = add(mul(d_s, -random.uniform(6.5, 12.0)), mul(rand_unit(), 1.6 * pr_.big))
                     self.particles.append(Particle(tail_p, sv, 0.17, 0.17, 0.032 * pr_.big,
                                                    (255, 225, 125), "spark", gravity=2.6))
@@ -696,11 +770,6 @@ class VFXSystem:
                 if pr_.pos[1] <= hit_y + 0.02 or pr_.life <= 0.0 or max(abs(pr_.pos[0]), abs(pr_.pos[2])) > 16.0:
                     pr_.pos = (pr_.pos[0], max(hit_y + 0.02, pr_.pos[1]), pr_.pos[2])
                     pr_.done = True               # the combat engine detonates it (17.5)
-            elif pr_.kind == "wave" and random.random() < 0.8:
-                side = (pr_.vel[2], 0.0, -pr_.vel[0])
-                off = mul(norm(side), random.uniform(-1.6, 1.6) * pr_.big)
-                self.particles.append(Particle(add(pr_.pos, off), (0, 0.8, 0), 0.35, 0.35, 0.07,
-                                               (255, random.randint(140, 220), 60), "ember"))
         self.projectiles = [p for p in self.projectiles
                             if p.kind == "shell" or (
                                 p.life > 0 and p.pos[1] > (terrain.surface_y(p.pos[0], p.pos[2]) if terrain is not None else 0.0) - 0.1
@@ -719,12 +788,17 @@ class VFXSystem:
         fwd = norm(sub((camera.target.x, camera.target.y, camera.target.z), cam_pos))
         right = norm(cross(fwd, (0.0, 1.0, 0.0)))
         up = cross(right, fwd)
+
+        # Solid debris chunks write depth with normal backface culling before transparent passes
+        for p in self.particles:
+            if p.kind == "chunk":
+                C.DrawCube(p.pos, p.size, p.size, p.size, _c(p.color))
+
         C.rlDisableBackfaceCulling()
         C.rlDisableDepthMask()
 
         self._draw_burns()
         self._draw_shockwaves()
-        self._draw_cones()
         # Alpha-blended pyroclastic smoke/fireballs & towering atomic mushroom clouds first
         C.BeginBlendMode(C.BLEND_ALPHA)
         self._draw_particles(right, up, additive=False)
@@ -740,6 +814,7 @@ class VFXSystem:
         self._draw_arcs()
         self._draw_projectiles(fwd, up)
         self._draw_particles(right, up, additive=True)
+        self._draw_steel_sparks(cam_pos)
         self._draw_sparks(right, up)
         self._draw_bow_sigils_and_bursts(right, up)
         C.EndBlendMode()
@@ -835,13 +910,72 @@ class VFXSystem:
         self._quad(sub(sub(center, r), u), add(sub(center, u), r), add(add(center, r), u), sub(add(center, u), r),
                    color=color)
 
+    def _draw_steel_sparks(self, cam_pos) -> None:
+        """Render velocity-aligned 3D incandescent steel spark filaments with physical blackbody cooling
+        (blazing white-hot -> molten gold-yellow -> deep forged orange-amber)."""
+        sparks = getattr(self, "steel_sparks", None)
+        if not sparks:
+            return
+        rlColor4ub = C.rlColor4ub
+        rlVertex3f = C.rlVertex3f
+        cx, cy, cz = cam_pos
+        C.rlBegin(rl.RL_QUADS)
+        for p in sparks:
+            t = max(0.0, min(1.0, p.life / max(1e-4, p.max_life)))
+            vx, vy, vz = p.vel
+            spd = math.sqrt(vx * vx + vy * vy + vz * vz)
+            if spd < 0.15:
+                continue
+            # Streak length scales physically with speed (fast sparks stretch into razor-thin burning needles)
+            tail_dt = min(0.064, 0.024 + 0.0030 * spd) * (0.55 + 0.45 * t)
+            hx, hy, hz = p.pos
+            tx, ty, tz = hx - vx * tail_dt, hy - vy * tail_dt, hz - vz * tail_dt
+            # Camera-facing perpendicular side vector for the 3D ribbon filament
+            dx, dy, dz = hx - tx, hy - ty, hz - tz
+            ex, ey, ez = cx - hx, cy - hy, cz - hz
+            sx = dy * ez - dz * ey
+            sy = dz * ex - dx * ez
+            sz = dx * ey - dy * ex
+            sl = math.sqrt(sx * sx + sy * sy + sz * sz)
+            if sl < 1e-5:
+                continue
+            w = max(0.0035, p.size * (0.60 + 0.55 * t)) / sl
+            sx, sy, sz = sx * w, sy * w, sz * w
+
+            # Physical blackbody cooling curve: white-hot (t~1) -> bright gold (t~0.6) -> molten orange (t~0.2)
+            base_c = p.color
+            if base_c[2] > 240 and base_c[0] < 230:
+                # Subtle cool prismatic glint filament
+                hr, hg, hb = 235, 252, 255
+                tr, tg, tb = 110, 220, 255
+            else:
+                hr = 255
+                hg = int(125 + 130 * (t ** 0.65))
+                hb = int(32 + 218 * (t ** 1.6))
+                tr = 255
+                tg = int(75 + 115 * (t ** 0.9))
+                tb = int(12 + 85 * (t ** 2.0))
+            ha = int(255 * min(1.0, t * 1.9))
+            ta = int(35 * (t * t))
+
+            rlColor4ub(hr, hg, hb, ha)
+            rlVertex3f(hx + sx, hy + sy, hz + sz)
+            rlVertex3f(hx - sx, hy - sy, hz - sz)
+            rlColor4ub(tr, tg, tb, ta)
+            rlVertex3f(tx - sx * 0.18, ty - sy * 0.18, tz - sz * 0.18)
+            rlVertex3f(tx + sx * 0.18, ty + sy * 0.18, tz + sz * 0.18)
+        C.rlEnd()
+
     def _draw_sparks(self, right, up) -> None:
-        for pos, age in self.sparks:
+        for entry in self.sparks:
+            pos, age = entry[0], entry[1]
+            col = entry[2] if len(entry) > 2 else (1.5, 1.3, 0.8)
+            sz = entry[3] if len(entry) > 3 else 1.25
             self.spark_sh.set_float("u_flashAge", age)
-            self.spark_sh.set_vec("u_sparkColor", (1.5, 1.3, 0.8))
+            self.spark_sh.set_vec("u_sparkColor", col)
             C.BeginShaderMode(self.spark_sh.shader)
             C.rlBegin(rl.RL_QUADS)
-            self._billboard(pos, right, up, 0.9)
+            self._billboard(pos, right, up, sz)
             C.rlEnd()
             C.EndShaderMode()
 
@@ -900,7 +1034,7 @@ class VFXSystem:
         rlVertex3f = C.rlVertex3f
 
         self.soft_sh.set_float("u_time", self.time)
-        self.soft_sh.set_int("u_wispy", 1)
+        self.soft_sh.set_int("u_wispy", 1 if self.quality_tier > 0 else 0)
         C.BeginShaderMode(self.soft_sh.shader)
         C.rlSetTexture(self.noise_tex.id)
         C.rlBegin(rl.RL_QUADS)
@@ -990,10 +1124,6 @@ class VFXSystem:
                 if p.kind == "spark":
                     tail = (p.pos[0] - p.vel[0] * 0.025, p.pos[1] - p.vel[1] * 0.025, p.pos[2] - p.vel[2] * 0.025)
                     C.DrawLine3D(p.pos, tail, _c(p.color, 255 * p.life / p.max_life))
-        else:
-            for p in particles:
-                if p.kind == "chunk":
-                    C.DrawCube(p.pos, p.size, p.size, p.size, _c(p.color))
 
     def _draw_burns(self) -> None:
         if not self.burns:
@@ -1127,18 +1257,6 @@ class VFXSystem:
                 rlVertex3f(v0[3], v0[4], v0[5])
         C.rlEnd()
 
-    def _draw_cones(self) -> None:
-        C.BeginBlendMode(C.BLEND_ADDITIVE)
-        for start, end, age in self.cones:
-            t = age / 0.6
-            a = 120 * (1.0 - t)
-            C.DrawCylinderEx(start, end, 0.02, 0.45, 20, _c((255, 240, 200), a * 0.5))
-            C.DrawCylinderEx(start, end, 0.01, 0.18, 12, _c((255, 255, 230), a))
-            pulse = 0.25 + 0.08 * math.sin(age * 30)
-            C.DrawCircle3D(end, pulse, norm(sub(start, end)), 0.0, _c((255, 230, 120), 255 * (1 - t)))
-            C.DrawSphere(end, 0.05, _c((255, 255, 220), 255 * (1 - t)))
-        C.EndBlendMode()
-
     def draw_ribbon_trail(self, pts, width: float, color, fwd=(0.0, 0.0, 1.0), intensity: float = 1.65,
                           tail_color=(0.0, 0.0, 0.0)) -> None:
         """Render a thick, tapered, glowy 3D chromatic trail along pts[0=head..n=tail]."""
@@ -1182,23 +1300,8 @@ class VFXSystem:
             col_f = (p.color[0] / 255.0, p.color[1] / 255.0, p.color[2] / 255.0)
             tail_f = (min(1.0, col_f[0] * 0.45 + 0.55), min(1.0, col_f[1] * 0.35 + 0.15), min(1.0, col_f[2] * 0.5 + 0.45))
             pts = [p.pos] + list(p.trail) if not p.done else list(p.trail)
-            w = (0.12 if p.kind == "bolt" else 0.15) * p.big
-            self.draw_ribbon_trail(pts, w, col_f, fwd, intensity=1.18 * p.big, tail_color=tail_f)
-            if p.kind == "bolt":
-                d = norm(p.vel)
-                tail = sub(p.pos, mul(d, 0.45 * p.big))
-                C.DrawCylinderEx(tail, p.pos, 0.022 * p.big, 0.034 * p.big, 6, _c(p.color, 240))
-                C.DrawSphere(p.pos, 0.06 * p.big, _c((min(255, p.color[0] + 90), min(255, p.color[1] + 90), min(255, p.color[2] + 90)), 220))
-                C.DrawSphere(p.pos, 0.15 * p.big, _c(p.color, 110))
-            elif p.kind == "wave":
-                f = norm(p.vel)
-                fade = min(1.0, p.life / 0.3)
-                self.arc_sh.set_float("u_time", self.time)
-                self.arc_sh.set_vec("u_arcColor", col_f)
-                for h, k in ((0.0, 1.0), (0.55, 0.8), (-0.55, 0.8)):      # stacked crescents = a wall of wind
-                    self._crescent(add(p.pos, (0.0, h * p.big, 0.0)), f, 2.0 * p.big * k, 0.7 * p.big, fade)
-                self.arc_sh.set_vec("u_arcColor", (0.0, 0.0, 0.0))
-            elif not p.done:
+            self.draw_ribbon_trail(pts, 0.15 * p.big, col_f, fwd, intensity=1.18 * p.big, tail_color=tail_f)
+            if not p.done:
                 # RPG rocket motor flickering incandescent exhaust plume + nozzle glow
                 d = norm(p.vel)
                 s = p.big
@@ -1207,48 +1310,18 @@ class VFXSystem:
                 outer_end = sub(nozzle, mul(d, 1.35 * s * flicker))
                 mid_end = sub(nozzle, mul(d, 0.82 * s * flicker))
                 core_end = sub(nozzle, mul(d, 0.44 * s * flicker))
-                # Outer fiery orange-red jet plume
                 C.DrawCylinderEx(nozzle, outer_end, 0.13 * s, 0.015 * s, 10, (255, 95, 20, 165))
-                # Mid bright amber-gold Mach exhaust cone
                 C.DrawCylinderEx(nozzle, mid_end, 0.095 * s, 0.012 * s, 8, (255, 195, 65, 215))
-                # Blinding white-yellow inner rocket core
                 C.DrawCylinderEx(nozzle, core_end, 0.055 * s, 0.008 * s, 8, (255, 250, 215, 245))
-                # Radiant nozzle glow halo
                 C.DrawSphere(nozzle, 0.16 * s * flicker, (255, 175, 55, 145))
                 C.DrawSphere(nozzle, 0.28 * s * flicker, (255, 95, 20, 58))
 
-    # ── Gale refraction post pass (screen space) ────────────────────────────
-    def has_gale(self) -> bool:
-        return bool(self.gales)
-
-    def draw_gale(self, scene_tex, camera, sw: int, sh: int) -> None:
-        if not self.gales:
-            return
-        self.gale_sh.set_float("u_time", self.time)
-        self.gale_sh.set_float("u_distortionStrength", 0.035)
-        self.gale_sh.set_vec("u_resolution", (float(rl.get_render_width()), float(rl.get_render_height())))
-        for pos, age in self.gales:
-            sp = C.GetWorldToScreen(pos, camera)
-            size = 110.0 * (1.0 - age / 0.4 * 0.4)
-            self.gale_sh.set_float("u_fade", 1.0 - age / 0.4)
-            C.BeginShaderMode(self.gale_sh.shader)
-            C.SetShaderValueTexture(self.gale_sh.shader, self.gale_sh.loc("u_normalDistort"), self.normal_tex)
-            C.rlSetTexture(scene_tex.id)
-            C.rlBegin(rl.RL_QUADS)
-            C.rlColor4ub(255, 255, 255, 255)
-            x0, y0, x1, y1 = sp.x - size, sp.y - size * 0.6, sp.x + size, sp.y + size * 0.6
-            for (x, y), (u, v) in (((x0, y0), (0, 0)), ((x0, y1), (0, 1)), ((x1, y1), (1, 1)), ((x1, y0), (1, 0))):
-                C.rlTexCoord2f(u, v)
-                C.rlVertex2f(x, y)
-            C.rlEnd()
-            C.rlSetTexture(0)
-            C.EndShaderMode()
-
     def draw_ghosts(self) -> None:
-        """After-images: redraw the rig at recent transforms. Tinted ghosts are the
-        dash trail (neon cyan / magenta / yellow, 19.1); untinted ones the Advisor blur."""
+        """After-images: redraw only the gel body at recent transforms with proper team uniforms."""
         if not self.ghosts:
             return
+        from .characters import TEAM_RGB
+
         C.rlDrawRenderBatchActive()
         C.rlDisableDepthMask()
         rl.begin_blend_mode(rl.BLEND_ADDITIVE)
@@ -1256,25 +1329,42 @@ class VFXSystem:
             cur_pos, cur_yaw = rig.position, rig.yaw
             rig.set_transform(pos, yaw)
             fade = 1.0 - age / life
-            rig.assets.gel.set_float("u_ghost", fade)
-            rig.assets.gel.set_vec("u_ghostTint", tint)
-            rig.model.transform = rig.world
-            C.DrawModel(rig.model, (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
-            rig.model.transform = rl.matrix_identity()
+            gel = rig.assets.gel
+            gel.set_vec("u_teamColor", TEAM_RGB[rig.side])
+            gel.set_float("u_hpRatio", rig.hp_ratio)
+            gel.set_float("u_burn", 0.0)
+            gel.set_float("u_shatter", rig.shatter)
+            gel.set_float("u_hitFlash", 0.0)
+            gel.set_float("u_ghost", fade)
+            gel.set_vec("u_ghostTint", tint)
+            m = rig.model
+            sub = rig._sub_model
+            sub_mat = rig._sub_mat
+            sub[0].transform = rig.world
+            for mesh_i in range(m.meshCount):
+                mi = m.meshMaterial[mesh_i]
+                if rig._mat_params[mi]["kind"] != "gel":
+                    continue
+                sub[0].meshes = m.meshes + mesh_i
+                sub_mat[0] = mi
+                C.DrawModel(sub[0], (0.0, 0.0, 0.0), 1.0, (255, 255, 255, 255))
             rig.set_transform(cur_pos, cur_yaw)
         rl.end_blend_mode()
-        if self.ghosts:
-            self.ghosts[0][0].assets.gel.set_float("u_ghost", 0.0)
-            self.ghosts[0][0].assets.gel.set_vec("u_ghostTint", (0.0, 0.0, 0.0))
+        C.rlEnableDepthMask()
+        gel0 = self.ghosts[0][0].assets.gel
+        gel0.set_float("u_ghost", 0.0)
+        gel0.set_vec("u_ghostTint", (0.0, 0.0, 0.0))
 
     def _draw_fireballs(self, right, up) -> None:
         """Alpha-blended volumetric pyroclastic blast clouds for RPG & shell detonations."""
-        fireballs = getattr(self, "fireballs", None)
+        fireballs = self.fireballs
         if not fireballs:
             return
         sh = self.fireball_sh
         sh.set_float("u_time", self.time)
         sh.set_int("u_mode", 1)
+        sh.set_int("u_quality", self.quality_tier)
+        sh.set_int("u_hdrMode", 1 if getattr(self._render_assets, "hdr_mode", False) else 0)
         for pos, radius, age, max_life in fireballs:
             prog = min(1.0, age / max(max_life * 0.65, 0.15))
             fade = max(0.0, 1.0 - max(0.0, (age - max_life * 0.30)) / max(max_life * 0.70, 0.15))
@@ -1295,6 +1385,8 @@ class VFXSystem:
         sh = self.fireball_sh
         sh.set_float("u_time", self.time)
         sh.set_int("u_mode", 0)
+        sh.set_int("u_quality", self.quality_tier)
+        sh.set_int("u_hdrMode", 1 if getattr(self._render_assets, "hdr_mode", False) else 0)
         for pos, radius, age in self.nukes:
             t_rise = min(1.0, age / 1.55)
             fade = max(0.0, 1.0 - max(0.0, age - 2.8) / 2.4)

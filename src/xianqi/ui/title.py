@@ -11,19 +11,18 @@ from .widgets import measure, ui_scale
 
 TITLE = "XIANQI: CHAOS"
 GOLD_TOP = (1.0, 0.86, 0.45)
-RED_BOTTOM = (0.92, 0.12, 0.20)
+RED_BOTTOM = (1.0, 0.46, 0.10)        # orange, like the Red pieces
 
 
-def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0.0, size: float = 96.0, text: str = TITLE) -> float:
+def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0.0, size: float = 96.0,
+               text: str = TITLE, align: str = "center") -> float:
     font = font or rl.get_font_default()
     w = float(rl.get_screen_width())
     h = float(rl.get_screen_height())
-    base_s = size * ui_scale() * 1.25  # 96pt @ 1080p-equivalent
+    base_s = size * ui_scale() * 1.25  # restore chunky retro scale
     aspect = w / max(1.0, h)
 
-    # In tall and thin windows (aspect < 1.6), allow the title banner to take up
-    # more screen space horizontally (up to ~85% of screen width), bounded by vertical headroom.
-    if aspect < 1.6 and size >= 80.0:
+    if aspect < 1.6 and size >= 80.0 and align == "center":
         m_test = measure(font, text, 100.0, 100.0 * 0.06)
         ratio = (m_test.x / 100.0) if m_test.x > 0 else 7.12
         target_w = w * 0.85 * (size / 96.0)
@@ -37,20 +36,40 @@ def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0
 
     spacing = s * 0.06
     m = measure(font, text, s, spacing)
-    x, y = cx - m.x / 2, cy - m.y / 2
+    if align == "left":
+        max_w = max(120.0, w - cx - 24.0)
+        if m.x > max_w and m.x > 0:
+            s *= max_w / m.x
+            spacing = s * 0.06
+            m = measure(font, text, s, spacing)
+        x, y = cx, cy
+    elif align == "right":
+        max_w = max(120.0, cx - 24.0)
+        if m.x > max_w and m.x > 0:
+            s *= max_w / m.x
+            spacing = s * 0.06
+            m = measure(font, text, s, spacing)
+        x, y = cx - m.x, cy
+    else:
+        max_w = max(120.0, w - 32.0)
+        if m.x > max_w and m.x > 0:
+            s *= max_w / m.x
+            spacing = s * 0.06
+            m = measure(font, text, s, spacing)
+        x, y = cx - m.x / 2, cy - m.y / 2
 
-    # Multi-drop shadows (deep crimson -> black), offset down-right.
-    for i, (off, col) in enumerate(((10, (0, 0, 0, 150)), (6, (70, 4, 14, 200)), (3, (140, 20, 30, 220)))):
+    # Multi-drop shadows (carved lacquer bronze -> obsidian), offset down-right.
+    for off, col in ((8, (0, 0, 0, 165)), (5, (64, 24, 6, 200)), (2, (138, 62, 16, 215))):
         rl.draw_text_ex(font, text, rl.Vector2(x + off * 0.6, y + off), s, spacing, rl.Color(*col))
 
     # Emissive bloom halo.
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     pulse = 0.85 + 0.15 * math.sin(t * 1.3)
-    for r, a in ((6, 0.07), (14, 0.045), (26, 0.025)):
+    for r, a in ((5, 0.065), (12, 0.04), (22, 0.02)):
         for ang in range(0, 360, 30):
             ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
             rl.draw_text_ex(font, text, rl.Vector2(x + ox, y + oy), s, spacing,
-                            rl.Color(255, 70 + int(60 * (ang % 90) / 90), 50, int(255 * a * pulse)))
+                            rl.Color(255, 130 + int(50 * (ang % 90) / 90), 48, int(255 * a * pulse)))
     rl.end_blend_mode()
 
     # Gradient fill via shader (framebuffer-space rect so it works on HiDPI).

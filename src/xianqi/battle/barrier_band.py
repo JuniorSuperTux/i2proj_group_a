@@ -1,4 +1,4 @@
-"""Rotating holographic warning bands ("DO NOT PASS 禁止超越") on the combat barrier."""
+"""Rotating holographic warning bands ("DO NOT PASS >>>> 立入禁止 >>>>") on the combat barrier."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ from raylib import rl as C
 from ..render.assets import _blend_separate
 from ..render.gl import GpuMesh, MeshData, ShaderProgram, render_to_texture
 
-TEX_W = 1344
+TEX_W = 1792
 TEX_H = 160
-REPEAT_COUNT = 36          # 9 exact tiles along each of the 4 barrier walls
-SCROLL_SPEED = 0.24        # repeats / sec (~0.84 m/s smooth rotation around encirclement)
+REPEAT_COUNT = 28          # 7 exact tiles along each of the 4 barrier walls
+SCROLL_SPEED = 0.19        # repeats / sec (~0.84 m/s smooth rotation around encirclement)
 BARRIER_INSET = 0.026      # inset slightly inside +-15.85 m barrier pane to prevent Z-fighting
 
 # Strip vertical offsets relative to barrier bottom (y_bot) and top (y_top), leaving the middle clear.
@@ -24,7 +24,8 @@ TOP_BAND_LO_FROM_TOP = 0.50
 TOP_BAND_HI_FROM_TOP = 0.08
 
 WARNING_EN = "DO NOT PASS"
-WARNING_CJK = "禁止超越"
+WARNING_CJK = "立入禁止"
+WARNING_SEP = ">>>>"
 DEFAULT_BARRIER_COLOR = (0.18, 0.90, 1.0)
 
 
@@ -157,20 +158,31 @@ class BarrierHoloBand:
         profile: list[tuple[float, float, float, float]] | None = None,
         color: tuple[float, float, float] = DEFAULT_BARRIER_COLOR,
         scroll_speed: float = SCROLL_SPEED,
+        assets=None,
     ) -> None:
         self.fonts = fonts
         self.color = color
         self.scroll_speed = scroll_speed
-        self.shader = ShaderProgram("lit.vs", "barrier_holo.fs")
+        shared = getattr(assets, "_barrier_holo_shared", None) if assets is not None else None
+        if shared is not None:
+            self.shader, self.texture = shared
+            self._owns_shared = False
+        else:
+            self.shader = ShaderProgram("lit.vs", "barrier_holo.fs")
+            self.texture = self._build_strip_texture(fonts)
+            if assets is not None:
+                assets._barrier_holo_shared = (self.shader, self.texture)
+                self._owns_shared = False
+            else:
+                self._owns_shared = True
         self.mesh = build_barrier_band_mesh(profile or default_barrier_profile())
-        self.texture = self._build_strip_texture(fonts)
         self.mat = rl.load_material_default()
         self.mat.shader = self.shader.shader
         self.mat.maps[rl.MATERIAL_MAP_ALBEDO].texture = self.texture
 
     @staticmethod
     def _build_strip_texture(fonts):
-        """Render one seamlessly repeatable 'DO NOT PASS  禁止超越' tile in PressStart2P + Google Mono CJK."""
+        """Render one seamlessly repeatable 'DO NOT PASS >>>> 立入禁止 >>>>' tile in PressStart2P + Google Mono CJK."""
         en_font = getattr(fonts, "ui", None) or rl.get_font_default()
         cjk_font = getattr(fonts, "mono_cjk", None) or getattr(fonts, "cjk", None) or en_font
 
@@ -180,37 +192,46 @@ class BarrierHoloBand:
             # up to match visual cap height (~92px inside the 160px strip).
             en_sz = 56.0
             en_sp = 2.0
+            sep_sz = 48.0
+            sep_sp = -4.0
             cjk_sz = 92.0
             cjk_sp = 6.0
 
             en_m = rl.measure_text_ex(en_font, WARNING_EN, en_sz, en_sp)
+            sep_m = rl.measure_text_ex(en_font, WARNING_SEP, sep_sz, sep_sp)
             cjk_m = rl.measure_text_ex(cjk_font, WARNING_CJK, cjk_sz, cjk_sp)
 
-            # Distribute horizontal gap symmetrically so tile wrap u=1->0 has identical spacing.
-            gap = max(36.0, (w - (en_m.x + cjk_m.x)) * 0.5)
+            # Distribute 4 symmetric gaps so tile wrap u=1->0 has identical spacing around every token.
+            gap = max(32.0, (w - (en_m.x + cjk_m.x + 2.0 * sep_m.x)) * 0.25)
             x_en = gap * 0.5
-            x_cjk = x_en + en_m.x + gap
+            x_sep1 = x_en + en_m.x + gap
+            x_cjk = x_sep1 + sep_m.x + gap
+            x_sep2 = x_cjk + cjk_m.x + gap
 
             cy = h * 0.5
             y_en = round(cy - en_m.y * 0.5 + 1.0)
+            y_sep = round(cy - sep_m.y * 0.5 + 1.0)
             # Noto CJK em-box sits slightly lower than visual center; nudge gently upward to align.
             y_cjk = cy - cjk_m.y * 0.5 - cjk_sz * 0.03
 
             rl.draw_text_ex(en_font, WARNING_EN, rl.Vector2(x_en, y_en), en_sz, en_sp, rl.WHITE)
+            rl.draw_text_ex(en_font, WARNING_SEP, rl.Vector2(x_sep1, y_sep), sep_sz, sep_sp, rl.WHITE)
             rl.draw_text_ex(cjk_font, WARNING_CJK, rl.Vector2(x_cjk, y_cjk), cjk_sz, cjk_sp, rl.WHITE)
+            rl.draw_text_ex(en_font, WARNING_SEP, rl.Vector2(x_sep2, y_sep), sep_sz, sep_sp, rl.WHITE)
             rl.end_blend_mode()
 
         tex = render_to_texture(TEX_W, TEX_H, draw, mipmaps=True, flip=True)
         rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
         return tex
 
-    def draw(self, t: float, hdr_mode: bool = False) -> None:
+    def draw(self, t: float, hdr_mode: bool = False, quality_tier: int = 2) -> None:
         if not self.shader.valid:
             return
         self.shader.set_float("u_time", t)
         self.shader.set_float("u_scrollSpeed", self.scroll_speed)
         self.shader.set_vec("u_color", self.color)
         self.shader.set_int("u_hdrMode", 1 if hdr_mode else 0)
+        self.shader.set_int("u_quality", int(quality_tier))
 
         C.rlDrawRenderBatchActive()
         C.rlDisableDepthMask()
@@ -219,10 +240,12 @@ class BarrierHoloBand:
         self.mesh.draw(self.mat, rl.matrix_identity())
         rl.end_blend_mode()
         C.rlEnableBackfaceCulling()
+        C.rlEnableDepthMask()
 
     def unload(self) -> None:
         self.mesh.unload()
-        self.shader.unload()
-        if self.texture is not None:
-            rl.unload_texture(self.texture)
-            self.texture = None
+        if self._owns_shared:
+            self.shader.unload()
+            if self.texture is not None:
+                rl.unload_texture(self.texture)
+        self.texture = None

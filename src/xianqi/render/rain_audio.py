@@ -27,6 +27,9 @@ from .environment import Env
 SAMPLE_RATE = 22050
 LOOP_SEC = 5.0
 THUNDER_SEC = 3.8
+# Audio stream buffer (frames). raylib refills streams once per game frame; a larger buffer
+# rides out frame hitches instead of looping a stale chunk (heard as crackle / buzz).
+STREAM_BUFFER_FRAMES = 16384
 
 
 def _make_sound(samples: list[float]):
@@ -43,6 +46,35 @@ def _make_sound(samples: list[float]):
     wave.channels = 1
     wave.data = buf
     return C.LoadSoundFromWave(wave[0]), buf
+
+
+def _make_loop_music(samples: list[float]):
+    """A seamlessly looping music stream of the samples (an in-memory 16-bit WAV).
+
+    The ambience used to be a one-shot Sound restarted the frame after it ended: a gap
+    and a waveform jump every LOOP_SEC, heard as a pop / static crackle all the time.
+    A looping stream wraps sample-accurately instead."""
+    import io
+    import wave as _wave
+    peak = max(1e-5, max(abs(s) for s in samples))
+    gain = min(1.0, 0.88 / peak)
+    pcm = bytearray(2 * len(samples))
+    for i, s in enumerate(samples):
+        v = int(max(-1.0, min(1.0, s * gain)) * 32767)
+        pcm[2 * i] = v & 0xFF
+        pcm[2 * i + 1] = (v >> 8) & 0xFF
+    bio = io.BytesIO()
+    with _wave.open(bio, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes(bytes(pcm))
+    data = bio.getvalue()
+    buf = ffi.new("unsigned char[]", data)            # the stream reads from this: keep it alive
+    C.SetAudioStreamBufferSizeDefault(STREAM_BUFFER_FRAMES)
+    music = C.LoadMusicStreamFromMemory(b".wav", buf, len(data))
+    music.looping = True
+    return music, buf
 
 
 def _crossfade_loop(raw: list[float], n: int, xfade: int) -> list[float]:
@@ -136,7 +168,10 @@ def _synth_lava_loop(seed: int = 505) -> list[float]:
         churn_mod = 0.68 + 0.32 * math.sin(2.0 * math.pi * 2.0 * t / LOOP_SEC + 2.1)
         raw[i] = lp_deep2 * 1.45 * surge + lp_churn2 * 0.55 * churn_mod + lp_hiss * 0.075
 
-    # Thick viscous molten lava bubbles rising & popping (low-mid pitch-bending liquid bloops!)
+    out = _crossfade_loop(raw, n, xfade)
+
+    # Thick viscous molten lava bubbles rising & popping (added after crossfade so bubbles
+    # wrapping across the loop boundary remain seamless and un-chopped)
     for _ in range(42):
         start = rng.randrange(0, n)
         f0 = rng.uniform(75.0, 165.0)
@@ -147,15 +182,14 @@ def _synth_lava_loop(seed: int = 505) -> list[float]:
         ph = 0.0
         for k in range(dur_s):
             u = k / max(dur_s - 1, 1)
-            # Thick viscous rising bubble tone followed by soft molten pop
             f_inst = f0 + (f1 - f0) * (u ** 1.7)
             ph += 2.0 * math.pi * f_inst / SAMPLE_RATE
             env = math.sin(math.pi * u) ** 1.3 * math.exp(-u * 1.6)
             pop = rng.uniform(-0.18, 0.18) * math.exp(-((u - 0.78) / 0.08) ** 2)
             idx = (start + k) % n
-            raw[idx] += (math.sin(ph) * 0.85 + math.sin(ph * 1.98) * 0.20 + pop) * env * amp
+            out[idx] += (math.sin(ph) * 0.85 + math.sin(ph * 1.98) * 0.20 + pop) * env * amp
 
-    return _crossfade_loop(raw, n, xfade)
+    return out
 
 
 def _synth_wind_loop(seed: int = 606) -> list[float]:
@@ -252,7 +286,6 @@ class EnvAmbience:
     def __init__(self) -> None:
         self._loaded: set[Env] = set()
         self._thunder_loaded: bool = False
-        self._ok: bool = False
         self._snd: dict[Env, object] = {}
         self._thunder_snds: list = []
         self._keep: list = []
@@ -266,30 +299,27 @@ class EnvAmbience:
         self._prev_flash: float = 0.0
 
     def _ensure_env(self, env: Env) -> None:
-        if env in self._loaded:
+        if env in self._loaded or not C.IsAudioDeviceReady():
             return
         self._loaded.add(env)
-        if not C.IsAudioDeviceReady():
-            return
         try:
             synth = {
                 Env.SEA: _synth_rain_loop,
                 Env.LAVA: _synth_lava_loop,
                 Env.SKY: _synth_wind_loop,
             }[env]
-            snd, buf = _make_sound(synth())
+            snd, buf = _make_loop_music(synth())
+            if snd.frameCount <= 0:
+                return
             self._snd[env] = snd
             self._keep.append(buf)
-            self._ok = True
         except Exception:
             pass
 
     def _ensure_thunder(self) -> None:
-        if self._thunder_loaded:
+        if self._thunder_loaded or not C.IsAudioDeviceReady():
             return
         self._thunder_loaded = True
-        if not C.IsAudioDeviceReady():
-            return
         try:
             # Prefer real recorded Public Domain thunderclaps (assets/sounds/thunder_*.ogg)
             paths = sorted(glob.glob(os.path.join(config.ASSET_DIR, "sounds", "thunder_*.ogg")))
@@ -299,10 +329,8 @@ class EnvAmbience:
                     self._thunder_snds.append(snd)
             if not self._thunder_snds:
                 for seed in (707, 811, 919):
-                    snd, buf = _make_sound(_synth_thunder(seed=seed))
+                    snd, _buf = _make_sound(_synth_thunder(seed=seed))
                     self._thunder_snds.append(snd)
-                    self._keep.append(buf)
-            self._ok = bool(self._thunder_snds) or self._ok
         except Exception:
             pass
 
@@ -373,7 +401,7 @@ class EnvAmbience:
             cur = self._levels[e]
             if tgt <= 0.001 and cur <= 0.001:
                 if self._playing[e] and e in self._snd:
-                    C.StopSound(self._snd[e])
+                    C.StopMusicStream(self._snd[e])
                     self._playing[e] = False
                 self._levels[e] = 0.0
                 continue
@@ -387,19 +415,20 @@ class EnvAmbience:
             eff = cur * sfx_master
             if eff <= 0.002:
                 if self._playing[e]:
-                    C.StopSound(snd)
+                    C.StopMusicStream(snd)
                     self._playing[e] = False
                 continue
-            C.SetSoundVolume(snd, min(1.0, eff))
-            if not self._playing[e] or not C.IsSoundPlaying(snd):
-                C.PlaySound(snd)
+            C.SetMusicVolume(snd, min(1.0, eff))
+            if not self._playing[e] or not C.IsMusicStreamPlaying(snd):
+                C.PlayMusicStream(snd)
                 self._playing[e] = True
+            C.UpdateMusicStream(snd)                    # refill the looping stream every frame
 
     def unload(self) -> None:
         for e, snd in list(self._snd.items()):
             if self._playing.get(e):
-                C.StopSound(snd)
-            C.UnloadSound(snd)
+                C.StopMusicStream(snd)
+            C.UnloadMusicStream(snd)
         for snd in self._thunder_snds:
             C.StopSound(snd)
             C.UnloadSound(snd)
@@ -408,7 +437,6 @@ class EnvAmbience:
         self._keep.clear()
         self._loaded.clear()
         self._thunder_loaded = False
-        self._ok = False
         self._thunder_queue.clear()
         self._last_strike_id = None
         for e in Env:

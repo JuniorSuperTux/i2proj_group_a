@@ -21,7 +21,7 @@ from . import layout
 from .environment import Env
 from .environment import spec as env_spec
 from .gl import (GpuMesh, MeshData, ShaderProgram, color_f, draw_fullscreen_quad, lathe, load_depth_target,
-                 render_to_texture, unload_depth_target, wrap_mesh)
+                 render_to_texture, unload_depth_target, unload_white_texture, wrap_mesh)
 
 log = logging.getLogger("xianqi.render")
 
@@ -462,6 +462,9 @@ class RenderAssets:
         self.env = Env.SEA
         self.piece_style = "text"
         self.ray_tracing = True
+        self.hdr_mode = False
+        self.quality_tier = 2
+        self.quality_preset = None
         self.camera = None   # the camera of the frame being drawn (for billboards)
         self.cam_vp = rl.matrix_identity()
         self.cam_inv_vp = rl.matrix_identity()
@@ -527,13 +530,10 @@ class RenderAssets:
             self.marker = self._prog(None, "marker.fs")
             self.ring = self._prog(None, "target_ring.fs")
             self.decal = self._prog(None, "decal.fs")
-            if not hasattr(self, "void") or self.void is None:
-                self.void = self._prog(None, "dark_void.fs")
-            if not hasattr(self, "void_nebula") or self.void_nebula is None:
-                self.void_nebula = self._prog(None, "dark_void_nebula.fs")
-            if not hasattr(self, "gradient") or self.gradient is None:
-                self.gradient = self._prog(None, "ui_gradient.fs")
             self.fxaa = self._prog(None, "fxaa.fs")
+            self.aero_panel = self._prog(None, "aero_panel.fs")
+            from ..ui.widgets import set_aero_panel_shader
+            set_aero_panel_shader(self.aero_panel)
             self.raytrace = self._prog(None, "raytrace.fs")
             self.raytrace.set_int("u_rtHalfTex", RT_HALF_SLOT)
             self.raytrace.set_int("u_depthTex", DEPTH_SLOT)
@@ -550,6 +550,11 @@ class RenderAssets:
             self.flame_sh = self._prog("flame.vs", "flame.fs")
             self.lava_pit = self._prog("lava_pit.vs", "lava_pit.fs")
             self.glow_trans = self._prog("lit.vs", "glow_trans.fs")
+            self.clock_metal = self._prog("lit.vs", "clock_metal.fs")
+            self.clock_metal.set_int("u_shadowMap", SHADOW_SLOT)
+            self.clock_display = self._prog("lit.vs", "clock_display.fs")
+            self.clock_lava_dial = self._prog("lit.vs", "clock_lava_dial.fs")
+            self.clock_lava_dial.set_int("u_shadowMap", SHADOW_SLOT)
             self.light_beam = self._prog("lit.vs", "light_beam.fs")
             self.board_ray = self._prog("lit.vs", "board_ray.fs")
             self.rain_streak = self._prog("rain_streak.vs", "rain_streak.fs")
@@ -615,6 +620,7 @@ class RenderAssets:
             self.river_text = self._keep(self._river_calligraphy())
 
         def meshes():
+            from .board_clock import ClockMeshes
             from .rain import build_board_splash_mesh, build_rain_volume_mesh
 
             self.piece_mesh = self._mesh(build_piece_mesh())
@@ -622,6 +628,7 @@ class RenderAssets:
             self.black_plateau = self._mesh(build_plateau(layout.BLACK_PLATEAU))
             self.quad = self._mesh(build_quad())
             self.box = self._mesh(build_unit_box())
+            self.clock_meshes = ClockMeshes()
             self.sky_beam_mesh = self._mesh(build_sky_beam_mesh())
             self.board_ray_mesh = self._mesh(build_sky_beam_mesh(r_bot=0.08, r_top=1.0, height=1.0, segs=24))
             self.rain_near_mesh = self._mesh(build_rain_volume_mesh(2800, seed=101))
@@ -665,9 +672,15 @@ class RenderAssets:
             self.board_ray_mat = self._material(self.board_ray)
             self.rain_streak_mat = self._material(self.rain_streak)
             self.rain_splash_mat = self._material(self.rain_splash)
-            for prog in (self.wood, self.water, self.arena_water, self.arena_pbr):
+            self.clock_metal_mat = self._material(self.clock_metal)
+            self.clock_display_mat = self._material(self.clock_display)
+            self.clock_lava_dial_mat = self._material(self.clock_lava_dial)
+            self.clock_glow_mat = self._material(self.glow_trans)
+            self.clock_glow_mat.maps[rl.MATERIAL_MAP_ALBEDO].color = rl.Color(255, 224, 152, 220)
+            for prog in (self.wood, self.water, self.arena_water, self.arena_pbr, self.clock_metal, self.clock_display):
                 prog.set_float("u_rainStrength", 0.0)
-            self.arena_pbr.set_float("u_lightning", 0.0)
+            for prog in (self.arena_pbr, self.clock_metal, self.clock_display):
+                prog.set_float("u_lightning", 0.0)
             qp = getattr(self, "quality_preset", None)
             self.light = Spotlight(layout.CENTER_X, layout.CENTER_Z, map_size=qp.shadow_size if qp else None)
             self.pt_shadows = PointShadowRig(atlas_size=qp.pt_shadow_size if qp else None)
@@ -676,6 +689,11 @@ class RenderAssets:
             self.set_calm_rects([])
             self.set_sdf_scene()
             self.set_ray_tracing(self.ray_tracing)
+            self.set_hdr_mode(self.hdr_mode)
+            if qp is not None:
+                self.apply_quality_preset(qp)
+            else:
+                self._sync_quality_uniforms()
 
         out += [("Baking tileable sea normals", bake_water),
                 ("Engraving piece glyphs", glyphs),
@@ -795,6 +813,32 @@ class RenderAssets:
             else:
                 prog.set_float("u_flashIntensity", 0.0)
 
+    def _sync_quality_uniforms(self) -> None:
+        tier = int(getattr(self, "quality_tier", 2))
+        for prog in (
+            getattr(self, "wood", None),
+            getattr(self, "water", None),
+            getattr(self, "arena_water", None),
+            getattr(self, "sky_clouds", None),
+            getattr(self, "lava", None),
+            getattr(self, "arena_pbr", None),
+            getattr(self, "lava_pit", None),
+            getattr(self, "flame_sh", None),
+            getattr(self, "burning_wood", None),
+            getattr(self, "cinematic_sky", None),
+            getattr(self, "bloom_extract", None),
+            getattr(self, "cinematic_post", None),
+            getattr(self, "raytrace", None),
+            getattr(self, "mist_transition", None),
+            getattr(self, "void", None),
+            getattr(self, "void_nebula", None),
+            getattr(self, "clock_metal", None),
+            getattr(self, "clock_display", None),
+            getattr(self, "clock_lava_dial", None),
+        ):
+            if prog is not None and prog.valid:
+                prog.set_int("u_quality", tier)
+
     def apply_quality_preset(self, preset) -> None:
         self.quality_preset = preset
         self.quality_tier = preset.tier
@@ -804,14 +848,47 @@ class RenderAssets:
             self.light.set_shadow_size(preset.shadow_size)
         if hasattr(self, "pt_shadows") and self.pt_shadows is not None:
             self.pt_shadows.set_atlas_size(preset.pt_shadow_size)
+        self._sync_quality_uniforms()
+        self._void_cache_env = None
+
+    def set_hdr_mode(self, enabled: bool) -> None:
+        self.hdr_mode = bool(enabled)
+        if not self.ready:
+            return
+        flag = 1 if self.hdr_mode else 0
+        for prog in (
+            self.wood,
+            self.water,
+            self.arena_water,
+            self.sky_clouds,
+            self.lava,
+            self.arena_pbr,
+            self.backdrop_sh,
+            self.flame_sh,
+            self.lava_pit,
+            self.glow_trans,
+            self.light_beam,
+            self.board_ray,
+            self.burning_wood,
+            self.cinematic_sky,
+            self.bloom_extract,
+            self.cinematic_post,
+            self.clock_metal,
+            self.clock_display,
+            self.clock_lava_dial,
+        ):
+            if prog is not None and prog.valid:
+                prog.set_int("u_hdrMode", flag)
 
     def set_ray_tracing(self, enabled: bool) -> None:
         self.ray_tracing = bool(enabled)
         if not self.ready:
             return
         flag = 1 if self.ray_tracing else 0
-        for prog in (self.wood, self.water, self.arena_water, self.sky_clouds, self.lava):
-            prog.set_int("u_rayTracing", flag)
+        for prog in (self.wood, self.water, self.arena_water, self.sky_clouds, self.lava,
+                     self.clock_metal, self.clock_display, self.clock_lava_dial):
+            if prog is not None and prog.valid:
+                prog.set_int("u_rayTracing", flag)
         if getattr(self, "arena_pbr", None) is not None and self.arena_pbr.valid:
             self.arena_pbr.set_int("u_rayTracing", flag)
 
@@ -975,6 +1052,8 @@ class RenderAssets:
         return tex
 
     def unload(self) -> None:
+        from ..ui.widgets import set_aero_panel_shader
+        set_aero_panel_shader(None)
         if getattr(self, "_lava_transition", None) is not None:
             self._lava_transition.unload()
             self._lava_transition = None
@@ -1021,12 +1100,27 @@ class RenderAssets:
         for tex in self._arena_textures.values():
             C.UnloadTexture(tex)
         self._arena_textures.clear()
+        if getattr(self, "_barrier_holo_shared", None) is not None:
+            bsh, btex = self._barrier_holo_shared
+            bsh.unload()
+            if btex is not None:
+                rl.unload_texture(btex)
+            self._barrier_holo_shared = None
+        if getattr(self, "_back_emblem_shaders", None) is not None:
+            for sh in self._back_emblem_shaders:
+                if sh is not None:
+                    sh.unload()
+            self._back_emblem_shaders = None
         if getattr(self, "_void_rt", None) is not None:
             rl.unload_render_texture(self._void_rt)
             self._void_rt = None
+        if getattr(self, "clock_meshes", None) is not None:
+            self.clock_meshes.unload()
+            self.clock_meshes = None
         for m in self._meshes:
             m.unload()
         for t in self._textures:
             rl.unload_texture(t)
         for p in self._programs:
             p.unload()
+        unload_white_texture()

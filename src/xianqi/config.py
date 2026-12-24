@@ -19,16 +19,17 @@ PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".xianqi_chaos.json")
 TITLE = "XIANQI: CHAOS"
 WINDOW_W = 1600
 WINDOW_H = 900
-TARGET_FPS = 60          # legacy; frame pacing uses MAX_FPS (20.12)
 MAX_FPS = 144
 MSAA_4X = True
-FXAA_DEFAULT = False   # toggle in-game with F2 (renders 3D via an offscreen pass)
+FXAA_DEFAULT = True    # toggle in-game with F2 (matches default HIGH quality preset)
 
 # ---------------------------------------------------------------------------
 # Palette (RGBA tuples)
 # ---------------------------------------------------------------------------
 VOID_BG = (3, 3, 5, 255)               # #030305
-RED_ACCENT = (255, 42, 75, 255)        # #FF2A4B
+# Red team text / UI accent: the warm orange of the Red pieces' glyphs (was crimson #FF2A4B).
+# The Black team keeps CYAN_ACCENT, the same blue as the pieces' neon.
+RED_ACCENT = (255, 158, 56, 255)       # #FF9E38
 CYAN_ACCENT = (0, 229, 255, 255)       # #00E5FF
 GOLD = (255, 196, 92, 255)
 TEXT = (246, 241, 230, 255)

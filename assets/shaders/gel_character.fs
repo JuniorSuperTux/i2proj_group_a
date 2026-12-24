@@ -22,10 +22,9 @@ uniform vec3 u_lightColor;
 uniform vec3 u_bounceColor;
 uniform int u_isDirectional;
 uniform vec3 u_sunDir;
-uniform vec3 u_skyAmbient;
 uniform vec3 u_rimColor;
 uniform float u_rimStrength;
-uniform float u_sunIntensity;
+uniform int u_hdrMode;
 
 uniform float u_hpRatio;      // 1 = intact
 uniform float u_hitFlash;
@@ -141,10 +140,12 @@ void main() {
 
     float subVeins = 0.0;
     if (u_rayTracing != 0) {
-        // Analytical 3-layer refracted 3D gyroid energy filaments (~50x faster than 4x27 Voronoi)
+        // Analytical 1..3-layer refracted 3D gyroid energy filaments (quality-scaled)
+        int maxSteps = (u_quality >= 2) ? 3 : ((u_quality == 1) ? 2 : 1);
         float weightSum = 0.0;
         vec3 flow = vec3(0.0, u_time * 1.4, u_time * 0.35);
         for (int step = 1; step <= 3; ++step) {
+            if (step > maxSteps) break;
             vec3 p1 = (fragLocalPos + R_in * (float(step) * 0.036)) * 13.5 - flow;
             float g1 = abs(dot(sin(p1), cos(p1.yzx)));
             float g2 = abs(dot(sin(p1 * 1.7 + 1.3), cos(p1.zxy * 1.7)));
@@ -221,13 +222,20 @@ void main() {
     }
 
     if (u_hpRatio <= 0.75) {
-        float hair = 1.0 - smoothstep(0.0, 0.035, voronoiEdge(fragLocalPos * 9.0));
+        float edgeH = (u_quality > 0)
+            ? voronoiEdge(fragLocalPos * 9.0)
+            : abs(dot(sin(fragLocalPos * 14.0), cos(fragLocalPos.yzx * 14.0))) * 0.14;
+        float hair = 1.0 - smoothstep(0.0, 0.035, edgeH);
         float stage = smoothstep(0.75, 0.55, u_hpRatio);
         color = mix(color, vec3(0.01, 0.01, 0.015), hair * stage * 0.85);
         color += u_teamColor * hair * stage * 0.4;
     }
     if (u_hpRatio < 0.25) {
-        float fissure = 1.0 - smoothstep(0.0, 0.09, voronoiEdge(fragLocalPos * 4.0 + vec3(0.0, u_time * 0.05, 0.0)));
+        vec3 fp = fragLocalPos * 4.0 + vec3(0.0, u_time * 0.05, 0.0);
+        float edgeF = (u_quality > 0)
+            ? voronoiEdge(fp)
+            : abs(dot(sin(fp * 2.2), cos(fp.yzx * 2.2))) * 0.22;
+        float fissure = 1.0 - smoothstep(0.0, 0.09, edgeF);
         float pulseMagma = 0.7 + 0.3 * sin(u_time * 6.0 + fragLocalPos.y * 8.0);
         float stage = smoothstep(0.25, 0.10, u_hpRatio) * 0.6 + 0.4;
         vec3 magma = mix(vec3(1.0, 0.25, 0.02), vec3(1.0, 0.85, 0.3), fissure);
@@ -302,6 +310,9 @@ void main() {
             color = mix(vec3(0.02, 0.0, 0.05), u_teamColor * 0.8, fresnel + 0.2);
             alpha = 0.32 * u_ghost;
         }
+    }
+    if (u_hdrMode == 0) {
+        color = color / (vec3(1.0) + max(color - vec3(0.85), vec3(0.0)) * 0.42);
     }
     finalColor = vec4(color, alpha);
 }
