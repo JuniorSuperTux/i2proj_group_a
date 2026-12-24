@@ -331,7 +331,7 @@ class DuelSound:
              "peril": ("peril_*.wav", 0.0),                   # (34) danger cue when an ultimate starts
              "ult_ready": ("ult_ready_*.ogg", 0.92),          # resonant chime when ultimate reaches 100%
              "ui_hover": ("ui_hover_*.ogg", 0.35), "ui_click": ("ui_soft_click_0*.wav", 0.90),
-             "menu_boom": ("menu_boom_*.ogg", 0.58),
+             "menu_boom": ("menu_boom_*.ogg", 1.0),
              "piece_pick": ("piece_pick_0*.wav", 0.50), "piece_place": ("piece_place_0*.wav", 0.85),
              "piece_break": ("piece_break_0*.wav", 0.40), "piece_crack": ("piece_crack_0*.wav", 0.95),
              # (34) soft, varied water: a splash, a small plop as the droplets fall back, then bubbles

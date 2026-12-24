@@ -347,7 +347,7 @@ class MainMenuScene(BackdropScene):
         env_hot = rl.check_collision_point_rec(mouse, env_rect)
         self.env_hover = damp(self.env_hover, 1.0 if env_hot else 0.0, 14.0, dt)
         if rl.is_key_pressed(rl.KEY_B) or (clicked and env_hot):
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self.app.set_env(self.app.env.next())
 
     def draw_ui(self) -> None:

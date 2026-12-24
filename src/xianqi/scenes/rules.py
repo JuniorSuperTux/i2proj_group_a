@@ -364,16 +364,16 @@ class RulesScene(BackdropScene):
             self.tab_hover[i] = damp(self.tab_hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
                 if self.tab != i:
-                    _ui_sfx("ui_click")
+                    _ui_sfx("menu_boom")
                     self.tab = i
                     if self.tab == 0:
                         self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
 
         if rl.is_key_pressed(rl.KEY_DOWN):
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self.tab = (self.tab + 1) % len(self.TABS)
         elif rl.is_key_pressed(rl.KEY_UP):
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self.tab = (self.tab - 1) % len(self.TABS)
 
         if self.tab == 0:
@@ -384,7 +384,7 @@ class RulesScene(BackdropScene):
             pill_clicked = False
             for r, ev in self._env_pill_rects:
                 if clicked and rl.check_collision_point_rec(mouse, r):
-                    _ui_sfx("ui_click")
+                    _ui_sfx("menu_boom")
                     self.arena_env = ev
                     self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
                     pill_clicked = True
@@ -396,12 +396,12 @@ class RulesScene(BackdropScene):
                 if sq is not None:
                     new_ar = select_arena(*sq)
                     if new_ar is not self.arena_kind:
-                        _ui_sfx("ui_click")
+                        _ui_sfx("menu_boom")
                         self.arena_kind = new_ar
                         self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
                 for r, ar in self._arena_btn_rects:
                     if rl.check_collision_point_rec(mouse, r) and ar is not self.arena_kind:
-                        _ui_sfx("ui_click")
+                        _ui_sfx("menu_boom")
                         self.arena_kind = ar
                         self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
                         break
@@ -409,7 +409,7 @@ class RulesScene(BackdropScene):
             if clicked:
                 for r, ev in self._bf_card_rects:
                     if rl.check_collision_point_rec(mouse, r) and ev is not self.app.env:
-                        _ui_sfx("ui_click")
+                        _ui_sfx("menu_boom")
                         self.app.set_env(ev)
                         break
 

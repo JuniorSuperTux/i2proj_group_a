@@ -356,7 +356,7 @@ class JoinLobbyScene(BackdropScene):
             if hov:
                 hov_id = lobby.lobby_id
                 if clicked:
-                    _ui_sfx("ui_click")
+                    _ui_sfx("menu_boom")
                     if is_cur:
                         self.leave_lobby(lobby.name)
                     else:

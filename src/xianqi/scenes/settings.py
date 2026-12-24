@@ -111,7 +111,7 @@ class SettingsScene(BackdropScene):
 
         def done_sample():
             volume.save()
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
 
         global_sl = Slider(lambda: volume.state.master, volume.set_master, done_sample)
         music_sl = Slider(lambda: volume.state.music, volume.set_music, done_sample)
@@ -328,7 +328,7 @@ class SettingsScene(BackdropScene):
             self.tab_hover[i] = damp(self.tab_hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
                 if self.tab != i:
-                    _ui_sfx("ui_click")
+                    _ui_sfx("menu_boom")
                 self.tab = i
                 self._sb_dragging = False
                 self._layout_rows()

@@ -1209,7 +1209,7 @@ class Selector:
                 continue
             self.hover[i] = damp(self.hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked:
-                _ui_sfx("ui_click")
+                _ui_sfx("menu_boom")
                 step = -1 if i == 0 else 1
                 self._slide = float(step) * 14.0
                 self.on_step(step)

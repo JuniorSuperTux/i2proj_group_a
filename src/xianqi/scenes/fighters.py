@@ -214,38 +214,38 @@ class FightersScene(BackdropScene):
             self.roster_hot[i] = hot
             self.roster_hover[i] = damp(self.roster_hover[i], 1.0 if hot else 0.0, 14.0, dt)
             if hot and clicked and self.idx != i:
-                _ui_sfx("ui_click")
+                _ui_sfx("menu_boom")
                 self.idx = i
                 self.slot = 0
                 self._sync_showcase(reset=True)
 
         for s_i, r in enumerate(self.slot_rects):
             if clicked and rl.check_collision_point_rec(mouse, r) and self.slot != s_i:
-                _ui_sfx("ui_click")
+                _ui_sfx("menu_boom")
                 self.slot = s_i
                 self._sync_showcase(reset=True)
 
         for r, is_chaos in self.mode_rects:
             if clicked and rl.check_collision_point_rec(mouse, r) and self.move_chaos != is_chaos:
-                _ui_sfx("ui_click")
+                _ui_sfx("menu_boom")
                 self.move_chaos = is_chaos
 
         if rl.is_key_pressed(rl.KEY_DOWN):
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self.idx = (self.idx + 1) % len(ROSTER)
             self.slot = 0
             self._sync_showcase(reset=True)
         elif rl.is_key_pressed(rl.KEY_UP):
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self.idx = (self.idx - 1) % len(ROSTER)
             self.slot = 0
             self._sync_showcase(reset=True)
         elif rl.is_key_pressed(rl.KEY_RIGHT):
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self.slot = (self.slot + 1) % 3
             self._sync_showcase(reset=True)
         elif rl.is_key_pressed(rl.KEY_LEFT):
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self.slot = (self.slot - 1) % 3
             self._sync_showcase(reset=True)
 

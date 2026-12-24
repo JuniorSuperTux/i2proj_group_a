@@ -268,13 +268,13 @@ class HostLobbyScene(BackdropScene):
         for sel in (self.env_sel, self.rules_sel, self.side_sel, self.piece_sel):
             sel.update(dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_M) and not self.name_input.active:
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self._toggle_rules()
         elif rl.is_key_pressed(rl.KEY_S) and not self.name_input.active:
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self._toggle_side()
         elif rl.is_key_pressed(rl.KEY_P) and not self.name_input.active:
-            _ui_sfx("ui_click")
+            _ui_sfx("menu_boom")
             self._toggle_piece_style()
 
     def draw_ui(self) -> None:
