@@ -64,12 +64,13 @@ ARENA_EPITHET = {
 }
 
 
-def draw_boss_arena_banner(font, title: str, w: float, h: float, sc: float,
+def draw_boss_arena_banner(title: str, w: float, h: float, sc: float,
                            alpha: float, drift: float = 0.0) -> None:
     """Dramatic boss-battle style arena title card (smoky ink veil + expanding carved letters
     + antique tarnished-gold ceremonial hairline & diamond seal, no neon stripe)."""
     if alpha <= 0.01:
         return
+    font = get_display_font()              # the board's dive-in and the duel show the same card
     a = max(0.0, min(1.0, alpha))
     cx = w * 0.5
     cy = h * 0.205
@@ -637,7 +638,7 @@ class BattleHUD:
             drift = 0.55 + 0.45 * min(1.0, ft / 2.40)
         else:
             return
-        draw_boss_arena_banner(get_display_font(), state.arena.title, float(w), float(h), sc, alpha, drift=drift)
+        draw_boss_arena_banner(state.arena.title, float(w), float(h), sc, alpha, drift=drift)
 
     def _draw_3d_countdown(self, label: str, cx: float, cy: float, size: float, sc: float, alpha: float) -> None:
         if alpha <= 0.01:

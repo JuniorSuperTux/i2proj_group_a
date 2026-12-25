@@ -1350,7 +1350,7 @@ class GameScene(Scene):
             ban_a = max(0.0, min(1.0, (intro["t"] - 0.22) / 0.36))
             if ban_a > 0.01:
                 from ..battle.hud import draw_boss_arena_banner
-                draw_boss_arena_banner(f, intro["target_arena"].title, float(w), float(h), sc,
+                draw_boss_arena_banner(intro["target_arena"].title, float(w), float(h), sc,
                                        ban_a, drift=0.15 * ban_a)
             if ui_a <= 0.005:
                 return

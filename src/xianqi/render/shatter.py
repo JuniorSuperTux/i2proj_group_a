@@ -144,19 +144,20 @@ class ShatterTransition:
             if self.t > DURATION:
                 self.t = -1.0
 
-    def draw_cracks(self, u: float, alpha: float = 1.0) -> None:
-        """Glowing cracks racing outward from the middle of the screen, along the future breaks."""
+    def draw_cracks(self, u: float, gone: float = 0.0) -> None:
+        """Glowing cracks racing outward from the middle of the screen, along the future breaks.
+        `gone`: inside this radius the shards already fly, so their cracks are no longer drawn."""
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         reach = u * 2.3
         k = h * 0.5
         thick = max(1.5, h / 900.0 * 2.6)
         for poly in self.cells:
             for (ax, ay), (bx, by) in zip(poly, poly[1:] + poly[:1]):
-                if (ax, ay) > (bx, by) or min(math.hypot(ax, ay), math.hypot(bx, by)) > reach:
+                if (ax, ay) > (bx, by) or not gone <= min(math.hypot(ax, ay), math.hypot(bx, by)) <= reach:
                     continue                                  # each shared edge once
                 a, b = (w * 0.5 + ax * k, h * 0.5 - ay * k), (w * 0.5 + bx * k, h * 0.5 - by * k)
-                _C.DrawLineEx(a, b, thick * 2.6, (255, 176, 84, int(70 * alpha)))
-                _C.DrawLineEx(a, b, thick, (24, 9, 5, int(235 * alpha)))
+                _C.DrawLineEx(a, b, thick * 2.6, (255, 176, 84, 70))
+                _C.DrawLineEx(a, b, thick, (24, 9, 5, 235))
 
     def draw(self) -> None:
         if self.t < 0.0 or self.rt is None:
@@ -181,15 +182,16 @@ class ShatterTransition:
             if z > CAM_D + 0.2:
                 continue
             x, y = m["at"][0] + vx * s, m["at"][1] + vy * s - 1.5 * s * s
-            xf = rl.matrix_scale(*m["size"])
+            k = 1.0 - 0.85 * min(1.0, max(0.0, z) / CAM_D)         # smaller as it nears: no wall of wood in the face
+            xf = rl.matrix_scale(*(v * k for v in m["size"]))
             xf = rl.matrix_multiply(xf, rl.matrix_rotate(rl.Vector3(*m["axis"]), m["start"] + m["spin"] * s))
             xf = rl.matrix_multiply(xf, rl.matrix_translate(x, y, z))
             self.prog.set_float("u_bare", m["bare"])
             m["mesh"].draw(self.mat, xf)
         rl.rl_enable_backface_culling()
         rl.end_mode_3d()
-        if t < 0.09:
-            self.draw_cracks(1.0, 1.0 - t / 0.09)
+        if t < 0.20:
+            self.draw_cracks(1.0, max(0.0, (t - 0.015) / 0.10))
 
     def unload(self) -> None:
         for _c, m in self.meshes:

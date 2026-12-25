@@ -228,7 +228,7 @@ class MenuBoard:
                     u = min(1.0, (p.slam_t - RISE) / (SLAM - RISE))
                     p.lift = top * (1.0 - u * u)
                 p.y = 0.0
-                p.glow = damp(p.glow, 1.0, 20.0, dt)
+                p.glow = damp(p.glow, 1.0, 20.0, dt) if p.slam_t < SLAM else damp(p.glow, 0.28, 7.0, dt)   # flares as it lands, then settles
                 p.tilt = [damp(v, 0.0, 25.0, dt) for v in p.tilt]
                 if was < SLAM <= p.slam_t:
                     self.shockwave(p)
@@ -371,6 +371,7 @@ class MenuCamera:
         self.shake = 0.0
         self.dive = 0.0
         self.goal = (layout.CENTER_X, 0.5, layout.CENTER_Z)      # top centre of the piece dived into
+        self.goal_r = 1.0                                        # its radius
         self.pull = 0.0                                          # 1 = low over the board, 0 = seated
         self.aspect = 1.78
         self.sway = [0.0, 0.0]
@@ -397,14 +398,20 @@ class MenuCamera:
             eye = tuple(a + (b - a) * k for a, b in zip(eye, (cx, 4.5, cz + 2.5)))
             look = tuple(a + (b - a) * k for a, b in zip(look, (cx, 0.0, cz)))
         if self.dive > 0.0:
-            k = self.dive
-            gx, gy, gz = self.goal
-            e = k * k * (1.6 - 0.6 * k)
-            turn = min(1.0, k * 1.35)
-            turn = turn * turn * (3.0 - 2.0 * turn)
-            eye = tuple(a + (b - a) * e for a, b in zip(eye, (gx, gy + 1.15, gz + 0.02)))
-            look = tuple(a + (b - a) * turn for a, b in zip(look, (gx, gy, gz)))
-            up = (0.0, 1.0 - turn, -turn - 1e-3)
+            # An even zoom: the distance shrinks by the same share each moment (a straight-line move
+            # saves nearly all of the zoom for the last frames), easing to a stop above the whole piece.
+            s = self.dive * self.dive * (3.0 - 2.0 * self.dive)
+            g = self.goal
+            off = [a - b for a, b in zip(eye, g)]
+            far_d = math.sqrt(sum(v * v for v in off))
+            near_d = 1.08 * self.goal_r / math.tan(math.radians(self.FOVY * 0.5))
+            dist = far_d ** (1.0 - s) * near_d ** s
+            ray = [a / far_d * (1.0 - s) + b * s for a, b in zip(off, (0.0, 1.0, 0.004))]
+            ln = math.sqrt(sum(v * v for v in ray))
+            eye = tuple(b + v / ln * dist for b, v in zip(g, ray))
+            keep = (1.0 - s) * dist / far_d                 # the piece slides steadily to mid-screen
+            look = tuple(b + (a - b) * keep for a, b in zip(look, g))
+            up = (0.0, 1.0 - s, -s - 1e-3)
         sx = math.sin(self.t * 71.0) * self.shake
         sy = math.sin(self.t * 89.0 + 1.0) * self.shake
         self.cam.position = v3(eye[0] + sx, eye[1] + sy, eye[2])

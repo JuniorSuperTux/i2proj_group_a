@@ -775,8 +775,8 @@ class FightersScene(BackdropScene):
         bars = [
             ("HEALTH", f"{st.max_hp}", st.max_hp / 250.0, config.RED_ACCENT),
             ("ATTACK", dmg_txt, dmg_frac, config.GOLD),
-            ("SPEED", f"{dkit.move:g}x", dkit.move / 2.0, config.CYAN_ACCENT),
-            ("DASH", f"{dkit.dash:g}x", dkit.dash / 2.0, (90, 225, 175, 255)),
+            ("MOVE SPEED", f"{dkit.move:g}x", dkit.move / 2.0, config.CYAN_ACCENT),
+            ("ATK SPEED", f"{dkit.atk_speed:g}x", dkit.atk_speed / 2.0, (90, 225, 175, 255)),
         ]
         bar_w = stats_rect.width - s_pad * 2.0
         cell_gap = 20.0 * sc

@@ -72,8 +72,8 @@ def build_board(env, drop_in: bool = False) -> MenuBoard:
 
 
 class MainMenuScene(BackdropScene):
-    DIVE = (0.27, 0.80)        # s after the click: camera leaves its seat, reaches the piece
-    CRACK = 0.15               # s of cracking before the view breaks
+    DIVE = (0.22, 0.80)        # s after the click: camera leaves its seat, stops above the piece
+    CRACK = 0.16               # s of cracking once the camera is still, then the view breaks
     QUIT_HOLD = 0.62           # s: QUIT only breaks its own piece, then asks
 
     def __init__(self, app, intro: bool = False) -> None:
@@ -210,7 +210,7 @@ class MainMenuScene(BackdropScene):
         self._launch_fired = False
         p = node.piece
         self.board.slam(p)                 # the boom plays when it lands
-        self.cam.goal = (p.x, p.height, p.z)
+        self.cam.goal, self.cam.goal_r = (p.x, p.height, p.z), p.r
         if node.key != "quit":
             self.app.get_shatter().prepare()
 
@@ -419,7 +419,7 @@ class MainMenuScene(BackdropScene):
             if not quitting:
                 a, b = self.DIVE
                 self.cam.dive = max(0.0, min(1.0, (self._launch_t - a) / (b - a)))
-            if self._launch_t >= (self.QUIT_HOLD if quitting else self.DIVE[1]) and not self._launch_fired:
+            if self._launch_t >= (self.QUIT_HOLD if quitting else self.DIVE[1] + self.CRACK) and not self._launch_fired:
                 self._launch_fired = True
                 self._launching.action()
             return
@@ -558,7 +558,7 @@ class MainMenuScene(BackdropScene):
                 glow_line(lx, float(round(ly + lsz + 5.0 * sc)), (lw + 20.0 * sc) * (0.30 + 0.70 * flare),
                           node.accent, INLAY_BRASS, (0.28 + 0.72 * flare) * a)
 
-            crack = (launch_t - (self.DIVE[1] - self.CRACK)) / self.CRACK
+            crack = (launch_t - self.DIVE[1]) / self.CRACK
             if diving and crack > 0.0:
                 self.app.get_shatter().draw_cracks(min(1.0, crack))
 
