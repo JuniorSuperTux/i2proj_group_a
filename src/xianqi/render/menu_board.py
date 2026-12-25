@@ -445,14 +445,14 @@ class MenuCamera:
                 eye = tuple(a + (b - a) * k for a, b in zip(eye, (cx, 4.5, cz + 2.5)))
                 look = tuple(a + (b - a) * k for a, b in zip(look, (cx, 0.0, cz)))
         if self.dive > 0.0:
-            # Unrushed C2 ease-in forward glide (up=(0,1,0) always, zero stutter). Breaks mid-motion
-            # at dist ~13.1 with velocity matching OrbitCamera's continued forward glide (~13.1 -> ~9.6).
+            # Smooth accelerating forward glide (up=(0,1,0) always, constant FOV so forward zoom
+            # never fights against FOV widening, and no zero-slope pan brake at BREAK_AT).
             d = max(0.0, min(1.0, self.dive))
-            s = d * d * (1.5 - 0.5 * d)
+            s = d * d * (1.35 - 0.35 * d)
             g = self.goal
             off = [a - b for a, b in zip(eye, g)]
             far_d = max(1e-4, math.sqrt(sum(v * v for v in off)))
-            near_d = max(9.8, 2.15 * self.goal_r / math.tan(math.radians(self.FOVY * 0.5)))
+            near_d = max(9.5, 2.05 * self.goal_r / math.tan(math.radians(self.FOVY * 0.5)))
             dist = far_d ** (1.0 - s) * near_d ** s
             base_pitch = math.asin(max(-0.98, min(0.98, off[1] / far_d)))
             base_yaw = math.atan2(off[0], off[2])
@@ -464,10 +464,8 @@ class MenuCamera:
             eye = (g[0] + dist * cp * math.sin(yaw),
                    g[1] + dist * math.sin(pitch),
                    g[2] + dist * cp * math.cos(yaw))
-            cu = min(1.0, d / 0.684)
-            c = cu * cu * (3.0 - 2.0 * cu)                   # smoothly centers clicked piece by BREAK_AT
-            look = tuple(a + (b - a) * c for a, b in zip(look, g))
-            fovy = fovy + 5.0 * s                            # smooth forward FOV opening into submenu
+            look_t = min(1.0, 0.35 * d + 0.65 * s)
+            look = tuple(a + (b - a) * look_t for a, b in zip(look, g))
         shake = self.shake * (1.0 - min(1.0, self.dive * 2.5))
         sx = math.sin(self.t * 48.0) * shake
         sy = math.sin(self.t * 62.0 + 1.0) * shake

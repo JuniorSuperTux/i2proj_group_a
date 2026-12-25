@@ -235,8 +235,22 @@ def simple(tag: str) -> dict:
 
 
 # -- arena duel ---------------------------------------------------------------
-def duel_start(duel_id: int, mv: str, ply: int, seed: int, env: str) -> dict:
-    return {"t": T.DUEL_START, "id": duel_id, "mv": mv, "ply": ply, "seed": seed, "env": clean_env(env)}
+def clean_bgm(v) -> str:
+    """Sanitize a synced BGM track key coming off the wire (e.g. 'combat/lava/city_crisis')."""
+    if not isinstance(v, str):
+        return ""
+    s = v.strip()
+    if not s or len(s) > 96 or ".." in s or "\\" in s:
+        return ""
+    return "".join(ch for ch in s if ch.isprintable() and ch not in "\r\n\t")
+
+
+def duel_start(duel_id: int, mv: str, ply: int, seed: int, env: str, bgm: str = "") -> dict:
+    msg = {"t": T.DUEL_START, "id": duel_id, "mv": mv, "ply": ply, "seed": seed, "env": clean_env(env)}
+    track = clean_bgm(bgm)
+    if track:
+        msg["bgm"] = track
+    return msg
 
 
 def duel_simple(tag: str, duel_id: int) -> dict:

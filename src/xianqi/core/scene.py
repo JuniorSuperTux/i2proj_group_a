@@ -101,6 +101,7 @@ class SceneManager:
         else:
             fade_time = self.FADE
         dt_step = min(dt, 1.0 / 30.0) if self._transition == "mist" else dt
+        swapped_now = False
         if self._dir > 0:
             self._fade = min(1.0, self._fade + dt_step / fade_time)
             if self._fade >= 1.0 and self._next is not None:
@@ -110,10 +111,12 @@ class SceneManager:
                 self.current.enter()
                 self._dir = -1
                 self._just_swapped = True
+                swapped_now = True
         elif self._dir < 0:
             if self._just_swapped:
                 self._just_swapped = False
                 dt_step = min(dt_step, 1.0 / 60.0)
+                swapped_now = True
             self._fade = max(0.0, self._fade - dt_step / fade_time)
             if self._fade <= 0.0:
                 self._dir = 0
@@ -122,7 +125,7 @@ class SceneManager:
                 self._mist_env = None
                 self._just_swapped = False
         if self.current is not None:
-            self.current.update(dt)
+            self.current.update(min(dt, 1.0 / 60.0) if swapped_now else dt)
         self._update_music(dt)
 
     def _update_music(self, dt: float) -> None:
@@ -134,7 +137,18 @@ class SceneManager:
         elif name in ("HostLobbyScene", "JoinLobbyScene", "RulesScene", "FightersScene", "SettingsScene", "LicensesScene"):
             bgm.play("menu", ducked=True)
         elif name == "DuelScene":
-            bgm.play("combat", ducked=getattr(cur, "overlay", None) is not None, env=getattr(cur, "env", None))
+            driver = getattr(cur, "driver", None)
+            if getattr(driver, "phase", None) == "connecting":
+                # Hold battle BGM until DUEL_GO fires on both host & guest so playback starts in sync
+                bgm.play(None)
+            else:
+                bgm.play(
+                    "combat",
+                    ducked=getattr(cur, "overlay", None) is not None,
+                    env=getattr(cur, "env", None),
+                    boss=bool(getattr(cur, "is_boss_battle", False)),
+                    track=getattr(cur, "bgm_track", None),
+                )
         else:
             bgm.play(None)
         bgm.update(dt)

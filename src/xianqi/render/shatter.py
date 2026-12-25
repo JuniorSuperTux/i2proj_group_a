@@ -25,6 +25,22 @@ THICK = 0.072
 SPLINTERS = 38
 
 
+def shatter_ui_materialization(progress: float) -> tuple[float, float, float]:
+    """Return `(alpha, scale, slide_y)` for submenu UI materializing after the board cracks open.
+
+    Starts completely transparent (`alpha = 0.0`) showing the live background behind the opening
+    shards, then gradually materializes to full opacity as the submenu grows bigger (`0.84 -> 1.0`)
+    and moves forward (`20px -> 0px`) into place.
+    """
+    p = max(0.0, min(1.0, float(progress)))
+    ease = 1.0 - (1.0 - p) ** 3
+    a_u = max(0.0, min(1.0, (p - 0.08) / 0.76))
+    alpha = a_u * a_u * (3.0 - 2.0 * a_u)
+    scale = 0.84 + 0.16 * ease
+    slide_y = (1.0 - ease) * 20.0
+    return alpha, scale, slide_y
+
+
 def voronoi(aspect: float, rng: random.Random) -> list[list[tuple[float, float]]]:
     """Cells of a radial break: small shards round the blow, large ones at the edges."""
     sites = [(rng.uniform(-0.04, 0.04), rng.uniform(-0.04, 0.04))]
@@ -160,7 +176,7 @@ class ShatterTransition:
             a = math.atan2(cy, cx) if r > 0.02 else rnd(0.0, math.tau)
             sp = (1.65 + 1.10 * r) * rnd(0.84, 1.20)
             self.moves.append(dict(mesh=m, bare=0.0, at=(cx, cy, 0.0), size=(1.0, 1.0, 1.0),
-                                   delay=0.010 + 0.115 * r + rnd(0.0, 0.028),
+                                   delay=0.004 + 0.055 * r + rnd(0.0, 0.016),
                                    vel=(math.cos(a) * sp, math.sin(a) * sp + rnd(-0.12, 0.28), rnd(1.8, 3.8)),
                                    axis=(-math.sin(a) + rnd(-0.4, 0.4), math.cos(a) + rnd(-0.4, 0.4), rnd(-0.35, 0.35)),
                                    spin=rnd(2.2, 6.2), start=0.0))
@@ -258,9 +274,9 @@ class ShatterTransition:
         rl.begin_mode_3d(self.cam)
         rl.begin_blend_mode(rl.BLEND_ALPHA)
         rl.rl_disable_backface_culling()
-        # Continuous forward board glide right from t=0 so the wooden board NEVER stops moving
-        # when it shatters—shards peel smoothly off the already-advancing board past the camera!
-        z_glide = 0.85 * t + 0.52 * t * t
+        # Velocity-matched forward board glide from t=0: matches MenuCamera's exact screen-zoom rate
+        # at BREAK_AT so the board NEVER pauses or slows down when it shatters into outward shards.
+        z_glide = 2.15 * t + 0.55 * t * t
         for m in self.moves:
             s = max(0.0, t - m["delay"])
             if m["bare"] and s <= 0.0:
@@ -274,7 +290,9 @@ class ShatterTransition:
             if z > CAM_D + 0.15:
                 continue
             x, y = m["at"][0] + vx * s, m["at"][1] + vy * s - 0.65 * s * s
-            k = max(0.14, 1.0 - 0.80 * min(1.0, max(0.0, z) / CAM_D) - 0.18 * s)
+            # Only taper shard size during post-break flight (s > 0) so intact/outer shards glide
+            # forward at 100% perspective zoom with zero velocity cancellation at t=0.
+            k = max(0.26, 1.0 - 0.65 * min(1.0, s / 0.55))
             xf = rl.matrix_scale(*(v * k for v in m["size"]))
             xf = rl.matrix_multiply(xf, rl.matrix_rotate(rl.Vector3(*m["axis"]), m["start"] + m["spin"] * s))
             xf = rl.matrix_multiply(xf, rl.matrix_translate(x, y, z))

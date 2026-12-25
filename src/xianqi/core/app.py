@@ -882,6 +882,7 @@ class App:
             # Retain the exact sea camera pose & continue zooming forward smoothly into the submenu
             if hasattr(cur, "cam") and hasattr(cur.cam, "cam"):
                 BackdropScene.inherit_camera(cur.cam.cam)
+            self.menu_world.alpha = 0.0
             self.menu_world.emerge(0.18)
             self.menu_world.blast((layout.CENTER_X, layout.CENTER_Z), strength=6.6)
             self.scenes.switch(scene, instant=True)
@@ -1358,13 +1359,15 @@ class App:
             ui_scale_in = 1.0
             ui_slide_y = 0.0
             if shatter_active:
-                # Submenu UI stays at FULL normal brightness (ui_alpha untouched!) while smoothly
-                # zooming/sliding forward in lockstep with the camera's continued forward glide.
-                p = self.shatter.progress
-                ease = 1.0 - (1.0 - p) ** 3
-                ui_scale_in = 0.85 + 0.15 * ease
-                ui_slide_y = (1.0 - ease) * 18.0
-            if ui_alpha < 0.999 or ui_scale_in < 0.999:
+                # Submenu UI starts completely transparent showing the live background right as
+                # the board cracks open, then gradually materializes while growing & gliding forward.
+                from ..render.shatter import shatter_ui_materialization
+
+                sh_alpha, ui_scale_in, ui_slide_y = shatter_ui_materialization(self.shatter.progress)
+                ui_alpha *= sh_alpha
+            if ui_alpha <= 0.004:
+                pass
+            elif ui_alpha < 0.999 or ui_scale_in < 0.999:
                 ui_rt = self._ui_target()
                 rl.begin_texture_mode(ui_rt)
                 rl.clear_background(rl.Color(0, 0, 0, 0))
@@ -1452,6 +1455,9 @@ class App:
         if self._ui_rt is not None:
             rl.unload_render_texture(self._ui_rt)
             self._ui_rt = None
+        if getattr(self, "_music_art_cache", None) is not None:
+            self._music_art_cache.unload()
+            self._music_art_cache = None
         if self.shatter is not None:
             self.shatter.unload()
             self.shatter = None

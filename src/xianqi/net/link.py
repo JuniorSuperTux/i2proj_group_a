@@ -75,6 +75,7 @@ class DuelInfo:
     env: str
     attacker_side: Side
     move: Move
+    bgm_track: str = ""       # host-selected battle BGM key synced across peers
 
     @property
     def board_xy(self) -> tuple[int, int]:
@@ -410,13 +411,23 @@ class HostLink(_NetLink):
 
     # -- duels --------------------------------------------------------------------
     def _begin_duel(self, code: str):
+        from ..game.pieces import Kind
+        from ..music import bgm
+
         mv = Move.decode(code)
         attacker = self.match.board.get(mv.fx, mv.fy)
+        defender = self.match.board.get(mv.tx, mv.ty)
+        is_boss = Kind.GENERAL in (
+            attacker.kind if attacker is not None else None,
+            defender.kind if defender is not None else None,
+        )
+        bgm_track = bgm.pick_track("combat", env=self.env.value, boss=is_boss)
         self._duel_counter += 1
         self.duel = DuelInfo(self._duel_counter, code, self.match.ply, secrets.randbelow(2 ** 31), self.env.value,
-                             attacker.side, mv)
+                             attacker.side, mv, bgm_track=bgm_track)
         self.duel_inbox.clear()
-        self.session.send(P.duel_start(self.duel.duel_id, code, self.duel.ply, self.duel.seed, self.duel.env))
+        self.session.send(P.duel_start(self.duel.duel_id, code, self.duel.ply, self.duel.seed, self.duel.env,
+                                       bgm=self.duel.bgm_track))
         self.session.flush()
         self._emit("duel_start", duel=self.duel)
         return PENDING_DUEL
@@ -491,7 +502,7 @@ class HostLink(_NetLink):
             self.session.send(P.sync(*self._sync_payload(), clock=self._clock_pair()))
             if self.duel is not None:
                 d = self.duel
-                self.session.send(P.duel_start(d.duel_id, d.code, d.ply, d.seed, d.env))
+                self.session.send(P.duel_start(d.duel_id, d.code, d.ply, d.seed, d.env, bgm=d.bgm_track))
             self.session.flush()
             self._emit("notice", text="Opponent reconnected")
         elif self.peer_left_reason or self.duel_peer_lost_at is not None or not resume:
@@ -740,6 +751,7 @@ class ClientLink(_NetLink):
         mv = Move.decode(code)
         attacker = self.match.board.get(mv.fx, mv.fy)
         self.awaiting_duel = False
-        self.duel = DuelInfo(duel_id, code, ply, seed, P.clean_env(msg.get("env")), attacker.side, mv)
+        self.duel = DuelInfo(duel_id, code, ply, seed, P.clean_env(msg.get("env")), attacker.side, mv,
+                             bgm_track=P.clean_bgm(msg.get("bgm")))
         self.duel_inbox.clear()
         self._emit("duel_start", duel=self.duel)

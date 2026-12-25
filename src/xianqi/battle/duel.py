@@ -88,6 +88,7 @@ class DuelSetup:
     board_xy: tuple[int, int] = (4, 4)
     seed: int = 0
     env: str = "sea"
+    bgm_track: str = ""
 
     def kind_of(self, side: Side) -> Kind:
         return self.attacker_kind if side is self.attacker_side else self.defender_kind

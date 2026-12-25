@@ -267,13 +267,23 @@ class DuelScene(Scene):
         self._pause_t = 0.0
         self._pause_sub: str | None = None
 
+    @property
+    def is_boss_battle(self) -> bool:
+        """True when either combatant is a General (帥/將), triggering boss-battle BGM."""
+        return Kind.GENERAL in (self.setup.attacker_kind, self.setup.defender_kind)
+
+    @property
+    def bgm_track(self) -> str | None:
+        """Host-synced BGM track key for networked duels (or None for local shuffle)."""
+        return self.setup.bgm_track or None
+
     @classmethod
     def networked(cls, app, link, duel, return_scene) -> "DuelScene":
         b = link.match.board
         attacker = b.get(duel.move.fx, duel.move.fy)
         defender = b.get(duel.move.tx, duel.move.ty)
         setup = DuelSetup(attacker.kind, defender.kind, attacker.side, link.local_side, duel.board_xy, duel.seed,
-                          duel.env)
+                          duel.env, bgm_track=getattr(duel, "bgm_track", ""))
         return cls(app, setup, "host" if link.is_authority else "client", link, return_scene)
 
     @classmethod

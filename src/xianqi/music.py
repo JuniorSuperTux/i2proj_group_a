@@ -18,18 +18,40 @@ MUSIC_DIR = Path(__file__).resolve().parents[2] / "assets" / "music"
 BATTLEFIELDS: tuple[str, ...] = ("sea", "sky", "lava")
 
 # Per-track loudness-compensated base volumes (calibrated from EBU R128 LUFS measurements:
-# menu tracks target -18.0 LUFS; combat tracks target -17.5 LUFS to sit cleanly under SFX).
+# menu tracks target -18.0 LUFS; combat & boss tracks target -17.5 LUFS to sit cleanly under SFX).
 TRACK_VOL: dict[str, float] = {
-    "menu": 0.33,      # original menu_bgm (-8.4 LUFS)
-    "menu2": 0.40,     # Thophia (-10.0 LUFS)
-    "menu3": 0.52,     # Lily tree feat. Cassie Wei (-12.3 LUFS)
-    "combat": 0.44,    # Lady Ethereal (-10.4 LUFS)
-    "combat2": 0.76,   # original combat_bgm (-15.1 LUFS)
-    "combat3": 0.48,   # original combat2_bgm (-11.1 LUFS)
+    # Menu (-18.0 LUFS target)
+    "menu/merry_christmas_mr_lawrence": 0.72,  # -15.1 LUFS
+    "menu/thophia": 0.40,                      # -10.0 LUFS
+    "menu/wasureji_no_kotonoha": 0.45,         # -11.1 LUFS
+    "menu/lily_tree": 0.52,                    # -12.3 LUFS
+    "menu/maboroshi": 0.52,                    # -12.3 LUFS
+    # Sea combat & General boss (-17.5 LUFS target)
+    "boss/sea/boss_smile_at_my_cursed_dream": 0.44,  # -10.3 LUFS
+    "combat/sea/evoking_memories": 0.46,             # -10.8 LUFS
+    "combat/sea/first_class_mage": 0.49,          # -11.3 LUFS
+    "combat/sea/hero_of_the_south": 0.54,         # -12.2 LUFS
+    "combat/sea/raging_impulse": 0.58,            # -12.7 LUFS
+    "combat/sea/ready_your_weapon": 0.65,         # -13.8 LUFS
+    "combat/sea/operation_start": 0.57,           # -12.6 LUFS
+    # Sky combat & General boss (-17.5 LUFS target)
+    "boss/sky/boss_credens_justitiam": 0.43,      # -10.1 LUFS
+    "combat/sky/discover_the_abyss": 0.41,        #  -9.7 LUFS
+    "combat/sky/gallantry_and_recapitulation": 0.65,  # -13.7 LUFS
+    "combat/sky/relinquish": 0.52,                # -11.9 LUFS
+    "combat/sky/swings_and_roundabouts": 1.00,    # -18.2 LUFS (capped at 1.0)
+    "combat/sky/to_the_abyss": 0.55,              # -12.3 LUFS
+    # Lava combat & General boss (-17.5 LUFS target)
+    "boss/lava/boss_nux_walpurgis": 0.53,         # -12.0 LUFS
+    "combat/lava/city_crisis": 0.48,              # -11.1 LUFS
+    "combat/lava/numquam_vincar": 0.40,           #  -9.6 LUFS
+    "combat/lava/surgam_identidem": 0.45,         # -10.6 LUFS
+    "combat/lava/symposium_magarum": 0.49,        # -11.3 LUFS
+    "combat/lava/venari_strigas": 0.42,           #  -9.9 LUFS
 }
-GROUP_VOL: dict[str, float] = {"menu": 0.40, "combat": 0.48}    # fallback for any unlisted track
-FADE_IN: dict[str, float] = {"menu": 1.8, "combat": 2.5}        # seconds to fade in
-FADE_OUT: dict[str, float] = {"menu": 1.0, "combat": 1.6}       # seconds to fade out
+GROUP_VOL: dict[str, float] = {"menu": 0.40, "combat": 0.48, "boss": 0.48}  # fallback for any unlisted track
+FADE_IN: dict[str, float] = {"menu": 1.8, "combat": 2.5, "boss": 2.0}       # seconds to fade in
+FADE_OUT: dict[str, float] = {"menu": 1.0, "combat": 1.6, "boss": 1.6}      # seconds to fade out
 DUCK_LEVEL = 0.45                                               # volume multiplier in sub-menus & pause/quit overlays
 DUCK_SPEED = 4.0                                                # exponential easing rate
 EXTS = (".ogg", ".mp3", ".wav", ".flac")
@@ -472,10 +494,24 @@ class PerceptualShuffler:
 
 
 # ---------------------------------------------------------------------------
-# Track Discovery (Menu + Shared Combat + Per-Battlefield Combat Infrastructure)
+# Track Discovery (Menu + Shared/Per-Battlefield Combat + General Boss Pools)
 # ---------------------------------------------------------------------------
 def _group_of(name: str) -> str:
+    if name.startswith("boss"):
+        return "boss"
     return "combat" if name.startswith("combat") else "menu"
+
+
+def _is_boss_stem(stem: str) -> bool:
+    """Return True if a filename stem marks a General-only boss battle track."""
+    low = stem.strip().lower()
+    return (
+        low == "boss"
+        or low.startswith("boss_")
+        or low.startswith("boss-")
+        or low.startswith("boss ")
+        or low.startswith("bossbattle")
+    )
 
 
 def _normalize_env(env) -> Optional[str]:
@@ -487,16 +523,20 @@ def _normalize_env(env) -> Optional[str]:
 
 
 def discover_music_files(music_dir: Path = MUSIC_DIR) -> list[tuple[str, Path, str, Optional[str]]]:
-    """Discover all menu, shared combat, and per-battlefield combat music files.
+    """Discover all menu, combat, and General-only boss battle music files.
 
-    Returns sorted tuples of `(track_key, path, group, battlefield)`.
+    Returns sorted tuples of `(track_key, path, group, battlefield)` where `group` is
+    one of `"menu"`, `"combat"`, or `"boss"`.
     Supported layouts:
-      - Flat legacy/shared: `menu*_bgm.<ext>`, `combat*_bgm.<ext>`
-      - Flat per-battlefield: `combat_sea*_bgm.<ext>`, `combat_sky*_bgm.<ext>`, `combat_lava*_bgm.<ext>`
-      - Subfolders (recommended for future track packs):
+      - Flat legacy/shared: `menu*_bgm.<ext>`, `combat*_bgm.<ext>`, `boss*_bgm.<ext>`
+      - Flat per-battlefield: `combat_<bf>*_bgm.<ext>`, `boss_<bf>*_bgm.<ext>`, `combat_<bf>_boss*_bgm.<ext>`
+      - Subfolders (recommended):
           `assets/music/menu/*.<ext>`
           `assets/music/combat/*.<ext>` (shared across all battlefields)
-          `assets/music/combat/sea/*.<ext>`, `combat/sky/*.<ext>`, `combat/lava/*.<ext>`
+          `assets/music/combat/<bf>/*.<ext>` (`boss_*` stems route exclusively to `"boss"`)
+          `assets/music/combat/boss/*.<ext>`, `assets/music/combat/<bf>/boss/*.<ext>`
+          `assets/music/boss/*.<ext>`, `assets/music/boss/<bf>/*.<ext>`
+          `assets/music/<bf>/*.<ext>` (shorthand alias for `combat/<bf>`)
     """
     if not music_dir.is_dir():
         return []
@@ -513,49 +553,95 @@ def discover_music_files(music_dir: Path = MUSIC_DIR) -> list[tuple[str, Path, s
             stem = p.stem[:-4]  # strip "_bgm"
             low = stem.lower()
             bf: Optional[str] = None
-            if low.startswith("combat"):
+            if _is_boss_stem(low):
+                grp = "boss"
+                for cand_bf in BATTLEFIELDS:
+                    if (
+                        f"_{cand_bf}" in low
+                        or f"-{cand_bf}" in low
+                        or low.startswith(f"boss_{cand_bf}")
+                        or low.startswith(f"boss-{cand_bf}")
+                    ):
+                        bf = cand_bf
+                        break
+            elif low.startswith("combat"):
                 grp = "combat"
+                rest = low[len("combat"):].lstrip("_- ")
                 for cand_bf in BATTLEFIELDS:
                     if low.startswith(f"combat_{cand_bf}") or low.startswith(f"combat-{cand_bf}"):
                         bf = cand_bf
+                        rest = low[len("combat_") + len(cand_bf):].lstrip("_- ")
                         break
+                if _is_boss_stem(rest):
+                    grp = "boss"
             elif low.startswith("menu"):
                 grp = "menu"
             else:
                 continue
             _register(stem, p, grp, bf)
 
-    # 2. Subfolder layout: assets/music/menu/*, assets/music/combat/*, assets/music/combat/{sea,sky,lava}/*
+    # 2. Subfolder layout: menu/, combat/, combat/{sea,sky,lava}/, boss/
     menu_sub = music_dir / "menu"
     if menu_sub.is_dir():
         for ext in EXTS:
             for p in sorted(menu_sub.glob(f"*{ext}")):
                 _register(f"menu/{p.stem}", p, "menu", None)
 
+    def _scan_combat_dir(directory: Path, bf: Optional[str], force_boss: bool = False) -> None:
+        if not directory.is_dir():
+            return
+        for ext in EXTS:
+            for p in sorted(directory.glob(f"*{ext}")):
+                is_boss = force_boss or _is_boss_stem(p.stem)
+                grp = "boss" if is_boss else "combat"
+                key = f"{grp}/{bf}/{p.stem}" if bf else f"{grp}/{p.stem}"
+                _register(key, p, grp, bf)
+
     combat_sub = music_dir / "combat"
     if combat_sub.is_dir():
-        for ext in EXTS:
-            for p in sorted(combat_sub.glob(f"*{ext}")):
-                _register(f"combat/{p.stem}", p, "combat", None)
+        _scan_combat_dir(combat_sub, None, force_boss=False)
+        _scan_combat_dir(combat_sub / "boss", None, force_boss=True)
         for bf in BATTLEFIELDS:
-            bf_dir = combat_sub / bf
-            if bf_dir.is_dir():
-                for ext in EXTS:
-                    for p in sorted(bf_dir.glob(f"*{ext}")):
-                        _register(f"combat/{bf}/{p.stem}", p, "combat", bf)
+            _scan_combat_dir(combat_sub / bf, bf, force_boss=False)
+            _scan_combat_dir(combat_sub / bf / "boss", bf, force_boss=True)
+
+    boss_sub = music_dir / "boss"
+    if boss_sub.is_dir():
+        _scan_combat_dir(boss_sub, None, force_boss=True)
+        for bf in BATTLEFIELDS:
+            _scan_combat_dir(boss_sub / bf, bf, force_boss=True)
+
+    # Shorthand battlefield folders directly under assets/music/{sea,sky,lava}/
+    for bf in BATTLEFIELDS:
+        _scan_combat_dir(music_dir / bf, bf, force_boss=False)
 
     return [(k, v[0], v[1], v[2]) for k, v in sorted(found.items())]
+
+
+def collect_metadata_chars(music_dir: Path = MUSIC_DIR) -> str:
+    """Return unique non-ASCII characters present in discovered track titles/artists for CJK font preloading."""
+    chars: set[str] = set()
+    for key, path, _grp, bf in discover_music_files(music_dir):
+        meta = read_track_metadata(path, key=key, battlefield=bf)
+        for field in (meta.title, meta.artist):
+            if field:
+                for ch in field:
+                    if ord(ch) > 127:
+                        chars.add(ch)
+    return "".join(sorted(chars))
 
 
 class Bgm:
     def __init__(self) -> None:
         self.streams: dict[str, object] = {}
         self.metadata: dict[str, TrackMetadata] = {}
-        self.groups: dict[str, list[str]] = {"menu": [], "combat": []}
+        self.groups: dict[str, list[str]] = {"menu": [], "combat": [], "boss": []}
         self.combat_by_env: dict[str, list[str]] = {bf: [] for bf in BATTLEFIELDS}
+        self.boss_by_env: dict[str, list[str]] = {bf: [] for bf in BATTLEFIELDS}
+        self.track_group: dict[str, str] = {}
         self.level: dict[str, float] = {}
         self.playing: dict[str, bool] = {}
-        self.target: Optional[str] = None      # loaded track key (e.g. "menu", "combat2") or None
+        self.target: Optional[str] = None      # loaded track key (e.g. "menu/thophia", "boss/lava/boss_nux_walpurgis")
         self.duck_goal: float = 1.0
         self.duck: float = 1.0
         self.ready: bool = False
@@ -589,8 +675,11 @@ class Bgm:
                     pass
                 self.streams[name] = m
                 self.metadata[name] = read_track_metadata(p, key=name, battlefield=bf)
+                self.track_group[name] = grp
                 if grp == "combat" and bf in self.combat_by_env:
                     self.combat_by_env[bf].append(name)
+                elif grp == "boss" and bf in self.boss_by_env:
+                    self.boss_by_env[bf].append(name)
                 else:
                     self.groups[grp].append(name)
                 self.level[name] = 0.0
@@ -603,7 +692,25 @@ class Bgm:
             except Exception:
                 pass
 
+    def _all_boss_tracks(self) -> list[str]:
+        out: list[str] = []
+        for bf in BATTLEFIELDS:
+            out.extend(self.boss_by_env.get(bf, ()))
+        out.extend(self.groups.get("boss", ()))
+        return out
+
     def _pool_for(self, group: str, env: Optional[str] = None) -> tuple[str, list[str]]:
+        if group == "boss":
+            if env in self.boss_by_env and self.boss_by_env[env]:
+                return f"boss:{env}", self.boss_by_env[env]
+            if self.groups.get("boss"):
+                return "boss", self.groups["boss"]
+            # Any battle including a General MUST play a boss theme even on battlefields without
+            # a dedicated boss track yet (e.g. Sea): pull from the full cross-battlefield boss pool.
+            all_boss = self._all_boss_tracks()
+            if all_boss:
+                return "boss:all", all_boss
+            return self._pool_for("combat", env)
         if group == "combat" and env in self.combat_by_env and self.combat_by_env[env]:
             return f"combat:{env}", self.combat_by_env[env]
         return group, self.groups.get(group, [])
@@ -615,32 +722,118 @@ class Bgm:
         gmap = {k: (self.metadata[k].shuffle_group if k in self.metadata else k) for k in pool}
         return self._shuffler(pool_id).next(pool, gmap)
 
+    def pick_track(self, group: str, env=None, boss: bool = False) -> str:
+        """Authoritatively pick a track key for a duel (used by HostLink to sync battle BGM across peers).
+
+        Works both when audio streams are loaded and in headless environments before `_load()`.
+        """
+        env_key = _normalize_env(env)
+        eff_group = "boss" if (group == "combat" and boss) else group
+        if self.ready and self.streams:
+            return self._pick(eff_group, env_key) or ""
+        # Headless / pre-load fallback: discover files on disk and pick via the same PerceptualShuffler
+        entries = discover_music_files(MUSIC_DIR)
+        by_grp: dict[str, list[str]] = {"menu": [], "combat": [], "boss": []}
+        c_env: dict[str, list[str]] = {bf: [] for bf in BATTLEFIELDS}
+        b_env: dict[str, list[str]] = {bf: [] for bf in BATTLEFIELDS}
+        meta_g: dict[str, str] = {}
+        for k, path, grp, bf in entries:
+            if grp not in by_grp:
+                continue
+            if grp == "combat" and bf in c_env:
+                c_env[bf].append(k)
+            elif grp == "boss" and bf in b_env:
+                b_env[bf].append(k)
+            else:
+                by_grp[grp].append(k)
+            meta_g[k] = read_track_metadata(path, key=k, battlefield=bf).shuffle_group
+        pool_id: str
+        pool: list[str]
+        if eff_group == "boss":
+            if env_key in b_env and b_env[env_key]:
+                pool_id, pool = f"boss:{env_key}", b_env[env_key]
+            elif by_grp["boss"]:
+                pool_id, pool = "boss", by_grp["boss"]
+            else:
+                all_b = [k for bf in BATTLEFIELDS for k in b_env[bf]]
+                if all_b:
+                    pool_id, pool = "boss:all", all_b
+                elif env_key in c_env and c_env[env_key]:
+                    pool_id, pool = f"combat:{env_key}", c_env[env_key]
+                else:
+                    pool_id, pool = "combat", by_grp["combat"]
+        elif eff_group == "combat" and env_key in c_env and c_env[env_key]:
+            pool_id, pool = f"combat:{env_key}", c_env[env_key]
+        else:
+            pool_id, pool = eff_group, by_grp.get(eff_group, [])
+        if not pool:
+            return ""
+        return self._shuffler(pool_id).next(pool, meta_g) or ""
+
     def current_metadata(self) -> Optional[TrackMetadata]:
         """Return metadata for the currently targeted/playing track (or None if silent)."""
         if self.target is None:
             return None
         return self.metadata.get(self.target)
 
-    def play(self, name: Optional[str], ducked: bool = False, env=None) -> None:
-        """Fade smoothly to a track group ('menu', 'combat'), specific track key, or None (silence)."""
+    def play(
+        self,
+        name: Optional[str],
+        ducked: bool = False,
+        env=None,
+        boss: bool = False,
+        track: Optional[str] = None,
+    ) -> None:
+        """Fade smoothly to a track group ('menu', 'combat', 'boss'), specific track key, or None (silence).
+
+        Pass `boss=True` with `name='combat'` (or `name='boss'`) during duels involving a General
+        to select exclusively from the General boss-battle pool.
+        Pass `track` (from networked DUEL_START) to lock playback to the host-selected track key so
+        every player in the lobby hears the exact same battle song from beat 0.
+        """
         if not self.ready:
             self._load()
         env_key = _normalize_env(env)
-        if name in self.groups:
-            _pool_id, pool = self._pool_for(name, env_key)
+        eff_group = "boss" if (name == "combat" and boss) else name
+        prev_target = self.target
+        if track and track in self.streams:
+            if self.target != track or self._active_group != eff_group or self._active_env != env_key:
+                self._active_group = eff_group if eff_group in self.groups else None
+                self._active_env = env_key if eff_group in ("combat", "boss") else None
+                self.target = track
+        elif eff_group in self.groups:
+            _pool_id, pool = self._pool_for(eff_group, env_key)
             need_pick = (
-                self._active_group != name
-                or (name == "combat" and self._active_env != env_key)
+                self._active_group != eff_group
+                or (eff_group in ("combat", "boss") and self._active_env != env_key)
                 or self.target not in pool
             )
             if need_pick:
-                self._active_group = name
-                self._active_env = env_key if name == "combat" else None
-                self.target = self._pick(name, env_key)
+                self._active_group = eff_group
+                self._active_env = env_key if eff_group in ("combat", "boss") else None
+                self.target = self._pick(eff_group, env_key)
         else:
             self._active_group = None
             self._active_env = None
             self.target = name if name in self.streams else None
+
+        # When entering a new combat/boss track (synced or solo), reset to beat 0 so peers stay in phase
+        if (
+            self.target is not None
+            and self.target != prev_target
+            and eff_group in ("combat", "boss")
+            and self.target in self.streams
+        ):
+            m = self.streams[self.target]
+            try:
+                if self.playing.get(self.target):
+                    pr.stop_music_stream(m)
+                    self.playing[self.target] = False
+                pr.seek_music_stream(m, 0.0)
+            except Exception:
+                pass
+            self.level[self.target] = 0.0
+
         self.duck_goal = DUCK_LEVEL if ducked else 1.0
 
     def update(self, dt: Optional[float] = None) -> None:
@@ -653,7 +846,7 @@ class Bgm:
         self.duck += (self.duck_goal - self.duck) * (1.0 - math.exp(-step * DUCK_SPEED))
         master = volume.effective_music()
         for name, m in self.streams.items():
-            grp = _group_of(name)
+            grp = self.track_group.get(name, _group_of(name))
             goal = 1.0 if self.target == name else 0.0
             cur = self.level[name]
             if cur < goal:
@@ -698,8 +891,10 @@ class Bgm:
             pr.unload_music_stream(m)
         self.streams.clear()
         self.metadata.clear()
-        self.groups = {"menu": [], "combat": []}
+        self.groups = {"menu": [], "combat": [], "boss": []}
         self.combat_by_env = {bf: [] for bf in BATTLEFIELDS}
+        self.boss_by_env = {bf: [] for bf in BATTLEFIELDS}
+        self.track_group.clear()
         self.level.clear()
         self.playing.clear()
         self.target = None

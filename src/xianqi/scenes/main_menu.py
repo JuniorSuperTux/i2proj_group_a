@@ -19,6 +19,7 @@ from ..core.tween import damp
 from ..game.pieces import Side
 from ..render.gl import color_f
 from ..render.menu_board import MenuBoard, MenuCamera, MenuPiece
+from ..ui.music_hud import draw_main_menu_bgm_indicator, get_music_art_cache
 from ..ui.title import draw_title
 from ..ui.widgets import (
     get_button_font,
@@ -76,9 +77,9 @@ class MainMenuScene(BackdropScene):
     # Piece slams (0.26s), camera glides steadily inward (0.14 -> 0.90s), wood-only cracks spread
     # across the bright board (0.26 -> 0.66s) while only the ocean/background dims, and at 0.66s
     # the board breaks open as the camera & full-brightness submenu UI continue zooming forward.
-    DIVE = (0.14, 0.90)        # s after click: smooth ease-in dive (breaks mid-motion at BREAK_AT)
-    CRACK = (0.26, 0.66)       # s after click: board-only cracks spread while zooming in
-    BREAK_AT = 0.66            # s after click: iris shatter into forward-zooming full-brightness submenu
+    DIVE = (0.06, 0.86)        # s after click: smooth accelerating dive already in motion before cracks begin
+    CRACK = (0.22, 0.60)       # s after click: board-only cracks spread while gliding continuously forward
+    BREAK_AT = 0.60            # s after click: velocity-matched shatter into materializing submenu
     QUIT_HOLD = 0.62           # s: QUIT only breaks its own piece, then asks
     LIC_DUR = 0.48             # s: LICENSES title slide + backdrop dim + board/pieces fade out
     BOARD_FADE_IN_DUR = 0.34   # s: smooth board alpha fade-in when returning from any submenu
@@ -149,6 +150,9 @@ class MainMenuScene(BackdropScene):
         self.env_hover = 0.0
         self.lic_hover = 0.0
         self.lic_hot = False
+        self._music_art = get_music_art_cache(app)
+        self._bgm_last_key: str | None = None
+        self._bgm_content_fade: float = 1.0
         self.t = 0.0
 
     def enter(self) -> None:
@@ -182,6 +186,8 @@ class MainMenuScene(BackdropScene):
             if math.sqrt(dx * dx + dy * dy + dz * dz) > 0.35:
                 self.cam.start_pull_from(src_cam)
                 self.cam.update(0.0)
+        if getattr(self.app, "shatter", None) is not None:
+            self.app.shatter.t = -1.0
         BackdropScene.retained_pose = None
 
     def exit(self) -> None:
@@ -455,6 +461,15 @@ class MainMenuScene(BackdropScene):
                 self._board_fade_in = False
         super().update(dt)
         self.t += dt
+        from ..music import bgm
+        bgm_meta = bgm.current_metadata()
+        cur_bgm_key = bgm_meta.key if bgm_meta is not None else None
+        if cur_bgm_key != self._bgm_last_key:
+            if self._bgm_last_key is not None and cur_bgm_key is not None:
+                self._bgm_content_fade = 0.0
+            self._bgm_last_key = cur_bgm_key
+        elif self._bgm_content_fade < 1.0:
+            self._bgm_content_fade = min(1.0, self._bgm_content_fade + min(dt, 0.05) / 0.32)
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
         self._layout_nodes(w, h, sc)
@@ -724,6 +739,20 @@ class MainMenuScene(BackdropScene):
                      lic_r.y + (lic_r.height - l_m.y) * 0.5, l_fs,
                      C(config.GOLD if self.lic_hover > 0.15 else config.TEXT, bar_a),
                      spacing=1.0, shadow=False, align="center")
+
+                # Top-right BGM indicator directly below LICENSES (follows identical bar_a fade animations)
+                from ..music import bgm
+                draw_main_menu_bgm_indicator(
+                    f,
+                    bgm.current_metadata(),
+                    self._music_art,
+                    w,
+                    sc,
+                    self.t,
+                    lic_r,
+                    alpha=bar_a,
+                    content_alpha=self._bgm_content_fade,
+                )
 
                 text(f, f"v{__version__}", 32 * sc, h - 34 * sc, 12 * sc, C(config.TEXT_FAINT, bar_a), spacing=1)
                 pill = rl.Rectangle(w * 0.5 - 105 * sc, h - 54 * sc, 210 * sc, 36 * sc)

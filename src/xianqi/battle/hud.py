@@ -168,8 +168,8 @@ class BattleHUD:
         self._icon_texs: dict[object, object] = {}
         self._ui_icon_texs: dict[object, object] = {}
         self._warning_tex_obj = None
-        self._music_cover_tex: dict[str, object] = {}
-        self._music_placeholder_tex = None
+        from ..ui.music_hud import MusicArtCache
+        self._music_art = MusicArtCache(cover_size=256)
         self.reset(state)
 
     def reset(self, state: BattleState) -> None:
@@ -234,13 +234,7 @@ class BattleHUD:
         if self._warning_tex_obj is not None:
             _C.UnloadTexture(self._warning_tex_obj)
             self._warning_tex_obj = None
-        for tex in self._music_cover_tex.values():
-            if tex is not None:
-                _C.UnloadTexture(tex)
-        self._music_cover_tex.clear()
-        if self._music_placeholder_tex is not None:
-            _C.UnloadTexture(self._music_placeholder_tex)
-            self._music_placeholder_tex = None
+        self._music_art.unload()
 
     def notify_pressed(self, key: str, accepted: bool) -> None:
         (self._press if accepted else self._deny)[key] = 1.0
@@ -438,80 +432,29 @@ class BattleHUD:
                 text(hf, txt, bx + 11 * sc, by + 5 * sc, 12 * sc, C(col), spacing=1.0, shadow=False)
                 bx += pw + 8 * sc
 
-    # Now Playing timing after START! fades out (START! clears at fight_t = 0.55s)
+    # Now Playing timing after START! fades out (START! clears at fight_t = 0.55s); stays visible all duel
     NOW_PLAYING_START = 0.55
     NOW_PLAYING_IN = 0.45
-    NOW_PLAYING_HOLD = 4.20
-    NOW_PLAYING_OUT = 0.65
 
     @classmethod
     def now_playing_progress(cls, phase: str | None, fight_t: float) -> tuple[float, float]:
-        """Return (alpha, slide_u) for the post-START! Now Playing indicator."""
+        """Return (alpha, slide_u) for the persistent post-START! Now Playing indicator."""
         if phase != "fight":
             return 0.0, 0.0
         elapsed = fight_t - cls.NOW_PLAYING_START
-        total = cls.NOW_PLAYING_IN + cls.NOW_PLAYING_HOLD + cls.NOW_PLAYING_OUT
-        if elapsed <= 0.0 or elapsed >= total:
+        if elapsed <= 0.0:
             return 0.0, 0.0
         if elapsed < cls.NOW_PLAYING_IN:
             u = ease_out_cubic(elapsed / cls.NOW_PLAYING_IN)
             return u, u
-        if elapsed < cls.NOW_PLAYING_IN + cls.NOW_PLAYING_HOLD:
-            return 1.0, 1.0
-        out_u = (elapsed - cls.NOW_PLAYING_IN - cls.NOW_PLAYING_HOLD) / cls.NOW_PLAYING_OUT
-        a = max(0.0, 1.0 - out_u * out_u)
-        return a, 1.0 - 0.35 * out_u
+        return 1.0, 1.0
 
     def _music_art_tex(self, meta):
         """Return a Raylib texture for embedded song cover art, or a carved Xianqi placeholder."""
-        if meta is not None and getattr(meta, "cover_bytes", None):
-            k = getattr(meta, "key", "") or "track"
-            if k in self._music_cover_tex:
-                return self._music_cover_tex[k]
-            try:
-                import io
-                from PIL import Image
-                from ..render.assets import _pil_to_texture
-
-                im = Image.open(io.BytesIO(meta.cover_bytes)).convert("RGBA")
-                # Center-crop to square and resize cleanly to 160x160
-                side = min(im.width, im.height)
-                left = (im.width - side) // 2
-                top = (im.height - side) // 2
-                im = im.crop((left, top, left + side, top + side)).resize((160, 160), Image.Resampling.LANCZOS)
-                tex = _pil_to_texture(im, mipmaps=True)
-                self._music_cover_tex[k] = tex
-                return tex
-            except Exception:
-                self._music_cover_tex[k] = None
-        if self._music_placeholder_tex is None:
-            from PIL import Image, ImageDraw
-            from ..render.assets import _pil_to_texture
-
-            sz = 256
-            img = Image.new("RGBA", (sz, sz), (14, 12, 17, 255))
-            d = ImageDraw.Draw(img)
-            # Subtle warm-rosewood to obsidian radial gradient feel using concentric rings
-            for r in range(sz // 2, 0, -4):
-                u = r / (sz * 0.5)
-                c = (int(34 - 22 * u), int(24 - 14 * u), int(22 - 8 * u), 255)
-                d.ellipse((sz // 2 - r, sz // 2 - r, sz // 2 + r, sz // 2 + r), fill=c)
-            # Engraved antique brass double seal circles
-            d.ellipse((24, 24, sz - 24, sz - 24), outline=(228, 190, 114, 175), width=5)
-            d.ellipse((46, 46, sz - 46, sz - 46), outline=(228, 190, 114, 95), width=2)
-            # Crisp beamed musical note silhouette in warm antique gold
-            gold = (242, 206, 130, 240)
-            d.polygon([(104, 84), (176, 68), (176, 92), (104, 108)], fill=gold)
-            d.rectangle((104, 88, 116, 172), fill=gold)
-            d.rectangle((164, 72, 176, 156), fill=gold)
-            d.ellipse((74, 152, 118, 186), fill=gold)
-            d.ellipse((134, 136, 178, 170), fill=gold)
-            out = img.resize((128, 128), Image.Resampling.LANCZOS)
-            self._music_placeholder_tex = _pil_to_texture(out, mipmaps=True)
-        return self._music_placeholder_tex
+        return self._music_art.cover_tex(meta)
 
     def _draw_now_playing(self, w: int, h: int, sc: float, t: float, ov: dict) -> None:
-        """Style B: Frameless Ink & Brass Ribbon showing the active battle track after START!"""
+        """Style B: Balanced Frameless Ink & Brass Ribbon with spinning CD disc, persistent all duel."""
         meta = ov.get("now_playing")
         if meta is None:
             return
@@ -522,54 +465,67 @@ class BattleHUD:
         title = meta.display_title.upper()
         artist = meta.display_artist
         has_cover = bool(getattr(meta, "cover_bytes", None))
+        is_boss = str(getattr(meta, "key", "")).startswith("boss")
 
         ui_f = self.fonts.ui
         body_f = get_body_font()
-        art_sz = 54.0 * sc
-        pad_y = 10.0 * sc
+        art_sz = 68.0 * sc
+        pad_y = 12.0 * sc
         pad_r = 18.0 * sc
-        eq_w = 24.0 * sc
+        disc_sz = 46.0 * sc
         ribbon_h = art_sz + pad_y * 2.0
 
-        t_sz = 12.5 * sc
-        a_sz = 15.0 * sc
-        max_text_w = min(295.0 * sc, w * 0.30)
-        t_sz = fit_size(ui_f, title, t_sz, max_text_w, 1.0, min_size=9.0 * sc)
+        eyebrow = "BOSS THEME · NOW PLAYING" if is_boss else "NOW PLAYING"
+        eyebrow_sz = 10.2 * sc
+        t_sz = 14.8 * sc
+        a_sz = 15.2 * sc
+        max_text_w = min(225.0 * sc, w * 0.21)
+        if measure(ui_f, eyebrow, eyebrow_sz, 1.5).x > max_text_w:
+            eyebrow = ellipsize(ui_f, eyebrow, eyebrow_sz, max_text_w, 1.5)
+        t_sz = fit_size(ui_f, title, t_sz, max_text_w, 1.0, min_size=13.0 * sc)
         if measure(ui_f, title, t_sz, 1.0).x > max_text_w:
             title = ellipsize(ui_f, title, t_sz, max_text_w, 1.0)
+        a_sz = fit_size(body_f, artist, a_sz, max_text_w, 0.4, min_size=13.5 * sc)
         if measure(body_f, artist, a_sz, 0.4).x > max_text_w:
             artist = ellipsize(body_f, artist, a_sz, max_text_w, 0.4)
 
-        tw = max(
-            measure(ui_f, "NOW PLAYING", 9.0 * sc, 1.4).x,
-            measure(ui_f, title, t_sz, 1.0).x,
-            measure(body_f, artist, a_sz, 0.4).x,
+        tw = min(
+            max_text_w,
+            max(
+                measure(ui_f, eyebrow, eyebrow_sz, 1.5).x,
+                measure(ui_f, title, t_sz, 1.0).x,
+                measure(body_f, artist, a_sz, 0.4).x,
+            ),
         )
-        content_w = art_sz + 14.0 * sc + tw + 18.0 * sc + eq_w + pad_r
-        fade_lead = 44.0 * sc
+        content_w = art_sz + 16.0 * sc + tw + 18.0 * sc + disc_sz + pad_r
+        fade_lead = 50.0 * sc
         ribbon_w = content_w + fade_lead
 
-        slide_px = (1.0 - slide_u) * 38.0 * sc
+        slide_px = (1.0 - slide_u) * 42.0 * sc
         rx = w - ribbon_w - 18.0 * sc + slide_px
-        ry = 122.0 * sc
+        ry = 124.0 * sc
 
         # 1. Frameless smoky obsidian ink gradient veil (fades smoothly from transparent on left to ink on right)
         lead_i = max(4, int(fade_lead))
         body_i = max(4, int(content_w))
-        ink = (6, 7, 12, int(206 * alpha))
-        ink_mid = (6, 7, 12, int(172 * alpha))
+        ink = (6, 7, 12, int(212 * alpha))
+        ink_mid = (6, 7, 12, int(176 * alpha))
         clear = (6, 7, 12, 0)
         _C.DrawRectangleGradientH(int(rx), int(ry), lead_i, int(ribbon_h), clear, ink_mid)
         _C.DrawRectangleGradientH(int(rx) + lead_i, int(ry), body_i, int(ribbon_h), ink_mid, ink)
-        # Subtle right-edge antique gold accent bar
+        accent_bar = config.RED_ACCENT if is_boss else INLAY_BRASS
         _C.DrawRectangleRec(
-            (rx + ribbon_w - 2.4 * sc, ry + 6.0 * sc, 2.4 * sc, ribbon_h - 12.0 * sc),
-            (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(215 * alpha)),
+            (rx + ribbon_w - 2.8 * sc, ry + 7.0 * sc, 2.8 * sc, ribbon_h - 14.0 * sc),
+            (int(accent_bar[0]), int(accent_bar[1]), int(accent_bar[2]), int(222 * alpha)),
         )
 
         # 2. Framed square cover art (real embedded art or carved Xianqi placeholder + subtle spin arc)
         art_x = rx + fade_lead
         art_y = ry + pad_y
+        _C.DrawRectangleRec(
+            (art_x + 2.5 * sc, art_y + 3.5 * sc, art_sz, art_sz),
+            (2, 3, 6, int(145 * alpha)),
+        )
         tex = self._music_art_tex(meta)
         if tex is not None:
             _C.DrawTexturePro(
@@ -578,44 +534,53 @@ class BattleHUD:
                 (art_x, art_y, art_sz, art_sz),
                 (0.0, 0.0),
                 0.0,
-                (255, 255, 255, int(245 * alpha)),
+                (255, 255, 255, int(248 * alpha)),
             )
         if not has_cover:
-            # Subtle live rotating cyan highlight ring on placeholder vinyl seal
             acx, acy = art_x + art_sz * 0.5, art_y + art_sz * 0.5
             ang0 = (t * 85.0) % 360.0
             _C.DrawRing((acx, acy), art_sz * 0.28, art_sz * 0.32, ang0, ang0 + 130.0, 20,
                         (0, 229, 255, int(165 * alpha)))
         _C.DrawRectangleLinesEx(
             (art_x, art_y, art_sz, art_sz),
-            max(1.2, 1.5 * sc),
-            (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(225 * alpha)),
+            max(1.3, 1.6 * sc),
+            (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(228 * alpha)),
         )
 
         # 3. Text stack + ceremonial tarnished-gold hairline
-        tx = art_x + art_sz + 14.0 * sc
-        text(ui_f, "NOW PLAYING", tx, art_y + 1.0 * sc, 9.0 * sc, C(INLAY_BRASS, 0.92 * alpha), spacing=1.4, shadow=False)
-        text(ui_f, title, tx, art_y + 16.0 * sc, t_sz, C(config.TEXT, alpha), spacing=1.0)
-        hl_y = art_y + 16.0 * sc + t_sz + 5.0 * sc
-        hl_w = max(24, int(tw + 14.0 * sc))
+        tx = art_x + art_sz + 16.0 * sc
+        eyebrow_col = config.GOLD if is_boss else INLAY_BRASS
+        text(ui_f, eyebrow, tx, art_y + 1.5 * sc, eyebrow_sz, C(eyebrow_col, 0.94 * alpha), spacing=1.5, shadow=False)
+        title_y = art_y + eyebrow_sz + 7.0 * sc
+        text(ui_f, title, tx, title_y, t_sz, C(config.TEXT, alpha), spacing=1.0)
+        hl_y = title_y + t_sz + 6.0 * sc
+        hl_w = max(28, int(tw + 14.0 * sc))
         _C.DrawRectangleGradientH(
-            int(tx), int(hl_y), hl_w, max(1, int(1.4 * sc)),
-            (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(210 * alpha)),
-            (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], 0),
+            int(tx), int(hl_y), hl_w, max(1, int(1.5 * sc)),
+            (int(accent_bar[0]), int(accent_bar[1]), int(accent_bar[2]), int(212 * alpha)),
+            (int(accent_bar[0]), int(accent_bar[1]), int(accent_bar[2]), 0),
         )
-        text(body_f, artist, tx, hl_y + 4.5 * sc, a_sz, C(config.TEXT_DIM, 0.95 * alpha), spacing=0.4, shadow=False)
+        text(body_f, artist, tx, hl_y + 5.5 * sc, a_sz, C(config.TEXT_DIM, 0.96 * alpha), spacing=0.4, shadow=False)
 
-        # 4. Minimalist 4-bar live equalizer on far right
-        eq_x = rx + ribbon_w - pad_r - eq_w
-        eq_bot = art_y + art_sz - 6.0 * sc
-        bar_w = max(2.2, 3.0 * sc)
-        bar_gap = max(4.2, 5.4 * sc)
-        for i in range(4):
-            bh = (5.0 + abs(math.sin(t * (5.0 + i * 1.35) + i * 1.4)) * 16.0) * sc
-            bcol = config.CYAN_ACCENT if i % 2 == 0 else config.RED_ACCENT
-            _C.DrawRectangleRec(
-                (eq_x + i * bar_gap, eq_bot - bh, bar_w, bh),
-                (int(bcol[0]), int(bcol[1]), int(bcol[2]), int(225 * alpha)),
+        # 4. Spinning obsidian-brass CD disc on the right (replaces the 4-bar equalizer)
+        disc_cx = rx + ribbon_w - pad_r - disc_sz * 0.5
+        disc_cy = ry + ribbon_h * 0.5
+        _C.DrawCircle(
+            int(disc_cx),
+            int(disc_cy),
+            disc_sz * 0.54,
+            (int(accent_bar[0]), int(accent_bar[1]), int(accent_bar[2]), int(28 * alpha)),
+        )
+        cd_t = self._music_art.cd_tex()
+        if cd_t is not None:
+            spin_deg = (t * 64.0) % 360.0
+            _C.DrawTexturePro(
+                cd_t,
+                (0.0, 0.0, float(cd_t.width), float(cd_t.height)),
+                (disc_cx, disc_cy, disc_sz, disc_sz),
+                (disc_sz * 0.5, disc_sz * 0.5),
+                spin_deg,
+                (255, 255, 255, int(248 * alpha)),
             )
 
     def _draw_arena_banner(self, state: BattleState, w: int, h: int, sc: float, ov: dict) -> None:

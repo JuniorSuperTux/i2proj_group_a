@@ -68,10 +68,15 @@ class BackdropScene(Scene):
         self.cam.update(dt)
         hit = self.cam.ray_plane(rl.get_mouse_position(), 2.0)
         world.repel = hit
-        # Smoothly fade out floating backdrop discs while exiting any submenu (including LICENSES) back to MainMenu
+        # Smoothly fade floating backdrop discs: materialize during shatter entry, fade out returning to MainMenu
         sm = self.app.scenes
         nxt = getattr(sm, "_next", None)
-        if sm.transitioning and sm._dir > 0 and nxt is not None and type(nxt).__name__ == "MainMenuScene":
+        shatter = getattr(self.app, "shatter", None)
+        if shatter is not None and shatter.active:
+            from ..render.shatter import shatter_ui_materialization
+
+            world.alpha, _, _ = shatter_ui_materialization(shatter.progress)
+        elif sm.transitioning and sm._dir > 0 and nxt is not None and type(nxt).__name__ == "MainMenuScene":
             u = max(0.0, min(1.0, 1.0 - sm._fade))
             world.alpha = u * u * (3.0 - 2.0 * u)
         elif world.alpha < 0.999:

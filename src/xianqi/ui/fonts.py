@@ -208,8 +208,13 @@ def load_fonts(extra_ui_text: str = "") -> FontSet:
     # Body: Noto Sans Medium STRICTLY for popup (?) tooltips
     body = _load(BODY_CANDIDATES, 48, latin_cps, keep, pixel=False) or ui
 
-    # CJK: Noto Serif CJK Bold for Chinese characters and symbols
-    cjk_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA + UI_EXTRA + extra_ui_text, latin=True)
+    # CJK: Noto Serif CJK Bold for Chinese characters, symbols, and non-ASCII music tags
+    try:
+        from ..music import collect_metadata_chars
+        music_cjk = collect_metadata_chars()
+    except Exception:
+        music_cjk = ""
+    cjk_cps = _codepoints(ALL_GLYPHS + CJK_EXTRA + UI_EXTRA + extra_ui_text + music_cjk, latin=True)
     cjk = _load(CJK_CANDIDATES, 64, cjk_cps, keep) or default
 
     # Pieces / Glyph: Noto Serif CJK Bold at high resolution (256px) for piece textures

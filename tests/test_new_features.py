@@ -185,14 +185,223 @@ class MusicInfrastructureTests(unittest.TestCase):
             self.assertEqual(m_empty.display_artist, DEFAULT_ARTIST_PLACEHOLDER)
             self.assertIsNone(m_empty.cover_bytes)
 
-    def test_now_playing_hud_triggers_after_start_and_fades_out(self):
+    def test_now_playing_hud_triggers_after_start_and_persists_all_duel(self):
         self.assertEqual(BattleHUD.now_playing_progress("countdown", 2.0), (0.0, 0.0))
         self.assertEqual(BattleHUD.now_playing_progress("fight", 0.20), (0.0, 0.0))
-        a_mid, s_mid = BattleHUD.now_playing_progress("fight", 2.0)
-        self.assertEqual(a_mid, 1.0)
-        self.assertEqual(s_mid, 1.0)
-        a_done, _ = BattleHUD.now_playing_progress("fight", 8.0)
-        self.assertEqual(a_done, 0.0)
+        a_in, s_in = BattleHUD.now_playing_progress("fight", 0.75)
+        self.assertGreater(a_in, 0.0)
+        self.assertLess(a_in, 1.0)
+        self.assertEqual(a_in, s_in)
+        self.assertEqual(BattleHUD.now_playing_progress("fight", 2.0), (1.0, 1.0))
+        # Stays visible throughout the entire fight without disappearing
+        self.assertEqual(BattleHUD.now_playing_progress("fight", 120.0), (1.0, 1.0))
+        self.assertEqual(BattleHUD.now_playing_progress("result", 120.0), (0.0, 0.0))
+
+    def test_boss_track_discovery_and_general_exclusive_routing(self):
+        from xianqi.battle.duel import DuelSetup
+        from xianqi.battle.scene import DuelScene
+        from xianqi.game.pieces import Kind, Side
+        from xianqi.music import Bgm, TrackMetadata
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "combat" / "lava").mkdir(parents=True)
+            (root / "combat" / "lava" / "city_crisis.ogg").write_bytes(b"OggS")
+            (root / "combat" / "lava" / "boss_nux_walpurgis.ogg").write_bytes(b"OggS")
+            (root / "combat" / "sky").mkdir(parents=True)
+            (root / "combat" / "sky" / "to_the_abyss.ogg").write_bytes(b"OggS")
+            (root / "combat" / "sky" / "BOSS-BATTLE Credens Justitiam.ogg").write_bytes(b"OggS")
+            (root / "combat" / "sea").mkdir(parents=True)
+            (root / "combat" / "sea" / "evoking_memories.ogg").write_bytes(b"OggS")
+
+            found = {k: (grp, bf) for k, _p, grp, bf in discover_music_files(root)}
+            self.assertEqual(found["combat/lava/city_crisis"], ("combat", "lava"))
+            self.assertEqual(found["boss/lava/boss_nux_walpurgis"], ("boss", "lava"))
+            self.assertEqual(found["combat/sky/to_the_abyss"], ("combat", "sky"))
+            self.assertEqual(found["boss/sky/BOSS-BATTLE Credens Justitiam"], ("boss", "sky"))
+            self.assertEqual(found["combat/sea/evoking_memories"], ("combat", "sea"))
+
+        # Verify Bgm routes boss=True exclusively to boss tracks and boss=False never picks them
+        b = Bgm()
+        b.ready = True
+        b.streams = {
+            "combat/lava/city_crisis": object(),
+            "boss/lava/boss_nux_walpurgis": object(),
+            "combat/sky/to_the_abyss": object(),
+            "boss/sky/boss_credens_justitiam": object(),
+            "combat/sea/evoking_memories": object(),
+        }
+        b.metadata = {k: TrackMetadata(key=k, path=Path(k)) for k in b.streams}
+        b.combat_by_env = {
+            "lava": ["combat/lava/city_crisis"],
+            "sky": ["combat/sky/to_the_abyss"],
+            "sea": ["combat/sea/evoking_memories"],
+        }
+        b.boss_by_env = {
+            "lava": ["boss/lava/boss_nux_walpurgis"],
+            "sky": ["boss/sky/boss_credens_justitiam"],
+            "sea": [],
+        }
+        b.track_group = {k: ("boss" if k.startswith("boss/") else "combat") for k in b.streams}
+
+        # Non-General combat on Lava/Sky/Sea MUST NEVER select boss tracks
+        for _ in range(6):
+            b.play(None)
+            b.play("combat", env="lava", boss=False)
+            self.assertEqual(b.target, "combat/lava/city_crisis")
+            b.play(None)
+            b.play("combat", env="sky", boss=False)
+            self.assertEqual(b.target, "combat/sky/to_the_abyss")
+            b.play(None)
+            b.play("combat", env="sea", boss=False)
+            self.assertEqual(b.target, "combat/sea/evoking_memories")
+
+        # General combat on Lava/Sky selects that battlefield's boss theme
+        b.play(None)
+        b.play("combat", env="lava", boss=True)
+        self.assertEqual(b.target, "boss/lava/boss_nux_walpurgis")
+        b.play(None)
+        b.play("combat", env="sky", boss=True)
+        self.assertEqual(b.target, "boss/sky/boss_credens_justitiam")
+
+        # General combat on Sea (no Sea-specific boss track) MUST STILL play a boss theme!
+        b.play(None)
+        b.play("combat", env="sea", boss=True)
+        self.assertIn(b.target, ("boss/lava/boss_nux_walpurgis", "boss/sky/boss_credens_justitiam"))
+
+        # Synced track key overrides local shuffle so Host & Guest play the exact same song
+        b.play(None)
+        b.play("combat", env="sea", boss=False, track="combat/lava/city_crisis")
+        self.assertEqual(b.target, "combat/lava/city_crisis")
+
+        # DuelScene.is_boss_battle detects General on either side
+        ds_gen_atk = DuelScene.__new__(DuelScene)
+        ds_gen_atk.setup = DuelSetup(Kind.GENERAL, Kind.SOLDIER, Side.RED, Side.RED)
+        self.assertTrue(ds_gen_atk.is_boss_battle)
+
+        ds_gen_def = DuelScene.__new__(DuelScene)
+        ds_gen_def.setup = DuelSetup(Kind.HORSE, Kind.GENERAL, Side.RED, Side.RED)
+        self.assertTrue(ds_gen_def.is_boss_battle)
+
+        ds_gen_both = DuelScene.__new__(DuelScene)
+        ds_gen_both.setup = DuelSetup(Kind.GENERAL, Kind.GENERAL, Side.RED, Side.RED)
+        self.assertTrue(ds_gen_both.is_boss_battle)
+
+        ds_normal = DuelScene.__new__(DuelScene)
+        ds_normal.setup = DuelSetup(Kind.CHARIOT, Kind.QUEEN, Side.RED, Side.RED)
+        self.assertFalse(ds_normal.is_boss_battle)
+
+    def test_networked_duel_syncs_battle_bgm_across_host_and_guest(self):
+        from xianqi.game.board import Board
+        from xianqi.game.match import Match
+        from xianqi.game.pieces import Kind, Piece, Side
+        from xianqi.net import protocol as P
+        from xianqi.net.link import ClientLink, HostLink
+
+        # Board where Red General (4,0) can capture Black Soldier (4,1),
+        # and Red Chariot (0,0) can capture Black Chariot (0,9)
+        b = Board()
+        b.set(4, 0, Piece(Kind.GENERAL, Side.RED))
+        b.set(4, 1, Piece(Kind.SOLDIER, Side.BLACK))
+        b.set(4, 9, Piece(Kind.GENERAL, Side.BLACK))
+        b.set(0, 0, Piece(Kind.CHARIOT, Side.RED))
+        b.set(0, 9, Piece(Kind.CHARIOT, Side.BLACK))
+        fen = b.to_fen()
+
+        sent: list[dict] = []
+        fake_sess = SimpleNamespace(
+            send=lambda m, reliable=True: sent.append(m),
+            flush=lambda: None,
+            poll=lambda: [],
+            ping_ms=10,
+            connected=True,
+        )
+        names = {Side.RED: "Host", Side.BLACK: "Guest"}
+        host = HostLink(fake_sess, None, names, env="sea", host_side=Side.RED)
+        host.match = Match(start_fen=fen, unrestricted=True)
+        guest = ClientLink(fake_sess, names, fen, [], env="sea", local_side=Side.BLACK)
+
+        # 1. General capture on Sea -> host picks Sea's dedicated boss theme and guest receives the exact same key
+        host._begin_duel("4041")
+        self.assertIsNotNone(host.duel)
+        self.assertEqual(host.duel.bgm_track, "boss/sea/boss_smile_at_my_cursed_dream")
+        ds_msg = next(m for m in sent if m.get("t") == P.T.DUEL_START)
+        self.assertEqual(ds_msg.get("bgm"), host.duel.bgm_track)
+        guest._on_duel_start(ds_msg)
+        self.assertIsNotNone(guest.duel)
+        self.assertEqual(guest.duel.bgm_track, host.duel.bgm_track)
+
+        # 2. Non-General capture on Sea -> host picks a normal Sea combat track and guest receives the exact same key
+        sent.clear()
+        host.duel = None
+        guest.duel = None
+        host._begin_duel("0009")
+        self.assertIsNotNone(host.duel)
+        self.assertTrue(host.duel.bgm_track.startswith("combat/sea/"), f"Expected Sea combat track, got {host.duel.bgm_track!r}")
+        ds_msg2 = next(m for m in sent if m.get("t") == P.T.DUEL_START)
+        self.assertEqual(ds_msg2.get("bgm"), host.duel.bgm_track)
+        guest._on_duel_start(ds_msg2)
+        self.assertIsNotNone(guest.duel)
+        self.assertEqual(guest.duel.bgm_track, host.duel.bgm_track)
+
+    def test_main_menu_bgm_indicator_layout_below_licenses(self):
+        import pyray as rl
+        from xianqi.ui.music_hud import _build_cd_image, main_menu_bgm_rect
+
+        lic = rl.Rectangle(1700.0, 34.0, 152.0, 38.0)
+        card = main_menu_bgm_rect(1920.0, 1.0, lic)
+        # Right-aligned with LICENSES and positioned cleanly below it with no overlap
+        self.assertAlmostEqual(card.x + card.width, lic.x + lic.width, places=3)
+        self.assertGreater(card.y, lic.y + lic.height)
+        # Supersampled spinning CD image generates cleanly with hollow spindle center
+        cd_img = _build_cd_image()
+        self.assertEqual(cd_img.size, (256, 256))
+        self.assertEqual(cd_img.getpixel((128, 128))[3], 0)
+        self.assertGreater(cd_img.getpixel((128, 30))[3], 200)
+
+    def test_project_music_assets_discovered_tagged_and_calibrated(self):
+        from xianqi.music import MUSIC_DIR, TRACK_VOL, collect_metadata_chars
+
+        entries = discover_music_files(MUSIC_DIR)
+        self.assertEqual(len(entries), 24)
+        by_bucket: dict[tuple[str, str | None], list[str]] = {}
+        for key, path, grp, bf in entries:
+            by_bucket.setdefault((grp, bf), []).append(key)
+            self.assertEqual(path.suffix.lower(), ".ogg")
+            self.assertIn(key, TRACK_VOL, f"Missing LUFS calibration for {key}")
+            meta = read_track_metadata(path, key=key, battlefield=bf)
+            self.assertTrue(meta.has_metadata, f"Missing tags on {path}")
+            self.assertIsNotNone(meta.cover_bytes, f"Missing embedded cover on {path}")
+        self.assertEqual(len(by_bucket[("menu", None)]), 5)
+        self.assertEqual(len(by_bucket[("combat", "sea")]), 6)
+        self.assertEqual(by_bucket[("boss", "sea")], ["boss/sea/boss_smile_at_my_cursed_dream"])
+        self.assertEqual(len(by_bucket[("combat", "sky")]), 5)
+        self.assertEqual(by_bucket[("boss", "sky")], ["boss/sky/boss_credens_justitiam"])
+        self.assertEqual(len(by_bucket[("combat", "lava")]), 5)
+        self.assertEqual(by_bucket[("boss", "lava")], ["boss/lava/boss_nux_walpurgis"])
+        # Non-ASCII composer characters are collected for CJK font preloading
+        cjk = collect_metadata_chars(MUSIC_DIR)
+        for ch in "梶浦由記横山克":
+            self.assertIn(ch, cjk)
+
+    def test_shatter_submenu_ui_materializes_from_transparent_while_zooming_forward(self):
+        from xianqi.render.shatter import shatter_ui_materialization
+
+        a0, s0, y0 = shatter_ui_materialization(0.0)
+        self.assertEqual(a0, 0.0)
+        self.assertLess(s0, 0.90)
+        self.assertGreater(y0, 10.0)
+
+        a_mid, s_mid, y_mid = shatter_ui_materialization(0.45)
+        self.assertGreater(a_mid, 0.1)
+        self.assertLess(a_mid, 0.9)
+        self.assertGreater(s_mid, s0)
+        self.assertLess(y_mid, y0)
+
+        a1, s1, y1 = shatter_ui_materialization(1.0)
+        self.assertEqual(a1, 1.0)
+        self.assertEqual(s1, 1.0)
+        self.assertEqual(y1, 0.0)
 
 
 class BarrierAndBoardTests(unittest.TestCase):
