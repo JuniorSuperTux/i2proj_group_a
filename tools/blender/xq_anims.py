@@ -26,6 +26,7 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 import xq_motion
+import xq_smooth
 from xq_common import FPS, collection, deselect_all, link, quat_from_axes
 from xq_rig import ARMATURE_NAME
 
@@ -223,7 +224,7 @@ def _melee_combo(g, family):
         _sweep(g, -55, 55, -0.05, 0.85, 0.0)                                              # thrust / rising cut
     C["Anim_Combo_4"] = _sweep(g, -105, 100, 0.40, 0.30, 0.65, length=46, t_wind=9, t0=13, t1=27,
                                lunge=1.4, keys=8)                                         # wide finisher
-    C["Anim_Air_Swing"] = _sweep(g, -68, 62, 0.0, -0.12, 0.2, length=32, t_wind=5, t0=8, t1=16, air=True,
+    C["Anim_Air_Swing"] = _sweep(g, -68, 62, 0.0, -0.12, 0.2, length=32, t_wind=6, t0=8, t1=16, air=True,
                                  lunge=0.0)
     return C
 
@@ -345,9 +346,10 @@ def _nuke_load_keys(g):
             spine=[("X", 3)], head=[("X", 4)], hips=(0, 0.03, -0.08))
     tip = P(g, hR=up, chest=[("Z", 8)], spine=[("X", 6)], head=[("X", 14)])
     grab = P(tip, hL=fist((0.24, 0.04, 0.95)), chest=[("Z", 14)])
+    carry = P(tip, hL=fist((0.22, -0.30, 1.36)), chest=[("Z", 11)], head=[("X", 4)])   # up in front, clear of the barrel
     lift = P(tip, hL=fist((0.00, -0.36, 1.82)), head=[("X", -6)])
     push = P(tip, hL=fist((-0.04, -0.40, 1.71)), head=[("X", 2)])
-    return (44, [(0, g), (5, grab), (9, grab), (17, lift), (21, push), (24, push), (30, tip), (38, aim), (44, aim)])
+    return (44, [(0, g), (5, grab), (8, grab), (13, carry), (18, lift), (21, push), (24, push), (30, tip), (38, aim), (44, aim)])
 
 
 def _bow(g):
@@ -839,11 +841,16 @@ def _select_pose_bones(arm, state=True):
                 pass
 
 
+# The one-handed families swing ~200 degrees in 5-7 frames: they need a rounder curve.
+FAMILY_SIGMA = {"sword": 1.55, "csword": 1.6}
+
+
 def bake_clip(arm, ctrls, family, name, length, keys):
     scn = bpy.context.scene
     _clear_anim([arm, *ctrls.values()])
     first = None
     last_pose = None
+    recs, derived_left = [], True
     for frame, pose in keys:
         if pose is None:
             pose = first
@@ -852,8 +859,14 @@ def bake_clip(arm, ctrls, family, name, length, keys):
         if first is None:
             first = pose
         last_pose = pose
+        derived_left = derived_left and "hL" not in pose and "ahL" not in pose
         apply_pose(arm, ctrls, pose, family)
-        bpy.context.view_layer.update()
+        recs.append((frame, xq_smooth.record(arm, ctrls)))
+    # Key poses -> one smoothed control pose per frame (xq_smooth).
+    for frame, fr in enumerate(xq_smooth.densify(arm, ctrls, name, length, recs, derived_left=derived_left,
+                                                 cyclic=name in LOOPING,
+                                                 sigma=FAMILY_SIGMA.get(family))):
+        xq_smooth.apply(arm, ctrls, fr)
         _key_all(arm, ctrls, frame)
 
     scn.frame_start, scn.frame_end = 0, length
@@ -867,6 +880,7 @@ def bake_clip(arm, ctrls, family, name, length, keys):
                      use_current_action=False, bake_types={"POSE"})
     bpy.ops.object.mode_set(mode="OBJECT")
     act = arm.animation_data.action
+    xq_smooth.despike(arm, act)
     full = f"{family}|{name}"
     old = bpy.data.actions.get(full)
     if old is not None and old != act:

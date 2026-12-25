@@ -71,8 +71,8 @@ def _swing_hand(h, side, amt, fwd, up):
 
 
 # ── gait ──────────────────────────────────────────────────────────────────────
-WALK = dict(frames=56, L=0.30, stance=0.60, lift=0.10, bob=0.022, sway=0.028, pelvis=7.0, chest=9.0, lean=5.0,
-            crouch=-0.025, arm_f=0.16, arm_b=0.13, arm_up=0.02, elbow=0.0)
+WALK = dict(frames=56, L=0.30, stance=0.60, lift=0.075, bob=0.020, sway=0.030, pelvis=8.0, chest=11.0, lean=5.0,
+            crouch=-0.035, arm_f=0.22, arm_b=0.18, arm_up=0.07, elbow=0.0, roll=1.0)
 RUN = dict(frames=36, L=0.38, stance=0.36, lift=0.28, bob=0.032, sway=0.018, pelvis=12.0, chest=17.0, lean=34.0,
            crouch=-0.075, arm_f=0.40, arm_b=0.30, arm_up=0.24, elbow=1.0)
 
@@ -94,6 +94,35 @@ def _foot(phase, side, G):
     return (x, 0.02 + y, z)
 
 
+def _roll_curve(ph, st):
+    """Foot pitch over the step (deg, + = heel up): heel strike, flat, push off, clear, reach."""
+    pts = ((0.0, -17.0), (0.13 * st, 0.0), (0.58 * st, 0.0), (0.84 * st, 14.0), (st, 34.0),
+           (st + 0.22 * (1 - st), 40.0), (st + 0.62 * (1 - st), 4.0), (st + 0.88 * (1 - st), -17.0), (1.0, -17.0))
+    for (a, va), (b, vb) in zip(pts, pts[1:]):
+        if ph <= b:
+            return lerp(va, vb, ease((ph - a) / (b - a)))
+    return pts[-1][1]
+
+
+def _roll_foot(foot, phase, side, G):
+    """Roll the planted foot about its heel / ball: moves the ankle and returns the foot and
+    toe rotations, so the sole stays on the floor from heel strike to push-off."""
+    ph = (phase + (0.0 if side == "L" else 0.5)) % 1.0
+    deg = _roll_curve(ph, G["stance"]) * G["roll"]
+    a = math.radians(deg)
+    ball, heel, h = 0.125, 0.045, 0.09
+    x, y, z = foot
+    if a >= 0.0:                                  # pivot on the ball: ankle up and forward
+        y += -ball * (1.0 - math.cos(a)) - h * math.sin(a)
+        z += ball * math.sin(a) - h * (1.0 - math.cos(a))
+    else:                                         # pivot on the heel
+        y += heel * (1.0 - math.cos(a)) - h * math.sin(a)
+        z += -heel * math.sin(a) - h * (1.0 - math.cos(a))
+    q = [math.cos(a / 2), math.sin(a / 2), 0.0, 0.0]
+    t = -max(0.0, a) * 0.85                       # toes stay flat while the heel lifts
+    return (x, y, z), q, [math.cos(t / 2), math.sin(t / 2), 0.0, 0.0]
+
+
 def gait_pose(g, family, phase, G, hands=None):
     c = math.cos(TAU * phase)
     s2 = math.cos(2 * TAU * phase)
@@ -107,6 +136,11 @@ def gait_pose(g, family, phase, G, hands=None):
              chest=[("Z", G["chest"] * c), ("X", 3.0 if run else 0.0)],
              head=[("Z", -0.5 * G["chest"] * c + 0.5 * G["pelvis"] * c), ("X", -G["lean"] * 0.75)],
              fL=_foot(phase, "L", G), fR=_foot(phase, "R", G))
+    if G.get("roll"):
+        raw = {}
+        for s in ("L", "R"):
+            pose["f" + s], pose["rf" + s], raw["Toes_" + s] = _roll_foot(pose["f" + s], phase, s, G)
+        pose["rawrot"] = raw
     hR = pose["hR"] if hands is None else hands[0]
     hL = pose.get("hL") if hands is None else hands[1]
     sR, sL = _carry(family, g)
@@ -165,13 +199,13 @@ def jump_keys(g, family):
     rise = P(push, spine=[("X", 4)], fL=(0.12, -0.16, 0.48), fR=(-0.12, 0.06, 0.36), hR=up(hR, 1.0), hL=up(hL, 1.0),
              head=[("X", -2)])
     tuck = P(rise, spine=[("X", 9)], fL=(0.12, -0.14, 0.56), fR=(-0.12, -0.02, 0.48), hips=(0, 0.0, 0.02))
-    if family not in ("sword", "csword", "chains", "bow"):
-        for k in (push, rise, tuck):
+    # Legs open again on the way to the apex instead of freezing in the tuck.
+    apex = P(tuck, spine=[("X", 6)], fL=(0.12, -0.17, 0.44), fR=(-0.12, 0.04, 0.36), hR=up(hR, 0.8), hL=up(hL, 0.8),
+             head=[("X", -4)])
+    if family not in ("sword", "csword", "chains", "bow") or hL is None:
+        for k in (push, rise, tuck, apex):
             k.pop("hL", None)
-    if hL is None:
-        for k in (push, rise, tuck):
-            k.pop("hL", None)
-    return (30, [(0, push), (7, rise), (16, tuck), (30, "hold")])
+    return (30, [(0, push), (7, rise), (16, tuck), (30, apex)])
 
 
 def fall_keys(g, family):
@@ -514,18 +548,13 @@ def _body_turn(theta):
 
 
 def _whip_ease(u: float) -> float:
-    """Nonlinear martial-arts whip-snap curve: heavy inertia break, blazing mid-cut snap,
-    and weighty follow-through deceleration (eliminates linear robotic sweeping)."""
+    """Swing timing: gathers speed, is fastest just past the middle, then carries on into the
+    follow-through. One continuous curve - the strike used to cover three quarters of its arc
+    in two frames, which read as a teleporting arm."""
     u = max(0.0, min(1.0, u))
-    if u < 0.28:
-        t = u / 0.28
-        return 0.14 * (t * t * t)
-    if u < 0.72:
-        t = (u - 0.28) / 0.44
-        # Steep cubic-out acceleration right through the strike apex
-        return 0.14 + 0.76 * (1.0 - (1.0 - t) ** 2.4)
-    t = (u - 0.72) / 0.28
-    return 0.90 + 0.10 * (1.0 - (1.0 - t) ** 2.0)
+    w = u ** 1.12
+    soft = w * w * w * (10.0 - 15.0 * w + 6.0 * w * w)
+    return 0.72 * soft + 0.28 * u
 
 
 def _sword_hand(theta, lift, back=False, radius=0.42, *, turn_override=None, wrist_lag=0.0, roll_tilt=0.0):
@@ -714,7 +743,7 @@ def csword_clips(g):
     C["Anim_Combo_2"] = _sweep(g, 112, -124, -0.42, 0.92, 6, 13, wind=(3, -0.58), end=26, lunge=0.55, reach=0.50,
                                planted=True, back=True, step_foot="R", over=0.15, arc_dip=-0.20)
     C["Anim_Combo_3"] = _leap_cleave(g)
-    C["Anim_Air_Swing"] = _sweep(g, -112, 98, 0.36, -0.18, 5, 11, wind=(2, 0.48), end=24, air=True, lunge=0.15,
+    C["Anim_Air_Swing"] = _sweep(g, -112, 98, 0.36, -0.18, 5, 11, wind=(3, 0.48), end=24, air=True, lunge=0.15,
                                  reach=0.50, arc_dip=-0.22)
     S = lambda th, lf, **kw: slash(g, th, lf, **kw)
     out = P(S(-100, 0.12, lunge=0.0, air=True), spine=[("X", 2)], head=[("X", -8)],
@@ -767,13 +796,13 @@ def sword_clips(g):
     C = {}
     # Expressive, organic 3-hit kenjutsu chain: coiled hip torque, elliptical outward reach,
     # natural diagonal swoops, wrist whip-snap, and momentum recovery.
-    C["Anim_Combo_1"] = _sweep(g, -112, 90, 0.54, -0.18, 5, 10, wind=(2, 0.66), end=22,
+    C["Anim_Combo_1"] = _sweep(g, -112, 90, 0.54, -0.18, 5, 10, wind=(3, 0.66), end=22,
                                lunge=1.15, over=0.18, arc_dip=-0.24)                               # high-to-low R -> L
-    C["Anim_Combo_2"] = _sweep(g, 102, -106, -0.22, 0.48, 5, 10, wind=(2, -0.34), end=22, back=True,
+    C["Anim_Combo_2"] = _sweep(g, 102, -106, -0.22, 0.48, 5, 10, wind=(3, -0.34), end=22, back=True,
                                step_foot="R", lunge=1.20, crouch=0.25, over=0.18, arc_dip=-0.20)   # rising backhand L -> R
     C["Anim_Combo_3"] = _sweep(g, -122, 104, 0.96, -0.44, 8, 14, wind=(4, 1.08), end=30, lunge=1.65,
                                crouch=0.72, over=0.22, arc_dip=0.22)                               # crushing diagonal cleave
-    C["Anim_Air_Swing"] = _sweep(g, -108, 92, 0.44, -0.28, 5, 10, wind=(2, 0.56), end=24, air=True,
+    C["Anim_Air_Swing"] = _sweep(g, -108, 92, 0.44, -0.28, 5, 10, wind=(3, 0.56), end=24, air=True,
                                  lunge=0.20, over=0.18, arc_dip=-0.22)
 
     # Special "spiral cloud": deep coil, then three whip-snapped flowing slashes (rising, falling, wide).

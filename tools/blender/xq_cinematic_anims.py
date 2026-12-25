@@ -39,6 +39,7 @@ import bpy
 from mathutils import Euler, Matrix, Quaternion, Vector
 
 import xq_anims
+import xq_smooth
 import xq_common
 import xq_rig
 import xq_weapons
@@ -580,9 +581,14 @@ def _bake_sampled_clip(arm, ctrls, action_name: str, length: int, keys: list[tup
     max_stretch = 0.0
     max_stretch_info = ""
     min_foot_z = 99.0
+    recs = []
     for frame, pose in keys:
         apply_pose_ext(arm, ctrls, pose)
-        bpy.context.view_layer.update()
+        recs.append((frame, xq_smooth.record(arm, ctrls)))
+    # Take the single-frame jerks out of the sampled choreography (xq_smooth).
+    for frame, fr in enumerate(xq_smooth.densify(arm, ctrls, action_name, length, recs, cyclic=cyclic,
+                                                 sigma=1.0 if cyclic else 1.7, lags=False)):
+        xq_smooth.apply(arm, ctrls, fr, shoulders=False)
         for side in ("L", "R"):
             sh = arm.pose.bones[f"UpperArm_{side}"].head
             tgt = ctrls[f"IK_Hand_{side}"].location
@@ -607,6 +613,7 @@ def _bake_sampled_clip(arm, ctrls, action_name: str, length: int, keys: list[tup
     bpy.ops.object.mode_set(mode="OBJECT")
 
     act = arm.animation_data.action
+    xq_smooth.despike(arm, act)
     old = bpy.data.actions.get(action_name)
     if old is not None and old != act:
         bpy.data.actions.remove(old)

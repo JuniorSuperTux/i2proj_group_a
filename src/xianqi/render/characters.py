@@ -655,6 +655,15 @@ class CharacterRig:
             self._bone_mats_buf[i] = base_model.boneMatrices[i]
         self._model_buf[0].currentPose = self._pose_buf
         self._model_buf[0].boneMatrices = self._bone_mats_buf
+        # Last cross-faded pose, readable as a one-pose animation (see play()).
+        self._mix_buf = ffi.new("Transform[]", bc)
+        self._snap_buf = ffi.new("Transform[]", bc)
+        self._snap_frames = ffi.new("Transform *[2]", [self._snap_buf, self._snap_buf])
+        self._snap_anim = ffi.new("ModelAnimation *")
+        self._snap_anim.boneCount = bc
+        self._snap_anim.keyframeCount = 2
+        self._snap_anim.keyframePoses = self._snap_frames
+        self._snap_ready = self._from_snap = False
         self.model = self._model_buf[0]
         self.bone_names = entry["bone_names"]
         self.bone_index = entry["bone_index"]
@@ -699,6 +708,7 @@ class CharacterRig:
         self.clip_time = 0.0
         self.prev_clip: str | None = None
         self.prev_time = 0.0
+        self.prev_speed = 1.0
         self.fade = 1.0
         self.fade_sec = CROSSFADE_SEC
         self.pose_hold_t = 0.0       # brief combat follow-through linger before easing back to Idle
@@ -1323,7 +1333,12 @@ class CharacterRig:
         if self.pose_hold_t <= 0.0 and self.prev_clip and self.fade < 0.05 and self._is_combat_clip(self.prev_clip):
             pass  # keep prev_clip / prev_time as the true source pose!
         else:
-            self.prev_clip, self.prev_time = self.clip, self.clip_time
+            # Interrupted while still blending: fade on from the mixed pose on screen. Fading from
+            # the newer clip alone would drop the older one and snap the body to another pose.
+            self._from_snap = bool(self.prev_clip) and self.fade < 1.0 and self._snap_ready
+            if self._from_snap:
+                ffi.memmove(self._snap_buf, self._mix_buf, ffi.sizeof(self._snap_buf))
+            self.prev_clip, self.prev_time, self.prev_speed = self.clip, self.clip_time, self.speed
         self.clip = clip
         self.clip_time = 0.0
         self.speed = speed
@@ -1380,7 +1395,7 @@ class CharacterRig:
         if not self.frozen:
             self.clip_time += dt * self.speed
             if self.prev_clip:
-                self.prev_time += dt
+                self.prev_time += dt * self.prev_speed
             if self.pose_hold_t > 0.0:
                 self.pose_hold_t = max(0.0, self.pose_hold_t - dt)
             else:
@@ -1399,9 +1414,17 @@ class CharacterRig:
             prev, _ = self._clip_entry(self.prev_clip)
             # Cubic smoothstep blend feels much more natural & less robotic than raw linear fade
             f_blend = self.fade * self.fade * (3.0 - 2.0 * self.fade)
-            C.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),
-                                     cur, self._frame_of(self.clip, self.clip_time), f_blend)
+            if self._from_snap:
+                C.UpdateModelAnimationEx(self.model, self._snap_anim[0], 0.0,
+                                         cur, self._frame_of(self.clip, self.clip_time), f_blend)
+            else:
+                C.UpdateModelAnimationEx(self.model, prev, self._frame_of(self.prev_clip, self.prev_time),
+                                         cur, self._frame_of(self.clip, self.clip_time), f_blend)
+            # Remember the mixed pose (before aim tilt / foot IK) in case this fade is interrupted.
+            ffi.memmove(self._mix_buf, self.model.currentPose, ffi.sizeof(self._mix_buf))
+            self._snap_ready = True
         else:
+            self._from_snap = self._snap_ready = False
             C.UpdateModelAnimation(self.model, cur, self._frame_of(self.clip, self.clip_time))
         if legs_local is not None:
             self._apply_legs(legs_local)
