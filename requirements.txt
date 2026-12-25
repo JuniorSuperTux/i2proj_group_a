@@ -2,3 +2,5 @@
 raylib==6.2.0.0
 # pyenet: build from the ./pyenet submodule (pip install ./pyenet) or a prebuilt wheel
 pyenet>=1.3.17
+numpy>=2.0
+pillow>=11.0
