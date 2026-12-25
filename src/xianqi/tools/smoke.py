@@ -85,6 +85,8 @@ def install(app, out_dir: str) -> None:
             state["battle"] = DuelScene.sandbox(app, cfg)
             app.go(state["battle"], instant=True)
             state["battle"].show_help = False
+            from ..battle.duel import INTRO_HOLD
+            state["battle"].driver.phase_t = INTRO_HOLD     # the tour skips the intros
         return f
 
     def act(**kw):

@@ -184,7 +184,8 @@ class BattleHUD:
         self._hit_arcs: list[dict] = []       # directional off-screen hit-indicator arcs
         self.toasts.items.clear()
 
-    # Intro choreography during countdown (COUNTDOWN_SEC = 2.80 s: "2" at 0.65 s, "1" at 1.65 s, "START!" at 2.60 s).
+    # Intro choreography, timed from the end of the fighters' intros (duel.INTRO_HOLD):
+    # ("2" at 0.65 s, "1" at 1.65 s, "START!" at 2.60 s).
     TOP_FADE_START = 0.15
     TOP_FADE_DUR = 0.50
     HP_FILL_START = 0.65
@@ -593,9 +594,9 @@ class BattleHUD:
             alpha = 1.0
             drift = 0.15
         elif phase == "countdown":
-            pt = float(ov.get("phase_t", 0.0))
+            pt = float(ov.get("banner_t", ov.get("phase_t", 0.0)))
             alpha = min(1.0, max(0.0, pt / 0.25))
-            drift = 0.15 + 0.40 * min(1.0, pt / 2.8)
+            drift = 0.15 + 0.40 * min(1.0, pt / 4.4)
         elif phase == "fight":
             ft = float(ov.get("fight_t", 99.0))
             # Linger briefly (~2.4s) into combat before dissolving softly like ash

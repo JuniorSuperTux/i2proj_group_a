@@ -1396,6 +1396,7 @@ class Fighter:
         ik_ok = (self.terrain is not None and not self.airborne
                  and self.state not in (State.CLIMB, State.DEATH, State.MISSILE, State.PLUNGE, State.DASH))
         self.rig.foot_ik_terrain = self.terrain if ik_ok else None
+        self.rig.floor_terrain = self.terrain
         self.rig.update_pose(dt)
         self.rig.update_attachments(dt)
 

@@ -47,6 +47,8 @@ CLIMB_TRANSITION_CLIPS = {"Anim_Climb_Enter", "Anim_Climb_Exit", "Anim_Aim_Enter
 CLIMB_TRANSITION_FADE = 0.07
 COMBAT_CLIPS_PREFIX = ("Anim_Combo_", "Anim_Bow_", "Anim_Special_", "Anim_Aim_", "Anim_Air_Swing",
                        "Anim_Cannon_Fire", "Anim_Ult_Cast", "Anim_Throw")
+FLOOR_GAP = 0.04             # m kept between a resting weapon and the floor
+FLOOR_SLIDE = 0.75           # m a pole may slide through the hands before it is tilted instead
 GRIP_CLEAR = 0.08            # melee hit boxes start this far past the grip (weapon-local m)
 TEAM_RGB = {Side.RED: (1.0, 0.16, 0.29), Side.BLACK: (0.0, 0.9, 1.0)}
 
@@ -477,6 +479,8 @@ class CombatAssets:
         piece_keys = [data.PIECE_KEY[k] for k in dict.fromkeys(kinds)]
         if piece_keys:
             self._load_characters(piece_keys)
+            for pk in piece_keys:
+                self.showcase_clips(pk)               # intro + signature idle
             weapons = self.manifest.get("weapons", {})
             for pk in piece_keys:
                 for wkey in self.manifest["pieces"][pk].get("weapons", ()):
@@ -604,6 +608,8 @@ class WeaponPart:
     emissive: list = field(default_factory=list)  # per material index
     dropped: list | None = None                   # rigid tumble state after death
     reach: tuple = (1.0, 1.0, 1.0)                # local (x, y, z) stretch of the blade
+    butt: tuple = (0.0, 0.0, 0.0)                 # far end behind the grip (weapon-local)
+    clear_w: float = 1.0                          # how much the floor clearance applies (0 while attacking)
 
     @property
     def on_socket(self) -> bool:
@@ -733,6 +739,8 @@ class CharacterRig:
                 else:
                     c = model.materials[i].maps[rl.MATERIAL_MAP_ALBEDO].color
                     part.emissive.append(c.r > 240 and 60 < c.g < 120 and c.b < 40)
+            if part.on_socket and meta.get("show", "always") != "never":
+                part.butt = self._butt_end(model, meta)
             self.weapons.append(part)
         self.body_chains: list[BodyChain] = []
         self._chains_ready = False
@@ -991,6 +999,7 @@ class CharacterRig:
         self._idx_foot_l = self.bone_index.get("Foot_L", -1)
         self._idx_foot_r = self.bone_index.get("Foot_R", -1)
         self.foot_ik_terrain = None
+        self.floor_terrain = None          # ground under resting weapons (_clear_floor)
         self._ik_pelvis_y = 0.0
         self._ik_foot_dy = [0.0, 0.0]
         self._ik_chains = []
@@ -1646,6 +1655,7 @@ class CharacterRig:
             part.matrix = compose(part.local, self.bone_delta(part.bone_index), self.world)
             part.tip = xform_point(part.matrix, part.meta["blade_tip"])
             part.base = xform_point(part.matrix, part.meta["blade_base"])
+            self._clear_floor(part, dt)
         self._update_extension(dt)
         if not self._chains_ready:
             self._init_chains()
@@ -1659,6 +1669,66 @@ class CharacterRig:
             rest = [xform_point(m, n) for n in ch.meta["nodes"]]
             vel = sub(rest[0], ch.sim.pos[0])
             ch.sim.step(dt, rest, mul(vel, 1.0 / max(dt, 1e-4)))
+
+    @staticmethod
+    def _butt_end(model, meta: dict) -> tuple:
+        """The weapon's far end behind the grip: its bounds projected on the blade axis."""
+        bb = C.GetModelBoundingBox(model)
+        ax = norm(sub(tuple(meta["blade_tip"]), tuple(meta["blade_base"])))
+        low = min(x * ax[0] + y * ax[1] + z * ax[2]
+                  for x in (bb.min.x, bb.max.x) for y in (bb.min.y, bb.max.y) for z in (bb.min.z, bb.max.z))
+        return mul(ax, min(0.0, low))
+
+    def _floor_at(self, p) -> float:
+        root = self.position[1]
+        if self.floor_terrain is None:
+            return min(root, 0.0)
+        y = self.floor_terrain.surface_y(p[0], p[2])
+        return y if y <= root + 0.5 else root
+
+    def _clear_floor(self, part: WeaponPart, dt: float) -> None:
+        """Keep a carried weapon out of the floor (duel blades are longer than the clips were
+        posed for): poles slide through the hands, anything left over tilts about the grip.
+        Attacks are left alone, so hit boxes never change."""
+        if not part.on_socket or part.meta.get("show", "always") == "never":
+            return
+        carried = not self._is_combat_clip(self.clip) and not self.clip.startswith("Anim_Climb")
+        part.clear_w += ((1.0 if carried else 0.0) - part.clear_w) * min(1.0, dt * 14.0)
+        if part.clear_w < 0.02:
+            return
+        hand = xform_point(part.matrix, (0.0, 0.0, 0.0))
+        tip, butt = part.tip, xform_point(part.matrix, part.butt)
+        if self.piece_key == "queen":                 # the visible blade is the row of plates
+            from ..battle.data import DRAGON_PLATE_LEN, DRAGON_PLATES
+            tip = add(part.base, mul(norm(sub(part.tip, part.base)), DRAGON_PLATES * (DRAGON_PLATE_LEN + 0.01)))
+        lows = [(self._floor_at(p) + FLOOR_GAP - p[1], p) for p in (tip, butt)]
+        need, end = max(lows, key=lambda e: e[0])
+        if need <= 0.0:
+            return
+        need *= part.clear_w
+        m = part.matrix
+        if self.family == "polearm":
+            v = sub(hand, end)
+            u = norm(v)
+            if u[1] > 0.05:
+                s = min(FLOOR_SLIDE, need / u[1])
+                m = compose(m, translate(mul(u, s)))
+                end = add(end, mul(u, s))
+                need -= s * u[1]
+        if need > 1e-3:
+            v = sub(end, hand)
+            ln = length(v)
+            axis = (-v[2], 0.0, v[0])                  # v x up
+            if math.hypot(v[0], v[2]) < 0.05 * ln:
+                f = self.forward()
+                axis = (-f[2], 0.0, f[0])
+            if ln > 0.05:
+                a0 = math.asin(max(-1.0, min(1.0, v[1] / ln)))
+                a1 = math.asin(max(-1.0, min(1.0, (v[1] + need) / ln)))
+                m = compose(m, translate(mul(hand, -1.0)), C.MatrixRotate(norm(axis), a1 - a0), translate(hand))
+        part.matrix = m
+        part.tip = xform_point(m, part.meta["blade_tip"])
+        part.base = xform_point(m, part.meta["blade_base"])
 
     def _update_extension(self, dt: float) -> None:
         """Dragon's gold blade (22): its plates fly out along a whip curve that trails the

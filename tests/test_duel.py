@@ -251,10 +251,41 @@ class LavaRiversideArenaTests(unittest.TestCase):
 
 
 class TransitionHandoffTests(unittest.TestCase):
-    def test_countdown_is_two_seconds(self):
-        from xianqi.battle.duel import COUNTDOWN_SEC, RESULT_SEC
-        self.assertEqual(COUNTDOWN_SEC, 2.8)
+    def test_countdown_waits_for_the_fighter_intros(self):
+        from xianqi.battle.duel import COUNTDOWN_SEC, INTRO_CLIP_AT, INTRO_HOLD, RESULT_SEC
+        self.assertAlmostEqual(COUNTDOWN_SEC, 2.8 + INTRO_HOLD)
+        self.assertLess(INTRO_CLIP_AT + 3.0, COUNTDOWN_SEC)      # the 3 s intro clip ends before START
         self.assertEqual(RESULT_SEC, 1.8)
+
+    def test_carried_weapons_stay_out_of_the_floor(self):
+        import types
+
+        import pyray as rl
+
+        from xianqi.render.characters import CharacterRig, WeaponPart
+
+        def run(family, clip, pitch_deg, grip_y):
+            import math
+            rig = types.SimpleNamespace(clip=clip, family=family, piece_key="soldier", position=(0.0, 0.0, 0.0),
+                                        floor_terrain=None, _is_combat_clip=CharacterRig._is_combat_clip,
+                                        forward=lambda: (0.0, 0.0, 1.0))
+            rig._floor_at = lambda p: CharacterRig._floor_at(rig, p)
+            meta = {"attach_bone": "WeaponSocket_R", "blade_tip": (0.0, 0.0, 1.8), "blade_base": (0.0, 0.0, 0.1)}
+            part = WeaponPart("t", meta, None, None, 0, butt=(0.0, 0.0, -0.3))
+            part.matrix = rl.matrix_multiply(rl.matrix_rotate_x(math.radians(pitch_deg)), rl.matrix_translate(0, grip_y, 0))
+            tip = lambda: rl.vector3_transform(rl.Vector3(*meta["blade_tip"]), part.matrix)
+            before = tip()
+            part.tip, part.base = (before.x, before.y, before.z), (0.0, 0.0, 0.0)
+            CharacterRig._clear_floor(rig, part, 1 / 60)
+            return before.y, tip().y
+
+        for family in ("sword", "polearm"):
+            for pitch in (45, 70, 90):
+                before, after = run(family, "Anim_Walk", pitch, 0.8)
+                self.assertLess(before, 0.0)
+                self.assertGreater(after, 0.0, (family, pitch))
+        before, after = run("sword", "Anim_Walk", -30, 0.8)        # already clear: untouched
+        self.assertAlmostEqual(before, after, places=5)
 
     def test_handoff_frame_places_camera_below_pieces(self):
         import math

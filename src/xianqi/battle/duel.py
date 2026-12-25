@@ -50,7 +50,9 @@ from .state import BattleResult, BattleState, Pickup
 from .terrain import Terrain
 
 SNAP_HZ = 60.0                # 60 Hz host snapshots (~35 KB/s)
-COUNTDOWN_SEC = 2.8
+INTRO_HOLD = 1.6                 # s the fighters' intros get before the 2-1-START count begins
+INTRO_CLIP_AT = 1.25             # s into the countdown: the intro clips start moving
+COUNTDOWN_SEC = 2.8 + INTRO_HOLD
 KO_SLOWMO_SEC = 0.85          # cinematic slow-mo finisher before verdict overlay fades in
 RESULT_SEC = 1.8
 STALE_SEC = 0.75              # no packets for this long -> freeze + "waiting"
@@ -109,9 +111,11 @@ class DuelSim:
         for side in (Side.RED, Side.BLACK):
             kind = setup.kind_of(side)
             rig = CharacterRig(combat_assets, kind, side, data.PIECE_KEY[kind])
+            rig.use_showcase_clips()                  # signature intro + idle, as on the Fighters page
             pos, yaw = SPAWN[side]
-            f = Fighter(rig, kind, position=pos, yaw=yaw)
-            f.terrain = self.terrain
+            floor = self.terrain.surface_y(pos[0], pos[2])   # stand on the ground: at y = 0 the knees stay bent
+            f = Fighter(rig, kind, position=(pos[0], pos[1] + floor, pos[2]), yaw=yaw)
+            f.terrain, f.ground = self.terrain, floor
             f.enter(State.IDLE)
             f._sync_rig(0.0)
             self.fighters[side] = f

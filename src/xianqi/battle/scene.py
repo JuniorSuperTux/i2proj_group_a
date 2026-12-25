@@ -70,7 +70,7 @@ from .back_emblem import (
     overhead_emblem_dissolve,
 )
 from .camera import ThirdPersonCamera, crosshair_hits_target, crosshair_target, sample_intent
-from .duel import RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
+from .duel import INTRO_CLIP_AT, INTRO_HOLD, RESULT_SEC, ClientDriver, DuelSetup, DuelSim, HostDriver, LocalDriver
 from .hud import BattleHUD
 from .lava_bubbles import LavaBubbleSystem
 from .water import ArenaWater
@@ -379,6 +379,7 @@ class DuelScene(Scene):
         self._emblem_flash_played = False
         self._materialized = False
         self._intro_burst = False
+        self._intro_clips = False
         self._prev_phase = self.driver.phase
         self._fight_t = 0.0
         self._hb_timer = 0.0
@@ -706,6 +707,7 @@ class DuelScene(Scene):
 
         d.update(dt, intent)
         self._update_intro_materialization()
+        self._play_intro_clips()
         b_prog, h_alpha = barrier_intro_state(d.phase, d.phase_t, intro_skip=self._intro_skip)
         self.arena.barrier_build_progress = b_prog
         self.arena.barrier_holo_alpha = h_alpha
@@ -804,7 +806,7 @@ class DuelScene(Scene):
             loser = self.sim.remote if not self.sim.state.enemy.alive else self.sim.local
             winner = self.sim.local if loser is self.sim.remote else self.sim.remote
             self.camera.apply_ko_orbit(d.phase_t, loser.visual_position, winner.visual_position)
-        self.hud.update(self.sim.state, dt, phase=d.phase, phase_t=d.phase_t, intro_skip=self._intro_skip)
+        self.hud.update(self.sim.state, dt, phase=d.phase, phase_t=self._count_t(), intro_skip=self._intro_skip)
 
         if d.phase == "result":
             if self.mode == "sandbox":
@@ -902,7 +904,33 @@ class DuelScene(Scene):
             return 1.0
         if d.phase == "connecting":
             return 0.0
-        return min(1.0, d.phase_t / 2.55)
+        return min(1.0, max(0.0, d.phase_t - INTRO_HOLD) / 2.55)
+
+    def _count_t(self) -> float:
+        """Phase clock for the HUD and the 2-1-START count: it waits for the fighters' intros."""
+        d = self.driver
+        return max(0.0, d.phase_t - INTRO_HOLD) if d.phase == "countdown" else d.phase_t
+
+    def _play_intro_clips(self) -> None:
+        """Signature intros: held on their first pose while the body builds, then into the idle."""
+        d = self.driver
+        if d.phase == "countdown" and not self._intro_skip:
+            t = d.phase_t - INTRO_CLIP_AT
+            for f in self.sim.fighters.values():
+                rig = f.rig
+                if not self._intro_clips and "Anim_Intro" in rig._custom_clips:
+                    rig.prev_clip, rig.fade, rig.pose_hold_t = None, 1.0, 0.0
+                    rig.clip, rig.clip_time = "Anim_Intro", max(0.0, t)
+                if rig.clip == "Anim_Intro":
+                    rig.speed = 1.0 if t >= 0.0 else 0.0
+                    if rig.clip_done():
+                        rig.play("Anim_Idle")
+            self._intro_clips = True
+        elif d.phase != "connecting" and self._intro_clips:
+            self._intro_clips = False
+            for f in self.sim.fighters.values():
+                if f.rig.clip == "Anim_Intro":
+                    f.rig.play("Anim_Idle")
 
     def _intro_backdrop_fade(self) -> float:
         """Smoothly materialize the arena backdrop & sky elements as Stage 1 descends from the sky handoff."""
@@ -935,6 +963,11 @@ class DuelScene(Scene):
         tp_t = self.camera.cam.target
         tp_fov = float(self.camera.cam.fovy)
 
+        # The side-front seat creeps closer while the fighters play their intros.
+        push = max(0.0, min(1.0, (t_intro - 1.2) / (INTRO_HOLD + 0.35)))
+        push = push * push * (3.0 - 2.0 * push)
+        orbit_pos = (local_x * (0.85 - 0.45 * push), 2.95 - 0.75 * push, yaw_sign * (6.2 - 1.25 * push))
+        orbit_tgt = (local_x * (0.35 - 0.20 * push), 1.35, 0.0)
         if t_intro < 0.95:
             # Stage 1 (0.00s -> 0.95s): follow the two falling discs down onto the arena.
             k = min(1.0, t_intro / 0.95)
@@ -951,21 +984,17 @@ class DuelScene(Scene):
                 st[2] + (show_target[2] - st[2]) * e,
             )
             fov = hf["fovy"] + (show_fov - hf["fovy"]) * e
-        elif t_intro < 1.55:
-            # Stage 2 (0.95s -> 1.55s): gently orbit across the side-front to watch construction.
-            k = (t_intro - 0.95) / 0.60
+        elif t_intro < 1.55 + INTRO_HOLD:
+            # Stage 2 (0.95s -> 3.15s): orbit across the side-front, then stay on the fighters' intros.
+            k = min(1.0, (t_intro - 0.95) / 0.60)
             e = k * k * (3.0 - 2.0 * k)
-            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
-            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
             pos = tuple(show_pos[i] + (orbit_pos[i] - show_pos[i]) * e for i in range(3))
             tgt = tuple(show_target[i] + (orbit_tgt[i] - show_target[i]) * e for i in range(3))
             fov = show_fov + 1.5 * e
         else:
-            # Stage 3 (1.55s -> 2.55s): swing behind the local fighter's shoulder.
-            k = min(1.0, (t_intro - 1.55) / 1.00)
+            # Stage 3 (the last second before START): swing behind the local fighter's shoulder.
+            k = min(1.0, (t_intro - INTRO_HOLD - 1.55) / 1.00)
             e = k * k * (3.0 - 2.0 * k)
-            orbit_pos = (local_x * 0.85, 2.95, yaw_sign * 6.2)
-            orbit_tgt = (local_x * 0.35, 1.35, 0.0)
             ep, etg = (tp_p.x, tp_p.y, tp_p.z), (tp_t.x, tp_t.y, tp_t.z)
             pos = tuple(orbit_pos[i] + (ep[i] - orbit_pos[i]) * e for i in range(3))
             tgt = tuple(orbit_tgt[i] + (etg[i] - orbit_tgt[i]) * e for i in range(3))
@@ -994,8 +1023,8 @@ class DuelScene(Scene):
                 self.vfx.materialize(f.position, col)
         if t_mat < 0.80:
             sh, wa = 1.0, 0.0
-        elif t_mat < 2.20:
-            m = (t_mat - 0.80) / 1.40
+        elif t_mat < 1.65:                          # whole before the intro's first big move
+            m = (t_mat - 0.80) / 0.85
             sm = m * m * (3.0 - 2.0 * m)
             sh = 1.0 - sm
             wm = max(0.0, min(1.0, (m - 0.30) / 0.70))
@@ -1093,8 +1122,8 @@ class DuelScene(Scene):
         fighter_extra_y = 0.0
         warn_alpha = 0.0
         if d.phase == "countdown":
-            if d.phase_t >= 0.85:
-                fade_in = min(1.0, (d.phase_t - 0.85) / 0.45)
+            if self._count_t() >= 0.85:
+                fade_in = min(1.0, (self._count_t() - 0.85) / 0.45)
                 fighter_alpha = fade_in if show_fighters else 0.0
                 warn_alpha = fade_in
             elif self._intro_skip:
@@ -1574,7 +1603,7 @@ class DuelScene(Scene):
         now_playing = bgm.current_metadata()
         if now_playing is None:
             now_playing = TrackMetadata(key="combat", path=None)  # graceful placeholder if audio device unavailable
-        overlay = {"phase": d.phase, "countdown": d.countdown, "phase_t": d.phase_t,
+        overlay = {"phase": d.phase, "countdown": d.countdown, "phase_t": self._count_t(), "banner_t": d.phase_t,
                    "waiting": d.waiting, "waiting_text": d.waiting_text,
                    "verdict": d.verdict, "reason": d.verdict_reason, "networked": d.networked,
                    "forfeited": d.forfeited, "fight_t": self._fight_t, "emblems": self._overhead_emblems(),
@@ -1611,7 +1640,7 @@ class DuelScene(Scene):
                  ("   ·   ESC FOR MENU" if self.mode == "sandbox" else ""),
                  w / 2, h * 0.58, 15 * sc, UIC(config.CYAN_ACCENT), spacing=2, align="center")
         if self.show_help and d.phase not in ("result", "done") and self.overlay is None:
-            help_a, _, _, _, _ = self.hud.intro_timings(d.phase, d.phase_t, self._intro_skip, 0)
+            help_a, _, _, _, _ = self.hud.intro_timings(d.phase, self._count_t(), self._intro_skip, 0)
             if help_a > 0.01:
                 mv = f"{binds.label('combat_forward')}{binds.label('combat_left')}{binds.label('combat_back')}{binds.label('combat_right')}"
                 lk = f"{binds.label('combat_lock')}/{binds.label('combat_lock_alt')}"
