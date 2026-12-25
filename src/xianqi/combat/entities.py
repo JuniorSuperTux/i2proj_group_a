@@ -28,8 +28,14 @@ FIELD_R, FIELD_PULL, FIELD_PUSH = 6.0, 16.0, 14.0
 FIELD_ULT_LIFE, FIELD_PUSH_FRAME, FIELD_BURST_SEC = 1.60, 29.0, 0.42
 SPIKE_SWEEP, SPIKE_HALF_W, SPIKE_DMG, SPIKE_STUN = 1.4, 1.2, 30.0, 1.2
 SPEAR_OUT, SPEAR_HOLD, SPEAR_R, SPEAR_DMG = 0.9, 0.4, 9.0, 16.0
-BOMB_DELAY, BOMB_R, BOMB_DMG = 1.2, 6.5, 80.0
+BOMB_DELAY, BOMB_R = 1.2, 6.5
 BOLT_SPEED = 42.0
+
+
+def _kit(kind: str):
+    """The caster's row of the balance table (battle/data.py KIT)."""
+    from ..battle import data
+    return data.KIT[data.KIND_BY_KEY[kind]]
 
 
 def _seg_dist(p, a, b) -> float:
@@ -404,7 +410,7 @@ class Bomb(Ent):
                 d = _planar(f.position, p)
                 if d < BOMB_R:
                     away = eng.away(p, f.position)
-                    eng.damage_side(self.owner, f, BOMB_DMG, burn=(12.0, 4.0),
+                    eng.damage_side(self.owner, f, _kit("cannon").ult, burn=(12.0, 4.0),
                                     knock=(away[0] * 16.0, 0.0, away[2] * 16.0))
             if eng.authoritative:
                 eng.spawn(Zone(self.owner, [self.x, self.z, BOMB_R * 0.7, 10.0, 4.0]))
@@ -493,13 +499,12 @@ class Kunai(Ent):
 
     def update(self, dt, eng):
         super().update(dt, eng)
-        from ..battle.data import KUNAI_DMG
         p = self.p
         self.p = (p[0] + self.v[0] * dt, p[1] + self.v[1] * dt, p[2] + self.v[2] * dt)
         self.trail = ([self.p] + self.trail)[:10]
         for f in eng.enemies_of(self.owner):
             if any(_seg_dist(c, p, self.p) < r + 0.3 for c, r in f.rig.hurt_spheres()):
-                eng.damage_side(self.owner, f, KUNAI_DMG, point=self.p, shake=0.05)
+                eng.damage_side(self.owner, f, _kit("advisor").ult, point=self.p, shake=0.05)
                 eng.fx_impact(self.p, 0.3, "bolt_hit", self.owner)
                 self.alive = False
                 return
@@ -513,7 +518,7 @@ class Kunai(Ent):
 class MiniMeteor(Ent):
     """General ult (23): a small, fast meteor dropped at the crosshair."""
     kind = "mmeteor"
-    FALL, R, DMG = 0.32, 1.3, 12.0
+    FALL, R = 0.32, 1.3
 
     def __init__(self, owner, args):            # x, z
         super().__init__(owner, args)
@@ -534,7 +539,7 @@ class MiniMeteor(Ent):
             for f in eng.enemies_of(self.owner):
                 if _planar(f.position, p) < self.R + 0.3 and f.position[1] - by < 2.5:
                     away = eng.away(p, f.position)
-                    eng.damage_side(self.owner, f, self.DMG, knock=(away[0] * 4, 3.5, away[2] * 4), shake=0.03)
+                    eng.damage_side(self.owner, f, _kit("general").ult, knock=(away[0] * 4, 3.5, away[2] * 4), shake=0.03)
             if eng.authoritative:
                 eng.add_mark(self.x, self.z, self.R * 0.7, "scorch", self.owner)
         if self.age > self.FALL + 0.1:
@@ -576,7 +581,7 @@ class AimedChariot(Ent):
             along = rel[0] * self.d[0] + rel[2] * self.d[2]
             lat = rel[0] * side[0] + rel[2] * side[2]
             if abs(along) < 1.4 and abs(lat) < CHARIOT_HALF_W + 0.3 and eng.once(("achariot", self.cast), f):
-                eng.damage_side(self.owner, f, CHARIOT_DMG, controls=False,
+                eng.damage_side(self.owner, f, _kit("chariot").special, controls=False,
                                 knock=(self.d[0] * 9, 7.5, self.d[2] * 9))
 
 
@@ -607,7 +612,7 @@ class Net(Ent):
 
     def update(self, dt, eng):
         super().update(dt, eng)
-        from ..battle.data import NET_SLOW, NET_STUN
+        from ..battle.data import NET_STUN
         if not self.launched:
             self.launched = True
             eng.fx_impact(self.p, 0.8, "net_launch", self.owner)
@@ -642,7 +647,6 @@ class Net(Ent):
                 self.max_hold = NET_STUN
                 if eng.scoring:
                     f.apply_stun(NET_STUN)
-                    f.slow_t = max(f.slow_t, NET_STUN + NET_SLOW)
                 eng.fx_impact(c, 1.2, "net", self.owner)
                 return
         if self.landed and self.age > 0.6 or self.age > 2.0:
@@ -660,7 +664,7 @@ class Blast(Ent):
 
     def update(self, dt, eng):
         super().update(dt, eng)
-        from ..battle.data import MISSILE_DMG, MISSILE_R
+        from ..battle.data import MISSILE_R
         if not self.done:
             self.done = True
             eng.fx_impact(self.p, MISSILE_R, "missile", self.owner)
@@ -668,7 +672,7 @@ class Blast(Ent):
                 c = (f.position[0], f.position[1] + 0.9, f.position[2])
                 if math.dist(c, self.p) < MISSILE_R + 0.4:
                     away = eng.away(self.p, f.position)
-                    eng.damage_side(self.owner, f, MISSILE_DMG, knock=(away[0] * 12.0, 7.0, away[2] * 12.0),
+                    eng.damage_side(self.owner, f, _kit("chariot").ult, knock=(away[0] * 12.0, 7.0, away[2] * 12.0),
                                     burn=(8.0, 2.5))
             if eng.authoritative:
                 eng.add_mark(self.p[0], self.p[2], MISSILE_R * 0.8, "scorch", self.owner)

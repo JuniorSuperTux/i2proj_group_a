@@ -80,12 +80,36 @@ class TestPickupsAndKits(unittest.TestCase):
         kinds = sorted(p.kind for p in st.pickups)
         self.assertEqual(kinds, ["boost", "heal"])
 
-    def test_every_piece_has_a_kit_and_finishers_hit_hardest(self):
+    def test_every_piece_has_a_kit(self):
         for k in Kind:
             kit = data.kit(k)
-            self.assertGreater(kit.damage, 0)
-            self.assertEqual(max(kit.combo), kit.combo[-1])
-        self.assertGreater(data.kit(Kind.CHARIOT).damage, data.kit(Kind.SOLDIER).damage)
+            self.assertGreater(min(kit.hits), 0)
+            self.assertGreater(kit.ult, 0)
+
+    def test_soldier_ult_hits_once_and_cannon_special_fires_three_shells(self):
+        from types import SimpleNamespace as NS
+        from xianqi.combat.engine import CombatEngine
+        from xianqi.combat.fighter import Fighter, State
+        rig = _DummyRig("sword")
+        rig.forward = lambda: (0.0, 0.0, 1.0)
+        f = Fighter(rig, Kind.SOLDIER)
+        foe = NS(position=(0.0, 0.0, 2.0), state=State.IDLE, velocity=(0.0, 0.0, 0.0))
+        hits = []
+        eng = CombatEngine.__new__(CombatEngine)
+        eng.vfx = NS(slash_residue=lambda *a, **k: None)
+        eng.shake = NS(kick=lambda *a: None)
+        eng._waves, eng.authoritative, eng.state = [], True, NS(finished=False)
+        eng.opponent = lambda _f: foe
+        eng.damage = lambda a, b, amount, **k: hits.append(amount) or True
+        eng._pawn_slice(f, foe, State.ULT_CAST, 0)
+        foe.position = (0.0, 0.0, 6.0)                       # thrown into the path of the wave
+        for _ in range(60):
+            eng._update_waves(1 / 60)
+        self.assertEqual(hits, [data.kit(Kind.SOLDIER).ult])
+
+        can = Fighter(_DummyRig("cannon"), Kind.CANNON)
+        can.state = State.SPECIAL
+        self.assertEqual(len(can.windows()), 3)
 
 
 class _DummyAssets:
@@ -580,6 +604,7 @@ class TestCannonUlt(unittest.TestCase):
             def explosion(self, *a, **kw): pass
 
         state = BattleState.create(Kind.CANNON, Kind.SOLDIER, seed=1)
+        state.fighters[Side.BLACK].hp = 250.0            # tough enough to live through the blast
         state.ults[Side.RED].add(100.0)
         cannon = Fighter(_DummyRig("cannon"), Kind.CANNON, position=(-4.0, 0.0, 0.0))
         foe = Fighter(_DummyRig("polearm"), Kind.SOLDIER, position=(3.0, 0.0, 0.0))
@@ -612,7 +637,7 @@ class TestCannonUlt(unittest.TestCase):
         bombs = [e for e in eng.entities if e.kind == "bomb"]
         self.assertEqual(len(bombs), 1)
 
-        # Bomb delay is 1.2s: still falling before 1.2s, detonates at 1.2s with 80 dmg + burn + ground Zone
+        # Bomb delay is 1.2s: still falling before 1.2s, detonates at 1.2s with the kit's ult dmg + burn + ground Zone
         self.assertAlmostEqual(E.BOMB_DELAY, 1.2)
         hp_before = state.fighters[Side.BLACK].hp
         for _ in range(70):
@@ -626,7 +651,7 @@ class TestCannonUlt(unittest.TestCase):
             foe.update(1 / 60, Intent(), cannon)
             eng.update(1 / 60)
         hp_after_blast = state.fighters[Side.BLACK].hp
-        self.assertLessEqual(hp_after_blast, hp_before - E.BOMB_DMG)
+        self.assertLessEqual(hp_after_blast, hp_before - data.kit(Kind.CANNON).ult)
         self.assertGreater(foe.burn_t, 3.0)
         zones = [e for e in eng.entities if e.kind == "zone"]
         self.assertEqual(len(zones), 1)
@@ -810,7 +835,7 @@ class TestTerrainConformingEffects(unittest.TestCase):
         eng.spawn(E.Bomb(int(Side.RED), [3.0, 0.0]))
         for _ in range(int((E.BOMB_DELAY + 0.1) * 60)):
             eng.update(1 / 60)
-        self.assertLessEqual(state.fighters[Side.BLACK].hp, hp0 - E.BOMB_DMG)
+        self.assertLessEqual(state.fighters[Side.BLACK].hp, hp0 - data.kit(Kind.CANNON).ult)
         self.assertEqual(len(vfx.nukes), 1)
         self.assertAlmostEqual(vfx.nukes[0][0][1], 3.2, places=3)
 

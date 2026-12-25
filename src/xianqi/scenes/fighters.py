@@ -767,10 +767,13 @@ class FightersScene(BackdropScene):
         # 3. Stats Card BELOW Character Animation (clean 2x2 grid)
         draw_aero_panel(stats_rect, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
         s_pad = 16.0 * sc
-        dmg_txt = "12-48" if kind is Kind.ELEPHANT else f"{int(dkit.damage)}"
-        dmg_frac = (48.0 if kind is Kind.ELEPHANT else float(dkit.damage)) / 50.0
+        swings = [*dkit.hits[:2], *(h * (4 if dkit.kit in data.SPEAR_KITS else 1) for h in dkit.hits[2:])]   # 4 stabs
+        if kind is Kind.ELEPHANT:
+            swings.append(data.BOW_CHARGED_DMG)
+        lo, hi = int(min(swings)), int(max(swings))
+        dmg_txt, dmg_frac = (f"{lo}" if lo == hi else f"{lo}-{hi}"), hi / data.BOW_CHARGED_DMG
         bars = [
-            ("HEALTH", f"{st.max_hp}", st.max_hp / 400.0, config.RED_ACCENT),
+            ("HEALTH", f"{st.max_hp}", st.max_hp / 250.0, config.RED_ACCENT),
             ("ATTACK", dmg_txt, dmg_frac, config.GOLD),
             ("SPEED", f"{dkit.move:g}x", dkit.move / 2.0, config.CYAN_ACCENT),
             ("DASH", f"{dkit.dash:g}x", dkit.dash / 2.0, (90, 225, 175, 255)),

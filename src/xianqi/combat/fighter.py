@@ -111,6 +111,7 @@ CSWORD_WINDOWS = {"Anim_Combo_1": ((6, 13),), "Anim_Combo_2": ((6, 13),), "Anim_
                   "Anim_Air_Swing": ((5, 11),), "Anim_Special_Spin": ((36, 42),)}
 SPIN_FRAMES = (8, 34)          # Dragon special: the body turns a full circle in these frames
 POLE_THRUST = ((11, 19),)
+CANNON_BURST = ((10, 12), (20, 22), (30, 32))      # Cannon special: three shells (34)
 # One-handed sword family (Soldier, 22): faster, whole-body swings. Mirrors tools/blender/xq_motion.py.
 SWORD_WINDOWS = {
     "Anim_Combo_1": ((5, 10),), "Anim_Combo_2": ((5, 10),), "Anim_Combo_3": ((8, 14),),
@@ -332,7 +333,7 @@ class Fighter:
             return False
         w = self.windows()
         if self.kit.kit == "cannon" and self.state in (State.ATTACK, State.AIR_ATTACK, State.SPECIAL):
-            return self.frame > 13                     # the shot is out
+            return self.frame > (CANNON_BURST[-1][1] if self.state == State.SPECIAL else 13)   # the shots are out
         if not w:
             return self.state_time > 0.25
         return self.frame > w[-1][1]
@@ -380,6 +381,8 @@ class Fighter:
 
     def windows(self) -> tuple:
         clip = self.rig.clip
+        if self.state == State.SPECIAL and self.kit.kit == "cannon":
+            return CANNON_BURST
         if self.family == "sword":
             return SWORD_WINDOWS.get(clip, ())
         if self.family == "csword":
@@ -444,7 +447,7 @@ class Fighter:
         return self.state in (State.ATTACK, State.AIR_ATTACK)
 
     def is_finisher(self) -> bool:
-        return self.state == State.ATTACK and self.combo_step == len(self.kit.combo) - 1
+        return self.state == State.ATTACK and self.combo_step == len(self.kit.hits) - 1
 
     def hit_scale(self) -> float:
         if self.state == State.SPECIAL:
@@ -453,13 +456,9 @@ class Fighter:
 
     def hit_damage(self) -> float:
         k = self.kit
-        base = k.damage
         if self.state == State.ATTACK:
-            mult = k.combo
-            return base * mult[max(0, min(self.combo_step, len(mult) - 1))]
-        if self.state == State.SPECIAL:
-            return base * 1.3
-        return base
+            return k.hits[max(0, min(self.combo_step, len(k.hits) - 1))]
+        return k.special if self.state == State.SPECIAL else k.hits[0]
 
     # -- state control ---------------------------------------------------------------------
     def enter(self, st: State, restart: bool = True) -> None:
@@ -516,9 +515,9 @@ class Fighter:
         if st == State.AIM and self.ult_left > 0.0 and self.kit.kit == "crossbow":
             speed = 1.4                                # snappy draw-in during quick-charge Ult
         elif st == State.SHOOT and self.kit.kit == "crossbow" and not self.aimed_shot:
-            speed = 1.25                               # crisp hip-fire release on quick click
-        if self.kit.kit == "queen" and st in (State.ATTACK, State.AIR_ATTACK):
-            speed = data.DRAGON_SWING_SPEED            # heavy, deliberate whip-swings (22)
+            speed = self.kit.atk_speed
+        if st in (State.ATTACK, State.AIR_ATTACK):
+            speed = self.kit.atk_speed
         if st == State.SPECIAL and self.kit.kit == "guandao":
             fw = self.rig.forward()                    # Chariot special: lunge into the slam (23)
             self.velocity = (fw[0] * data.CHARIOT_LUNGE, self.velocity[1], fw[2] * data.CHARIOT_LUNGE)
@@ -526,11 +525,8 @@ class Fighter:
             # Dragon special: a small hop into the slanted spin (23)
             self.velocity = (self.velocity[0] * 0.3, data.DRAGON_SPECIAL_JUMP, self.velocity[2] * 0.3)
             self.position = (self.position[0], max(self.position[1], self.ground + 0.02), self.position[2])
-        if self.kit.kit == "pawn":
-            if st in (State.ATTACK, State.AIR_ATTACK):
-                speed = data.PAWN_SWING_SPEED.get(self.piece, 0.75)
-            elif st in (State.SPECIAL, State.ULT_CAST):
-                speed = data.PAWN_SKILL_SPEED.get(self.piece, 1.0)
+        if self.kit.kit == "pawn" and st in (State.SPECIAL, State.ULT_CAST):
+            speed = data.PAWN_SKILL_SPEED.get(self.piece, 1.0)
         if st in (State.ATTACK, State.SPECIAL) and self.family in TILT_FAMILIES and not self.airborne \
                 and not (st == State.ATTACK and self.move_in):     # (29) walking: WASD keeps the legs
             fw = self.rig.forward()                 # step into the swing (22)
@@ -729,7 +725,8 @@ class Fighter:
         for i, (a, b) in enumerate(self.windows()):
             if a <= f <= b + 6.0 and i not in self.windows_seen:
                 self.windows_seen.add(i)
-                self.hit_targets.clear()
+                if i:                                  # enter() cleared the first; again here = one swing hits twice
+                    self.hit_targets.clear()
                 self.events.append(("active", self.state, i))
 
     def _think(self, dt: float, it: Intent) -> None:
@@ -993,7 +990,7 @@ class Fighter:
         self.enter(State.SHOOT, restart=True)
 
     def _start_basic(self) -> None:
-        n = len(self.kit.combo)
+        n = len(self.kit.hits)
         self.combo_step = (self.combo_step + 1) % n if (self.combo_timer > 0.0 or self.state == State.ATTACK) else 0
         self.combo_timer = 0.0
         self.enter(State.ATTACK)

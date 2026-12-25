@@ -1057,7 +1057,7 @@ class DuelNetcodeTests(unittest.TestCase):
                                   "sp": False, "c": True})
         self.assertEqual(len(csim.vfx.projectiles), 1)
         # Local predicted shell is NOT duplicated when host's matching shell event arrives.
-        csim.engine._predicted_shell_at = csim.engine._clock
+        csim.engine._predicted_shells = [csim.engine._clock]
         csim.engine.on_net_event({"e": "shell", "o": 1, "p": [2.0, 1.2, 0.0], "d": [-1.0, 0.0, 0.0],
                                   "sp": False, "c": True})
         self.assertEqual(len(csim.vfx.projectiles), 1)

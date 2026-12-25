@@ -19,7 +19,7 @@ from ..battle.state import BattleState
 from ..game.pieces import Kind, Side
 from ..render.combat_vfx import Particle, VFXSystem
 from . import entities as E
-from .fighter import ATTACK_STATES, CHARGE_MAX, Fighter, State
+from .fighter import ATTACK_STATES, CANNON_BURST, CHARGE_MAX, Fighter, State
 from .mathx import add, length, mul, norm, rand_unit, sub, xform_point
 from .obb import contact_point, obb_intersect, obb_sphere
 
@@ -130,7 +130,7 @@ class CombatEngine:
         self.listener: Fighter | None = None           # (30) the local fighter: sounds are heard from here
         self._snd: dict[int, list] = {}                # per fighter: [airborne, state, stride, vy]
         self.predicted_hit_at = -9.0                    # (30) guest: last locally shown melee hit
-        self._predicted_shell_at = -9.0                 # guest: last locally fired predicted shell
+        self._predicted_shells: list[float] = []         # guest: when each locally predicted shell was fired
         self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
         self._blade: dict[int, list] = {}               # Dragon blade: [extend last frame, rising, reeling]
         self._breath_at: dict[int, float] = {}          # Dragon ult: when its flames were last seen burning
@@ -343,18 +343,20 @@ class CombatEngine:
         if f is None:
             return
         # If this is our own local fighter and we already spawned the predicted shell, skip duplicate.
-        if f is self.listener and self._clock - self._predicted_shell_at < 0.45:
-            self._predicted_shell_at = -9.0
-            return
+        if f is self.listener:
+            self._predicted_shells = [t for t in self._predicted_shells if self._clock - t < 0.45]
+            if self._predicted_shells:
+                self._predicted_shells.pop(0)
+                return
         src = (P.finite(p[0], 0, -40, 40), P.finite(p[1], 1, -5, 60), P.finite(p[2], 0, -40, 40))
         aim = norm((P.finite(d[0], 0, -1, 1), P.finite(d[1], 0, -1, 1), P.finite(d[2], 1, -1, 1)))
         special = bool(ev.get("sp"))
         is_cannon = bool(ev.get("c"))
         r_in, r_out = data.SHELL_INNER_R, data.SHELL_OUTER_R
-        d_in, d_out = data.SHELL_INNER_DMG, data.SHELL_OUTER_DMG
+        d_in = f.kit.special if special else f.kit.hits[0]
+        d_out = d_in * data.SHELL_SPLASH
         if special:
             r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
-            d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
         try:
             self.vfx.muzzle(src, aim, backblast=is_cannon, scale=1.35 if special else 1.0)
         except TypeError:
@@ -912,11 +914,23 @@ class CombatEngine:
         if not prev or len(prev) != len(cur):
             return False
         rad = 0.07 * atk.rig.scale * atk.hit_scale()
+        cx, _cy, cz = atk.position
+
+        def on_arc(p0, p1, u):
+            """Between two frames the blade turns about the body: keep its distance from it.
+            A straight line would cut the corner and miss whoever stands mid-swing (34)."""
+            q = add(mul(p0, 1 - u), mul(p1, u))
+            dx, dz = q[0] - cx, q[2] - cz
+            d = math.hypot(dx, dz)
+            want = math.hypot(p0[0] - cx, p0[2] - cz) * (1 - u) + math.hypot(p1[0] - cx, p1[2] - cz) * u
+            if d < 0.35 * want or d < 1e-3:                       # nearly opposite sides: no clear arc
+                return q
+            return (cx + dx * want / d, q[1], cz + dz * want / d)
+
         for (b0, t0), (b1, t1) in zip(prev, cur):
             for i in range(1, 6):
                 u = i / 6
-                b = add(mul(b0, 1 - u), mul(b1, u))
-                t = add(mul(t0, 1 - u), mul(t1, u))
+                b, t = on_arc(b0, b1, u), on_arc(t0, t1, u)
                 seg = sub(t, b)
                 L2 = seg[0] ** 2 + seg[1] ** 2 + seg[2] ** 2
                 for c, r in spheres:
@@ -956,7 +970,7 @@ class CombatEngine:
         if math.hypot(*rel) < 1.5 and -1.2 < opp.position[1] - f.position[1] < 2.2:
             f.hit_targets.add(id(opp))
             d = f.plunge_dir
-            self.damage(f, opp, data.RIPTIDE_DMG, knock=(d[0] * 9.0, 6.0, d[2] * 9.0), shake=0.1)
+            self.damage(f, opp, f.kit.special, knock=(d[0] * 9.0, 6.0, d[2] * 9.0), shake=0.1)
 
     def _floor_damage(self, dt: float) -> None:
         """Burning ground, molten lava pits, and body burns. Overlapping sources don't stack (strongest wins)."""
@@ -1136,7 +1150,7 @@ class CombatEngine:
         base = (f.position[0], 0.0, f.position[2])
         rgb, sharp, glow = self._residue_style(f)
         if ult:
-            reach, half, mult, life = data.PAWN_ULT_REACH, data.PAWN_ULT_HALF, data.PAWN_ULT_MULT, data.RESIDUE_ULT
+            reach, half, life = data.PAWN_ULT_REACH, data.PAWN_ULT_HALF, data.RESIDUE_ULT
             a0, a1, h0, h1 = -half, half, 1.15, 1.0
             self.vfx.slash_residue(base, fwd, a0, a1, max(0.9, reach * sharp), reach, h0 + f.position[1],
                                    h1 + f.position[1], life, rgb, smoke=12 if sharp else 36, glow=glow)
@@ -1147,23 +1161,25 @@ class CombatEngine:
             self._waves.append([f, (base[0], f.position[1], base[2]), fwd, reach, reach + data.PAWN_WAVE_RANGE,
                                 False, reach])
         else:
-            reach, half, mult, life = (data.PAWN_SLICE_REACH, data.PAWN_SLICE_HALF, data.PAWN_SPECIAL_MULT,
-                                       data.RESIDUE_SPECIAL)
+            reach, half, life = data.PAWN_SLICE_REACH, data.PAWN_SLICE_HALF, data.RESIDUE_SPECIAL
             a0, a1, h0, h1 = self._SPIRAL[min(idx, 2)]
             self.vfx.slash_residue(base, fwd, a0, a1, max(0.7, reach * sharp), reach, h0 + f.position[1],
                                    h1 + f.position[1], life, rgb, smoke=6 if sharp else 16, glow=glow)
             self.shake.kick(0.07)
         if opp.state != State.DEATH and self._in_slice(f, opp, reach, half):
             a = self.away(f.position, opp.position)
-            if ult and f.piece == Kind.SOLDIER:
+            soldier_ult = ult and f.piece == Kind.SOLDIER
+            dmg = f.kit.ult if soldier_ult else f.kit.special      # the Dragon's special is this same slice
+            if soldier_ult:
                 # Soldier ult: ForceField delivers the post-cleave outward blast instead of the slice knockback.
-                self.damage(f, opp, f.kit.damage * mult, shake=0.12)
+                if self.damage(f, opp, dmg, shake=0.12):
+                    self._waves[-1][5] = True          # one ult hits once: its wave spares whoever the slice cut
             elif ult or idx >= 2:               # the last spiral slash and non-Soldier ults throw the target back
                 push = 7.0 if ult else 5.0
-                self.damage(f, opp, f.kit.damage * mult, knock=(a[0] * push, 3.5 if ult else 1.5, a[2] * push),
+                self.damage(f, opp, dmg, knock=(a[0] * push, 3.5 if ult else 1.5, a[2] * push),
                             shake=0.12 if ult else 0.08)
             else:                               # first two slashes keep the target inside the zone
-                if self.damage(f, opp, f.kit.damage * mult, shake=0.06):
+                if self.damage(f, opp, dmg, shake=0.06):
                     opp.velocity = add(opp.velocity, mul(a, 0.8))
 
     def _update_waves(self, dt: float) -> None:
@@ -1188,7 +1204,8 @@ class CombatEngine:
                         and -1.2 < opp.position[1] - base[1] < 2.2):
                     hit = True
                     a = self.away(base, opp.position)
-                    self.damage(f, opp, f.kit.damage * data.PAWN_WAVE_MULT, knock=(a[0] * 4.0, 1.5, a[2] * 4.0),
+                    dmg = f.kit.ult if f.piece == Kind.SOLDIER else f.kit.special
+                    self.damage(f, opp, dmg, knock=(a[0] * 4.0, 1.5, a[2] * 4.0),
                                 shake=0.07)
             if r < r_end:
                 alive.append([f, base, fwd, r, r_end, hit, smoke_at])
@@ -1245,8 +1262,7 @@ class CombatEngine:
             w = sub(c, s0)
             t = max(0.0, min(1.0, (w[0] * seg[0] + w[1] * seg[1] + w[2] * seg[2]) / L2))
             if math.dist(c, add(s0, mul(seg, t))) < r + 0.25:
-                dmg = f.kit.damage * data.FLURRY_COMBO_MULT
-                self.damage(f, opp, dmg, point=add(s0, mul(seg, t)), shake=0.03)
+                self.damage(f, opp, f.hit_damage(), point=add(s0, mul(seg, t)), shake=0.03)
                 return
 
     def _launch_chariot(self, f: Fighter, owner: int) -> None:
@@ -1290,7 +1306,7 @@ class CombatEngine:
         self.shake.kick(0.16)
         if opp.state != State.DEATH and self._in_slice(f, opp, reach, half):
             a = self.away(f.position, opp.position)
-            self.damage(f, opp, f.kit.damage * data.GENERAL_SPECIAL_MULT, knock=(a[0] * 7.0, 3.5, a[2] * 7.0),
+            self.damage(f, opp, f.kit.special, knock=(a[0] * 7.0, 3.5, a[2] * 7.0),
                         burn=(8.0, 3.0), shake=0.12)
 
     def _bolts(self, f: Fighter, owner: int) -> None:
@@ -1302,12 +1318,12 @@ class CombatEngine:
         src = add(src, mul(f.rig.forward(), 0.25))
         aim = norm(sub(self.aim_target(f, src), src))
         ult = 1 if f.ult_left > 0.0 else 0
-        mult = data.BOW_ULT_MULT if ult else 1.0
+        base = f.kit.hits[0]                                       # an arrow without charge
 
         if not f.aimed_shot and f.combo_step == 2:
             # 3-hit bow combo finisher: 3 arrows in a tight small triangle (top, bottom-left, bottom-right)
             # No camera shake on normal combo attacks!
-            dmg = 11.0 * mult
+            dmg = base / 3.0                                       # the three arrows share one shot's damage
             ref = (0.0, 1.0, 0.0) if abs(aim[1]) < 0.92 else (1.0, 0.0, 0.0)
             right_b = norm((aim[1] * ref[2] - aim[2] * ref[1],
                             aim[2] * ref[0] - aim[0] * ref[2],
@@ -1328,12 +1344,12 @@ class CombatEngine:
             if hasattr(self.vfx, "bow_release"):
                 self.vfx.bow_release(src, aim, side=owner, ult=bool(ult), spread=True)
         elif not f.aimed_shot:
-            dmg = (14.0 if f.combo_step == 1 else 12.0) * mult
+            dmg = base
             self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
             if hasattr(self.vfx, "bow_release"):
                 self.vfx.bow_release(src, aim, side=owner, ult=bool(ult), spread=False)
         else:
-            dmg = (12.0 + 36.0 * f.shot_charge) * mult
+            dmg = base + (data.BOW_CHARGED_DMG - base) * f.shot_charge
             self.spawn(E.Bolt(owner, [src[0], src[1], src[2], aim[0], aim[1], aim[2], dmg, ult]))
             if hasattr(self.vfx, "bow_burst") and f.shot_charge >= 0.25:
                 self.vfx.bow_burst(src, aim, charge=f.shot_charge, side=owner, ult=bool(ult))
@@ -1363,7 +1379,7 @@ class CombatEngine:
                     t = max(0.0, min(1.0, (w[0] * seg[0] + w[1] * seg[1] + w[2] * seg[2]) / L2))
                     if math.dist(c, add(s0, mul(seg, t))) < r + data.PHANTOM_DASH_REACH:
                         f.hit_targets.add("phantom")
-                        self.damage(f, opp, f.kit.damage, point=c, shake=0.06)
+                        self.damage(f, opp, f.kit.ult, point=c, shake=0.06)
                         self._phantom_slash(f, (c[0], c[2]), c[1], norm((seg[0], 0.0, seg[2])), big=True)
                         break
             return
@@ -1532,7 +1548,7 @@ class CombatEngine:
         key = (id(f), "breath")
         t = self._timers.get(key, 0.0) - dt
         if t <= 0.0:
-            t = data.DRAGON_BREATH_TICK
+            t += data.DRAGON_BREATH_TICK                     # carry the remainder: an exact rate
             opp = self.opponent(f)
             if opp.state != State.DEATH:
                 c = add(opp.position, (0.0, 1.0 * opp.rig.scale, 0.0))
@@ -1540,7 +1556,8 @@ class CombatEngine:
                 dist = length(rel)
                 if dist < rng + 0.4 and (dist < 0.6 or (rel[0] * d[0] + rel[1] * d[1] + rel[2] * d[2]) / dist
                                           > math.cos(math.radians(data.DRAGON_BREATH_HALF + 6.0))):
-                    self.damage(f, opp, data.DRAGON_BREATH_DMG, burn=(6.0, 1.5), shake=0.01)
+                    burn = data.DRAGON_BREATH_BURN
+                    self.damage(f, opp, (f.kit.ult - burn) * data.DRAGON_BREATH_TICK, burn=(burn, 1.5), shake=0.01)
         self._timers[key] = t
 
     def _chariot_mist(self, f: Fighter, dt: float) -> None:
@@ -1624,10 +1641,10 @@ class CombatEngine:
         src = xform_point(part.matrix, part.meta["muzzle"])
         aim = norm(sub(self.aim_target(f, src), src))
         r_in, r_out = data.SHELL_INNER_R, data.SHELL_OUTER_R
-        d_in, d_out = data.SHELL_INNER_DMG, data.SHELL_OUTER_DMG
+        d_in = f.kit.special if special else f.kit.hits[0]
+        d_out = d_in * data.SHELL_SPLASH
         if special:
             r_in, r_out = r_in * data.SHELL_SPECIAL_RADIUS, r_out * data.SHELL_SPECIAL_RADIUS
-            d_in, d_out = d_in * data.SPECIAL_DAMAGE_SCALE, d_out * data.SPECIAL_DAMAGE_SCALE
         try:
             self.vfx.muzzle(src, aim, backblast=True, scale=1.35 if special else 1.0)
         except TypeError:
@@ -1646,7 +1663,7 @@ class CombatEngine:
                 "c": True,
             })
         else:
-            self._predicted_shell_at = self._clock
+            self._predicted_shells.append(self._clock)
 
     def _projectiles(self) -> None:
         for proj in list(self.vfx.projectiles):
@@ -1685,6 +1702,8 @@ class CombatEngine:
             dmg = d_in if d <= r_in else (d_out if d <= r_out else 0.0)
             if dmg <= 0.0:
                 continue
+            if id(f) == proj.owner and proj.big > 1.05:
+                dmg /= len(CANNON_BURST)                       # own splash: the three shells count as one
             push = norm((f.position[0] - proj.pos[0], 0.0, f.position[2] - proj.pos[2]))
             self.damage(owner if id(f) != proj.owner else None, f, dmg,
                         knock=add(mul(push, 3.0), (0.0, 2.0, 0.0)))

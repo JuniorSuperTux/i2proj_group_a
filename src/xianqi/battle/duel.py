@@ -502,8 +502,8 @@ def gate(state: BattleState, side: Side, f: Fighter, it: Intent) -> tuple[Intent
             # Free, or late in a combo swing (queues the next step, 19.4).
             it.light = (f.free() or f.can_buffer() or f.dash_cancel()) and basic.try_trigger()
             f.buf_light = 0.0 if it.light else (INPUT_BUFFER if pressed else f.buf_light)
-            if it.light and f.piece in data.BASIC_CD_OVERRIDE:
-                basic.remaining = min(basic.remaining, data.BASIC_CD_OVERRIDE[f.piece])   # Advisor: snappier (22)
+            if it.light:
+                basic.remaining = min(basic.remaining, data.COOLDOWN_BASIC / f.kit.atk_speed)
             if it.light and f.blades_left > 0 and f.ult_left > 0.0:
                 basic.remaining = min(basic.remaining, 0.22)        # Advisor blades: quick throws (23)
         acc["BASIC"] = it.light
