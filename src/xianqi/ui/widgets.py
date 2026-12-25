@@ -458,6 +458,9 @@ def draw_aero_panel(
         sh.set_float("u_botAlpha", float(bot_a))
         sh.set_float("u_topLineAlpha", float(top_a))
         sh.set_int("u_compact", 1 if is_compact else 0)
+        # Preserve exact straight alpha when drawing into offscreen ui_rt (prevents A^2 dimming)
+        _C.rlSetBlendFactorsSeparate(0x0302, 0x0303, 1, 0x0303, 0x8006, 0x8006)
+        rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
         rl.begin_shader_mode(sh.shader)
         rl.draw_texture_pro(
             white_texture(),
@@ -468,6 +471,7 @@ def draw_aero_panel(
             rl.WHITE,
         )
         rl.end_shader_mode()
+        rl.end_blend_mode()
     else:
         # Fallback when shader is unavailable (e.g., before boot finishes or headless tests)
         rl.draw_rectangle_rounded(rect, roundness, 10, rl.Color(base[0], base[1], base[2], base_a))

@@ -45,7 +45,7 @@ class Scene:
 
 class SceneManager:
     FADE = 0.28
-    UI_FADE = 0.16
+    UI_FADE = 0.22
     MIST_IN = 1.15
     MIST_OUT = 1.25
 

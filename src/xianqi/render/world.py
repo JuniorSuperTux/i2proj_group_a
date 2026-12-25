@@ -24,16 +24,17 @@ def v3(x, y, z):
 class OrbitCamera:
     def __init__(self, target=(layout.CENTER_X, -1.0, layout.CENTER_Z), yaw=0.0, pitch=1.05, dist=17.5, fovy=42.0) -> None:
         self.target = list(target)
+        self.goal_target = list(target)
         self.yaw = self.goal_yaw = yaw
         self.pitch = self.goal_pitch = pitch
         self.dist = self.goal_dist = dist
-        self.fovy = fovy
+        self.fovy = self.goal_fovy = float(fovy)
         self.shake = 0.0
         self._t = 0.0
         self.cam = rl.Camera3D(v3(0, 10, 10), v3(*target), v3(0, 1, 0), fovy, rl.CAMERA_PERSPECTIVE)
         self.update(0.0)
 
-    def set_goal(self, yaw=None, pitch=None, dist=None) -> None:
+    def set_goal(self, yaw=None, pitch=None, dist=None, target=None, fovy=None) -> None:
         if yaw is not None:
             # Choose the shortest way round.
             d = (yaw - self.yaw + math.pi) % (2 * math.pi) - math.pi
@@ -41,7 +42,29 @@ class OrbitCamera:
         if pitch is not None:
             self.goal_pitch = min(1.45, max(0.35, pitch))
         if dist is not None:
-            self.goal_dist = min(26.0, max(8.0, dist))
+            self.goal_dist = min(26.0, max(6.0, dist))
+        if target is not None:
+            self.goal_target = [float(target[0]), float(target[1]), float(target[2])]
+        if fovy is not None:
+            self.goal_fovy = float(fovy)
+
+    def inherit_from(self, src_cam) -> None:
+        """Snap smoothly to an exact Camera3D pose so scene handoffs have zero camera jump."""
+        tx, ty, tz = float(src_cam.target.x), float(src_cam.target.y), float(src_cam.target.z)
+        dx = float(src_cam.position.x) - tx
+        dy = float(src_cam.position.y) - ty
+        dz = float(src_cam.position.z) - tz
+        dist = max(1.0, math.sqrt(dx * dx + dy * dy + dz * dz))
+        pitch = math.asin(max(-0.985, min(0.985, dy / dist)))
+        yaw = math.atan2(dx, dz)
+        self.target = [tx, ty, tz]
+        self.goal_target = [tx, ty, tz]
+        self.yaw = self.goal_yaw = yaw
+        self.pitch = self.goal_pitch = pitch
+        self.dist = self.goal_dist = dist
+        self.fovy = self.goal_fovy = float(src_cam.fovy)
+        self.shake = 0.0
+        self.update(0.0)
 
     def orbit(self, dyaw: float, dpitch: float) -> None:
         self.goal_yaw += dyaw
@@ -55,9 +78,12 @@ class OrbitCamera:
 
     def update(self, dt: float) -> None:
         self._t += dt
-        self.yaw = damp(self.yaw, self.goal_yaw, 7.0, dt)
-        self.pitch = damp(self.pitch, self.goal_pitch, 7.0, dt)
-        self.dist = damp(self.dist, self.goal_dist, 6.0, dt)
+        self.yaw = damp(self.yaw, self.goal_yaw, 4.2, dt)
+        self.pitch = damp(self.pitch, self.goal_pitch, 4.2, dt)
+        self.dist = damp(self.dist, self.goal_dist, 3.6, dt)
+        self.fovy = damp(self.fovy, self.goal_fovy, 3.6, dt)
+        for i in range(3):
+            self.target[i] = damp(self.target[i], self.goal_target[i], 3.6, dt)
         self.shake = damp(self.shake, 0.0, 6.0, dt)
         cp = math.cos(self.pitch)
         tx, ty, tz = self.target
@@ -201,8 +227,11 @@ def shadow_pass(assets: RenderAssets, layers: Iterable[Layer]) -> None:
 
 
 def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: Iterable[Layer],
-                 water_fade=None, extra_transparent: Callable[[], None] | None = None) -> None:
-    """Void -> opaque -> water -> transparent overlays (call shadow_pass first)."""
+                 water_fade=None, extra_transparent: Callable[[], None] | None = None,
+                 bg_dim: float = 0.0) -> None:
+    """Void -> opaque -> water -> transparent overlays (call shadow_pass first).
+    When `bg_dim > 0`, dims only the void/water background before drawing `layers` so
+    foreground board & pieces remain crisp and bright."""
     layers = list(layers)
     light = assets.light
 
@@ -220,6 +249,32 @@ def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: It
         prog.set_float("u_time", t)
     assets.droplet.set_vec("u_viewPos", view_pos)
     assets.droplet.set_vec("u_spotlightPos", light.pos)
+
+    any_fading = any(getattr(l, "alpha", 1.0) < 0.995 for l in layers)
+    if bg_dim > 0.005 or any_fading:
+        if water_fade is None or water_fade[1] > 0.005:
+            rl.begin_mode_3d(camera.cam)
+            light.bind()
+            # Keep depth writes ON for water so submerged undersides of floating plateaus stay
+            # properly occluded beneath the waves while above-water wood draws cleanly on top.
+            draw_water(assets, t, fade=water_fade)
+            rl.end_mode_3d()
+        if bg_dim > 0.005:
+            rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(),
+                              rl.Color(3, 3, 5, int(255 * min(1.0, bg_dim))))
+        rl.begin_mode_3d(camera.cam)
+        assets.capture_camera(view_pos)
+        light.bind()
+        for l in layers:
+            l.draw_opaque(assets)
+        rl.rl_disable_depth_mask()
+        for l in layers:
+            l.draw_transparent(assets)
+        if extra_transparent:
+            extra_transparent()
+        rl.rl_enable_depth_mask()
+        rl.end_mode_3d()
+        return
 
     rl.begin_mode_3d(camera.cam)
     assets.capture_camera(view_pos)

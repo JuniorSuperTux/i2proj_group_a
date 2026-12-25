@@ -859,21 +859,45 @@ class App:
             from ..scenes.backdrop import BackdropScene
 
             is_menu_trans = isinstance(self.scenes.current, BackdropScene) and isinstance(scene, BackdropScene)
-            # The main menu has its own world (the board), so only fade the UI between the others
+            # Leaving the main menu uses the punch-zoom iris shatter; returning from another menu
+            # uses a smooth UI-only handoff + buttery 426415d9 pull-out (no fade to black).
             from ..scenes.main_menu import MainMenuScene
-            if isinstance(self.scenes.current, MainMenuScene) or isinstance(scene, MainMenuScene):
+            if isinstance(self.scenes.current, MainMenuScene):
                 is_menu_trans = False
             if is_menu_trans and transition == "fade":
                 self.scenes.switch(scene, instant=False, ui_only=True)
                 return
             instant = False
-        if transition == "shatter":            # main menu only: its last frame breaks into shards
+        if transition == "shatter":            # main menu only: bright board-only iris shatter over dimmed live sea
+            from ..render import layout
             from ..scenes.backdrop import BackdropScene
 
-            side = self.scenes.current.shatter_side
-            self.get_shatter().capture(self.scenes.current, side)
-            BackdropScene.shared_dim = getattr(scene, "dim", 0.0)
+            cur = self.scenes.current
+            side = cur.shatter_side
+            accent = getattr(cur, "shatter_accent", (255, 176, 84))
+            target_dim = float(getattr(scene, "dim", BackdropScene.shared_dim))
+            BackdropScene.shared_dim = target_dim
+            # Keep wood shards bright (dim=0.0) matching the bright un-dimmed board on the menu
+            self.get_shatter().capture(cur, side, accent=accent, dim=0.0)
+            # Retain the exact sea camera pose & continue zooming forward smoothly into the submenu
+            if hasattr(cur, "cam") and hasattr(cur.cam, "cam"):
+                BackdropScene.inherit_camera(cur.cam.cam)
+            self.menu_world.emerge(0.18)
+            self.menu_world.blast((layout.CENTER_X, layout.CENTER_Z), strength=6.6)
             self.scenes.switch(scene, instant=True)
+            return
+        if transition == "ui_in":              # e.g. LICENSES: live backdrop stays up, dialogue fades smoothly in
+            from ..scenes.backdrop import BackdropScene
+
+            cur = self.scenes.current
+            if hasattr(cur, "cam") and hasattr(cur.cam, "cam"):
+                BackdropScene.inherit_camera(cur.cam.cam, zoom_forward=False)
+            self.menu_world.emerge(0.18)
+            self.scenes.switch(scene, instant=True)
+            self.scenes._fade = 1.0
+            self.scenes._dir = -1
+            self.scenes._ui_only = True
+            self.scenes._transition = "fade"
             return
         self.scenes.switch(scene, instant, transition=transition, mist_env=mist_env)
 
@@ -896,6 +920,7 @@ class App:
             if self._ui_rt is not None:
                 rl.unload_render_texture(self._ui_rt)
             self._ui_rt = rl.load_render_texture(w, h)
+            rl.set_texture_filter(self._ui_rt.texture, rl.TEXTURE_FILTER_BILINEAR)
             self._ui_size = (w, h)
         return self._ui_rt
 
@@ -1326,20 +1351,48 @@ class App:
                 scene.draw_world()
 
             ui_alpha = self.scenes.ui_alpha
-            if ui_alpha < 0.999:
+            shatter_active = self.shatter is not None and self.shatter.active
+            if shatter_active:
+                self.shatter.update(dt)
+                shatter_active = self.shatter.active
+            ui_scale_in = 1.0
+            ui_slide_y = 0.0
+            if shatter_active:
+                # Submenu UI stays at FULL normal brightness (ui_alpha untouched!) while smoothly
+                # zooming/sliding forward in lockstep with the camera's continued forward glide.
+                p = self.shatter.progress
+                ease = 1.0 - (1.0 - p) ** 3
+                ui_scale_in = 0.85 + 0.15 * ease
+                ui_slide_y = (1.0 - ease) * 18.0
+            if ui_alpha < 0.999 or ui_scale_in < 0.999:
                 ui_rt = self._ui_target()
                 rl.begin_texture_mode(ui_rt)
                 rl.clear_background(rl.Color(0, 0, 0, 0))
+                C.rlSetBlendFactorsSeparate(0x0302, 0x0303, 1, 0x0303, GL_FUNC_ADD, GL_FUNC_ADD)
+                rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
                 scene.draw_ui()
+                rl.end_blend_mode()
                 rl.end_texture_mode()
                 w, h = ui_rt.texture.width, ui_rt.texture.height
-                rl.draw_texture_rec(ui_rt.texture, rl.Rectangle(0, 0, w, -h), rl.Vector2(0, 0),
-                                    rl.Color(255, 255, 255, int(255 * ui_alpha)))
+                dw, dh = float(w) * ui_scale_in, float(h) * ui_scale_in
+                # Composite ui_rt using premultiplied alpha (GL_ONE, GL_ONE_MINUS_SRC_ALPHA) so
+                # translucent aero panels and additive glows match 100% normal direct-draw brightness!
+                a_byte = int(255 * ui_alpha)
+                C.rlSetBlendFactorsSeparate(GL_ONE, 0x0303, GL_ONE, 0x0303, GL_FUNC_ADD, GL_FUNC_ADD)
+                rl.begin_blend_mode(rl.BLEND_CUSTOM_SEPARATE)
+                rl.draw_texture_pro(
+                    ui_rt.texture,
+                    rl.Rectangle(0, 0, float(w), -float(h)),
+                    rl.Rectangle((float(w) - dw) * 0.5, (float(h) - dh) * 0.5 + ui_slide_y, dw, dh),
+                    rl.Vector2(0, 0),
+                    0.0,
+                    rl.Color(a_byte, a_byte, a_byte, a_byte),
+                )
+                rl.end_blend_mode()
             else:
                 scene.draw_ui()
         self.scenes.draw_fade(self.assets, self.time)
         if self.shatter is not None and self.shatter.active:
-            self.shatter.update(dt)
             self.shatter.draw()
         if self.preloader is not None:
             self.preloader.draw_ui(self, dt)

@@ -27,7 +27,7 @@ from .world import v3
 
 GRAVITY = 26.0
 HOVER_LIFT = 0.75
-RISE, SLAM = 0.10, 0.17          # s: top of the wind-up, impact
+RISE, SLAM = 0.14, 0.26          # s: top of the wind-up, impact
 
 
 @dataclass
@@ -164,6 +164,7 @@ class MenuBoard:
         self.puffs: list[list] = []      # pos, vel, size, age, life
         self.hops: list[list] = []       # delay, piece, speed
         self.debris = DebrisSystem(env)
+        self.alpha: float = 1.0          # 1 -> 0 for smooth board & piece fade-out (e.g. LICENSES)
         for i, p in enumerate(pieces):
             p.uv = (rng.random(), rng.random())
             if drop_in:
@@ -285,6 +286,8 @@ class MenuBoard:
 
     # -- layer -------------------------------------------------------------------
     def draw_depth(self, assets) -> None:
+        if self.alpha < 0.12:
+            return
         base = self._float()
         assets.red_plateau.draw(assets.depth_mat, base)
         assets.black_plateau.draw(assets.depth_mat, base)
@@ -293,12 +296,32 @@ class MenuBoard:
         self.debris.draw_depth(assets)
 
     def draw_opaque(self, assets) -> None:
+        if self.alpha <= 0.005:
+            assets.set_sdf_scene(discs=[], emitters=[])
+            return
         emitters = []
-        if getattr(assets, "ray_tracing", False):
-            emitters = [((p.x, 0.10, p.z, p.r), (*p.accent, 1.3 * p.glow)) for p in self._shown() if p.glow > 0.03]
+        if getattr(assets, "ray_tracing", False) and self.alpha > 0.05:
+            emitters = [((p.x, 0.10, p.z, p.r), (*p.accent, 1.3 * p.glow * self.alpha)) for p in self._shown() if p.glow > 0.03]
         assets.set_sdf_scene(discs=[], emitters=emitters)
         base = self._float()
         w = assets.wood
+        fading = self.alpha < 0.995
+        if fading:
+            # Depth-only prepass ensures only the closest visible wood surface blends over the
+            # live water/sky/lava backdrop (zero internal dark overlap or black void bleed).
+            rl.rl_draw_render_batch_active()
+            rl.rl_color_mask(False, False, False, False)
+            assets.red_plateau.draw(assets.depth_mat, base)
+            assets.black_plateau.draw(assets.depth_mat, base)
+            for p in self._shown():
+                assets.piece_mesh.draw(assets.depth_mat, self._piece(p, base))
+            rl.rl_draw_render_batch_active()
+            rl.rl_color_mask(True, True, True, True)
+            rl.rl_disable_depth_mask()
+            rl.begin_blend_mode(rl.BLEND_ALPHA)
+            w.set_float("u_alpha", self.alpha)
+        else:
+            w.set_float("u_alpha", 1.0)
         w.set_float("u_overlayEmissive", 0.30)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvScale", (1.0, 1.0))
@@ -314,13 +337,19 @@ class MenuBoard:
         w.set_float("u_overlayEmissive", 0.55)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         w.set_vec("u_uvOffset", (0.0, 0.0))
+        w.set_float("u_alpha", 1.0)
+        if fading:
+            rl.end_blend_mode()
+            rl.rl_enable_depth_mask()
         self.debris.draw_opaque(assets)
 
     def draw_transparent(self, assets) -> None:
+        if self.alpha <= 0.005:
+            return
         base = self._float()
         rl.begin_blend_mode(rl.BLEND_ALPHA)
         assets.decal.set_vec("u_color", (0.95, 0.80, 0.52))
-        assets.decal.set_float("u_intensity", 0.85)
+        assets.decal.set_float("u_intensity", 0.85 * self.alpha)
         assets.river_quad.draw(assets.decal_mat, rl.matrix_identity())
         rl.end_blend_mode()
 
@@ -330,7 +359,7 @@ class MenuBoard:
             if p.glow > 0.02:
                 mk.set_int("u_style", 2)
                 mk.set_vec("u_color", p.accent)
-                mk.set_float("u_intensity", 0.62 * p.glow)
+                mk.set_float("u_intensity", 0.62 * p.glow * self.alpha)
                 s = p.r * 3.5
                 t = rl.matrix_multiply(rl.matrix_scale(s, 1.0, s), rl.matrix_translate(p.x, 0.014, p.z))
                 assets.quad.draw(assets.marker_mat, rl.matrix_multiply(t, base))
@@ -372,10 +401,20 @@ class MenuCamera:
         self.dive = 0.0
         self.goal = (layout.CENTER_X, 0.5, layout.CENTER_Z)      # top centre of the piece dived into
         self.goal_r = 1.0                                        # its radius
-        self.pull = 0.0                                          # 1 = low over the board, 0 = seated
+        self.pull = 0.0                                          # 1 = submenu camera, 0 = seated
+        self.pull_from: tuple | None = None                      # (eye, look, fovy) inherited on BACK
         self.aspect = 1.78
         self.sway = [0.0, 0.0]
         self.cam = rl.Camera3D(v3(4, 12, 10), v3(4, 0, -4), v3(0, 1, 0), self.FOVY, rl.CAMERA_PERSPECTIVE)
+
+    def start_pull_from(self, src_cam) -> None:
+        """Start the return pull smoothly from the exact submenu camera pose."""
+        self.pull = 1.0
+        self.pull_from = (
+            (float(src_cam.position.x), float(src_cam.position.y), float(src_cam.position.z)),
+            (float(src_cam.target.x), float(src_cam.target.y), float(src_cam.target.z)),
+            float(src_cam.fovy),
+        )
 
     @property
     def position(self):
@@ -383,40 +422,59 @@ class MenuCamera:
         return (p.x, p.y, p.z)
 
     def update(self, dt: float, mx: float = 0.0, my: float = 0.0) -> None:
+        dt = min(dt, 0.05)
         self.t += dt
-        self.shake = damp(self.shake, 0.0, 9.0, dt)
-        self.sway[0] = damp(self.sway[0], mx, 3.0, dt)
-        self.sway[1] = damp(self.sway[1], my, 3.0, dt)
+        self.shake = damp(self.shake, 0.0, 18.0, dt)
+        self.sway[0] = damp(self.sway[0], mx, 2.6, dt)
+        self.sway[1] = damp(self.sway[1], my, 2.6, dt)
         far = max(1.0, 1.50 / max(0.5, self.aspect))
         cx, cz = layout.CENTER_X, layout.CENTER_Z
         look = (cx + 0.12 * self.sway[0], 0.0, cz + 0.35)
         eye = (cx + 0.75 * self.sway[0] + 0.25 * math.sin(self.t * 0.31),
                12.3 * far + 0.35 * self.sway[1], cz + 1.95 + 13.2 * far)
-        up = (0.0, 1.0, 0.0)
-        if self.pull > 0.0:
+        fovy = self.FOVY
+        if self.pull > 0.001:
+            # Pure exponential decay (exact 426415d9 buttery pull-back feel, zero whip or stall)
             k = self.pull
-            eye = tuple(a + (b - a) * k for a, b in zip(eye, (cx, 4.5, cz + 2.5)))
-            look = tuple(a + (b - a) * k for a, b in zip(look, (cx, 0.0, cz)))
+            if self.pull_from is not None:
+                pe, pl, pf = self.pull_from
+                eye = tuple(a + (b - a) * k for a, b in zip(eye, pe))
+                look = tuple(a + (b - a) * k for a, b in zip(look, pl))
+                fovy = fovy + (pf - fovy) * k
+            else:
+                eye = tuple(a + (b - a) * k for a, b in zip(eye, (cx, 4.5, cz + 2.5)))
+                look = tuple(a + (b - a) * k for a, b in zip(look, (cx, 0.0, cz)))
         if self.dive > 0.0:
-            # An even zoom: the distance shrinks by the same share each moment (a straight-line move
-            # saves nearly all of the zoom for the last frames), easing to a stop above the whole piece.
-            s = self.dive * self.dive * (3.0 - 2.0 * self.dive)
+            # Unrushed C2 ease-in forward glide (up=(0,1,0) always, zero stutter). Breaks mid-motion
+            # at dist ~13.1 with velocity matching OrbitCamera's continued forward glide (~13.1 -> ~9.6).
+            d = max(0.0, min(1.0, self.dive))
+            s = d * d * (1.5 - 0.5 * d)
             g = self.goal
             off = [a - b for a, b in zip(eye, g)]
-            far_d = math.sqrt(sum(v * v for v in off))
-            near_d = 1.08 * self.goal_r / math.tan(math.radians(self.FOVY * 0.5))
+            far_d = max(1e-4, math.sqrt(sum(v * v for v in off)))
+            near_d = max(9.8, 2.15 * self.goal_r / math.tan(math.radians(self.FOVY * 0.5)))
             dist = far_d ** (1.0 - s) * near_d ** s
-            ray = [a / far_d * (1.0 - s) + b * s for a, b in zip(off, (0.0, 1.0, 0.004))]
-            ln = math.sqrt(sum(v * v for v in ray))
-            eye = tuple(b + v / ln * dist for b, v in zip(g, ray))
-            keep = (1.0 - s) * dist / far_d                 # the piece slides steadily to mid-screen
-            look = tuple(b + (a - b) * keep for a, b in zip(look, g))
-            up = (0.0, 1.0 - s, -s - 1e-3)
-        sx = math.sin(self.t * 71.0) * self.shake
-        sy = math.sin(self.t * 89.0 + 1.0) * self.shake
+            base_pitch = math.asin(max(-0.98, min(0.98, off[1] / far_d)))
+            base_yaw = math.atan2(off[0], off[2])
+            goal_pitch = 1.08                                # natural steeper angle over the sea
+            goal_yaw = base_yaw * 0.74                       # retains natural side angle toward clicked piece
+            pitch = base_pitch + (goal_pitch - base_pitch) * s
+            yaw = base_yaw + (goal_yaw - base_yaw) * s
+            cp = math.cos(pitch)
+            eye = (g[0] + dist * cp * math.sin(yaw),
+                   g[1] + dist * math.sin(pitch),
+                   g[2] + dist * cp * math.cos(yaw))
+            cu = min(1.0, d / 0.684)
+            c = cu * cu * (3.0 - 2.0 * cu)                   # smoothly centers clicked piece by BREAK_AT
+            look = tuple(a + (b - a) * c for a, b in zip(look, g))
+            fovy = fovy + 5.0 * s                            # smooth forward FOV opening into submenu
+        shake = self.shake * (1.0 - min(1.0, self.dive * 2.5))
+        sx = math.sin(self.t * 48.0) * shake
+        sy = math.sin(self.t * 62.0 + 1.0) * shake
         self.cam.position = v3(eye[0] + sx, eye[1] + sy, eye[2])
-        self.cam.target = v3(look[0] + sx * 0.6, look[1] + sy * 0.6, look[2])
-        self.cam.up = v3(*up)
+        self.cam.target = v3(look[0] + sx * 0.4, look[1] + sy * 0.4, look[2])
+        self.cam.up = v3(0.0, 1.0, 0.0)
+        self.cam.fovy = fovy
 
     def ray_plane(self, mouse, y: float):
         ray = rl.get_screen_to_world_ray(mouse, self.cam)

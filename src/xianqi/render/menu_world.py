@@ -77,6 +77,13 @@ class MenuWorld:
                 kind=rng.choice(kinds), side=rng.choice((Side.RED, Side.BLACK)), uv=(rng.random(), rng.random()),
             ))
         self.repel: tuple | None = None
+        self.birth_scale: float = 1.0
+        self.alpha: float = 1.0
+
+    def emerge(self, start: float = 0.18) -> None:
+        """Smoothly bloom floating discs out of a shattering board or fade transition."""
+        self.birth_scale = max(0.05, min(1.0, start))
+        self.alpha = 1.0
 
     def blast(self, point: tuple[float, float] | None, strength: float = 5.5) -> None:
         """Radial velocity & spin impulse from a clicked UI node's world projection."""
@@ -95,6 +102,10 @@ class MenuWorld:
     def update(self, dt: float) -> None:
         dt = min(dt, 1 / 30)
         self.time += dt
+        if self.birth_scale < 0.999:
+            self.birth_scale += (1.0 - self.birth_scale) * min(1.0, 5.2 * dt)
+            if self.birth_scale > 0.998:
+                self.birth_scale = 1.0
         discs = self.discs
         for d in discs:
             if self.repel is not None:
@@ -162,8 +173,8 @@ class MenuWorld:
 
     def _transform(self, d: Disc):
         # Section 6.3 style anti-gravity float: Y = Y0 + A sin(wt)
-        y = d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase)
-        s = d.r / config.PIECE_RADIUS
+        y = d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase) - (1.0 - self.birth_scale) * 1.4
+        s = (d.r / config.PIECE_RADIUS) * self.birth_scale
         m = rl.matrix_scale(s, s, s)
         m = rl.matrix_multiply(m, rl.matrix_rotate_y(d.yaw))
         tilt = d.tilt * math.sin(self.time * 0.5 + d.phase)
@@ -176,12 +187,17 @@ class MenuWorld:
         return self.discs[:cap]
 
     def draw_depth(self, assets) -> None:
+        if self.alpha < 0.12:
+            return
         for d in self._visible_discs(assets):
             assets.mesh_for(d.kind).draw(assets.depth_mat, self._transform(d))
 
     def draw_opaque(self, assets) -> None:
+        if self.alpha <= 0.005:
+            assets.set_sdf_scene(discs=[])
+            return
         vis = self._visible_discs(assets)
-        if getattr(assets, "ray_tracing", False):
+        if getattr(assets, "ray_tracing", False) and self.alpha > 0.25:
             discs = [
                 (d.x, d.y0 + 0.15 * math.sin(d.omega * self.time + d.phase), d.z, d.r if d.side is Side.RED else -d.r)
                 for d in vis
@@ -190,12 +206,30 @@ class MenuWorld:
             discs = []
         assets.set_sdf_scene(discs=discs)
         w = assets.wood
+        fading = self.alpha < 0.995
+        if fading:
+            # Depth-only prepass so fading discs composite cleanly over the live sea/sky/lava
+            rl.rl_draw_render_batch_active()
+            rl.rl_color_mask(False, False, False, False)
+            for d in vis:
+                assets.mesh_for(d.kind).draw(assets.depth_mat, self._transform(d))
+            rl.rl_draw_render_batch_active()
+            rl.rl_color_mask(True, True, True, True)
+            rl.rl_disable_depth_mask()
+            rl.begin_blend_mode(rl.BLEND_ALPHA)
+            w.set_float("u_alpha", self.alpha)
+        else:
+            w.set_float("u_alpha", 1.0)
         w.set_float("u_overlayEmissive", 0.7)
         w.set_vec("u_emissive", (0.0, 0.0, 0.0))
         for d in vis:
             w.set_vec("u_uvOffset", d.uv)
             assets.draw_piece(d.kind, d.side, self._transform(d))
         w.set_vec("u_uvOffset", (0.0, 0.0))
+        w.set_float("u_alpha", 1.0)
+        if fading:
+            rl.end_blend_mode()
+            rl.rl_enable_depth_mask()
 
     def draw_transparent(self, assets) -> None:
         pass

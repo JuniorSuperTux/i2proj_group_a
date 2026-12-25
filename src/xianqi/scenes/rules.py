@@ -150,12 +150,12 @@ class ArenaOrbitPreview:
             self.rt_size = (rw, rh)
         return self.rt
 
-    def render(self, assets, t: float, w: int, h: int) -> None:
+    def render(self, assets, t: float, w: int, h: int, force_ss: float | None = None) -> None:
         if self.arena_view is None or self.key is None:
             return
         arena, env = self.key
         tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
-        ss = (1.0, 1.25, 1.5, 2.0)[tier]
+        ss = force_ss if force_ss is not None else (1.0, 1.25, 1.5, 2.0)[tier]
         rt = self._ensure_rt(w, h, ss=ss)
         rw, rh = self.rt_size
 
@@ -415,6 +415,26 @@ class RulesScene(BackdropScene):
         self._pre_backdrops: frozenset = frozenset()
         self._pre_lights: frozenset[tuple[str, str]] = frozenset()
         self._preview_envs: list[str] = []
+        self._queued_other_envs: bool = False
+
+    def _arena_preloaded(self, arena: Arena, env: Env) -> bool:
+        slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
+        return (slug, env.value) in getattr(self.app.assets, "_arena_bundles", {})
+
+    def _shatter_active(self) -> bool:
+        sh = getattr(self.app, "shatter", None)
+        return bool(sh is not None and sh.active)
+
+    def _queue_other_envs_if_ready(self) -> None:
+        if self._queued_other_envs or self._shatter_active():
+            return
+        self._queued_other_envs = True
+        cur_slug = "scarred_land" if self.arena_kind is Arena.BATTLE_SCARRED_LAND else self.arena_kind.value
+        self._preview_envs = [ev.value for ev in ENV_LIST if ev is not self.app.env]
+        if hasattr(self.app, "queue_env_preload"):
+            for ev in ENV_LIST:
+                if ev is not self.app.env:
+                    self.app.queue_env_preload(ev, priority_slug=cur_slug, silent=True)
 
     def enter(self) -> None:
         super().enter()
@@ -422,17 +442,12 @@ class RulesScene(BackdropScene):
         self._pre_arenas = frozenset(getattr(assets, "_arena_bundles", {}).keys())
         self._pre_backdrops = frozenset(getattr(assets, "_backdrop_bundles", {}).keys())
         self._pre_lights = frozenset(getattr(assets, "_arena_light_models", {}).keys())
+        self._queued_other_envs = False
         if hasattr(self.app, "start_background_preload") and getattr(self.app, "preloader", None) is None:
             self.app.start_background_preload()
-        # Stream the other two battlefields in the background (prioritizing the currently viewed arena)
-        # so switching SEA / SKY / LAVA in RULES -> ARENAS is instant without stalling the UI.
-        cur_slug = "scarred_land" if self.arena_kind is Arena.BATTLE_SCARRED_LAND else self.arena_kind.value
-        self._preview_envs = [ev.value for ev in ENV_LIST if ev is not self.app.env]
-        if hasattr(self.app, "queue_env_preload"):
-            for ev in ENV_LIST:
-                if ev is not self.app.env:
-                    self.app.queue_env_preload(ev, priority_slug=cur_slug, silent=True)
-        if self.tab == 0:
+        # Never block the shatter transition with synchronous GLB loads or background thread contention!
+        self._queue_other_envs_if_ready()
+        if self.tab == 0 and (not self._shatter_active() or self._arena_preloaded(self.arena_kind, self.arena_env)):
             self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
 
     def exit(self) -> None:
@@ -501,12 +516,22 @@ class RulesScene(BackdropScene):
         return left_panel, board_rect, vp
 
     def prepare_world(self) -> None:
+        shattering = self._shatter_active()
+        if not shattering:
+            self._queue_other_envs_if_ready()
         if self.tab == 0:
             _, _, sc, _, stage = self._layout_metrics()
             _, _, vp = self._compute_arena_rects(stage, sc)
-            self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
-            self.preview.render(self.app.assets, self.app.time, int(vp.width), int(vp.height))
-        elif self.tab == 2:
+            if shattering:
+                # Render the 3D arena preview once at 1.0x if already preloaded, then reuse the cached
+                # RT across the shatter burst instead of running a 2048px shadow+arena pass every frame.
+                if self.preview.rt is None and self._arena_preloaded(self.arena_kind, self.arena_env):
+                    self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+                    self.preview.render(self.app.assets, self.app.time, int(vp.width), int(vp.height), force_ss=1.0)
+            else:
+                self.preview.ensure(self.arena_kind, self.arena_env, self.app.assets, self.app.fonts)
+                self.preview.render(self.app.assets, self.app.time, int(vp.width), int(vp.height))
+        elif self.tab == 2 and not shattering:
             _, _, sc, _, stage = self._layout_metrics()
             gap = 14.0 * sc
             row_h = max(90.0, (stage.height - gap * 2.0) / 3.0)

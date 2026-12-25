@@ -72,9 +72,24 @@ def build_board(env, drop_in: bool = False) -> MenuBoard:
 
 
 class MainMenuScene(BackdropScene):
-    DIVE = (0.22, 0.80)        # s after the click: camera leaves its seat, stops above the piece
-    CRACK = 0.16               # s of cracking once the camera is still, then the view breaks
+    # Option 4 (Punch-Zoom Iris Crack) — unhurried, buttery-smooth continuous forward glide:
+    # Piece slams (0.26s), camera glides steadily inward (0.14 -> 0.90s), wood-only cracks spread
+    # across the bright board (0.26 -> 0.66s) while only the ocean/background dims, and at 0.66s
+    # the board breaks open as the camera & full-brightness submenu UI continue zooming forward.
+    DIVE = (0.14, 0.90)        # s after click: smooth ease-in dive (breaks mid-motion at BREAK_AT)
+    CRACK = (0.26, 0.66)       # s after click: board-only cracks spread while zooming in
+    BREAK_AT = 0.66            # s after click: iris shatter into forward-zooming full-brightness submenu
     QUIT_HOLD = 0.62           # s: QUIT only breaks its own piece, then asks
+    LIC_DUR = 0.48             # s: LICENSES title slide + backdrop dim + board/pieces fade out
+    BOARD_FADE_IN_DUR = 0.34   # s: smooth board alpha fade-in when returning from any submenu
+    TARGET_DIM = {             # match each destination menu's backdrop dim right from the click
+        "start": 0.40,
+        "join": 0.40,
+        "fighters": 0.52,
+        "rules": 0.56,
+        "settings": 0.48,
+        "quit": 0.42,
+    }
 
     def __init__(self, app, intro: bool = False) -> None:
         super().__init__(app)
@@ -117,7 +132,13 @@ class MainMenuScene(BackdropScene):
         self._launching: MenuNode | None = None
         self._launch_t = 0.0
         self._launch_fired = False
+        self._lic_launching = False
+        self._lic_t = 0.0
+        self._lic_fired = False
+        self._board_fade_in = False
+        self._board_fade_t = 0.0
         self.shatter_side = Side.RED
+        self.shatter_accent: tuple = (255, 176, 84)
 
         self.confirm_quit = False
         self.quit_fade = 0.0
@@ -135,6 +156,33 @@ class MainMenuScene(BackdropScene):
         self._launching = None
         self._launch_t = 0.0
         self._launch_fired = False
+        self._lic_launching = False
+        self._lic_t = 0.0
+        self._lic_fired = False
+        # Returning from any submenu (including LICENSES): retain the exact camera pull-back
+        # animation while smoothly fading the board in from alpha 0 -> 1 (zero pop!).
+        if not self.intro and not self.first_boot:
+            self.board.alpha = 0.0
+            self._board_fade_in = True
+            self._board_fade_t = 0.0
+        else:
+            self.board.alpha = 1.0
+            self._board_fade_in = False
+            self._board_fade_t = 0.0
+        # Capture the exact submenu camera pose on the actual swap frame (zero jump or flicker on BACK)
+        if not self.intro and BackdropScene.camera is not None:
+            src_cam = BackdropScene.camera.cam
+            self.cam.pull = 0.0
+            self.cam.pull_from = None
+            self.cam.update(0.0)
+            seated_pos = self.cam.position
+            dx = float(src_cam.position.x) - seated_pos[0]
+            dy = float(src_cam.position.y) - seated_pos[1]
+            dz = float(src_cam.position.z) - seated_pos[2]
+            if math.sqrt(dx * dx + dy * dy + dz * dz) > 0.35:
+                self.cam.start_pull_from(src_cam)
+                self.cam.update(0.0)
+        BackdropScene.retained_pose = None
 
     def exit(self) -> None:
         self.board.unload()
@@ -145,6 +193,7 @@ class MainMenuScene(BackdropScene):
             self.app.go(scene)
             return
         self.shatter_side = self._launching.piece.side
+        self.shatter_accent = self._launching.accent
         self.app.go(scene, transition="shatter")
 
     def start_lobby(self) -> None:
@@ -175,7 +224,14 @@ class MainMenuScene(BackdropScene):
     def licenses(self) -> None:
         from .licenses import LicensesScene
 
-        self.app.go(LicensesScene(self.app))
+        self.app.go(LicensesScene(self.app), transition="ui_in")
+
+    def _trigger_licenses(self) -> None:
+        if self._launching is not None or self._lic_launching:
+            return
+        self._lic_launching = True
+        self._lic_t = 0.0
+        self._lic_fired = False
 
     def ask_quit(self) -> None:
         was_launching = self._launching is not None
@@ -254,7 +310,7 @@ class MainMenuScene(BackdropScene):
             return True
         if self.first_boot or self.fb_fade > 0.05:
             return True
-        if self._launching is not None:
+        if self._launching is not None or self._lic_launching:
             return True
         if self.confirm_quit:
             _ui_sfx("menu_boom")
@@ -270,18 +326,20 @@ class MainMenuScene(BackdropScene):
         m = rl.get_mouse_position()
         cam = self.cam
         cam.aspect = w / h
-        busy = self._launching is not None or self.confirm_quit or self.first_boot
-        cam.pull = damp(cam.pull, 0.0, 4.2, min(dt, 1 / 30))
-        cam.update(min(dt, 1 / 30), 0.0 if busy else max(-1.0, min(1.0, m.x / w * 2.0 - 1.0)),
+        busy = self._launching is not None or self._lic_launching or self.confirm_quit or self.first_boot
+        dt_s = min(dt, 0.05)
+        cam.pull = damp(cam.pull, 0.0, 3.8, dt_s)
+        cam.update(dt_s, 0.0 if busy else max(-1.0, min(1.0, m.x / w * 2.0 - 1.0)),
                    0.0 if busy else max(-1.0, min(1.0, m.y / h * 2.0 - 1.0)))
         if self.board.debris.env is not self.app.env:
             self.board.debris.env = self.app.env
         for node in self.nodes:
             node.piece.want = node.hover if not busy else 0.0
-        if self.board.update(dt):
+        if self.board.update(dt_s):
             _ui_sfx("menu_boom")
-            cam.shake = 0.16
-            if self._launching is not None and self._launching.key == "quit":
+            quitting = self._launching is not None and self._launching.key == "quit"
+            cam.shake = 0.14 if quitting else 0.045
+            if quitting:
                 self.board.shatter(self._launching.piece)
 
     def layers(self) -> list:
@@ -289,6 +347,45 @@ class MainMenuScene(BackdropScene):
 
     def calm_rects(self) -> list:
         return self.app.assets.board_calm_rects()
+
+    def bg_only_dim(self) -> bool:
+        # Dim ONLY the ocean/sky/lava background both when diving/fading into a submenu AND when
+        # smoothly undimming on BACK pull-out, keeping the wooden board crisp and bright (modals dim all).
+        if self.intro or self.first_boot or self.confirm_quit or self.quit_fade > 0.02 or self.fb_fade > 0.02:
+            return False
+        return ((self._launching is not None and self._launching.key != "quit")
+                or self._lic_launching
+                or self.cam.pull > 0.005
+                or BackdropScene.shared_dim > 0.005)
+
+    def draw_board_only(self) -> None:
+        """Render ONLY the visible above-water wooden board & pieces onto transparent alpha for
+        board-only cracks and shattering. Honors active quality, RT, and HDR graphics settings."""
+        from ..render.world import draw_water
+
+        a = self.app.assets
+        light = a.light
+        view_pos = self.cam.position
+        a.camera = self.cam.cam
+        tier = int(getattr(a, "quality_tier", 2))
+        surf_prog = a.surface_prog[a.env]
+        for prog in (a.wood, surf_prog):
+            light.apply(prog)
+            prog.set_vec("u_viewPos", view_pos)
+            prog.set_int("u_quality", tier)
+        a.wood.set_int("u_hdrMode", 1 if getattr(a, "hdr_mode", False) else 0)
+        a.wood.set_int("u_rayTracing", 1 if getattr(a, "ray_tracing", False) else 0)
+        a.wood.set_float("u_alpha", 1.0)
+        rl.begin_mode_3d(self.cam.cam)
+        light.bind()
+        # Write water surface depth only (color/alpha untouched) so submerged board edges stay clipped
+        rl.rl_draw_render_batch_active()
+        rl.rl_color_mask(False, False, False, False)
+        draw_water(a, self.app.time)
+        rl.rl_draw_render_batch_active()
+        rl.rl_color_mask(True, True, True, True)
+        self.board.draw_opaque(a)
+        rl.end_mode_3d()
 
     def _layout_nodes(self, w: float, h: float, sc: float) -> None:
         for node in self.nodes:
@@ -326,6 +423,36 @@ class MainMenuScene(BackdropScene):
         return rl.Rectangle(w * 0.5 - pw * 0.5, (h - ph) * 0.5, pw, ph)
 
     def update(self, dt: float) -> None:
+        # Advance launch dive & background dim BEFORE updating the 3D camera so there is zero 1-frame lag!
+        if self._launching is not None:
+            dt_s = min(dt, 0.05)
+            self._launch_t += dt_s
+            quitting = self._launching.key == "quit"
+            dur = self.QUIT_HOLD if quitting else self.BREAK_AT
+            dim_u = max(0.0, min(1.0, self._launch_t / max(1e-4, dur)))
+            dim_s = dim_u * dim_u * (3.0 - 2.0 * dim_u)
+            target_dim = self.TARGET_DIM.get(self._launching.key, 0.42)
+            self.dim = target_dim * dim_s
+            BackdropScene.shared_dim = self.dim
+            if not quitting:
+                a, b = self.DIVE
+                self.cam.dive = max(0.0, min(1.0, (self._launch_t - a) / (b - a)))
+        elif self._lic_launching:
+            dt_s = min(dt, 0.05)
+            self._lic_t += dt_s
+            u = max(0.0, min(1.0, self._lic_t / self.LIC_DUR))
+            s = u * u * (3.0 - 2.0 * u)
+            self.dim = 0.50 * s
+            BackdropScene.shared_dim = self.dim
+            fu = max(0.0, min(1.0, (self._lic_t - 0.06) / (self.LIC_DUR - 0.08)))
+            self.board.alpha = 1.0 - fu * fu * (3.0 - 2.0 * fu)
+        elif self._board_fade_in:
+            self._board_fade_t += min(dt, 0.05)
+            u = max(0.0, min(1.0, self._board_fade_t / self.BOARD_FADE_IN_DUR))
+            self.board.alpha = u * u * (3.0 - 2.0 * u)
+            if u >= 1.0:
+                self.board.alpha = 1.0
+                self._board_fade_in = False
         super().update(dt)
         self.t += dt
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
@@ -333,6 +460,19 @@ class MainMenuScene(BackdropScene):
         self._layout_nodes(w, h, sc)
         qpanel = self._quit_panel_rect(w, h, sc)
         self.quit_column.layout(w * 0.5, qpanel.y + 166.0 * sc)
+
+        if self._launching is not None:
+            quitting = self._launching.key == "quit"
+            dur = self.QUIT_HOLD if quitting else self.BREAK_AT
+            if self._launch_t >= dur and not self._launch_fired:
+                self._launch_fired = True
+                self._launching.action()
+            return
+        if self._lic_launching:
+            if self._lic_t >= self.LIC_DUR and not self._lic_fired:
+                self._lic_fired = True
+                self.licenses()
+            return
 
         if self.intro:
             mouse, clicked = self.mouse()
@@ -413,17 +553,6 @@ class MainMenuScene(BackdropScene):
         elif self.ui_fade < 1.0:
             self.ui_fade = min(1.0, self.ui_fade + dt / 0.34)
 
-        if self._launching is not None:
-            self._launch_t += min(dt, 1 / 30)
-            quitting = self._launching.key == "quit"
-            if not quitting:
-                a, b = self.DIVE
-                self.cam.dive = max(0.0, min(1.0, (self._launch_t - a) / (b - a)))
-            if self._launch_t >= (self.QUIT_HOLD if quitting else self.DIVE[1] + self.CRACK) and not self._launch_fired:
-                self._launch_fired = True
-                self._launching.action()
-            return
-
         fade_step = dt / 0.30
         if self.confirm_quit:
             self.quit_fade = min(1.0, self.quit_fade + fade_step)
@@ -492,7 +621,7 @@ class MainMenuScene(BackdropScene):
         self.lic_hover = damp(self.lic_hover, 1.0 if lic_hot else 0.0, 14.0, dt)
         if clicked and lic_hot:
             _ui_sfx("ui_click")
-            self.licenses()
+            self._trigger_licenses()
             return
 
         # Bottom-center world switcher pill
@@ -516,10 +645,11 @@ class MainMenuScene(BackdropScene):
             quit_alpha = min(1.0, (self.quit_fade - 0.5) * 2.0)
 
         # Subtle top-left soft vignette so the title always reads crisply over Sky/Sea/Lava
-        launch_t = self._launch_t if self._launching is not None else 0.0
+        launch_t = self._launch_t if self._launching is not None else (self._lic_t if self._lic_launching else 0.0)
         diving = self._launching is not None and self._launching.key != "quit"
-        away = max(0.0, min(1.0, (launch_t - 0.16) / 0.34)) if diving else 0.0
-        away = away * away                                  # the title slides off as the camera dives
+        banner_out = diving or self._lic_launching
+        away = max(0.0, min(1.0, (launch_t - (0.04 if self._lic_launching else 0.14)) / 0.28)) if banner_out else 0.0
+        away = away * away                                  # the title slides off identically on piece & LICENSES clicks
         rl.draw_rectangle_gradient_v(0, 0, int(w), int(h * 0.34), rl.Color(3, 3, 5, int(140 * (1.0 - away))),
                                      rl.Color(3, 3, 5, 0))
 
@@ -533,7 +663,7 @@ class MainMenuScene(BackdropScene):
 
         if menu_alpha > 0.001:
             launch_u = min(1.0, launch_t / 0.22)
-            if self._launching is None and self.quit_fade > 0.0:
+            if self._launching is None and not self._lic_launching and self.quit_fade > 0.0:
                 launch_u = 0.0
             btn_f = get_button_font()
             seated = max(0.0, 1.0 - self.cam.pull * 4.0)           # labels wait for the camera to settle
@@ -542,7 +672,7 @@ class MainMenuScene(BackdropScene):
                 if p.broken or p.wait > 0.0:
                     continue
                 landed = max(0.0, 1.0 - p.y * 0.8)
-                a = menu_alpha * seated * landed * (1.0 - launch_u)
+                a = menu_alpha * seated * landed * self.board.alpha * (1.0 - launch_u)
                 if a <= 0.01:
                     continue
                 flare = node.hover
@@ -558,9 +688,15 @@ class MainMenuScene(BackdropScene):
                 glow_line(lx, float(round(ly + lsz + 5.0 * sc)), (lw + 20.0 * sc) * (0.30 + 0.70 * flare),
                           node.accent, INLAY_BRASS, (0.28 + 0.72 * flare) * a)
 
-            crack = (launch_t - self.DIVE[1]) / self.CRACK
+            c0, c1 = self.CRACK
+            crack = (launch_t - c0) / max(1e-4, c1 - c0)
             if diving and crack > 0.0:
-                self.app.get_shatter().draw_cracks(min(1.0, crack))
+                pt = rl.get_world_to_screen(rl.Vector3(*self.cam.goal), self.cam.cam)
+                half_h = max(1.0, h * 0.5)
+                origin = ((pt.x - w * 0.5) / half_h, (h * 0.5 - pt.y) / half_h)
+                self.app.get_shatter().draw_cracks_masked(
+                    self, min(1.0, crack), origin=origin, accent=self._launching.accent
+                )
 
             # Minimal bottom bar (version | world pill | player name) + top-right LICENSES pill
             bar_a = menu_alpha * (1.0 - launch_u)

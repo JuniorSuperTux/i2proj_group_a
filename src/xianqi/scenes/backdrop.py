@@ -18,6 +18,29 @@ from ..render.world import OrbitCamera, render_world, shadow_pass
 class BackdropScene(Scene):
     camera: OrbitCamera | None = None  # shared across backdrop scenes for continuity
     shared_dim: float = 0.0            # smoothly transitions dim across scenes
+    retained_pose: tuple | None = None # (yaw, pitch, dist, target, fovy) inherited from MainMenu dive
+
+    @classmethod
+    def inherit_camera(cls, src_cam, zoom_forward: bool = True) -> None:
+        """Inherit the exact sea camera pose from MainMenuScene. When `zoom_forward` is True
+        (board shatter dive), continue gliding smoothly forward along the same trajectory;
+        when False (e.g. LICENSES fade), hold the exact seated sea pose steadily."""
+        if cls.camera is None:
+            cls.camera = OrbitCamera(target=(layout.CENTER_X, 1.0, layout.CENTER_Z), yaw=0.0, pitch=0.92,
+                                     dist=16.0, fovy=46.0)
+        cls.camera.inherit_from(src_cam)
+        if zoom_forward:
+            keep_dist = max(8.8, cls.camera.dist - 3.5)
+            keep_pitch = min(1.20, cls.camera.pitch + 0.06)
+            keep_fovy = min(43.5, max(cls.camera.fovy + 3.0, 40.0))
+        else:
+            keep_dist = cls.camera.dist
+            keep_pitch = cls.camera.pitch
+            keep_fovy = cls.camera.fovy
+        keep_target = (cls.camera.target[0], max(0.35, cls.camera.target[1]), cls.camera.target[2])
+        cls.retained_pose = (cls.camera.yaw, keep_pitch, keep_dist, keep_target, keep_fovy)
+        cls.camera.set_goal(yaw=cls.camera.yaw, pitch=keep_pitch,
+                            dist=keep_dist, target=keep_target, fovy=keep_fovy)
 
     def __init__(self, app) -> None:
         super().__init__(app)
@@ -30,10 +53,29 @@ class BackdropScene(Scene):
     def _update_world(self, dt: float) -> None:
         world = self.app.menu_world
         t = self.app.time
-        self.cam.set_goal(yaw=math.sin(t * 0.05) * 0.35, pitch=0.92 + math.sin(t * 0.07) * 0.06, dist=16.0)
+        pose = BackdropScene.retained_pose
+        if pose is not None:
+            byaw, bpitch, bdist, btgt, bfovy = pose
+            self.cam.set_goal(
+                yaw=byaw + math.sin(t * 0.05) * 0.10,
+                pitch=bpitch + math.sin(t * 0.07) * 0.025,
+                dist=bdist,
+                target=btgt,
+                fovy=bfovy,
+            )
+        else:
+            self.cam.set_goal(yaw=math.sin(t * 0.05) * 0.35, pitch=0.92 + math.sin(t * 0.07) * 0.06, dist=16.0)
         self.cam.update(dt)
         hit = self.cam.ray_plane(rl.get_mouse_position(), 2.0)
         world.repel = hit
+        # Smoothly fade out floating backdrop discs while exiting any submenu (including LICENSES) back to MainMenu
+        sm = self.app.scenes
+        nxt = getattr(sm, "_next", None)
+        if sm.transitioning and sm._dir > 0 and nxt is not None and type(nxt).__name__ == "MainMenuScene":
+            u = max(0.0, min(1.0, 1.0 - sm._fade))
+            world.alpha = u * u * (3.0 - 2.0 * u)
+        elif world.alpha < 0.999:
+            world.alpha = min(1.0, world.alpha + dt * 5.0)
         world.update(dt)
 
     def layers(self) -> list:
@@ -42,6 +84,10 @@ class BackdropScene(Scene):
     def calm_rects(self) -> list:
         return []
 
+    def bg_only_dim(self) -> bool:
+        """When True, dim only the void/water backdrop and keep foreground board & pieces bright."""
+        return False
+
     def update(self, dt: float) -> None:
         from ..core.tween import damp
 
@@ -49,7 +95,9 @@ class BackdropScene(Scene):
         target_dim = self.dim
         if self.app.scenes.transitioning and isinstance(self.app.scenes._next, BackdropScene):
             target_dim = self.app.scenes._next.dim
-        BackdropScene.shared_dim = damp(BackdropScene.shared_dim, target_dim, 10.0, dt)
+        # Gentle undim cadence matching the smooth return camera pull-back
+        rate = 4.6 if target_dim < BackdropScene.shared_dim else 8.5
+        BackdropScene.shared_dim = damp(BackdropScene.shared_dim, target_dim, rate, dt)
 
     def prepare_world(self) -> None:
         if self.app.assets.env is not self.app.env:
@@ -83,11 +131,13 @@ class BackdropScene(Scene):
         else:
             a.water.set_float("u_rainStrength", 0.0)
             a.water.set_float("u_lightning", 0.0)
-        render_world(a, self.cam, self.app.time, self.layers(), extra_transparent=extra)
+        d = max(self.dim, BackdropScene.shared_dim) if getattr(self, "intro", False) else BackdropScene.shared_dim
+        bg_only = self.bg_only_dim()
+        render_world(a, self.cam, self.app.time, self.layers(), extra_transparent=extra,
+                     bg_dim=d if bg_only else 0.0)
         a.water.set_float("u_rainStrength", 0.0)
         a.water.set_float("u_lightning", 0.0)
-        d = max(self.dim, BackdropScene.shared_dim) if getattr(self, "intro", False) else BackdropScene.shared_dim
-        if d > 0.005:
+        if not bg_only and d > 0.005:
             rl.draw_rectangle(0, 0, rl.get_screen_width(), rl.get_screen_height(),
                               rl.Color(3, 3, 5, int(255 * min(1.0, d))))
 
