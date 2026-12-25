@@ -47,6 +47,7 @@ from ..ui.widgets import (
     get_display_font,
     INLAY_BRASS,
     TextButton,
+    bold_glow_text,
     draw_aero_panel,
     draw_slanted_panel,
     glow_line,
@@ -530,8 +531,8 @@ class DuelScene(Scene):
         if online:
             rl.draw_circle_v(rl.Vector2(lx + 5 * sc, hy - 14 * sc), 4.5 * sc, UIC(config.CYAN_ACCENT, ease))
             text(f, "LIVE MATCH", lx + 16 * sc, hy - 20 * sc, 11 * sc, UIC(config.CYAN_ACCENT, ease), spacing=1.5)
-        glow_text(get_display_font(), "PAUSED", lx, hy, 40 * sc, UIC(config.TEXT, ease), UIC(config.RED_ACCENT, ease),
-                  spacing=4.0, align="left", strength=0.65 * ease)
+        bold_glow_text(get_display_font(), "PAUSED", lx, hy, 46 * sc, UIC(config.TEXT, ease), UIC(config.RED_ACCENT, ease),
+                       spacing=4.0, align="left", strength=0.68 * ease)
         sub = f"{st.player.stats.name} · {st.arena.title}"
         text(f, sub, lx + 2 * sc, hy + 54 * sc, 13 * sc, UIC(config.GOLD, ease), spacing=1.0)
         glow_line(lx + 145 * sc, hy + 84 * sc, 290 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.8 * ease)

@@ -31,6 +31,7 @@ from ..ui.widgets import (
     Selector,
     TextButton,
     _ui_sfx,
+    bold_glow_text,
     draw_aero_panel,
     draw_aero_scrollbar,
     draw_tooltip_for,
@@ -979,10 +980,11 @@ class SettingsScene(BackdropScene):
             glow=0.55,
             corners=True,
         )
+        df = get_display_font()
         inner_w = max(160.0, card.width - 56.0 * sc)
-        tsz = fit_size(f, "KEYBIND CONFLICT", 24.0 * sc, inner_w, 2.5)
-        _, th = glow_text(
-            f, "KEYBIND CONFLICT", w * 0.5, card.y + 28.0 * sc, tsz,
+        tsz = fit_size(df, "KEYBIND CONFLICT", 29.0 * sc, inner_w, 2.5)
+        _, th = bold_glow_text(
+            df, "KEYBIND CONFLICT", w * 0.5, card.y + 26.0 * sc, tsz,
             C(config.TEXT), C(config.RED_ACCENT), spacing=2.5,
         )
         line_y = card.y + 28.0 * sc + th + 14.0 * sc
@@ -1010,9 +1012,11 @@ class SettingsScene(BackdropScene):
         w, h, sc, side, stage, ox, ow, top, row_step, view_h, content_h, max_scroll = self._metrics()
 
         # Left sidebar rail (shared silhouette with Rules, Fighters & Licenses)
+        df = get_display_font()
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(get_display_font(), "SETTINGS", side.x + 20 * sc, side.y + 24 * sc, 22 * sc,
-                  C(config.TEXT), C(config.RED_ACCENT), spacing=1.5, align="left", strength=0.6)
+        st_sz = fit_size(df, "SETTINGS", 29 * sc, side.width - 36 * sc, 2.0)
+        bold_glow_text(df, "SETTINGS", side.x + 20 * sc, side.y + 18 * sc, st_sz,
+                       C(config.TEXT), C(config.RED_ACCENT), spacing=2.0, align="left", strength=0.65)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
 
@@ -1043,7 +1047,8 @@ class SettingsScene(BackdropScene):
 
         # Right options panel
         draw_aero_panel(stage, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
-        text(f, self.TABS[self.tab], ox, stage.y + 24 * sc, 20 * sc, C(config.TEXT), spacing=2.0)
+        bold_glow_text(df, self.TABS[self.tab], ox, stage.y + 18 * sc, 26 * sc,
+                       C(config.TEXT), C(config.GOLD), spacing=2.0, align="left", strength=0.45)
         if self.tab == self.INPUT_TAB and self._listening_action is not None:
             hint_txt = "PRESS ANY KEY OR MOUSE BUTTON  ·  ESC TO CANCEL"
             hsz = fit_size(f, hint_txt, 11.0 * sc, max(120.0, ow - 140.0 * sc), 0.9)

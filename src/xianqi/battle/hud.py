@@ -34,6 +34,8 @@ from ..ui.widgets import (
     INLAY_BRASS,
     C,
     Toasts,
+    bold_glow_text,
+    bold_text,
     draw_aero_panel,
     draw_piece_icon,
     ellipsize,
@@ -90,7 +92,7 @@ def draw_boss_arena_banner(title: str, w: float, h: float, sc: float,
 
     # Expanding carved uppercase title (drifts outward softly like a Souls/Sekiro area reveal)
     sp = (6.5 + 3.5 * max(0.0, min(1.0, drift))) * sc
-    title_sz = 36.0 * sc
+    title_sz = 40.0 * sc
     m_t = measure(font, title_up, title_sz, sp)
     max_tw = w - 64.0
     if m_t.x > max_tw and m_t.x > 0:
@@ -101,9 +103,9 @@ def draw_boss_arena_banner(title: str, w: float, h: float, sc: float,
 
     # Subtle warm antique-gold back-halo + deep obsidian carved shadow + warm parchment-ivory face
     ty = cy
-    glow_text(font, title_up, cx, ty, title_sz,
-              C((248, 236, 206), a), C((196, 134, 52), a),
-              spacing=sp, align="center", strength=0.58 * a)
+    bold_glow_text(font, title_up, cx, ty, title_sz,
+                   C((248, 236, 206), a), C((196, 134, 52), a),
+                   spacing=sp, align="center", strength=0.58 * a)
 
     # Ceremonial tarnished-gold hairline extending symmetrically from a center diamond crest (── ◆ ──)
     line_y = ty + m_t.y + 13.0 * sc
@@ -881,26 +883,40 @@ class BattleHUD:
         # Name and Role curve cleanly along the outer circular contour of the medallion (zero overlap!)
         shown_hp = int(round(f.hp * hp_u)) if hp_u < 0.999 else int(math.ceil(f.hp))
         hp_txt = f"{shown_hp}/{f.max_hp}"
-        name_sz = 17 * sc
-        role_sz = 10.5 * sc
-        name_y = cy - rad + 5 * sc          # upper curve of circle (tucked closer in)
-        role_y = name_y + name_sz + 8 * sc  # middle equator of circle (curves outward smoothly)
+        serif_font = get_display_font()     # ZenAntique-Regular
+        name_y = cy - rad + 2 * sc          # upper curve of circle (tucked closer in)
+        role_sz = 14.5 * sc
+        hp_sz = 15.5 * sc
         hp_y = bar_y - 23 * sc
         gap = 10 * sc
+
+        hp_w = measure(font, hp_txt, hp_sz, 1.0).x
+        # Estimate horizontal room before HP text so oversized names never collide on narrow windows
+        name_anchor_est = self._circle_arc_x(cx, cy, rad, name_y, name_y + 27 * sc, gap, mirrored)
+        if not mirrored:
+            max_name_w = max(90.0, (bar_x + bw - 2 * sc) - name_anchor_est - 12 * sc)
+            max_role_w = max(80.0, (bar_x + bw - hp_w - 14 * sc) - (cx + rad + gap))
+        else:
+            max_name_w = max(90.0, name_anchor_est - (bar_x + 2 * sc) - 12 * sc)
+            max_role_w = max(80.0, (cx - rad - gap) - (bar_x + hp_w + 14 * sc))
+
+        name_sz = fit_size(serif_font, name, 27.5 * sc, max_name_w, 1.6, min_size=17.0 * sc)
+        role_sz = fit_size(serif_font, f.role.value, role_sz, max_role_w, 1.6, min_size=11.0 * sc)
+        role_y = min(bar_y - role_sz - 6 * sc, name_y + name_sz + 5 * sc)
 
         tx_name = self._circle_arc_x(cx, cy, rad, name_y, name_y + name_sz, gap, mirrored)
         tx_role = self._circle_arc_x(cx, cy, rad, role_y, role_y + role_sz, gap, mirrored)
 
+        # Bolded ZenAntique-Regular piece title using shared bold_text helper
+        name_align = "right" if mirrored else "left"
+        bold_text(serif_font, name, tx_name, name_y, name_sz, C(config.TEXT, alpha), spacing=1.6, align=name_align)
+        text(serif_font, f.role.value, tx_role, role_y, role_sz, C(col, 0.96 * alpha),
+             spacing=1.6, align=name_align)
         if not mirrored:
-            text(font, name, tx_name, name_y, name_sz, C(config.TEXT, alpha), spacing=1.0)
-            text(font, f.role.value, tx_role, role_y, role_sz, C(col, 0.94 * alpha), spacing=1.0)
-            text(font, hp_txt, bar_x + bw - 2 * sc, hp_y, 15.5 * sc, C(config.TEXT, alpha),
+            text(font, hp_txt, bar_x + bw - 2 * sc, hp_y, hp_sz, C(config.TEXT, alpha),
                  spacing=1.0, align="right")
         else:
-            text(font, name, tx_name, name_y, name_sz, C(config.TEXT, alpha), spacing=1.0, align="right")
-            text(font, f.role.value, tx_role, role_y, role_sz, C(col, 0.94 * alpha),
-                 spacing=1.0, align="right")
-            text(font, hp_txt, bar_x + 2 * sc, hp_y, 15.5 * sc, C(config.TEXT, alpha), spacing=1.0, align="left")
+            text(font, hp_txt, bar_x + 2 * sc, hp_y, hp_sz, C(config.TEXT, alpha), spacing=1.0, align="left")
 
     def _gel_bar(self, r, f: FighterStatus, anim: _BarAnim, t: float, mirrored: bool, sc: float,
                  alpha: float = 1.0, hp_u: float = 1.0, hp_surge: float = 0.0) -> None:
@@ -1258,7 +1274,7 @@ class BattleHUD:
         if dim:
             _C.DrawRectangle(0, 0, w, h, (3, 3, 5, 120))
         a = 0.75 + 0.25 * math.sin(t * 4.0)
-        glow_text(get_display_font(), title, w / 2, h * 0.36, 44 * sc, C(config.TEXT), C(glow), spacing=6, strength=a)
+        bold_glow_text(get_display_font(), title, w / 2, h * 0.36, 48 * sc, C(config.TEXT), C(glow), spacing=6, strength=a)
         text(self.fonts.ui, sub, w / 2, h * 0.36 + 62 * sc, 17 * sc, C(config.TEXT_DIM), spacing=3, align="center")
         glow_line(w / 2, h * 0.36 + 94 * sc, 360 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.5)
 
@@ -1407,7 +1423,7 @@ class BattleHUD:
         player_won = winner is state.player
         title = "VICTORY" if player_won else "DEFEAT"
         col = side_color(winner.side) if winner is not None else config.GOLD
-        glow_text(get_display_font(), title, w / 2, h * 0.30, 96 * sc, C(config.TEXT, fade), C(col, fade),
+        bold_glow_text(get_display_font(), title, w / 2, h * 0.30, 98 * sc, C(config.TEXT, fade), C(col, fade),
                   spacing=10, strength=1.0 * fade)
         reason = (ov.get("reason") or "").upper() or {
             BattleResult.ATTACKER_WINS: "THE ATTACKER ELIMINATED THE DEFENDER",

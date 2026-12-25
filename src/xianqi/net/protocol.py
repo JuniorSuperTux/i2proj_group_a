@@ -31,6 +31,7 @@ CHANNELS = 2
 
 MAX_MESSAGE_BYTES = 64 * 1024
 MAX_NAME_LEN = 20
+MAX_CHAT_LEN = 180
 
 
 class T:
@@ -93,6 +94,17 @@ def clean_name(name: Any) -> str:
         return "Player"
     name = "".join(ch for ch in name if ch.isprintable()).strip()
     return name[:MAX_NAME_LEN] or "Player"
+
+
+def clean_chat(text: Any) -> str:
+    """Sanitize a chat message: strip control characters, collapse whitespace runs, clamp length."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = "".join(" " if ch in "\r\n\t" else ch for ch in text if ch.isprintable() or ch in "\r\n\t")
+    cleaned = cleaned.strip()
+    if len(cleaned) > MAX_CHAT_LEN:
+        cleaned = cleaned[:MAX_CHAT_LEN].rstrip()
+    return cleaned
 
 
 def square_or_none(v: Any):
@@ -228,6 +240,10 @@ def hover(sel, cur) -> dict:
 
 def resign(side: int) -> dict:
     return {"t": T.RESIGN, "side": side}
+
+
+def chat(text: str) -> dict:
+    return {"t": T.CHAT, "text": clean_chat(text)}
 
 
 def simple(tag: str) -> dict:

@@ -328,6 +328,36 @@ def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 
     return m.x, m.y
 
 
+def bold_glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacing: float = 1.0,
+                   align: str = "center", strength: float = 1.0) -> tuple[float, float]:
+    """Glowing carved title with crisp sub-pixel bold weight (unified ZenAntique Bold house style)."""
+    if not s:
+        return 0.0, 0.0
+    dx = max(0.75, size * 0.040)
+    dy = max(0.30, size * 0.016)
+    col = _rgba_tuple(color)
+    r, g, b, a = col
+    w, h = glow_text(font, s, x, y, size, col, glow, spacing=spacing, align=align, strength=strength)
+    text(font, s, x + dx, y, size, (r, g, b, int(a * 0.92)), spacing=spacing, shadow=False, align=align)
+    text(font, s, x + dx * 0.5, y + dy, size, (r, g, b, int(a * 0.72)), spacing=spacing, shadow=False, align=align)
+    return w + dx, h
+
+
+def bold_text(font, s: str, x: float, y: float, size: float, color, spacing: float = 1.0, shadow: bool = True,
+              align: str = "left") -> tuple[float, float]:
+    """Draw `s` with crisp sub-pixel bold weight thickening (for ZenAntique titles & headers)."""
+    if not s:
+        return 0.0, 0.0
+    dx = max(0.75, size * 0.040)
+    dy = max(0.30, size * 0.016)
+    col = _rgba_tuple(color)
+    r, g, b, a = col
+    w, h = text(font, s, x, y, size, col, spacing=spacing, shadow=shadow, align=align)
+    text(font, s, x + dx, y, size, (r, g, b, int(a * 0.92)), spacing=spacing, shadow=False, align=align)
+    text(font, s, x + dx * 0.5, y + dy, size, (r, g, b, int(a * 0.72)), spacing=spacing, shadow=False, align=align)
+    return w + dx, h
+
+
 def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacing: float = 1.0, align="center",
               strength: float = 1.0) -> tuple[float, float]:
     if not s:
@@ -356,6 +386,21 @@ def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacin
         for b, rx, ry, sz in runs:
             draw_fn(f, b, (x + rx, y + ry), sz, spacing, col)
     return m.x, m.y
+
+
+def bold_glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacing: float = 1.0,
+                   align: str = "center", strength: float = 1.0) -> tuple[float, float]:
+    """Glowing carved title with crisp sub-pixel bold weight (unified ZenAntique Bold house style)."""
+    if not s:
+        return 0.0, 0.0
+    dx = max(0.75, size * 0.040)
+    dy = max(0.30, size * 0.016)
+    col = _rgba_tuple(color)
+    r, g, b, a = col
+    w, h = glow_text(font, s, x, y, size, col, glow, spacing=spacing, align=align, strength=strength)
+    text(font, s, x + dx, y, size, (r, g, b, int(a * 0.92)), spacing=spacing, shadow=False, align=align)
+    text(font, s, x + dx * 0.5, y + dy, size, (r, g, b, int(a * 0.72)), spacing=spacing, shadow=False, align=align)
+    return w + dx, h
 
 
 def _ctup(rgba, a: Optional[float] = None) -> tuple[int, int, int, int]:
@@ -524,21 +569,23 @@ def draw_aero_scrollbar(
     hover: float = 0.0,
     sc: float = 1.0,
     accent=None,
+    alpha: float = 1.0,
 ) -> None:
     """Theme-fitting wood-lacquer groove + Frutiger Aero glass thumb with carved brass rim & grip."""
-    if thumb is None or track.height < 12.0:
+    a = max(0.0, min(1.0, float(alpha)))
+    if thumb is None or track.height < 12.0 or a <= 0.005:
         return
     h_mix = max(0.0, min(1.0, float(hover)))
     acc = accent or config.CYAN_ACCENT
     # Recessed dark lacquered-wood groove track with fine brass inlay rim
-    rl.draw_rectangle_rounded(track, 1.0, 8, rl.Color(8, 10, 14, 175))
+    rl.draw_rectangle_rounded(track, 1.0, 8, rl.Color(8, 10, 14, int(175 * a)))
     rl.draw_rectangle_rounded_lines_ex(
         track, 1.0, 8, 1.0,
-        rl.Color(INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(85 + 65 * h_mix)),
+        rl.Color(INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int((85 + 65 * h_mix) * a)),
     )
     # Subtle brass end-cap pips on the groove
     pip_r = max(1.5, track.width * 0.24)
-    pip_c = (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(115 + 60 * h_mix))
+    pip_c = (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int((115 + 60 * h_mix) * a))
     _C.DrawCircleV((track.x + track.width * 0.5, track.y + track.width * 0.5), pip_r, pip_c)
     _C.DrawCircleV((track.x + track.width * 0.5, track.y + track.height - track.width * 0.5), pip_r, pip_c)
 
@@ -548,7 +595,7 @@ def draw_aero_scrollbar(
         _C.DrawRectangleRounded(
             (thumb.x - 2.5, thumb.y - 2.0, thumb.width + 5.0, thumb.height + 4.0),
             1.0, 8,
-            (int(acc[0]), int(acc[1]), int(acc[2]), int(42 * h_mix)),
+            (int(acc[0]), int(acc[1]), int(acc[2]), int(42 * h_mix * a)),
         )
         _C.EndBlendMode()
 
@@ -556,7 +603,7 @@ def draw_aero_scrollbar(
     tr = int((AERO_GLASS[0] * 0.45 + acc[0] * 0.55) * (1.0 - h_mix * 0.35) + config.GOLD[0] * (h_mix * 0.35))
     tg = int((AERO_GLASS[1] * 0.45 + acc[1] * 0.55) * (1.0 - h_mix * 0.35) + config.GOLD[1] * (h_mix * 0.35))
     tb = int((AERO_GLASS[2] * 0.45 + acc[2] * 0.55) * (1.0 - h_mix * 0.35) + config.GOLD[2] * (h_mix * 0.35))
-    rl.draw_rectangle_rounded(thumb, 1.0, 8, rl.Color(tr, tg, tb, int(190 + 55 * h_mix)))
+    rl.draw_rectangle_rounded(thumb, 1.0, 8, rl.Color(tr, tg, tb, int((190 + 55 * h_mix) * a)))
 
     # Vertical Frutiger Aero glass specular highlight strip along left half of thumb
     if thumb.width >= 5.0 and thumb.height >= 14.0:
@@ -568,14 +615,14 @@ def draw_aero_scrollbar(
         )
         rl.draw_rectangle_rounded(
             sheen, 1.0, 6,
-            rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int(85 + 60 * h_mix)),
+            rl.Color(AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int((85 + 60 * h_mix) * a)),
         )
 
     # Carved brass / glowing rim
     br = int(INLAY_BRASS[0] * (1.0 - h_mix) + config.GOLD[0] * h_mix)
     bg = int(INLAY_BRASS[1] * (1.0 - h_mix) + config.GOLD[1] * h_mix)
     bb = int(INLAY_BRASS[2] * (1.0 - h_mix) + config.GOLD[2] * h_mix)
-    rl.draw_rectangle_rounded_lines_ex(thumb, 1.0, 8, 1.2, rl.Color(br, bg, bb, int(175 + 75 * h_mix)))
+    rl.draw_rectangle_rounded_lines_ex(thumb, 1.0, 8, 1.2, rl.Color(br, bg, bb, int((175 + 75 * h_mix) * a)))
 
     # Three tiny engraved horizontal grip grooves at thumb center
     if thumb.height >= 34.0 * sc:
@@ -583,7 +630,7 @@ def draw_aero_scrollbar(
         gx1 = thumb.x + thumb.width * 0.75
         gcy = thumb.y + thumb.height * 0.5
         gstep = max(3.5, 4.2 * sc)
-        gcol = (240, 248, 255, int(130 + 70 * h_mix))
+        gcol = (240, 248, 255, int((130 + 70 * h_mix) * a))
         for off in (-gstep, 0.0, gstep):
             _C.DrawLineEx((gx0, gcy + off), (gx1, gcy + off), 1.0, gcol)
 
@@ -606,12 +653,13 @@ def draw_lobby_title_bar(
         corners=True,
         border_thick=1.5,
     )
+    df = get_display_font()
     max_tw = max(100.0, rect.width - 68.0 * sc)
-    tsz = fit_size(font, title, 30.0 * sc, max_tw, 2.8)
-    tm = measure(font, title, tsz, 2.8)
+    tsz = fit_size(df, title, 36.0 * sc, max_tw, 2.8)
+    tm = measure(df, title, tsz, 2.8)
     cx = rect.x + rect.width * 0.5
-    ty = rect.y + (rect.height - tm.y) * 0.44
-    glow_text(get_display_font(), title, cx, ty, tsz, C(config.TEXT), C(accent), spacing=2.8, align="center", strength=0.72)
+    ty = rect.y + (rect.height - tm.y) * 0.42
+    bold_glow_text(df, title, cx, ty, tsz, C(config.TEXT), C(accent), spacing=2.8, align="center", strength=0.72)
 
     # Flanking carved brass diamond filigree accents when wide enough
     if rect.width >= tm.x + 120.0 * sc:

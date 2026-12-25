@@ -15,6 +15,8 @@ from ..ui.widgets import (
     C,
     TextButton,
     _ui_sfx,
+    bold_glow_text,
+    bold_text,
     draw_aero_panel,
     draw_aero_scrollbar,
     fit_size,
@@ -396,9 +398,11 @@ class LicensesScene(BackdropScene):
         entry = self.entries[self.tab]
 
         # Left sidebar rail (identical visual frame to SettingsScene)
+        df = get_display_font()
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(get_display_font(), "LICENSES", side.x + 20 * sc, side.y + 24 * sc, 22 * sc,
-                  C(config.TEXT), C(config.GOLD), spacing=1.5, align="left", strength=0.6)
+        lt_sz = fit_size(df, "LICENSES", 29 * sc, side.width - 36 * sc, 2.0)
+        bold_glow_text(df, "LICENSES", side.x + 20 * sc, side.y + 18 * sc, lt_sz,
+                       C(config.TEXT), C(config.GOLD), spacing=2.0, align="left", strength=0.65)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
 
@@ -443,8 +447,8 @@ class LicensesScene(BackdropScene):
              badge_fs, C(config.CYAN_ACCENT), spacing=0.8, shadow=False, align="center")
 
         title_max_w = max(80.0, badge_r.x - ox - 14.0 * sc)
-        t_sz = fit_size(f, entry.title, 19.0 * sc, title_max_w, 1.5)
-        text(f, entry.title, ox, stage.y + 22.0 * sc, t_sz, C(config.TEXT), spacing=1.5)
+        t_sz = fit_size(df, entry.title, 24.0 * sc, title_max_w, 1.5)
+        bold_text(df, entry.title, ox, stage.y + 18.0 * sc, t_sz, C(config.TEXT), spacing=1.5)
 
         sub_sz = fit_size(f, entry.subtitle, 10.5 * sc, max(80.0, stage.width - 56.0 * sc), 0.9)
         text(f, entry.subtitle, ox, stage.y + 52.0 * sc, sub_sz, C(config.GOLD, 0.88), spacing=0.9, shadow=False)

@@ -40,6 +40,8 @@ log = logging.getLogger("xianqi.link")
 
 # Mid-duel disconnects (CLAUDE.md 15.4)
 RECONNECT_INTERVAL_SEC = 1.0   # client re-dial period while reconnecting
+CHAT_RATE_WINDOW_SEC = 4.0     # rolling window for chat spam guard
+CHAT_RATE_MAX_MSGS = 6         # max messages per side within window
 
 
 class _PendingDuel:
@@ -101,6 +103,17 @@ class MatchLink:
         self.duel: Optional[DuelInfo] = None
         self.duel_inbox: list[dict] = []
         self.awaiting_duel = False
+        self._chat_send_times: list[float] = []
+        self._chat_recv_times: list[float] = []
+
+    def _allow_chat_slot(self, bucket: list[float], now: Optional[float] = None) -> bool:
+        t = time.monotonic() if now is None else now
+        cutoff = t - CHAT_RATE_WINDOW_SEC
+        bucket[:] = [ts for ts in bucket if ts > cutoff]
+        if len(bucket) >= CHAT_RATE_MAX_MSGS:
+            return False
+        bucket.append(t)
+        return True
 
     def _fresh_clock(self) -> dict[Side, float]:
         secs = float(self.timer_minutes * 60)
@@ -187,6 +200,10 @@ class MatchLink:
     def send_hover(self, sel, cur) -> None:
         pass
 
+    def send_chat(self, text: str) -> Optional[str]:
+        """Send a board chat message; returns the sanitized text if sent, or None."""
+        return None
+
     def pump(self) -> None:
         """Service the network without draining board events (used while a duel runs)."""
 
@@ -263,6 +280,14 @@ class LocalLink(MatchLink):
         self.clock_remaining = self._fresh_clock()
         self._emit("new_game")
 
+    def send_chat(self, text: str) -> Optional[str]:
+        cleaned = P.clean_chat(text)
+        if not cleaned or not self._allow_chat_slot(self._chat_send_times):
+            return None
+        side = self.match.turn
+        self._emit("chat", side=side, sender=self.names.get(side, side.label), text=cleaned, local=True)
+        return cleaned
+
 
 class _NetLink(MatchLink):
     online = True
@@ -319,6 +344,19 @@ class _NetLink(MatchLink):
         self.session.send(P.resign(int(side)))
         self._emit("resigned", side=side)
 
+    def send_chat(self, text: str) -> Optional[str]:
+        if not self.board_channel_open:
+            return None
+        cleaned = P.clean_chat(text)
+        if not cleaned or not self._allow_chat_slot(self._chat_send_times):
+            return None
+        if not self.session.send(P.chat(cleaned), reliable=True):
+            return None
+        self.session.flush()
+        sender = self.names.get(self.local_side, self.local_side.label)
+        self._emit("chat", side=self.local_side, sender=sender, text=cleaned, local=True)
+        return cleaned
+
     def duel_send(self, msg: dict, reliable: bool = True) -> None:
         self.session.send(msg, reliable=reliable)
 
@@ -334,6 +372,12 @@ class _NetLink(MatchLink):
             if not self.match.over:
                 self.match.resign(peer_side)
                 self._emit("resigned", side=peer_side)
+        elif t == P.T.CHAT:
+            cleaned = P.clean_chat(msg.get("text"))
+            if cleaned and self._allow_chat_slot(self._chat_recv_times):
+                peer_side = self.local_side.opponent
+                sender = self.names.get(peer_side, peer_side.label)
+                self._emit("chat", side=peer_side, sender=sender, text=cleaned, local=False)
         elif t in (P.T.DUEL_READY, P.T.DUEL_GO, P.T.DUEL_IN, P.T.DUEL_SNAP, P.T.DUEL_EV, P.T.DUEL_END):
             if self.duel is not None and msg.get("id") == self.duel.duel_id:
                 self.duel_inbox.append(msg)

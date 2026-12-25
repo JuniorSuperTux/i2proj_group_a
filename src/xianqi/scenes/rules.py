@@ -41,6 +41,8 @@ from ..ui.widgets import (
     TextButton,
     _ui_sfx,
     blit_preview_rt,
+    bold_glow_text,
+    bold_text,
     draw_aero_panel,
     draw_piece_disc_badge,
     fit_size,
@@ -658,8 +660,10 @@ class RulesScene(BackdropScene):
 
         # Left vertical sidebar (Layout B)
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(get_display_font(), "RULES", side.x + 22 * sc, side.y + 24 * sc, 24 * sc,
-                  C(config.TEXT), C(config.RED_ACCENT), spacing=2.0, align="left", strength=0.6)
+        df = get_display_font()
+        rt_sz = fit_size(df, "RULES", 29 * sc, side.width - 38 * sc, 2.0)
+        bold_glow_text(df, "RULES", side.x + 20 * sc, side.y + 18 * sc, rt_sz,
+                       C(config.TEXT), C(config.RED_ACCENT), spacing=2.0, align="left", strength=0.65)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 36 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
 
@@ -705,10 +709,11 @@ class RulesScene(BackdropScene):
         left_panel, board_rect, vp = self._compute_arena_rects(stage, sc)
 
         # Left panel: interactive 9x10 arena zone map
+        df = get_display_font()
         draw_aero_panel(left_panel, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
-        cz_sz = fit_size(hf, "CAPTURE ZONES", 17 * sc, left_panel.width - 24 * sc, 1.5)
-        text(hf, "CAPTURE ZONES", left_panel.x + left_panel.width * 0.5, left_panel.y + 14 * sc,
-             cz_sz, C(config.GOLD), spacing=1.5, align="center", shadow=False)
+        cz_sz = fit_size(df, "CAPTURE ZONES", 21 * sc, left_panel.width - 24 * sc, 1.5)
+        bold_text(df, "CAPTURE ZONES", left_panel.x + left_panel.width * 0.5, left_panel.y + 12 * sc,
+                  cz_sz, C(config.GOLD), spacing=1.5, align="center", shadow=True)
         hint_str = "CLICK A ZONE TO PREVIEW"
         hint_sz = fit_size(bf, hint_str, 10.5 * sc, left_panel.width - 24 * sc, 0.9)
         text(bf, hint_str, left_panel.x + left_panel.width * 0.5, left_panel.y + 38 * sc,
@@ -762,13 +767,13 @@ class RulesScene(BackdropScene):
         zone_lbl, desc_txt = ARENA_DESC[self.arena_kind]
         ar_tint = ARENA_TINT[self.arena_kind]
         plate_w = min(380 * sc, max(180.0, vp.width - 28 * sc))
-        plate = rl.Rectangle(vp.x + 14 * sc, vp.y + 14 * sc, plate_w, 66 * sc)
+        plate = rl.Rectangle(vp.x + 14 * sc, vp.y + 14 * sc, plate_w, 68 * sc)
         draw_aero_panel(plate, alpha=0.88, accent=ar_tint, tint="wood", radius_px=9.0 * sc)
-        at_sz = fit_size(hf, self.arena_kind.title, 17 * sc, plate.width - 26 * sc, 1.0)
-        text(hf, self.arena_kind.title, plate.x + 14 * sc, plate.y + 12 * sc, at_sz,
-             C(config.TEXT), spacing=1.0)
+        at_sz = fit_size(df, self.arena_kind.title, 22 * sc, plate.width - 26 * sc, 1.2)
+        bold_text(df, self.arena_kind.title, plate.x + 14 * sc, plate.y + 10 * sc, at_sz,
+                  C(config.TEXT), spacing=1.2)
         zl_sz = fit_size(bf, zone_lbl.upper(), 10.5 * sc, plate.width - 26 * sc, 1.0)
-        text(bf, zone_lbl.upper(), plate.x + 14 * sc, plate.y + 39 * sc, zl_sz, C(ar_tint), spacing=1.0)
+        text(bf, zone_lbl.upper(), plate.x + 14 * sc, plate.y + 42 * sc, zl_sz, C(ar_tint), spacing=1.0)
 
         # Top-right SEA / SKY / LAVA switcher pills
         pill_w = 76 * sc
@@ -822,9 +827,10 @@ class RulesScene(BackdropScene):
         tbl = rl.Rectangle(stage.x, stage.y, left_w, stage.height)
         draw_aero_panel(tbl, alpha=0.90, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
 
+        df = get_display_font()
         pad = 20 * sc
-        tt_sz = fit_size(hf, "XIANGQI  vs  CHAOS", 26 * sc, tbl.width - pad * 2, 1.5)
-        text(hf, "XIANGQI  vs  CHAOS", tbl.x + pad, tbl.y + 18 * sc, tt_sz, C(config.TEXT), spacing=1.5, shadow=False)
+        tt_sz = fit_size(df, "XIANGQI  vs  CHAOS", 30 * sc, tbl.width - pad * 2, 1.6)
+        bold_text(df, "XIANGQI  vs  CHAOS", tbl.x + pad, tbl.y + 14 * sc, tt_sz, C(config.TEXT), spacing=1.6, shadow=True)
         glow_line(tbl.x + tbl.width * 0.5, tbl.y + 56 * sc, tbl.width - pad * 2, config.GOLD, config.CYAN_ACCENT, 0.65)
 
         col1 = tbl.x + pad
@@ -1001,11 +1007,12 @@ class RulesScene(BackdropScene):
             rl.draw_rectangle_rounded_lines_ex(cr, rnd, 12, 2.2 if active else 1.3, rim_col)
 
             # 4. Left Text Zone (title + accent bar + bullet points)
+            df = get_display_font()
             pad = 22.0 * sc
             text_w = max(180.0, cr.width * 0.50 - pad)
-            t_sz = fit_size(hf, title, 26.0 * sc, text_w, 2.0)
-            text(hf, title, cr.x + pad, cr.y + 16.0 * sc, t_sz, C(col), spacing=2.0, shadow=True)
-            line_y = cr.y + 16.0 * sc + t_sz + 8.0 * sc
+            t_sz = fit_size(df, title, 30.0 * sc, text_w, 2.0)
+            bold_text(df, title, cr.x + pad, cr.y + 14.0 * sc, t_sz, C(col), spacing=2.0, shadow=True)
+            line_y = cr.y + 14.0 * sc + t_sz + 8.0 * sc
             glow_line(cr.x + pad + min(220.0 * sc, text_w) * 0.5, line_y,
                       min(220.0 * sc, text_w), col, INLAY_BRASS, 0.78)
 
@@ -1173,6 +1180,7 @@ class RulesScene(BackdropScene):
             (f"{binds.label('board_orbit')} + MOVE", "Orbit board camera / cancel"),
             ("WHEEL", "Zoom camera in / out"),
             (f"{binds.label('board_flip')} / {binds.label('board_reset_cam')}", "Flip side view / reset camera"),
+            (binds.label("board_chat"), "Open in-match board chat"),
             ("ESC", "Open match menu"),
         ]
         combat_binds = [
@@ -1184,6 +1192,7 @@ class RulesScene(BackdropScene):
             (f"{binds.label('combat_jump')} x2", "Jump & double-jump / climb walls"),
             (f"{binds.label('combat_lock')} / {binds.label('combat_lock_alt')}", "Toggle soft target lock-on"),
         ]
+        df = get_display_font()
         for idx, (title, col, bind_rows) in enumerate((
             ("BOARD CONTROLS (ACTIVE)", config.GOLD, board_binds),
             ("COMBAT CONTROLS (ACTIVE)", config.CYAN_ACCENT, combat_binds),
@@ -1191,8 +1200,8 @@ class RulesScene(BackdropScene):
             pr = rl.Rectangle(stage.x + idx * (half_w + gap), bot_y, half_w, bot_h)
             draw_aero_panel(pr, alpha=0.90, accent=col, tint="aqua" if idx else "wood", radius_px=12.0 * sc)
             pad = 20 * sc
-            tsz = fit_size(hf, title, 16.5 * sc, pr.width - pad * 2, 1.2)
-            text(hf, title, pr.x + pad, pr.y + 16 * sc, tsz, C(col), spacing=1.2, shadow=False)
+            tsz = fit_size(df, title, 20.0 * sc, pr.width - pad * 2, 1.3)
+            bold_text(df, title, pr.x + pad, pr.y + 13 * sc, tsz, C(col), spacing=1.3, shadow=True)
             glow_line(pr.x + pr.width * 0.5, pr.y + 44 * sc, pr.width - pad * 2, col, INLAY_BRASS, 0.55)
             ry0 = pr.y + 54 * sc
             rh = (pr.height - 66 * sc) / len(bind_rows)

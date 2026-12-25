@@ -29,6 +29,7 @@ from ..ui.widgets import (
     C,
     TextButton,
     _ui_sfx,
+    bold_glow_text,
     draw_aero_panel,
     draw_tooltip_for,
     fit_size,
@@ -776,14 +777,16 @@ class MainMenuScene(BackdropScene):
             avail_h = max(160.0, panel.height - 156.0 * sc)
             row_step = min(76.0 * sc, avail_h / max(1, len(self.fb_rows)))
 
+            df = get_display_font()
             draw_aero_panel(panel, alpha=0.93 * fa, accent=INLAY_BRASS, tint="wood",
                             radius_px=12.0 * sc, glow=0.30 * fa, corners=True)
-            glow_text(get_display_font(), "GRAPHICS SETUP", ox, panel.y + 18.0 * sc, 19.0 * sc,
-                      C(config.TEXT, fa), C(config.GOLD, fa), spacing=1.8, align="left", strength=0.55 * fa)
+            gs_sz = fit_size(df, "GRAPHICS SETUP", 24.0 * sc, ow, 1.8)
+            bold_glow_text(df, "GRAPHICS SETUP", ox, panel.y + 15.0 * sc, gs_sz,
+                           C(config.TEXT, fa), C(config.GOLD, fa), spacing=1.8, align="left", strength=0.58 * fa)
             hdr_st = getattr(getattr(self.app, "hdr_ctrl", None), "status", None)
             sub_txt = "FIRST BOOT · MAX QUALITY" + (" · HDR DETECTED" if (hdr_st and hdr_st.supported) else "")
             sub_sz = fit_size(f, sub_txt, 10.0 * sc, ow, 0.9)
-            text(f, sub_txt, ox, panel.y + 44.0 * sc, sub_sz, C(INLAY_BRASS, 0.90 * fa), spacing=0.9)
+            text(f, sub_txt, ox, panel.y + 46.0 * sc, sub_sz, C(INLAY_BRASS, 0.90 * fa), spacing=0.9)
             glow_line(ox + ow * 0.5, panel.y + 66.0 * sc, ow, config.RED_ACCENT, config.CYAN_ACCENT, 0.65 * fa)
 
             for i, row in enumerate(self.fb_rows):
@@ -815,8 +818,10 @@ class MainMenuScene(BackdropScene):
             self.quit_column.layout(w * 0.5, panel.y + 166.0 * sc)
             draw_aero_panel(panel, alpha=quit_alpha * 0.95, accent=config.RED_ACCENT, tint="wood",
                             radius_px=12.0 * sc, glow=0.35 * quit_alpha, corners=True)
-            glow_text(get_display_font(), "QUIT GAME?", w * 0.5, panel.y + 38.0 * sc, 28 * sc,
-                      C(config.TEXT, quit_alpha), C(config.RED_ACCENT, quit_alpha), spacing=3)
+            df = get_display_font()
+            q_sz = fit_size(df, "QUIT GAME?", 35.0 * sc, panel.width - 48.0 * sc, 3.0)
+            bold_glow_text(df, "QUIT GAME?", w * 0.5, panel.y + 34.0 * sc, q_sz,
+                           C(config.TEXT, quit_alpha), C(config.RED_ACCENT, quit_alpha), spacing=3.0)
             glow_line(w * 0.5, panel.y + 106.0 * sc, min(320 * sc, panel.width - 48 * sc),
                       config.RED_ACCENT, config.CYAN_ACCENT, 0.7 * quit_alpha)
             self.quit_column.draw(self.app.font, alpha=quit_alpha)

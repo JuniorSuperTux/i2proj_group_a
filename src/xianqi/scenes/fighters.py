@@ -41,6 +41,7 @@ from ..ui.widgets import (
     TextButton,
     _ui_sfx,
     blit_preview_rt,
+    bold_glow_text,
     draw_aero_panel,
     draw_piece_disc_badge,
     ellipsize,
@@ -608,13 +609,15 @@ class FightersScene(BackdropScene):
         red_g, black_g = GLYPHS[kind]
         ui_icons = getattr(self.app.assets, "ui_icon_tex", None) or {}
 
+        df = get_display_font()
         avail_w = max(120.0, rect.width - right_reserve)
         px = pad_x * sc
         name_str = NAMES[kind].upper()
-        t_sz = fit_size(hf, name_str, 22 * sc, avail_w * 0.36, 1.2)
-        nw, _ = glow_text(
-            hf, name_str, rect.x + px, rect.y + (head_h - t_sz) * 0.5, t_sz,
-            C(config.TEXT), C(config.RED_ACCENT), spacing=1.2, align="left", strength=0.55,
+        t_sz = fit_size(df, name_str, 28 * sc, avail_w * 0.38, 1.5)
+        nm = measure(df, name_str, t_sz, 1.5)
+        nw, _ = bold_glow_text(
+            df, name_str, rect.x + px, rect.y + (head_h - nm.y) * 0.5, t_sz,
+            C(config.TEXT), C(config.RED_ACCENT), spacing=1.5, align="left", strength=0.58,
         )
 
         w_str = kit.weapon.upper()
@@ -651,9 +654,11 @@ class FightersScene(BackdropScene):
 
         # 1. Left Vertical 8-Fighter Roster Rail
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(get_display_font(), "FIGHTERS", side.x + 20 * sc, side.y + 22 * sc, 21 * sc,
-                  C(config.TEXT), C(config.GOLD), spacing=1.5, align="left", strength=0.6)
-        glow_line(side.x + side.width * 0.5, side.y + 62 * sc, side.width - 34 * sc,
+        df = get_display_font()
+        ft_sz = fit_size(df, "FIGHTERS", 29 * sc, side.width - 36 * sc, 2.0)
+        bold_glow_text(df, "FIGHTERS", side.x + 20 * sc, side.y + 18 * sc, ft_sz,
+                       C(config.TEXT), C(config.GOLD), spacing=2.0, align="left", strength=0.65)
+        glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
 
         for i, k in enumerate(ROSTER):

@@ -873,6 +873,7 @@ class RenderAssets:
             getattr(self, "clock_display", None),
             getattr(self, "clock_lava_dial", None),
             getattr(self, "snow_flake", None),
+            getattr(self, "aero_panel", None),
         ):
             if prog is not None and prog.valid:
                 prog.set_int("u_quality", tier)
@@ -916,6 +917,7 @@ class RenderAssets:
             self.clock_display,
             self.clock_lava_dial,
             getattr(self, "snow_flake", None),
+            getattr(self, "aero_panel", None),
         ):
             if prog is not None and prog.valid:
                 prog.set_int("u_hdrMode", flag)
@@ -926,7 +928,8 @@ class RenderAssets:
             return
         flag = 1 if self.ray_tracing else 0
         for prog in (self.wood, self.water, self.arena_water, self.sky_clouds, self.lava,
-                     self.clock_metal, self.clock_display, self.clock_lava_dial):
+                     self.clock_metal, self.clock_display, self.clock_lava_dial,
+                     getattr(self, "aero_panel", None)):
             if prog is not None and prog.valid:
                 prog.set_int("u_rayTracing", flag)
         if getattr(self, "arena_pbr", None) is not None and self.arena_pbr.valid:

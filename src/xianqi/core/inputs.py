@@ -62,6 +62,13 @@ BOARD_ACTIONS: tuple[ActionSpec, ...] = (
         "KEY_R",
         "Reset the board camera back to its default angle, height, and zoom distance.",
     ),
+    ActionSpec(
+        "board_chat",
+        "board",
+        "OPEN BOARD CHAT",
+        "KEY_T",
+        "Open the in-match board chat drawer to message your opponent during board play. Press ESC or click outside to close.",
+    ),
 )
 
 COMBAT_ACTIONS: tuple[ActionSpec, ...] = (
