@@ -16,6 +16,12 @@ from .. import config
 
 log = logging.getLogger("xianqi.render")
 
+_UNI_FLOAT = rl.SHADER_UNIFORM_FLOAT
+_UNI_VEC2 = rl.SHADER_UNIFORM_VEC2
+_UNI_VEC3 = rl.SHADER_UNIFORM_VEC3
+_UNI_VEC4 = rl.SHADER_UNIFORM_VEC4
+_UNI_INT = rl.SHADER_UNIFORM_INT
+
 
 # ---------------------------------------------------------------------------
 # Shaders
@@ -53,67 +59,90 @@ class ShaderProgram:
         self.shader.locs[shader_loc_index] = self.loc(uniform)
 
     def set_float(self, name: str, v: float) -> None:
-        l = self.loc(name)
+        l = self._locs.get(name)
+        if l is None:
+            l = rl.get_shader_location(self.shader, name)
+            self._locs[name] = l
         if l >= 0:
             v_f = float(v)
             if self._vals.get(l) == v_f:
                 return
             self._vals[l] = v_f
             self._buf_f[0] = v_f
-            C.SetShaderValue(self.shader, l, self._buf_f, rl.SHADER_UNIFORM_FLOAT)
+            C.SetShaderValue(self.shader, l, self._buf_f, _UNI_FLOAT)
 
     def set_vec(self, name: str, v: Sequence[float]) -> None:
-        l = self.loc(name)
+        l = self._locs.get(name)
+        if l is None:
+            l = rl.get_shader_location(self.shader, name)
+            self._locs[name] = l
         if l < 0:
             return
-        n = len(v)
-        if n == 2:
-            vt = (float(v[0]), float(v[1]))
-        elif n == 3:
-            vt = (float(v[0]), float(v[1]), float(v[2]))
-        else:
-            vt = (float(v[0]), float(v[1]), float(v[2]), float(v[3]))
+        vt = v if type(v) is tuple else tuple(v)
         if self._vals.get(l) == vt:
             return
         self._vals[l] = vt
-        for i in range(n):
-            self._buf_f[i] = vt[i]
-        kind = (rl.SHADER_UNIFORM_VEC2, rl.SHADER_UNIFORM_VEC3, rl.SHADER_UNIFORM_VEC4)[n - 2]
-        C.SetShaderValue(self.shader, l, self._buf_f, kind)
+        n = len(vt)
+        buf = self._buf_f
+        buf[0] = vt[0]
+        buf[1] = vt[1]
+        if n == 2:
+            C.SetShaderValue(self.shader, l, buf, _UNI_VEC2)
+        elif n == 3:
+            buf[2] = vt[2]
+            C.SetShaderValue(self.shader, l, buf, _UNI_VEC3)
+        else:
+            buf[2] = vt[2]
+            buf[3] = vt[3]
+            C.SetShaderValue(self.shader, l, buf, _UNI_VEC4)
 
     def set_vec4_array(self, name: str, values: Sequence[Sequence[float]], max_count: int = 32) -> None:
-        l = self.loc(name)
-        if l < 0:
-            l = self.loc(f"{name}[0]")
+        l = self._locs.get(name)
+        if l is None:
+            l = rl.get_shader_location(self.shader, name)
+            if l < 0:
+                l = rl.get_shader_location(self.shader, f"{name}[0]")
+            self._locs[name] = l
         if l < 0:
             return
-        n = min(len(values), max_count, 32)
+        n = len(values)
+        if n > max_count:
+            n = max_count
+        if n > 32:
+            n = 32
         if n <= 0:
             return
         buf = self._buf_fv
+        base = 0
         for i in range(n):
             v = values[i]
-            base = i * 4
             buf[base] = v[0]
             buf[base + 1] = v[1]
             buf[base + 2] = v[2]
             buf[base + 3] = v[3]
-        C.SetShaderValueV(self.shader, l, buf, rl.SHADER_UNIFORM_VEC4, n)
+            base += 4
+        C.SetShaderValueV(self.shader, l, buf, _UNI_VEC4, n)
 
     def set_int(self, name: str, v: int) -> None:
-        l = self.loc(name)
+        l = self._locs.get(name)
+        if l is None:
+            l = rl.get_shader_location(self.shader, name)
+            self._locs[name] = l
         if l >= 0:
             v_i = int(v)
             if self._vals.get(l) == v_i:
                 return
             self._vals[l] = v_i
             self._buf_i[0] = v_i
-            C.SetShaderValue(self.shader, l, self._buf_i, rl.SHADER_UNIFORM_INT)
+            C.SetShaderValue(self.shader, l, self._buf_i, _UNI_INT)
 
     def set_mat(self, name: str, m) -> None:
-        l = self.loc(name)
+        l = self._locs.get(name)
+        if l is None:
+            l = rl.get_shader_location(self.shader, name)
+            self._locs[name] = l
         if l >= 0:
-            rl.set_shader_value_matrix(self.shader, l, m)
+            C.SetShaderValueMatrix(self.shader, l, m)
 
     def unload(self) -> None:
         self._vals.clear()

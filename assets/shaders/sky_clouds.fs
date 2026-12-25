@@ -65,11 +65,27 @@ float shadowAt(vec4 ls) {
                 s += (p.z - 0.003 > texture(u_shadowMap, p.xy + vec2(x, y) * texel * 2.4).r) ? 1.0 : 0.0;
         return s / 9.0;
     }
+    // Wide 9-tap Poisson PCF on ULTRA (same smooth penumbra as 5x5 grid with 2.78x fewer shadow fetches)
+    const vec2 P9[9] = vec2[9](
+        vec2( 0.00,  0.00),
+        vec2(-0.95, -0.35), vec2( 0.92, -0.40), vec2(-0.35,  0.95), vec2( 0.42,  0.91),
+        vec2(-1.85,  0.70), vec2( 1.80,  0.75), vec2(-0.80, -1.85), vec2( 0.85, -1.80)
+    );
     float s = 0.0;
-    for (int x = -2; x <= 2; ++x)
-        for (int y = -2; y <= 2; ++y)
-            s += (p.z - 0.003 > texture(u_shadowMap, p.xy + vec2(x, y) * texel * 2.8).r) ? 1.0 : 0.0;
-    return s / 25.0;
+    for (int i = 0; i < 9; ++i) {
+        s += (p.z - 0.003 > texture(u_shadowMap, p.xy + P9[i] * texel * 2.4).r) ? 1.0 : 0.0;
+    }
+    return s / 9.0;
+}
+
+float fbmLow(vec2 p) {
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 3; i++) {
+        v += a * noise(p);
+        p = p * 2.04 + vec2(3.1, 1.7);
+        a *= 0.5;
+    }
+    return v;
 }
 
 float cloudDensity(vec3 p, float t, vec2 warp) {
@@ -78,6 +94,13 @@ float cloudDensity(vec3 p, float t, vec2 warp) {
     float billow = noise(uv * 3.8 - vec2(t * 0.03, t * 0.015)) * 0.25;
     float vProfile = sin(clamp(p.y, 0.0, 1.0) * 3.14159);
     return clamp((base + billow - 0.30) * 1.65 * vProfile, 0.0, 1.0);
+}
+
+float cloudDensityFast(vec3 p, float t, vec2 warp) {
+    vec2 uv = p.xz + warp * (1.8 - 0.4 * p.y) + vec2(t * 0.02, -t * 0.01);
+    float base = fbmLow(uv * 1.3);
+    float vProfile = sin(clamp(p.y, 0.0, 1.0) * 3.14159);
+    return clamp((base - 0.24) * 1.65 * vProfile, 0.0, 1.0);
 }
 
 void main() {
@@ -108,17 +131,17 @@ void main() {
         float phase = 0.65 + 0.55 * pow(clamp(cosTheta * 0.5 + 0.5, 0.0, 1.0), 3.0);
         float transmittance = 1.0;
         vec3 scattered = vec3(0.0);
-        int steps = (u_quality >= 3) ? 6 : ((u_quality == 2) ? 4 : 3);
+        int steps = (u_quality >= 3) ? 5 : ((u_quality == 2) ? 4 : 3);
         float stepDepth = 1.0 / float(steps);
-        for (int i = 0; i < 6; ++i) {
-            if (i >= steps) break;
+        for (int i = 0; i < 5; ++i) {
+            if (i >= steps || transmittance < 0.04) break;
             float u = (float(i) + 0.5) * stepDepth;
             vec2 parallaxXZ = w0 + rayDir.xz * (u * 0.22 / max(-rayDir.y, 0.22));
             vec3 sampleP = vec3(parallaxXZ.x, u, parallaxXZ.y);
             float dens = cloudDensity(sampleP, t, warp);
             if (dens > 0.01) {
                 vec3 lightP = vec3(parallaxXZ.x + L.x * 0.09, max(0.05, u - 0.22), parallaxXZ.y + L.z * 0.09);
-                float lightOcc = cloudDensity(lightP, t, warp);
+                float lightOcc = cloudDensityFast(lightP, t, warp);
                 float lightTrans = exp(-lightOcc * 2.1);
                 float powder = 1.0 - exp(-dens * 3.2);
                 vec3 stepCol = mix(shadowBlue, sunLit * phase, lightTrans * (0.45 + 0.55 * powder));

@@ -7,8 +7,10 @@ import math
 import os
 import random
 import struct
+import tempfile
 
 import pyray as rl
+from raylib import ffi
 from raylib import rl as C
 
 from .. import config
@@ -84,6 +86,293 @@ def _load_single_backdrop(path: str, sh) -> dict | None:
     }
 
 
+def _prepare_glb_cpu(path: str) -> dict | None:
+    """Parse GLB, strip embedded images into a tiny geometry-only GLB, and decode images on CPU (no GL calls)."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(20)
+            if len(hdr) < 20 or hdr[:4] != b"glTF":
+                return None
+            jlen = struct.unpack_from("<I", hdr, 12)[0]
+            j = json.loads(f.read(jlen).decode("utf-8"))
+            f.read(8)
+            bin_start = 28 + jlen
+            bviews = j.get("bufferViews", [])
+            imgs = j.get("images", [])
+            texs = j.get("textures", [])
+            mats = j.get("materials", [])
+
+            mat_props: list[dict] = []
+            mat_tex_slots: list[tuple[int | None, int | None, int | None, int | None]] = []
+            raw_imgs: dict[int, tuple[bytes, bytes]] = {}
+
+            def _src_idx(tinfo):
+                if not tinfo or "index" not in tinfo:
+                    return None
+                src = texs[tinfo["index"]].get("source")
+                if src is None or src >= len(imgs):
+                    return None
+                im = imgs[src]
+                bvi = im.get("bufferView")
+                if bvi is None:
+                    return None
+                if src not in raw_imgs:
+                    bv = bviews[bvi]
+                    f.seek(bin_start + bv["byteOffset"])
+                    raw = f.read(bv["byteLength"])
+                    ext = b".jpg" if "jpeg" in im.get("mimeType", "") else b".png"
+                    raw_imgs[src] = (ext, raw)
+                return src
+
+            for mat in mats:
+                pbr = mat.get("pbrMetallicRoughness", {})
+                alb = _src_idx(pbr.get("baseColorTexture"))
+                mr = _src_idx(pbr.get("metallicRoughnessTexture"))
+                nrm = _src_idx(mat.get("normalTexture"))
+                em_t = _src_idx(mat.get("emissiveTexture"))
+                mat_tex_slots.append((alb, mr, nrm, em_t))
+                em = mat.get("emissiveFactor", [0.0, 0.0, 0.0])
+                em_str = float(mat.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0))
+                mat_props.append({
+                    "name": mat.get("name", ""),
+                    "has_albedo": 1 if alb is not None else 0,
+                    "has_mr": 1 if mr is not None else 0,
+                    "has_normal": 1 if nrm is not None else 0,
+                    "has_emissive": 1 if em_t is not None else 0,
+                    "metallic": float(pbr.get("metallicFactor", 0.25)),
+                    "roughness": float(pbr.get("roughnessFactor", 0.60)),
+                    "emissive": (float(em[0]) * em_str, float(em[1]) * em_str, float(em[2]) * em_str),
+                })
+                mat.pop("normalTexture", None)
+                mat.pop("emissiveTexture", None)
+                mat.pop("occlusionTexture", None)
+                pbr.pop("baseColorTexture", None)
+                pbr.pop("metallicRoughnessTexture", None)
+
+            if not raw_imgs:
+                # No embedded images: just return raw file bytes + parsed props
+                f.seek(0)
+                glb_bytes = f.read()
+                return {
+                    "path": path,
+                    "glb_bytes": glb_bytes,
+                    "mat_props": mat_props,
+                    "mat_tex_slots": mat_tex_slots,
+                    "decoded_images": [],
+                }
+
+            used_bvs = sorted({acc["bufferView"] for acc in j.get("accessors", []) if "bufferView" in acc})
+            used_set = set(used_bvs)
+            chunks = []
+            offset = 0
+            for bv_i in used_bvs:
+                bv = bviews[bv_i]
+                f.seek(bin_start + bv["byteOffset"])
+                length = bv["byteLength"]
+                chunks.append(f.read(length))
+                bv["byteOffset"] = offset
+                pad = (4 - (length % 4)) % 4
+                if pad:
+                    chunks.append(b"\x00" * pad)
+                offset += length + pad
+            for bv_i, bv in enumerate(bviews):
+                if bv_i not in used_set:
+                    bv["byteOffset"] = 0
+                    bv["byteLength"] = 0
+            j.pop("images", None)
+            j.pop("textures", None)
+            if j.get("buffers"):
+                j["buffers"][0]["byteLength"] = max(4, offset)
+            geom_blob = b"".join(chunks) or b"\x00\x00\x00\x00"
+
+        jbytes = json.dumps(j).encode("utf-8")
+        if len(jbytes) % 4 != 0:
+            jbytes += b" " * (4 - (len(jbytes) % 4))
+        total_len = 12 + 8 + len(jbytes) + 8 + len(geom_blob)
+        glb_bytes = b"".join((
+            struct.pack("<4sII", b"glTF", 2, total_len),
+            struct.pack("<I4s", len(jbytes), b"JSON"),
+            jbytes,
+            struct.pack("<I4s", len(geom_blob), b"BIN\x00"),
+            geom_blob,
+        ))
+        decoded: list[tuple[int, object]] = []
+        for src, (ext, raw) in raw_imgs.items():
+            buf = ffi.from_buffer("unsigned char[]", raw)
+            img = C.LoadImageFromMemory(ext, buf, len(raw))
+            if img.width > 0 and img.height > 0:
+                decoded.append((src, img))
+            else:
+                C.UnloadImage(img)
+        return {
+            "path": path,
+            "glb_bytes": glb_bytes,
+            "mat_props": mat_props,
+            "mat_tex_slots": mat_tex_slots,
+            "decoded_images": decoded,
+        }
+    except Exception:
+        return None
+
+
+def _finalize_glb_model(cpu_data: dict | None, sh) -> dict | None:
+    if cpu_data is None:
+        return None
+    decoded = cpu_data.get("decoded_images", [])
+    with tempfile.NamedTemporaryFile(suffix=".glb", delete_on_close=False) as tf:
+        tf.write(cpu_data["glb_bytes"])
+        tf.close()
+        m = C.LoadModel(tf.name.encode())
+    if m.meshCount <= 0:
+        for _src, img in decoded:
+            C.UnloadImage(img)
+        decoded.clear()
+        return None
+    gltf_mats = cpu_data["mat_props"]
+    exact = len(gltf_mats) > 0 and m.materialCount in (len(gltf_mats), len(gltf_mats) + 1)
+    offset = (m.materialCount - len(gltf_mats)) if exact else 0
+    props: dict[int, dict] = {}
+    for idx, pr in enumerate(gltf_mats):
+        props[idx + offset] = pr
+
+    tex_by_src: dict[int, object] = {}
+    for src, img in decoded:
+        tex = C.LoadTextureFromImage(img)
+        C.UnloadImage(img)
+        if tex.id > 1:
+            rl.gen_texture_mipmaps(tex)
+            C.SetTextureWrap(tex, C.TEXTURE_WRAP_REPEAT)
+            C.SetTextureFilter(tex, C.TEXTURE_FILTER_TRILINEAR)
+            C.SetTextureFilter(tex, C.TEXTURE_FILTER_ANISOTROPIC_16X)
+            tex_by_src[src] = tex
+    decoded.clear()
+
+    if tex_by_src:
+        for idx, (alb, mr, nrm, em_t) in enumerate(cpu_data.get("mat_tex_slots", ())):
+            mi = idx + offset
+            if mi >= m.materialCount:
+                break
+            maps = m.materials[mi].maps
+            if alb in tex_by_src:
+                maps[C.MATERIAL_MAP_ALBEDO].texture = tex_by_src[alb]
+            if mr in tex_by_src:
+                maps[C.MATERIAL_MAP_METALNESS].texture = tex_by_src[mr]
+            if nrm in tex_by_src:
+                maps[C.MATERIAL_MAP_NORMAL].texture = tex_by_src[nrm]
+            if em_t in tex_by_src:
+                maps[C.MATERIAL_MAP_EMISSION].texture = tex_by_src[em_t]
+
+    orig_shaders = []
+    if sh is not None and sh.valid:
+        for i in range(m.materialCount):
+            orig_shaders.append((i, m.materials[i].shader))
+            m.materials[i].shader = sh.shader
+    mesh_order = sorted(range(m.meshCount), key=lambda i: m.meshMaterial[i])
+    return {
+        "model": m,
+        "mat_props": props,
+        "orig_shaders": orig_shaders,
+        "mesh_order": mesh_order,
+    }
+
+
+def prepare_backdrop_bundle_cpu(slug: str, env_val: str | None = None) -> dict | None:
+    """CPU-side decode for one arena's static + rotating backdrop GLBs (thread-safe)."""
+    ev = (env_val or "").lower()
+    bdir = os.path.join(config.ASSET_DIR, "models", "backdrops")
+    env_static = os.path.join(bdir, f"backdrop_{slug}_{ev}.glb") if ev else ""
+    env_rot = os.path.join(bdir, f"backdrop_{slug}_{ev}_rot.glb") if ev else ""
+    use_env = bool(ev and (os.path.exists(env_static) or os.path.exists(env_rot)))
+    cache_key = (slug, ev) if use_env else slug
+    if use_env:
+        st_d = _prepare_glb_cpu(env_static)
+        rt_d = _prepare_glb_cpu(env_rot)
+    else:
+        st_d = _prepare_glb_cpu(os.path.join(bdir, f"backdrop_{slug}.glb"))
+        rt_d = _prepare_glb_cpu(os.path.join(bdir, f"backdrop_{slug}_rot.glb"))
+    if st_d is None and rt_d is None:
+        return None
+    return {"cache_key": cache_key, "static": st_d, "rot": rt_d}
+
+
+def discard_backdrop_cpu(cpu_data: dict | None) -> None:
+    if not cpu_data:
+        return
+    for key in ("static", "rot"):
+        part = cpu_data.get(key)
+        if part:
+            for _src, img in part.get("decoded_images", ()):
+                C.UnloadImage(img)
+            part["decoded_images"].clear()
+
+
+def finalize_backdrop_bundle(assets, cpu_data: dict | None) -> dict | None:
+    if cpu_data is None:
+        return None
+    cache = getattr(assets, "_backdrop_bundles", None)
+    if cache is None:
+        cache = {}
+        assets._backdrop_bundles = cache
+    cache_key = cpu_data["cache_key"]
+    if cache_key in cache:
+        discard_backdrop_cpu(cpu_data)
+        return cache[cache_key]
+    sh = getattr(assets, "backdrop_sh", None)
+    static_m = _finalize_glb_model(cpu_data.get("static"), sh)
+    rot_m = _finalize_glb_model(cpu_data.get("rot"), sh)
+    if static_m is None and rot_m is None:
+        return None
+    bundle = {"static": static_m, "rot": rot_m}
+    cache[cache_key] = bundle
+    return bundle
+
+
+def prepare_arena_lights_cpu(slug: str, env_val: str) -> dict | None:
+    path = os.path.join(config.ASSET_DIR, "models", "lights", f"lights_{slug}_{env_val.lower()}.glb")
+    part = _prepare_glb_cpu(path)
+    if part is None:
+        return None
+    return {"key": (slug, env_val.lower()), "part": part}
+
+
+def discard_arena_lights_cpu(cpu_data: dict | None) -> None:
+    if not cpu_data:
+        return
+    part = cpu_data.get("part")
+    if part:
+        for _src, img in part.get("decoded_images", ()):
+            C.UnloadImage(img)
+        part["decoded_images"].clear()
+
+
+def finalize_arena_lights_model(assets, cpu_data: dict | None) -> dict | None:
+    if cpu_data is None:
+        return None
+    cache = getattr(assets, "_arena_light_models", None)
+    if cache is None:
+        cache = {}
+        assets._arena_light_models = cache
+    key = cpu_data["key"]
+    if key in cache:
+        discard_arena_lights_cpu(cpu_data)
+        return cache[key]
+    part = _finalize_glb_model(cpu_data.get("part"), getattr(assets, "arena_pbr", None))
+    if part is not None:
+        flame_sh = getattr(assets, "flame_sh", None)
+        flame_mats: set[int] = set()
+        if flame_sh is not None and flame_sh.valid:
+            m = part["model"]
+            for m_idx, pr in part["mat_props"].items():
+                if "flame" in pr.get("name", "").lower():
+                    m.materials[m_idx].shader = flame_sh.shader
+                    flame_mats.add(m_idx)
+        part["flame_mats"] = flame_mats
+    cache[key] = part
+    return part
+
+
 def load_backdrop_bundle(assets, arena: Arena, env=None) -> dict | None:
     """Load & cache the colossal outer-world static + rotating GLBs for an arena (with optional per-env override)."""
     slug = "scarred_land" if arena is Arena.BATTLE_SCARRED_LAND else arena.value
@@ -99,6 +388,11 @@ def load_backdrop_bundle(assets, arena: Arena, env=None) -> dict | None:
     cache_key = (slug, env_val) if use_env else slug
     if cache_key in cache:
         return cache[cache_key]
+    preloader = getattr(assets, "_preloader", None)
+    if preloader is not None and hasattr(preloader, "pop_backdrop_cpu"):
+        cpu_data = preloader.pop_backdrop_cpu(slug, env_val)
+        if cpu_data is not None:
+            return finalize_backdrop_bundle(assets, cpu_data)
     sh = getattr(assets, "backdrop_sh", None)
     if use_env:
         static_m = _load_single_backdrop(env_static, sh)
@@ -201,6 +495,11 @@ def load_arena_lights_model(assets, env, arena: Arena) -> dict | None:
         assets._arena_light_models = cache
     if key in cache:
         return cache[key]
+    preloader = getattr(assets, "_preloader", None)
+    if preloader is not None and hasattr(preloader, "pop_arena_lights_cpu"):
+        cpu_data = preloader.pop_arena_lights_cpu(slug, env_val)
+        if cpu_data is not None:
+            return finalize_arena_lights_model(assets, cpu_data)
     path = os.path.join(config.ASSET_DIR, "models", "lights", f"lights_{slug}_{env_val}.glb")
     part = _load_single_backdrop(path, getattr(assets, "arena_pbr", None))
     if part is not None:
@@ -581,12 +880,59 @@ class AmbientMotes:
         if n <= 0:
             return
         r, g, b = mood.mote_color
-        rl.rl_draw_render_batch_active()
-        rl.rl_disable_depth_mask()
-        rl.begin_blend_mode(rl.BLEND_ADDITIVE)
+        # Build camera-facing billboard basis once instead of per-mote DrawBillboard + CFFI struct allocations
+        cp, ct, cu = cam.position, cam.target, cam.up
+        fx, fy, fz = ct.x - cp.x, ct.y - cp.y, ct.z - cp.z
+        fl = math.sqrt(fx * fx + fy * fy + fz * fz)
+        if fl < 1e-5:
+            return
+        fx /= fl
+        fy /= fl
+        fz /= fl
+        rx = fy * cu.z - fz * cu.y
+        ry = fz * cu.x - fx * cu.z
+        rz = fx * cu.y - fy * cu.x
+        rl_ = math.sqrt(rx * rx + ry * ry + rz * rz)
+        if rl_ < 1e-5:
+            rx, ry, rz = 1.0, 0.0, 0.0
+        else:
+            rx /= rl_
+            ry /= rl_
+            rz /= rl_
+        ux = ry * fz - rz * fy
+        uy = rz * fx - rx * fz
+        uz = rx * fy - ry * fx
+        ru_x, ru_y, ru_z = (rx + ux) * 0.5, (ry + uy) * 0.5, (rz + uz) * 0.5
+        rmu_x, rmu_y, rmu_z = (rx - ux) * 0.5, (ry - uy) * 0.5, (rz - uz) * 0.5
+
+        rlColor4ub = C.rlColor4ub
+        rlTexCoord2f = C.rlTexCoord2f
+        rlVertex3f = C.rlVertex3f
+        sin = math.sin
+
+        C.rlDrawRenderBatchActive()
+        C.rlDisableDepthMask()
+        C.BeginBlendMode(C.BLEND_ADDITIVE)
+        C.rlSetTexture(puff_tex.id)
+        C.rlBegin(rl.RL_QUADS)
         for x, y, z, sz, ph, _sp in self.items[:n]:
-            tw = 0.45 + 0.55 * math.sin(ph * 2.1)
-            alpha = int(max(18, min(215, 165 * tw)))
-            rl.draw_billboard(cam, puff_tex, rl.Vector3(x, y, z), sz * (0.85 + 0.35 * tw), rl.Color(r, g, b, alpha))
-        rl.rl_draw_render_batch_active()
-        rl.end_blend_mode()
+            tw = 0.45 + 0.55 * sin(ph * 2.1)
+            a = int(165.0 * tw)
+            if a < 18:
+                a = 18
+            elif a > 215:
+                a = 215
+            s = sz * (0.85 + 0.35 * tw)
+            rlColor4ub(r, g, b, a)
+            rlTexCoord2f(0.0, 0.0)
+            rlVertex3f(x - ru_x * s, y - ru_y * s, z - ru_z * s)
+            rlTexCoord2f(1.0, 0.0)
+            rlVertex3f(x + rmu_x * s, y + rmu_y * s, z + rmu_z * s)
+            rlTexCoord2f(1.0, 1.0)
+            rlVertex3f(x + ru_x * s, y + ru_y * s, z + ru_z * s)
+            rlTexCoord2f(0.0, 1.0)
+            rlVertex3f(x - rmu_x * s, y - rmu_y * s, z - rmu_z * s)
+        C.rlEnd()
+        C.rlSetTexture(0)
+        C.rlDrawRenderBatchActive()
+        C.EndBlendMode()

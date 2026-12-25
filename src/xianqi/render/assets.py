@@ -713,23 +713,50 @@ class RenderAssets:
                 ("Linking materials & spotlight shadow map", materials)]
         return out
 
-    def get_sky_pano(self, key: str):
-        """Lazily load & cache a 360 sky panorama texture on first combat use."""
-        if key in self.sky_panos:
-            return self.sky_panos[key]
+    @staticmethod
+    def prepare_sky_pano_cpu(key: str):
+        """Decode a 360 sky panorama image on a CPU worker thread (no GL calls)."""
         sky_dir = os.path.join(config.ASSET_DIR, "textures", "skies")
         for ext in (".jpg", ".png"):
             p = os.path.join(sky_dir, f"sky_{key}{ext}")
             if os.path.exists(p):
-                tex = rl.load_texture(p)
-                if tex.id > 0:
-                    rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
-                    rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
-                    self.sky_panos[key] = self._keep(tex)
-                    return tex
+                img = C.LoadImage(p.encode("utf-8"))
+                if img.width > 0 and img.height > 0:
+                    return img
+                C.UnloadImage(img)
                 break
+        return None
+
+    def upload_sky_pano(self, key: str, img):
+        """Upload a CPU-decoded sky panorama Image to VRAM on the main thread."""
+        if key in self.sky_panos:
+            if img is not None:
+                C.UnloadImage(img)
+            return self.sky_panos[key]
+        if img is None:
+            self.sky_panos[key] = None
+            return None
+        tex = C.LoadTextureFromImage(img)
+        C.UnloadImage(img)
+        if tex.id > 0:
+            rl.set_texture_filter(tex, rl.TEXTURE_FILTER_BILINEAR)
+            rl.set_texture_wrap(tex, rl.TEXTURE_WRAP_REPEAT)
+            self.sky_panos[key] = self._keep(tex)
+            return tex
         self.sky_panos[key] = None
         return None
+
+    def get_sky_pano(self, key: str):
+        """Lazily load & cache a 360 sky panorama texture on first combat use."""
+        if key in self.sky_panos:
+            return self.sky_panos[key]
+        preloader = getattr(self, "_preloader", None)
+        if preloader is not None and hasattr(preloader, "pop_sky_pano_cpu"):
+            found, img = preloader.pop_sky_pano_cpu(key)
+            if found:
+                return self.upload_sky_pano(key, img)
+        img = self.prepare_sky_pano_cpu(key)
+        return self.upload_sky_pano(key, img)
 
     # -- battlefield ------------------------------------------------------------------
     def mesh_for(self, kind: Kind):

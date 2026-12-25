@@ -1086,10 +1086,14 @@ class GameScene(Scene):
         mk.check = None
         mk.duel_target = None
         if not self.match.over and not self.view.busy:
-            if self.match.in_check(turn):
-                mk.check = board.find_general(turn)
-            if self.link.can_move(turn):
-                mk.duel_target = self.match.duel_target(turn)
+            can_mv = self.link.can_move(turn)
+            chk_key = (id(self.match), self.match.ply, turn, can_mv)
+            if getattr(self, "_marker_check_key", None) != chk_key:
+                self._marker_check_key = chk_key
+                self._marker_check_val = board.find_general(turn) if self.match.in_check(turn) else None
+                self._marker_duel_val = self.match.duel_target(turn) if can_mv else None
+            mk.check = self._marker_check_val
+            mk.duel_target = self._marker_duel_val
         has_duel_tgt = mk.duel_target is not None
         if has_duel_tgt and not self._had_duel_target:
             self._trigger_camera_drama(0.95)

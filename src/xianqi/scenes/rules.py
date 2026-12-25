@@ -155,7 +155,7 @@ class ArenaOrbitPreview:
             return
         arena, env = self.key
         tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
-        ss = force_ss if force_ss is not None else (1.0, 1.25, 1.5, 2.0)[tier]
+        ss = force_ss if force_ss is not None else (0.75, 0.90, 1.0, 1.25)[tier]
         rt = self._ensure_rt(w, h, ss=ss)
         rw, rh = self.rt_size
 
@@ -310,9 +310,10 @@ class BattlefieldBackdropPreview:
         if not getattr(assets, "ready", False) or w < 20 or h < 20:
             return
         tier = max(0, min(3, int(getattr(assets, "quality_tier", 2))))
-        scale = (0.65, 0.80, 0.95, 1.0)[tier]
+        scale = (0.50, 0.65, 0.75, 0.85)[tier]
         prev_env = assets.env
         prev_hdr = getattr(assets, "hdr_mode", False)
+        prev_rt = getattr(assets, "ray_tracing", False)
 
         self.cam.yaw = 0.25 + math.sin(t * 0.14) * 0.35
         self.cam.pitch = 0.56 + math.sin(t * 0.11) * 0.05
@@ -336,8 +337,9 @@ class BattlefieldBackdropPreview:
             surf_prog = assets.surface_prog[ev]
             assets.light.apply(surf_prog)
             surf_prog.set_vec("u_viewPos", view_pos)
-            surf_prog.set_int("u_quality", tier)
+            surf_prog.set_int("u_quality", min(tier, 2))
             surf_prog.set_int("u_hdrMode", 0)
+            surf_prog.set_int("u_rayTracing", 0)
             if ev is Env.SEA:
                 flash, _seed, _sid = sea_lightning_state(t)
                 surf_prog.set_float("u_rainStrength", 0.85)
@@ -368,6 +370,8 @@ class BattlefieldBackdropPreview:
             rl.end_texture_mode()
 
         assets.hdr_mode = prev_hdr
+        for ev in ENV_LIST:
+            assets.surface_prog[ev].set_int("u_rayTracing", 1 if prev_rt else 0)
         assets.set_env(prev_env)
 
     def unload(self) -> None:

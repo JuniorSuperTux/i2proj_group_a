@@ -110,7 +110,11 @@ class BoardSnowField:
         self._tex = None
         self._dirty = True
         self._upload_accum = 0.0
+        self._snow_accum_dt = 0.0
         self._prev_pos: dict[int, tuple[float, float, float]] = {}
+        self._rest_key: tuple = ()
+        self._rest_under_mask: np.ndarray | None = None
+        self._rest_collar_mask: np.ndarray | None = None
         self.puffs: list[SnowPuff] = []
         self._seeded = False
 
@@ -277,6 +281,25 @@ class BoardSnowField:
                 size=self._rng.uniform(0.10, 0.24),
             ))
 
+    def _rebuild_resting_masks(self, resting_coords: list[tuple[float, float]]) -> None:
+        """Rebuild cached resting-piece shelter & collar masks only when resting piece layout changes."""
+        under = np.zeros((self.h, self.w), dtype=bool)
+        collar = np.zeros((self.h, self.w), dtype=bool)
+        r_under2 = 0.39 * 0.39
+        r_c0 = 0.41 * 0.41
+        r_c1 = 0.55 * 0.55
+        for x, z in resting_coords:
+            roi = self._roi_slice(x, z, 0.56)
+            if roi is None:
+                continue
+            dx = self._wx[roi] - x
+            dz = self._wz[roi] - z
+            d2 = dx * dx + dz * dz
+            under[roi] |= (d2 < r_under2)
+            collar[roi] |= (d2 >= r_c0) & (d2 <= r_c1) & (self._on_wood[roi] > 0.5)
+        self._rest_under_mask = under
+        self._rest_collar_mask = collar
+
     def step(self, dt: float, visuals, quality_tier: int = 2) -> None:
         """Advance live snow accumulation, piece sheltering, movement carving, and snow puffs."""
         dt = min(max(float(dt), 0.0), 0.1)
@@ -286,80 +309,84 @@ class BoardSnowField:
         if not self._seeded and visuals:
             self.seed_pieces([(v.pos[0], v.pos[2]) for v in visuals if v.sq[0] >= 0])
 
-        # 1. Gradual live snowfall accumulation (slowly deepens drifts & refills old piece tracks)
-        # Quality scales accumulation update smoothness without changing gameplay balance
-        gap = np.maximum(0.0, self.max_cap - self.depth)
-        self.depth += gap * self._accum_rate * dt
-        # Slowly soften pushed ridges & freshly carved edges as fresh snow falls
-        self.ridge += (0.5 - self.ridge) * (0.025 * dt)
-        self.fresh = np.maximum(0.0, self.fresh - 0.045 * dt)
-
-        # 2. Track every visible piece: shelter resting footprints & carve moving/dragged trails
+        # 1. Track every visible piece: instant carving for moving pieces, cached masks for resting pieces
         live_ids: set[int] = set()
+        resting: list[tuple[float, float]] = []
+        rest_sig: list[tuple[int, int]] = []
+        prev_pos = self._prev_pos
+        hypot = math.hypot
         for v in visuals:
             vid = id(v)
             live_ids.add(vid)
             x, y, z = float(v.pos[0]), float(v.pos[1]) + float(getattr(v, "lift", 0.0)), float(v.pos[2])
-            prev = self._prev_pos.get(vid)
-            self._prev_pos[vid] = (x, y, z)
+            prev = prev_pos.get(vid)
+            prev_pos[vid] = (x, y, z)
 
-            if prev is None:
-                continue
-            px, py, pz = prev
-            move_xz = math.hypot(x - px, z - pz)
-
-            if move_xz > 0.012 and min(y, py) < 1.25:
-                # Moving or dragged piece carves through snow proportional to board proximity!
-                # Even elevated hops brush an aerodynamic snow-wake furrow; low drags carve bare wood.
-                avg_y = 0.5 * (y + py)
-                prox = max(0.24, min(1.0, 1.0 - avg_y / 1.15))
-                disp = self.carve_segment(px, pz, x, z, radius=0.44, strength=0.92 * prox)
-                if disp > 0.05 and quality_tier >= 1 and self._rng.random() < min(0.85, move_xz * 2.8):
-                    self._spawn_puffs(x, z, count=1 if quality_tier == 1 else 2, speed=0.85, spread=0.32)
-            elif y < 0.14 and v.sq[0] >= 0:
-                # Resting piece shelters the exact wood disc underneath it from new snow accumulation
-                roi = self._roi_slice(x, z, 0.56)
-                if roi is not None:
-                    dx = self._wx[roi] - x
-                    dz = self._wz[roi] - z
-                    d2 = dx * dx + dz * dz
-                    under = d2 < (0.39 * 0.39)
-                    if np.any(under):
-                        # Undo the tick's snowfall directly beneath the resting piece
-                        self.depth[roi] = np.where(
-                            under,
-                            np.maximum(0.0, self.depth[roi] - self._accum_rate[roi] * dt * 1.15),
-                            self.depth[roi],
-                        )
-                    # Tiny snow drift collar settling around stationary piece base
-                    collar = (d2 >= 0.41 * 0.41) & (d2 <= 0.55 * 0.55) & (self._on_wood[roi] > 0.5)
-                    if np.any(collar):
-                        self.depth[roi] = np.where(
-                            collar,
-                            np.minimum(self.max_cap[roi] + 0.12, self.depth[roi] + 0.0045 * dt),
-                            self.depth[roi],
-                        )
+            if prev is not None:
+                px, py, pz = prev
+                move_xz = hypot(x - px, z - pz)
+                if move_xz > 0.012 and min(y, py) < 1.25:
+                    avg_y = 0.5 * (y + py)
+                    prox = max(0.24, min(1.0, 1.0 - avg_y / 1.15))
+                    disp = self.carve_segment(px, pz, x, z, radius=0.44, strength=0.92 * prox)
+                    if disp > 0.05 and quality_tier >= 1 and self._rng.random() < min(0.85, move_xz * 2.8):
+                        self._spawn_puffs(x, z, count=1 if quality_tier == 1 else 2, speed=0.85, spread=0.32)
+                    continue
+            if y < 0.14 and v.sq[0] >= 0:
+                resting.append((x, z))
+                rest_sig.append((int(round(x * 100.0)), int(round(z * 100.0))))
 
         # Clean up removed pieces from tracking map
-        if len(self._prev_pos) > len(live_ids):
-            for k in list(self._prev_pos.keys()):
+        if len(prev_pos) > len(live_ids):
+            for k in list(prev_pos.keys()):
                 if k not in live_ids:
-                    del self._prev_pos[k]
+                    del prev_pos[k]
+
+        # 2. Batched snowfall accumulation synced with texture upload cadence (~16 Hz when idle).
+        # Avoids recomputing 160x192 NumPy arrays + 64 ROI scans 4x per GPU upload while preserving
+        # exact integrated snowfall rate and instant 60 FPS piece carving above.
+        self._snow_accum_dt += dt
+        cadence = (0.10, 0.08, 0.06, 0.06)[max(0, min(3, int(quality_tier)))]
+        if self._snow_accum_dt >= cadence:
+            sdt = self._snow_accum_dt
+            self._snow_accum_dt = 0.0
+            rk = tuple(rest_sig)
+            if rk != self._rest_key:
+                self._rest_key = rk
+                if resting:
+                    self._rebuild_resting_masks(resting)
+                else:
+                    self._rest_under_mask = None
+                    self._rest_collar_mask = None
+
+            gap = np.maximum(0.0, self.max_cap - self.depth)
+            self.depth += gap * self._accum_rate * sdt
+            self.ridge += (0.5 - self.ridge) * (0.025 * sdt)
+            self.fresh = np.maximum(0.0, self.fresh - 0.045 * sdt)
+
+            if self._rest_under_mask is not None:
+                u_mask = self._rest_under_mask
+                self.depth[u_mask] = np.maximum(0.0, self.depth[u_mask] - self._accum_rate[u_mask] * (sdt * 1.15))
+                c_mask = self._rest_collar_mask
+                self.depth[c_mask] = np.minimum(self.max_cap[c_mask] + 0.12, self.depth[c_mask] + 0.0045 * sdt)
+            self._dirty = True
 
         # 3. Advance airborne snow puffs kicked up by pieces
-        alive: list[SnowPuff] = []
-        for p in self.puffs:
-            p.life -= dt
-            if p.life <= 0.0:
-                continue
-            p.vel[1] -= 2.4 * dt
-            p.vel[0] *= (1.0 - min(1.0, 1.8 * dt))
-            p.vel[2] *= (1.0 - min(1.0, 1.8 * dt))
-            p.pos[0] += p.vel[0] * dt
-            p.pos[1] = max(layout.BOARD_TOP + 0.02, p.pos[1] + p.vel[1] * dt)
-            p.pos[2] += p.vel[2] * dt
-            alive.append(p)
-        self.puffs = alive
+        if self.puffs:
+            alive: list[SnowPuff] = []
+            drag = 1.0 - min(1.0, 1.8 * dt)
+            for p in self.puffs:
+                p.life -= dt
+                if p.life <= 0.0:
+                    continue
+                p.vel[1] -= 2.4 * dt
+                p.vel[0] *= drag
+                p.vel[2] *= drag
+                p.pos[0] += p.vel[0] * dt
+                p.pos[1] = max(layout.BOARD_TOP + 0.02, p.pos[1] + p.vel[1] * dt)
+                p.pos[2] += p.vel[2] * dt
+                alive.append(p)
+            self.puffs = alive
 
         self._upload_accum += dt
         if self._upload_accum >= 0.06:

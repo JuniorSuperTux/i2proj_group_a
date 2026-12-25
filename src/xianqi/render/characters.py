@@ -193,7 +193,7 @@ class FlashLight:
 class CombatAssets:
     """Shared, load-once combat resources. Create after the boot screen has run."""
 
-    def __init__(self, assets, defer_clips: bool = False) -> None:
+    def __init__(self, assets, defer_clips: bool = False, defer_shaders: bool = False) -> None:
         self.render = assets                 # the board's RenderAssets (spotlight, glyph inlays)
         with open(MANIFEST_PATH, encoding="utf-8") as f:
             self.manifest = json.load(f)
@@ -205,21 +205,23 @@ class CombatAssets:
         if not defer_clips:
             self.ensure_clips()
 
-        self.gel = ShaderProgram("skinned.vs", "gel_character.fs")
-        self.armor = ShaderProgram("skinned.vs", "metal_aniso.fs")
-        self.cloth = ShaderProgram("skinned.vs", "cloth_velvet.fs")
-        self.glow = ShaderProgram("skinned.vs", "rune_glow.fs")
-        self.metal = ShaderProgram("lit.vs", "metal_aniso.fs")
-        self.depth_skinned = ShaderProgram("skinned_depth.vs", "depth.fs")
-        self.depth_skinned.set_float("u_shadowAlpha", 1.0)
-        for p in (self.gel, self.armor, self.cloth, self.metal):
-            p.set_int("u_shadowMap", SHADOW_SLOT)
-            p.set_int("u_ptShadowAtlas", PT_SHADOW_SLOT)
-        for p in (self.armor, self.cloth, self.metal):
-            p.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
-            p.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")
-            p.bind_map(rl.SHADER_LOC_MAP_NORMAL, "texture2")
-            p.bind_map(rl.SHADER_LOC_MAP_ROUGHNESS, "u_roughnessMap")
+        self.gel = None
+        self.armor = None
+        self.cloth = None
+        self.glow = None
+        self.metal = None
+        self.depth_skinned = None
+        self._pending_shaders: list[tuple[str, str, str]] = [
+            ("gel", "skinned.vs", "gel_character.fs"),
+            ("armor", "skinned.vs", "metal_aniso.fs"),
+            ("cloth", "skinned.vs", "cloth_velvet.fs"),
+            ("glow", "skinned.vs", "rune_glow.fs"),
+            ("metal", "lit.vs", "metal_aniso.fs"),
+            ("depth_skinned", "skinned_depth.vs", "depth.fs"),
+        ]
+        self._shaders_ready = False
+        if not defer_shaders:
+            self.ensure_shaders()
         self._weapon_models: dict[str, object] = {}
         self._props: dict[str, object] = {}
         self._char_textures: dict[str, object] = {}
@@ -228,8 +230,38 @@ class CombatAssets:
         self._skill_shaders: tuple | None = None
         self._vignette_shader: ShaderProgram | None = None
 
+    def step_shader_compile(self) -> bool:
+        """Compile one deferred combat shader per frame; returns True while more remain."""
+        if not self._pending_shaders:
+            self._shaders_ready = True
+            return False
+        attr, vs, fs = self._pending_shaders.pop(0)
+        prog = ShaderProgram(vs, fs)
+        if attr == "depth_skinned":
+            prog.set_float("u_shadowAlpha", 1.0)
+        if attr in ("gel", "armor", "cloth", "metal"):
+            prog.set_int("u_shadowMap", SHADOW_SLOT)
+            prog.set_int("u_ptShadowAtlas", PT_SHADOW_SLOT)
+        if attr in ("armor", "cloth", "metal"):
+            prog.bind_map(rl.SHADER_LOC_MAP_ALBEDO, "texture0")
+            prog.bind_map(rl.SHADER_LOC_MAP_METALNESS, "texture1")
+            prog.bind_map(rl.SHADER_LOC_MAP_NORMAL, "texture2")
+            prog.bind_map(rl.SHADER_LOC_MAP_ROUGHNESS, "u_roughnessMap")
+        setattr(self, attr, prog)
+        if not self._pending_shaders:
+            self._shaders_ready = True
+            return False
+        return True
+
+    def ensure_shaders(self) -> None:
+        while self._pending_shaders:
+            self.step_shader_compile()
+        self._shaders_ready = True
+
     @property
     def lit_programs(self):
+        if not self._shaders_ready:
+            self.ensure_shaders()
         return (self.gel, self.armor, self.cloth, self.metal)
 
     def clip_meta(self, family: str, name: str) -> dict:
@@ -551,7 +583,8 @@ class CombatAssets:
             self._vignette_shader.unload()
             self._vignette_shader = None
         for p in (self.gel, self.armor, self.cloth, self.glow, self.metal, self.depth_skinned):
-            p.unload()
+            if p is not None:
+                p.unload()
 
 
 # ---------------------------------------------------------------------------
@@ -1133,51 +1166,117 @@ class CharacterRig:
 
     @staticmethod
     def _capsule_push(p, a, b, ra, rb):
-        """(penetration depth, point on the capsule surface to move p to) or None."""
-        ab = sub(b, a)
-        L2 = max(dot(ab, ab), 1e-8)
-        t = max(0.0, min(1.0, dot(sub(p, a), ab) / L2))
-        q = add(a, mul(ab, t))
+        """(penetration depth, point on the capsule surface to move p to) or None (inlined scalar fast-path)."""
+        ax, ay, az = a
+        abx = b[0] - ax
+        aby = b[1] - ay
+        abz = b[2] - az
+        L2 = abx * abx + aby * aby + abz * abz
+        if L2 < 1e-8:
+            L2 = 1e-8
+        px, py, pz = p
+        t = ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / L2
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+        qx = ax + abx * t
+        qy = ay + aby * t
+        qz = az + abz * t
         r = ra + (rb - ra) * t
-        d = sub(p, q)
-        dist = length(d)
-        if dist >= r:
+        if r <= 0.0:
             return None
-        if dist < 1e-6:
+        dx = px - qx
+        dy = py - qy
+        dz = pz - qz
+        d2 = dx * dx + dy * dy + dz * dz
+        if d2 >= r * r or d2 < 1e-12:
             return None
-        return r - dist, add(q, mul(d, r / dist))
+        dist = math.sqrt(d2)
+        s = r / dist
+        return r - dist, (qx + dx * s, qy + dy * s, qz + dz * s)
 
     def _collide_with_legs(self, d_b, piv, probes, caps, st, allow=None):
         """Self-collision for a hip plate: if any probe on the plate's edge is inside the wearer's
         leg capsules, swing the plate about its hinge (the jiggle bone's pivot) just far enough to
         rest on the leg, and stop its spring there - so a lifted knee pushes the plate up instead
         of passing through it. Two passes settle plates touching two capsules."""
+        # Pre-compute segment vectors once per call for fast squared-distance rejection
+        cap_data = []
+        for a, b, ra, rb in caps:
+            ax, ay, az = a
+            abx, aby, abz = b[0] - ax, b[1] - ay, b[2] - az
+            L2 = abx * abx + aby * aby + abz * abz
+            cap_data.append((ax, ay, az, abx, aby, abz, 1.0 / (L2 if L2 > 1e-8 else 1e-8), ra, rb - ra))
+
+        sqrt = math.sqrt
         for _ in range(2):
-            pc = xform_point(d_b, piv)
-            worst = None
+            m0, m1, m2 = d_b.m0, d_b.m1, d_b.m2
+            m4, m5, m6 = d_b.m4, d_b.m5, d_b.m6
+            m8, m9, m10 = d_b.m8, d_b.m9, d_b.m10
+            m12, m13, m14 = d_b.m12, d_b.m13, d_b.m14
+            worst_pen = 0.0
+            worst_cur = None
+            worst_tgt = None
             for k, pt in enumerate(probes):
-                cur = xform_point(d_b, pt)
+                tx, ty, tz = pt
+                px = m0 * tx + m4 * ty + m8 * tz + m12
+                py = m1 * tx + m5 * ty + m9 * tz + m13
+                pz = m2 * tx + m6 * ty + m10 * tz + m14
                 slack = allow[k] if allow else 0.0
-                for a, b, ra, rb in caps:
-                    hit = self._capsule_push(cur, a, b, ra - slack, rb - slack)
-                    if hit is not None and (worst is None or hit[0] > worst[0]):
-                        worst = (hit[0], cur, hit[1])
-            if worst is None:
+                for ax, ay, az, abx, aby, abz, inv_L2, ra, dr in cap_data:
+                    t = ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) * inv_L2
+                    if t < 0.0:
+                        t = 0.0
+                    elif t > 1.0:
+                        t = 1.0
+                    r = ra + dr * t - slack
+                    if r <= 0.0:
+                        continue
+                    qx = ax + abx * t
+                    qy = ay + aby * t
+                    qz = az + abz * t
+                    dx = px - qx
+                    dy = py - qy
+                    dz = pz - qz
+                    d2 = dx * dx + dy * dy + dz * dz
+                    if d2 < r * r and d2 > 1e-12:
+                        dist = sqrt(d2)
+                        pen = r - dist
+                        if pen > worst_pen:
+                            s = r / dist
+                            worst_pen = pen
+                            worst_cur = (px, py, pz)
+                            worst_tgt = (qx + dx * s, qy + dy * s, qz + dz * s)
+            if worst_cur is None:
                 return d_b
-            va, vb = sub(worst[1], pc), sub(worst[2], pc)
-            na, nb = length(va), length(vb)
+            pvx, pvy, pvz = piv
+            pc = (
+                m0 * pvx + m4 * pvy + m8 * pvz + m12,
+                m1 * pvx + m5 * pvy + m9 * pvz + m13,
+                m2 * pvx + m6 * pvy + m10 * pvz + m14,
+            )
+            va = (worst_cur[0] - pc[0], worst_cur[1] - pc[1], worst_cur[2] - pc[2])
+            vb = (worst_tgt[0] - pc[0], worst_tgt[1] - pc[1], worst_tgt[2] - pc[2])
+            na = sqrt(va[0] * va[0] + va[1] * va[1] + va[2] * va[2])
+            nb = sqrt(vb[0] * vb[0] + vb[1] * vb[1] + vb[2] * vb[2])
             if na < 1e-5 or nb < 1e-5:
                 return d_b
-            axis = cross(va, vb)
-            if length(axis) < 1e-7:
+            cx = va[1] * vb[2] - va[2] * vb[1]
+            cy = va[2] * vb[0] - va[0] * vb[2]
+            cz = va[0] * vb[1] - va[1] * vb[0]
+            cl = sqrt(cx * cx + cy * cy + cz * cz)
+            if cl < 1e-7:
                 return d_b
-            ang = math.acos(max(-1.0, min(1.0, dot(va, vb) / (na * nb))))
-            axis = norm(axis)
+            ang = math.acos(max(-1.0, min(1.0, (va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2]) / (na * nb))))
+            axis = (cx / cl, cy / cl, cz / cl)
             best = None
             for sgn in (1.0, -1.0):                    # pick the rotation sense that reaches the surface
                 rot = compose(translate((-pc[0], -pc[1], -pc[2])),
                               C.MatrixRotate(v3(*axis), sgn * ang * 1.05), translate(pc))
-                err = length(sub(xform_point(rot, worst[1]), worst[2]))
+                rp = xform_point(rot, worst_cur)
+                ex, ey, ez = rp[0] - worst_tgt[0], rp[1] - worst_tgt[1], rp[2] - worst_tgt[2]
+                err = ex * ex + ey * ey + ez * ez
                 if best is None or err < best[0]:
                     best = (err, rot)
             d_b = compose(d_b, best[1])

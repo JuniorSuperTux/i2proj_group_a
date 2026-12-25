@@ -83,11 +83,11 @@ void main() {
     vec2 w = w0;
     vec3 cs = crustSample(w, flow);
     if (u_rayTracing != 0 && u_quality > 0) {
-        int steps = (u_quality >= 3) ? 6 : ((u_quality == 2) ? 4 : 2);
+        int steps = (u_quality >= 3) ? 4 : ((u_quality == 2) ? 3 : 2);
         float curLayer = 1.0;
         float stepLayer = 1.0 / float(steps);
         vec2 dW = parallaxDir * stepLayer;
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (i >= steps || curLayer <= cs.x) break;
             w += dW;
             curLayer -= stepLayer;
@@ -108,10 +108,13 @@ void main() {
 
     vec3 N = normalize(fragNormal);
     if (u_rayTracing != 0 && u_quality >= 2) {
-        float eps = 0.02;
-        float hx = crustSample(w + vec2(eps, 0.0), flow).x;
-        float hz = crustSample(w + vec2(0.0, eps), flow).x;
-        N = normalize(fragNormal + vec3((h - hx) * 2.5, 0.0, (h - hz) * 2.5));
+        // Screen-space derivative crust normal avoids 4 extra full-octave fbm calls per pixel
+        vec3 dPdx = dFdx(fragPosition);
+        vec3 dPdy = dFdy(fragPosition);
+        float dhx = dFdx(h);
+        float dhy = dFdy(h);
+        vec3 grad = vec3(dhx / max(length(dPdx.xz), 0.04), 0.0, dhy / max(length(dPdy.xz), 0.04));
+        N = normalize(fragNormal - clamp(grad, vec3(-1.5), vec3(1.5)) * 0.45);
     }
 
     vec3 crust = mix(vec3(0.045, 0.028, 0.028), vec3(0.17, 0.085, 0.065), fbm(w * 4.0));

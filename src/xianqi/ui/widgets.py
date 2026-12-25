@@ -24,15 +24,13 @@ class _TextSize(NamedTuple):
 
 _ZERO_SIZE = _TextSize(0.0, 0.0)
 _OUTLINE_DIRS = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1))
-_GLOW_OFFSETS = tuple(
-    (math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r, a)
-    for r, a in ((3.0, 0.10), (6.0, 0.06), (10.0, 0.035))
-    for ang in range(0, 360, 45)
+_GLOW_OFFSETS = (
+    tuple((math.cos(math.radians(ang)) * 3.0, math.sin(math.radians(ang)) * 3.0, 0.17) for ang in range(0, 360, 90))
+    + tuple((math.cos(math.radians(ang)) * 7.2, math.sin(math.radians(ang)) * 7.2, 0.09) for ang in range(30, 390, 60))
 )
-_BTN_GLOW_OFFSETS = tuple(
-    (math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r, a)
-    for r, a in ((4.0, 0.10), (9.0, 0.05))
-    for ang in range(0, 360, 60)
+_BTN_GLOW_OFFSETS = (
+    tuple((math.cos(math.radians(ang)) * 4.0, math.sin(math.radians(ang)) * 4.0, 0.14) for ang in range(0, 360, 90))
+    + tuple((math.cos(math.radians(ang)) * 8.5, math.sin(math.radians(ang)) * 8.5, 0.075) for ang in range(45, 405, 90))
 )
 _LAYOUT_CACHE: dict[tuple, tuple[_TextSize, bool, float, tuple]] = {}
 _LAYOUT_CACHE_MAX = 2048
@@ -166,19 +164,24 @@ def _soft_shadow(groups, x: float, y: float, px_size: float, spacing: float, alp
     draw_fn = _DrawTextEx
     if _UI_PIXEL:
         o = max(1, round(px_size / 12.0))
-        rings = ((o, 235, _OUTLINE_DIRS),)
-    else:
-        near = max(1.0, px_size / 26.0)
-        small = max(0.0, min(1.0, (22.0 - px_size) / 9.0))     # thin small text needs a denser shade
-        rings = ((near * 1.6, 24 + 40 * small, _OUTLINE_DIRS[4:]), (near, 58 + 62 * small, _OUTLINE_DIRS[:4]))
-    for r, a, dirs in rings:
-        col = (*OUTLINE_RGB, int(a * alpha))
-        for dx, dy in dirs:
+        col = (*OUTLINE_RGB, int(235 * alpha))
+        for dx, dy in _OUTLINE_DIRS:
+            ox, oy = x + dx * o, y + dy * o
             for f, runs in groups:
                 for b, rx, ry, sz in runs:
-                    draw_fn(f, b, (x + dx * r + rx, y + dy * r + ry), sz, spacing, col)
+                    draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, col)
+    else:
+        near = max(1.0, px_size / 22.0)
+        small = max(0.0, min(1.0, (22.0 - px_size) / 9.0))     # thin small text needs a denser shade
+        # 4 diagonal halo taps + 1 bottom drop = 5 draws instead of 9, matching visual contrast
+        col_ring = (*OUTLINE_RGB, int((84.0 + 78.0 * small) * alpha))
+        for dx, dy in _OUTLINE_DIRS[4:]:
+            ox, oy = x + dx * near, y + dy * near
+            for f, runs in groups:
+                for b, rx, ry, sz in runs:
+                    draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, col_ring)
     drop = max(1.0, px_size / 20.0)
-    col = (*OUTLINE_RGB, int(150 * alpha))
+    col = (*OUTLINE_RGB, int(160 * alpha))
     for f, runs in groups:
         for b, rx, ry, sz in runs:
             draw_fn(f, b, (x + rx, y + drop + ry), sz, spacing, col)

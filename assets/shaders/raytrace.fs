@@ -261,8 +261,8 @@ void main() {
     vec3 giBounce = vec3(0.0);
     bool ultraRT = (fullRT && u_quality >= 3);
     float radScale = clamp(viewDist * 0.14, 0.6, 1.8);
-    int aoN = ultraRT ? 10 : (fullRT ? 6 : 4);
-    for (int i = 0; i < 10; ++i) {
+    int aoN = ultraRT ? 8 : (fullRT ? 6 : 4);
+    for (int i = 0; i < 8; ++i) {
         if (i >= aoN) break;
         vec3 h = HEMI_DIRS[i];
         float rad = ultraRT
@@ -307,9 +307,9 @@ void main() {
         float cShadowFade = fullRT ? 1.0 : 1.0 - smoothstep(20.0, 26.0, viewDist);
         vec4 cS0 = clipOrigin;
         vec4 cSd = u_vp * vec4(L, 0.0);
-        int csN = ultraRT ? 8 : (fullRT ? 5 : 4);
-        float csStep = ultraRT ? 0.0688 : (fullRT ? 0.105 : 0.135);
-        for (int i = 1; i <= 8; ++i) {
+        int csN = ultraRT ? 6 : (fullRT ? 5 : 4);
+        float csStep = ultraRT ? 0.090 : (fullRT ? 0.105 : 0.135);
+        for (int i = 1; i <= 6; ++i) {
             if (i > csN) break;
             float tS = (float(i) + jitter * 0.5 - 0.25) * csStep;
             vec4 clip = cS0 + cSd * tS;
@@ -351,18 +351,18 @@ void main() {
     float ssrWeight = 0.0;
     float ssrEmissive = 0.0;
 
-    if ((fullRT || (viewDist < 28.0 && reflStrength > 0.01)) && dot(R, Nrefl) > 0.04 && R.y > -0.35) {
+    if (((fullRT && viewDist < 42.0) || (viewDist < 28.0 && reflStrength > 0.01)) && dot(R, Nrefl) > 0.04 && R.y > -0.35) {
         vec3 startP = P + N * 0.025;
         vec4 cR0 = u_vp * vec4(startP, 1.0);
         vec4 cRd = u_vp * vec4(R, 0.0);
-        float stepSize = ultraRT ? 0.040 : (fullRT ? 0.055 : 0.085);
+        float stepSize = ultraRT ? 0.052 : (fullRT ? 0.055 : 0.085);
         float t = 0.04 + jitter * stepSize;
         float tPrev = 0.02;
-        int maxSteps = ultraRT ? 48 : (fullRT ? 24 : 14);
-        int maxBin = ultraRT ? 8 : (fullRT ? 5 : 3);
-        float stepGrow = ultraRT ? 1.062 : (fullRT ? 1.095 : 1.145);
+        int maxSteps = ultraRT ? 32 : (fullRT ? 24 : 14);
+        int maxBin = ultraRT ? 6 : (fullRT ? 5 : 3);
+        float stepGrow = ultraRT ? 1.082 : (fullRT ? 1.095 : 1.145);
 
-        for (int i = 0; i < 48; ++i) {
+        for (int i = 0; i < 32; ++i) {
             if (i >= maxSteps) break;
             vec4 clip = cR0 + cRd * t;
             if (clip.w <= 0.05) break;
@@ -381,7 +381,7 @@ void main() {
                 if (abovePlane > 0.04 && distToHit < maxThick) {
                     float tA = tPrev, tB = t;
                     vec2 bestUV = uv;
-                    for (int b = 0; b < 8; ++b) {
+                    for (int b = 0; b < 6; ++b) {
                         if (b >= maxBin) break;
                         float tMid = 0.5 * (tA + tB);
                         vec4 cMid = cR0 + cRd * tMid;

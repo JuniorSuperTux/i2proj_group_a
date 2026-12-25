@@ -204,14 +204,15 @@ void evaluateRayMarchedEffects(
     vec3 pAO = origin + Ng * 0.08;
 
     // 1. Evaluate 3D Xianqi piece discs
+    float discMaxD2 = (u_quality >= 3) ? 6.0 : 4.2;
     for (int i = 0; i < 32; ++i) {
         if (i >= u_discCount) break;
         vec4 dc = u_discs[i];
         float r = abs(dc.w);
         vec2 toXZ = dc.xz - origin.xz;
         float distXZ2 = dot(toXZ, toXZ);
+        if (distXZ2 > discMaxD2) continue;
         if (distXZ2 < r * r * 0.96 && abs(origin.y - (dc.y + 0.12)) < 0.22) continue;
-        if (distXZ2 > 6.0) continue;
 
         float h = r * (0.24 / 0.42);
         vec3 center = vec3(dc.x, dc.y + h * 0.5, dc.z);
@@ -689,23 +690,30 @@ void main() {
             att = att * att * (0.55 + 0.45 * att);
 
             // Fast analytic soft piece shadow cast inward across the board away from the corner lantern
+            // Only enabled at HIGH/ULTRA (u_quality >= 2) to avoid an 8x32 cliff on MEDIUM iGPU;
+            // uses tight bounding-box rejection and early exit once deep in shadow.
             float lOcc = 1.0;
-            if (u_quality > 0 && onBoardTop && u_discCount > 0 && att > 0.03) {
+            if (u_quality >= 2 && onBoardTop && u_discCount > 0 && att > 0.08) {
                 vec2 seg = lpos.xz - fragPosition.xz;
                 float segLen = length(seg);
                 if (segLen > 0.35) {
                     vec2 segDir = seg / segLen;
+                    float segMax = segLen - 0.15;
                     for (int d = 0; d < 32; ++d) {
                         if (d >= u_discCount) break;
                         vec4 dc = u_discs[d];
                         vec2 toD = dc.xz - fragPosition.xz;
                         float proj = dot(toD, segDir);
-                        if (proj <= 0.18 || proj >= segLen - 0.15) continue;
-                        float perp = length(toD - segDir * proj);
+                        if (proj <= 0.18 || proj >= segMax) continue;
+                        vec2 perpV = toD - segDir * proj;
                         float dr = abs(dc.w);
-                        float penumbra = dr * (0.95 + proj * 0.12);
-                        float block = 1.0 - smoothstep(dr * 0.52, penumbra + 0.16, perp);
+                        float penMax = dr * (0.95 + proj * 0.12) + 0.16;
+                        float perp2 = dot(perpV, perpV);
+                        if (perp2 >= penMax * penMax) continue;
+                        float perp = sqrt(perp2);
+                        float block = 1.0 - smoothstep(dr * 0.52, penMax, perp);
                         lOcc *= (1.0 - block * 0.62);
+                        if (lOcc < 0.22) break;
                     }
                 }
             }

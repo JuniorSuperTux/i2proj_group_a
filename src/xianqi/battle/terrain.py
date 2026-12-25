@@ -146,7 +146,7 @@ LAVA_SCARRED_PITS: tuple[tuple[float, float, float], ...] = (
 )
 
 
-def _riverside_sea_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
+def _riverside_sea_raw_height_exact(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Riverside Sea sandbar delta mesh at Raylib (rx, rz)."""
     c_main = -2.2 + 2.6 * m.sin(rx * 0.14)
     d_main = abs(rz - c_main)
@@ -167,19 +167,77 @@ def _riverside_sea_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     return h
 
 
+def _make_height_lut(fn, bound: float = 20.0, n: int = 320):
+    """Pre-bake a fast bilinear lookup grid aligned to _DECAL_GRID (exact at every 0.125m node)."""
+    step = (2.0 * bound) / n
+    inv_step = n / (2.0 * bound)
+    stride = n + 1
+    if np is not None:
+        coords = -bound + np.arange(stride, dtype=np.float64) * step
+        xs = coords[None, :]
+        zs = coords[:, None]
+        grid = fn(xs, zs, np, _np_smoothstep, np.maximum).ravel().tolist()
+    else:
+        grid = [0.0] * (stride * stride)
+        for iz in range(stride):
+            rz = -bound + iz * step
+            row = iz * stride
+            for ix in range(stride):
+                grid[row + ix] = fn(-bound + ix * step, rz)
+
+    def _sample(rx: float, rz: float) -> float:
+        fx = (rx + bound) * inv_step
+        fz = (rz + bound) * inv_step
+        if fx < 0.0 or fx > n or fz < 0.0 or fz > n:
+            return fn(rx, rz)
+        ix = int(fx)
+        iz = int(fz)
+        if ix == n:
+            ix = n - 1
+            tx = 1.0
+        else:
+            tx = fx - ix
+        if iz == n:
+            iz = n - 1
+            tz = 1.0
+        else:
+            tz = fz - iz
+        i0 = iz * stride + ix
+        i1 = i0 + stride
+        h0 = grid[i0] + (grid[i0 + 1] - grid[i0]) * tx
+        h1 = grid[i1] + (grid[i1 + 1] - grid[i1]) * tx
+        return h0 + (h1 - h0) * tz
+
+    return _sample
+
+
+_RIVERSIDE_SEA_LUT = None
+_SCARRED_SEA_LUT = None
+
+
+def _riverside_sea_raw_height(rx, rz, m=None, _sm=None, _max=None):
+    if m is not None:
+        return _riverside_sea_raw_height_exact(rx, rz, m, _sm, _max)
+    global _RIVERSIDE_SEA_LUT
+    if _RIVERSIDE_SEA_LUT is None:
+        _RIVERSIDE_SEA_LUT = _make_height_lut(_riverside_sea_raw_height_exact)
+    return _RIVERSIDE_SEA_LUT(rx, rz)
+
+
 def riverside_sea_height(rx: float, rz: float) -> float:
     """Walkable floor height for Riverside Sea (clamped at translucent tidal water -0.10 m)."""
-    return max(_riverside_sea_raw_height(rx, rz), -0.10)
+    h = _riverside_sea_raw_height(rx, rz)
+    return h if h > -0.10 else -0.10
 
 
 def riverside_sea_water(rx: float, rz: float) -> float | None:
     """Water surface Y for Riverside Sea, or None on dry sandbars."""
-    if max(abs(rx), abs(rz)) > 16.0 or _riverside_sea_raw_height(rx, rz) <= -0.095:
+    if abs(rx) > 16.0 or abs(rz) > 16.0 or _riverside_sea_raw_height(rx, rz) <= -0.095:
         return -0.10
     return None
 
 
-def _scarred_sea_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
+def _scarred_sea_raw_height_exact(rx, rz, m=math, _sm=_smoothstep, _max=max):
     """Exact height of the sculpted Scarred Land Sea sunken-reef mesh at Raylib (rx, rz)."""
     d_trench = (rx - rz) * 0.7071
     trench = -0.78 * m.exp(-((d_trench / 2.6) ** 2))
@@ -196,14 +254,24 @@ def _scarred_sea_raw_height(rx, rz, m=math, _sm=_smoothstep, _max=max):
     return h
 
 
+def _scarred_sea_raw_height(rx, rz, m=None, _sm=None, _max=None):
+    if m is not None:
+        return _scarred_sea_raw_height_exact(rx, rz, m, _sm, _max)
+    global _SCARRED_SEA_LUT
+    if _SCARRED_SEA_LUT is None:
+        _SCARRED_SEA_LUT = _make_height_lut(_scarred_sea_raw_height_exact)
+    return _SCARRED_SEA_LUT(rx, rz)
+
+
 def scarred_land_sea_height(rx: float, rz: float) -> float:
     """Walkable floor height for Scarred Land Sea (clamped at abyssal trench water -0.42 m)."""
-    return max(_scarred_sea_raw_height(rx, rz), -0.42)
+    h = _scarred_sea_raw_height(rx, rz)
+    return h if h > -0.42 else -0.42
 
 
 def scarred_land_sea_water(rx: float, rz: float) -> float | None:
     """Water surface Y for Scarred Land Sea, or None on raised reef ground."""
-    if max(abs(rx), abs(rz)) > 16.0 or _scarred_sea_raw_height(rx, rz) <= -0.415:
+    if abs(rx) > 16.0 or abs(rz) > 16.0 or _scarred_sea_raw_height(rx, rz) <= -0.415:
         return -0.42
     return None
 
