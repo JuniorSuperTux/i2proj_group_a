@@ -63,7 +63,10 @@ def button_scale() -> float:
 
 
 _CJK_FONT = None
-_UI_FONT = None          # Press Start 2P: pixel font, drawn on whole pixels with an outline (21.3)
+_UI_FONT = None          # Zen Kaku Gothic New: all English UI text, drawn on whole pixels with an outline
+_UI_PIXEL = False        # True when the Press Start 2P fallback is in use (sizes snap to its 8 px grid)
+_BUTTON_FONT = None      # Zen Kaku Gothic New Bold: big buttons and menu labels
+_DISPLAY_FONT = None     # Zen Antique: headings, the round timer, countdown and result banners
 _BODY_FONT = None        # Noto Sans Medium: clean readable prose & tooltips
 _HEADING_FONT = None     # Noto Serif Bold: carved martial-arts display & buttons
 _AERO_PANEL_SHADER = None
@@ -95,10 +98,31 @@ def get_cjk_font():
     return _CJK_FONT
 
 
-def set_ui_font(font) -> None:
-    global _UI_FONT
+def set_ui_font(font, pixel: bool = False) -> None:
+    global _UI_FONT, _UI_PIXEL
     _UI_FONT = font
+    _UI_PIXEL = pixel
     _LAYOUT_CACHE.clear()
+
+
+def set_button_font(font) -> None:
+    global _BUTTON_FONT
+    _BUTTON_FONT = font
+    _LAYOUT_CACHE.clear()
+
+
+def get_button_font():
+    return _BUTTON_FONT or rl.get_font_default()
+
+
+def set_display_font(font) -> None:
+    global _DISPLAY_FONT
+    _DISPLAY_FONT = font
+    _LAYOUT_CACHE.clear()
+
+
+def get_display_font():
+    return _DISPLAY_FONT or _UI_FONT or rl.get_font_default()
 
 
 def set_body_font(font) -> None:
@@ -131,15 +155,41 @@ def _is_default_bitmap(font) -> bool:
 def _is_pixel(font) -> bool:
     if font is None or font.texture.id == 0:
         return False
-    if _UI_FONT is not None and font.texture.id == _UI_FONT.texture.id:
+    if _UI_PIXEL and _UI_FONT is not None and font.texture.id == _UI_FONT.texture.id:
         return True
     return _is_default_bitmap(font)
+
+
+def _soft_shadow(groups, x: float, y: float, px_size: float, spacing: float, alpha: float) -> None:
+    """A feathered shade around the letters and a small drop below them: readable over bright skies
+    and lava without a hard border. The pixel fallback keeps its crisp outline."""
+    draw_fn = _DrawTextEx
+    if _UI_PIXEL:
+        o = max(1, round(px_size / 12.0))
+        rings = ((o, 235, _OUTLINE_DIRS),)
+    else:
+        near = max(1.0, px_size / 26.0)
+        small = max(0.0, min(1.0, (22.0 - px_size) / 9.0))     # thin small text needs a denser shade
+        rings = ((near * 1.6, 24 + 40 * small, _OUTLINE_DIRS[4:]), (near, 58 + 62 * small, _OUTLINE_DIRS[:4]))
+    for r, a, dirs in rings:
+        col = (*OUTLINE_RGB, int(a * alpha))
+        for dx, dy in dirs:
+            for f, runs in groups:
+                for b, rx, ry, sz in runs:
+                    draw_fn(f, b, (x + dx * r + rx, y + dy * r + ry), sz, spacing, col)
+    drop = max(1.0, px_size / 20.0)
+    col = (*OUTLINE_RGB, int(150 * alpha))
+    for f, runs in groups:
+        for b, rx, ry, sz in runs:
+            draw_fn(f, b, (x + rx, y + drop + ry), sz, spacing, col)
 
 
 def _px(font, size: float) -> float:
     """Pixel font: whole-pixel sizes, snapped to the 8 px design grid when close, so
     every design pixel covers the same number of screen pixels (no blur or shimmer)."""
     if not _is_pixel(font):
+        if _UI_FONT is not None and font is not None and font.texture.id == _UI_FONT.texture.id and size < 16.0:
+            return size + 0.22 * min(size, 16.0 - size)       # the smallest labels are eased up a touch
         return size
     if _UI_FONT is not None and font.texture.id == _UI_FONT.texture.id:
         g = round(size / 8.0) * 8.0
@@ -268,18 +318,7 @@ def text(font, s: str, x: float, y: float, size: float, color, spacing: float = 
     col = _rgba_tuple(color)
     draw_fn = _DrawTextEx
     if shadow:
-        o = max(1, round(px_size / 12.0))
-        sx, sy = x + o + 1, y + o + 1
-        scol = (0, 0, 0, int(col[3] * 0.6))
-        for f, runs in groups:
-            for b, rx, ry, sz in runs:
-                draw_fn(f, b, (sx + rx, sy + ry), sz, spacing, scol)
-        o_col = (*OUTLINE_RGB, int(235 * max(0.0, min(1.0, col[3] / 255.0))))
-        for f, runs in groups:
-            for dx, dy in _OUTLINE_DIRS:
-                ox, oy = x + dx * o, y + dy * o
-                for b, rx, ry, sz in runs:
-                    draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, o_col)
+        _soft_shadow(groups, x, y, px_size, spacing, max(0.0, min(1.0, col[3] / 255.0)))
     for f, runs in groups:
         for b, rx, ry, sz in runs:
             draw_fn(f, b, (x + rx, y + ry), sz, spacing, col)
@@ -303,25 +342,13 @@ def glow_text(font, s: str, x: float, y: float, size: float, color, glow, spacin
     _C.BeginBlendMode(_C.BLEND_ADDITIVE)
     for f, runs in groups:
         for ox, oy, a in _GLOW_OFFSETS:
-            ga = max(0, min(255, int(255 * a * strength)))
+            ga = max(0, min(255, int(115 * a * strength)))
             gcol = (gr, gg, gb, ga)
             gx, gy = x + ox, y + oy
             for b, rx, ry, sz in runs:
                 draw_fn(f, b, (gx + rx, gy + ry), sz, spacing, gcol)
     _C.EndBlendMode()
-    sx, sy = x + 2, y + 3
-    col_a = max(0.0, min(1.0, col[3] / 255.0))
-    scol = (0, 0, 0, int(170 * col_a))
-    for f, runs in groups:
-        for b, rx, ry, sz in runs:
-            draw_fn(f, b, (sx + rx, sy + ry), sz, spacing, scol)
-    o = max(1, round(px_size / 12.0))
-    o_col = (*OUTLINE_RGB, int(235 * col_a))
-    for f, runs in groups:
-        for dx, dy in _OUTLINE_DIRS:
-            ox, oy = x + dx * o, y + dy * o
-            for b, rx, ry, sz in runs:
-                draw_fn(f, b, (ox + rx, oy + ry), sz, spacing, o_col)
+    _soft_shadow(groups, x, y, px_size, spacing, max(0.0, min(1.0, col[3] / 255.0)))
     for f, runs in groups:
         for b, rx, ry, sz in runs:
             draw_fn(f, b, (x + rx, y + ry), sz, spacing, col)
@@ -577,7 +604,7 @@ def draw_lobby_title_bar(
     tm = measure(font, title, tsz, 2.8)
     cx = rect.x + rect.width * 0.5
     ty = rect.y + (rect.height - tm.y) * 0.44
-    glow_text(font, title, cx, ty, tsz, C(config.TEXT), C(accent), spacing=2.8, align="center", strength=0.72)
+    glow_text(get_display_font(), title, cx, ty, tsz, C(config.TEXT), C(accent), spacing=2.8, align="center", strength=0.72)
 
     # Flanking carved brass diamond filigree accents when wide enough
     if rect.width >= tm.x + 120.0 * sc:
@@ -781,7 +808,7 @@ class TextButton:
         self.cx, self.cy = cx, cy
 
     def update(self, font, dt: float, mouse, clicked: bool) -> bool:
-        btn_font = rl.get_font_default()
+        btn_font = get_button_font()
         lbl = self._display_label()
         bsc = button_scale()
         s = self.size * bsc
@@ -819,7 +846,7 @@ class TextButton:
     def draw(self, font, draw_hint: bool = False, alpha: float = 1.0) -> None:
         if alpha <= 0.001:
             return
-        btn_font = rl.get_font_default()
+        btn_font = get_button_font()
         lbl = self._display_label()
         bsc = button_scale()
         s = self.size * bsc * self.scale
@@ -1403,7 +1430,7 @@ class Selector:
         _C.DrawLineEx((x + cap_w, y + 5 * sc), (x + cap_w, y + h - 5 * sc), 1.0, _rgba_tuple(div_col))
         _C.DrawLineEx((x + w - cap_w, y + 5 * sc), (x + w - cap_w, y + h - 5 * sc), 1.0, _rgba_tuple(div_col))
 
-        # Left / right arrow caps in PressStart2P
+        # Left / right arrow caps 
         for idx, (ch, cx) in enumerate((("<", x + cap_w * 0.5), (">", x + w - cap_w * 0.5))):
             g = 0.0 if self.disabled else self.hover[0 if idx == 0 else 2]
             if g > 0.03:
@@ -1419,7 +1446,7 @@ class Selector:
             am = measure(font, ch, asz, 0.0)
             text(font, ch, cx, y + (h - am.y) * 0.50, asz, acol, spacing=0.0, shadow=False, align="center")
 
-        # Center value (PressStart2P, auto-fitted cleanly inside fixed value well)
+        # Center value (auto-fitted cleanly inside fixed value well)
         val_w = max(30.0, w - cap_w * 2.0 - 16 * sc)
         val_sz = fit_size(font, self.value, max(14.0, 16.0 * sc), val_w, 1.0, min_size=10.0)
         vm = measure(font, self.value, val_sz, 1.0)

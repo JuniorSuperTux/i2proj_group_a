@@ -1171,6 +1171,54 @@ class KitSoundTimingTests(unittest.TestCase):
         self.assertEqual(played, ["dragon_lash"])
 
 
+    def test_dragon_breath_ignites_roars_and_dies_once(self):
+        from types import SimpleNamespace
+
+        from xianqi.combat.engine import CombatEngine
+        from xianqi.combat.fighter import State
+
+        log = []
+        sound = SimpleNamespace(hold=lambda n, v, period: log.append("hold"), stop=lambda n: log.append("stop"))
+        eng = SimpleNamespace(_breath_at={}, _clock=0.0, sound=sound, listener=None,
+                              _sfx=lambda name, f, *a, **k: log.append(name))
+        f = SimpleNamespace(ult_left=0.0, state=State.IDLE, position=(0.0, 0.0, 0.0))
+
+        def run(ult, frames, state=State.IDLE):
+            f.ult_left, f.state = ult, state
+            for _ in range(frames):
+                eng._clock += 1 / 60
+                CombatEngine._breath_audio(eng, f, 1)
+
+        run(0.0, 10)
+        self.assertEqual(log, [])
+        run(5.0, 30)
+        run(0.0, 4)                                    # a late snapshot: the roar carries on
+        run(4.0, 30)
+        run(0.0, 30)
+        self.assertEqual([x for x in log if x != "hold"], ["breath_start", "stop", "breath_end"])
+        log.clear()
+        run(3.0, 5)
+        run(3.0, 5, State.DEATH)                       # dying cuts it at once
+        self.assertEqual([x for x in log if x != "hold"], ["breath_start", "stop", "breath_end"])
+
+    def test_dragon_breath_samples_exist_and_loop_overlaps(self):
+        import glob
+        import os
+        import wave
+
+        from xianqi import config
+        from xianqi.combat.audio import DuelSound
+        from xianqi.combat.engine import DRAGON_BREATH_LOOP
+
+        for name in ("breath_start", "breath_loop", "breath_end"):
+            files = glob.glob(os.path.join(config.ASSET_DIR, "sounds", DuelSound.FILES[name][0]))
+            self.assertTrue(files, name)
+            if name == "breath_loop":
+                for p in files:
+                    with wave.open(p, "rb") as w:
+                        self.assertGreater(w.getnframes() / w.getframerate(), DRAGON_BREATH_LOOP + 0.2)
+
+
 class CheckZoomTests(unittest.TestCase):
     def test_check_zooms_to_one_framing_and_never_stacks(self):
         from types import SimpleNamespace

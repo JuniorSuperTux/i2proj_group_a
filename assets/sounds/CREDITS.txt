@@ -26,4 +26,8 @@ Project-supplied templates (tools/audio/templates/), cut and retimed by tools/au
                                           dragon_lash_* (composite sword heavy slash 1-3), dragon_retract_*
                                           (composite sword stance)
 
+Made for this project (tools/audio/make_breath_sfx.py)
+                                          dragon_breath_* - synthesised roar and growl layered with the
+                                          fire crackle of lava_sizzle (CC0, above)
+
 See LICENSE_kenney_*.txt for Kenney's license notes. CC0: https://creativecommons.org/publicdomain/zero/1.0/

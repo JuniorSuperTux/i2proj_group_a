@@ -583,6 +583,7 @@ class App:
         self.preloader: Optional[CombatPreloader] = None
         self.booted = False
         self.menu_world = MenuWorld()
+        self.shatter = None                # shattering transition, built during boot
         self.scenes = SceneManager()
         self.time = 0.0
         self.fxaa = self.profile.fxaa
@@ -858,11 +859,30 @@ class App:
             from ..scenes.backdrop import BackdropScene
 
             is_menu_trans = isinstance(self.scenes.current, BackdropScene) and isinstance(scene, BackdropScene)
+            # The main menu has its own world (the board), so only fade the UI between the others
+            from ..scenes.main_menu import MainMenuScene
+            if isinstance(self.scenes.current, MainMenuScene) or isinstance(scene, MainMenuScene):
+                is_menu_trans = False
             if is_menu_trans and transition == "fade":
                 self.scenes.switch(scene, instant=False, ui_only=True)
                 return
             instant = False
+        if transition == "shatter":            # main menu only: its last frame breaks into shards
+            from ..scenes.backdrop import BackdropScene
+
+            side = self.scenes.current.shatter_side
+            self.get_shatter().capture(self.scenes.current, side)
+            BackdropScene.shared_dim = getattr(scene, "dim", 0.0)
+            self.scenes.switch(scene, instant=True)
+            return
         self.scenes.switch(scene, instant, transition=transition, mist_env=mist_env)
+
+    def get_shatter(self):
+        if self.shatter is None:
+            from ..render.shatter import ShatterTransition
+
+            self.shatter = ShatterTransition(self.assets)
+        return self.shatter
 
     def go_menu(self) -> None:
         from ..scenes.main_menu import MainMenuScene
@@ -1318,6 +1338,9 @@ class App:
             else:
                 scene.draw_ui()
         self.scenes.draw_fade(self.assets, self.time)
+        if self.shatter is not None and self.shatter.active:
+            self.shatter.update(dt)
+            self.shatter.draw()
         if self.preloader is not None:
             self.preloader.draw_ui(self, dt)
         if self.show_fps:
@@ -1376,6 +1399,9 @@ class App:
         if self._ui_rt is not None:
             rl.unload_render_texture(self._ui_rt)
             self._ui_rt = None
+        if self.shatter is not None:
+            self.shatter.unload()
+            self.shatter = None
         if self.combat_assets is not None:
             self.combat_assets.unload()
             self.combat_assets = None

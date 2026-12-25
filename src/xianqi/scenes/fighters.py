@@ -35,6 +35,7 @@ from ..render.characters import CombatAssets
 from ..ui.miniboard import board_height, draw_mini_board
 from ..ui.skill_showcase import SHOWCASE_META, CharacterProfileShowcase, ShowcaseManager
 from ..ui.widgets import (
+    get_display_font,
     INLAY_BRASS,
     C,
     TextButton,
@@ -650,7 +651,7 @@ class FightersScene(BackdropScene):
 
         # 1. Left Vertical 8-Fighter Roster Rail
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(hf, "FIGHTERS", side.x + 20 * sc, side.y + 22 * sc, 21 * sc,
+        glow_text(get_display_font(), "FIGHTERS", side.x + 20 * sc, side.y + 22 * sc, 21 * sc,
                   C(config.TEXT), C(config.GOLD), spacing=1.5, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 62 * sc, side.width - 34 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)

@@ -17,6 +17,7 @@ from ..net import protocol as P
 from ..render.environment import Env
 from ..render.environment import spec as env_spec
 from ..ui.widgets import (
+    get_button_font,
     C,
     HelpBadge,
     Selector,
@@ -254,7 +255,7 @@ class HostLobbyScene(BackdropScene):
         sc = ui_scale()
         left, right, lw, rw = page_columns(w, sc)
         self._layout_pickers(left, right, rw)
-        btn_f = rl.get_font_default()
+        btn_f = get_button_font()
         gap = 24.0 * sc
         bw_est = max(self.begin_btn.fixed_width * sc, measure(btn_f, "BEGIN MATCH", self.begin_btn.size * sc, 3.0).x + 52.0 * sc)
         kw_est = max(self.back_btn.fixed_width * sc, measure(btn_f, "BACK", self.back_btn.size * sc, 3.0).x + 52.0 * sc)

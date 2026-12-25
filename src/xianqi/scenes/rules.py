@@ -35,6 +35,7 @@ from ..render.snow import draw_sky_board_snow
 from ..render.world import OrbitCamera, draw_void, draw_water, shadow_pass
 from ..ui.miniboard import ARENA_TINT, board_height, draw_mini_board, pick_square
 from ..ui.widgets import (
+    get_display_font,
     INLAY_BRASS,
     C,
     TextButton,
@@ -624,11 +625,11 @@ class RulesScene(BackdropScene):
 
     def draw_ui(self) -> None:
         w, h, sc, side, stage = self._layout_metrics()
-        f = self.app.font  # PressStart2P for all English UI (NotoSans strictly for (?) tooltips)
+        f = self.app.font  # the UI font for all English UI (NotoSans strictly for (?) tooltips)
 
         # Left vertical sidebar (Layout B)
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(f, "RULES", side.x + 22 * sc, side.y + 24 * sc, 24 * sc,
+        glow_text(get_display_font(), "RULES", side.x + 22 * sc, side.y + 24 * sc, 24 * sc,
                   C(config.TEXT), C(config.RED_ACCENT), spacing=2.0, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 36 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)

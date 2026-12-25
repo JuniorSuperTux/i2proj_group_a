@@ -10,6 +10,7 @@ import pyray as rl
 from .. import config
 from ..core.tween import damp
 from ..ui.widgets import (
+    get_display_font,
     INLAY_BRASS,
     C,
     TextButton,
@@ -66,6 +67,8 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 
 _OFL_11_TEXT = """Bundled Fonts:
+- Zen Antique (Copyright 2021 The Zen Antique Project Authors)
+- Zen Kaku Gothic New (Copyright 2022 The Zen Kaku Gothic Project Authors)
 - Press Start 2P (Copyright 2011 The Press Start 2P Project Authors, Cody "CodeMan38" Boisclair)
 - Google Noto Sans & Noto Serif CJK / Noto Sans Mono CJK (Copyright Google LLC)
 
@@ -181,9 +184,9 @@ def _build_entries() -> list[LicenseEntry]:
         ),
         LicenseEntry(
             tab_label="FONTS",
-            title="PRESS START 2P & NOTO",
+            title="ZEN ANTIQUE, ZEN KAKU & NOTO",
             spdx="OFL-1.1",
-            subtitle="Retro bitmap display, UI typography & CJK glyphs",
+            subtitle="Title, UI typography & CJK glyphs",
             body=_OFL_11_TEXT,
         ),
         LicenseEntry(
@@ -394,7 +397,7 @@ class LicensesScene(BackdropScene):
 
         # Left sidebar rail (identical visual frame to SettingsScene)
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(f, "LICENSES", side.x + 20 * sc, side.y + 24 * sc, 22 * sc,
+        glow_text(get_display_font(), "LICENSES", side.x + 20 * sc, side.y + 24 * sc, 22 * sc,
                   C(config.TEXT), C(config.GOLD), spacing=1.5, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)

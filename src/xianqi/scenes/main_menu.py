@@ -1,8 +1,8 @@
-"""Main menu (Layout C: Orbital Tactical Clusters).
+"""Main menu: the board is the menu.
 
-Top-left XIANQI: CHAOS display title with 6 scattered wooden-lacquer & translucent
-Frutiger Aero emblem nodes over the floating 3D wooden discs. Clicking any node
-fires a radial shockwave, emblem flare, and 3D disc blast impulse before switching scenes.
+Every option is a big Xianqi piece on the floating board (render/menu_board.py). Hovering lifts
+the piece and makes it glow; choosing it slams it down with a shockwave, the camera dives into it
+and the view shatters into wooden shards with the next screen behind them (render/shatter.py).
 """
 
 from __future__ import annotations
@@ -15,10 +15,14 @@ import pyray as rl
 from raylib import rl as _C
 
 from .. import __version__, config
-from ..core.tween import damp, ease_out_cubic
+from ..core.tween import damp
+from ..game.pieces import Side
+from ..render.gl import color_f
+from ..render.menu_board import MenuBoard, MenuCamera, MenuPiece
 from ..ui.title import draw_title
 from ..ui.widgets import (
-    AERO_SHEEN,
+    get_button_font,
+    get_display_font,
     INLAY_BRASS,
     ButtonColumn,
     C,
@@ -40,87 +44,37 @@ from .backdrop import BackdropScene
 class MenuNode:
     key: str
     label: str
-    nx: float              # normalized screen x (0..1)
-    ny: float              # normalized screen y (0..1)
     accent: tuple
     action: Callable[[], None]
-    radius: float = 42.0   # base medallion radius @ 1600x900
+    piece: MenuPiece
     label_size: float = 22.0
-    phase: float = 0.0
     hover: float = 0.0
-    scale: float = 1.0
     hovered: bool = False
-    cx: float = 0.0
+    cx: float = 0.0        # label centre, top (screen px)
     cy: float = 0.0
 
 
-def _draw_node_emblem(key: str, cx: float, cy: float, r: float, col, alpha: float, spin: float = 0.0) -> None:
-    """Crisp geometric martial-arts emblem drawn inside each floating medallion."""
-    c = (int(col[0]), int(col[1]), int(col[2]), int(max(0.0, min(1.0, alpha)) * 255))
-    c_soft = (int(col[0]), int(col[1]), int(col[2]), int(max(0.0, min(1.0, alpha * 0.45)) * 255))
-    th = max(1.8, r * 0.075)
-    k = r * 0.46
+# key: wood, x, z, radius, accent (emblem, rim and glow). Near row = play, far row = everything else.
+SPOTS = {
+    "start": (Side.RED, 1.80, -2.35, 1.36, config.RED_ACCENT),
+    "join": (Side.BLACK, 6.20, -2.35, 1.36, config.CYAN_ACCENT),
+    "fighters": (Side.RED, 0.45, -8.05, 0.92, config.GOLD),
+    "rules": (Side.BLACK, 2.82, -8.05, 0.92, (105, 232, 255)),
+    "settings": (Side.RED, 5.18, -8.05, 0.92, (224, 206, 172)),
+    "quit": (Side.BLACK, 7.55, -8.05, 0.92, (255, 102, 86)),
+}
+LABEL_SIZE = {"start": 34.0, "join": 34.0, "settings": 26.0, "fighters": 21.0, "rules": 21.0, "quit": 20.0}
 
-    if key == "start":
-        # Crossed twin blades inside hexagonal seal
-        _C.DrawPolyLinesEx((cx, cy), 6, k * 1.12, 30.0 + spin, max(1.2, th * 0.55), c_soft)
-        _C.DrawLineEx((cx - k * 0.72, cy + k * 0.72), (cx + k * 0.72, cy - k * 0.72), th, c)
-        _C.DrawLineEx((cx - k * 0.72, cy - k * 0.72), (cx + k * 0.72, cy + k * 0.72), th, c)
-        _C.DrawPoly((cx, cy), 4, k * 0.30, 0.0, c)
-    elif key == "join":
-        # Signal beacon core + dual concentric arcs
-        _C.DrawCircleV((cx, cy), k * 0.24, c)
-        _C.DrawRing((cx, cy), k * 0.52, k * 0.52 + th * 0.85, -52 + spin, 52 + spin, 20, c)
-        _C.DrawRing((cx, cy), k * 0.52, k * 0.52 + th * 0.85, 128 + spin, 232 + spin, 20, c)
-        _C.DrawRing((cx, cy), k * 0.88, k * 0.88 + th * 0.7, -42 - spin * 0.5, 42 - spin * 0.5, 20, c_soft)
-        _C.DrawRing((cx, cy), k * 0.88, k * 0.88 + th * 0.7, 138 - spin * 0.5, 222 - spin * 0.5, 20, c_soft)
-    elif key == "fighters":
-        # Imperial warlord crest / shield helm
-        pts = [
-            (cx, cy - k * 0.95),
-            (cx + k * 0.68, cy - k * 0.32),
-            (cx + k * 0.48, cy + k * 0.58),
-            (cx, cy + k * 0.95),
-            (cx - k * 0.48, cy + k * 0.58),
-            (cx - k * 0.68, cy - k * 0.32),
-        ]
-        for i in range(len(pts)):
-            _C.DrawLineEx(pts[i], pts[(i + 1) % len(pts)], th, c)
-        _C.DrawLineEx((cx, cy - k * 0.90), (cx, cy + k * 0.25), th * 0.85, c)
-        _C.DrawLineEx((cx - k * 0.52, cy - k * 0.08), (cx, cy + k * 0.20), th * 0.85, c)
-        _C.DrawLineEx((cx + k * 0.52, cy - k * 0.08), (cx, cy + k * 0.20), th * 0.85, c)
-    elif key == "rules":
-        # Xiangqi board scroll with river divider & dual piece pips
-        w0, h0 = k * 1.45, k * 1.62
-        rx, ry = cx - w0 * 0.5, cy - h0 * 0.5
-        _C.DrawRectangleLinesEx((rx, ry, w0, h0), th * 0.85, c)
-        _C.DrawLineEx((rx, cy), (rx + w0, cy), th * 0.75, c_soft)
-        _C.DrawLineEx((cx - w0 * 0.17, ry), (cx - w0 * 0.17, ry + h0), max(1.0, th * 0.45), c_soft)
-        _C.DrawLineEx((cx + w0 * 0.17, ry), (cx + w0 * 0.17, ry + h0), max(1.0, th * 0.45), c_soft)
-        _C.DrawCircleV((cx, cy - h0 * 0.24), k * 0.20, c)
-        _C.DrawRing((cx, cy + h0 * 0.24), k * 0.14, k * 0.24, 0, 360, 20, c)
-    elif key == "settings":
-        # Mechanical brass orrery ring
-        _C.DrawRing((cx, cy), k * 0.64, k * 0.64 + th * 0.8, 0, 360, 36, c)
-        _C.DrawCircleV((cx, cy), k * 0.26, c_soft)
-        _C.DrawRing((cx, cy), k * 0.22, k * 0.30, 0, 360, 24, c)
-        for j in range(6):
-            ang = math.radians(j * 60.0 + spin)
-            ca, sa = math.cos(ang), math.sin(ang)
-            _C.DrawLineEx((cx + ca * k * 0.68, cy + sa * k * 0.68),
-                          (cx + ca * k * 1.02, cy + sa * k * 1.02), th * 0.9, c)
-    else:
-        # Carved wooden gate / exit arch
-        _C.DrawLineEx((cx - k * 0.85, cy - k * 0.55), (cx + k * 0.85, cy - k * 0.55), th * 1.05, c)
-        _C.DrawLineEx((cx - k * 0.66, cy - k * 0.24), (cx + k * 0.66, cy - k * 0.24), th * 0.75, c_soft)
-        _C.DrawLineEx((cx - k * 0.46, cy - k * 0.55), (cx - k * 0.46, cy + k * 0.72), th, c)
-        _C.DrawLineEx((cx + k * 0.46, cy - k * 0.55), (cx + k * 0.46, cy + k * 0.72), th, c)
-        _C.DrawLineEx((cx - k * 0.18, cy + k * 0.12), (cx + k * 0.18, cy + k * 0.48), th * 0.75, c_soft)
-        _C.DrawLineEx((cx + k * 0.18, cy + k * 0.12), (cx - k * 0.18, cy + k * 0.48), th * 0.75, c_soft)
+
+def build_board(env, drop_in: bool = False) -> MenuBoard:
+    return MenuBoard([MenuPiece(key, side, x, z, r, color_f(accent))
+                      for key, (side, x, z, r, accent) in SPOTS.items()], env, drop_in)
 
 
 class MainMenuScene(BackdropScene):
-    CLICK_ANIM_DUR = 0.36
+    DIVE = (0.27, 0.80)        # s after the click: camera leaves its seat, reaches the piece
+    CRACK = 0.15               # s of cracking before the view breaks
+    QUIT_HOLD = 0.62           # s: QUIT only breaks its own piece, then asks
 
     def __init__(self, app, intro: bool = False) -> None:
         super().__init__(app)
@@ -145,29 +99,25 @@ class MainMenuScene(BackdropScene):
             "CONTINUE", self._confirm_first_boot, size=26, accent=config.CYAN_ACCENT, width=210,
         )
 
-        # Size hierarchy: Title (biggest) > Host/Join Lobby > Settings > Rules/Fighters/Quit
+        self.board = build_board(app.env, drop_in=intro)
+        self.cam = MenuCamera()
+        self.cam.aspect = rl.get_screen_width() / max(1, rl.get_screen_height())
+        self.cam.pull = 0.0 if intro else 1.0          # coming back: rise off the board
+        self.cam.update(0.0)
+        actions = {"start": ("HOST LOBBY", self.start_lobby), "join": ("JOIN LOBBY", self.join_lobby),
+                   "fighters": ("FIGHTERS", self.fighters), "rules": ("RULES", self.rules),
+                   "settings": ("SETTINGS", self.settings), "quit": ("QUIT", self.ask_quit)}
         self.nodes: list[MenuNode] = [
-            MenuNode("start", "HOST LOBBY", 0.56, 0.43, config.RED_ACCENT, self.start_lobby,
-                     radius=58.0, label_size=34.0, phase=0.0),
-            MenuNode("join", "JOIN LOBBY", 0.79, 0.48, config.CYAN_ACCENT, self.join_lobby,
-                     radius=58.0, label_size=34.0, phase=1.4),
-            MenuNode("settings", "SETTINGS", 0.66, 0.73, (224, 206, 172, 255), self.settings,
-                     radius=47.0, label_size=26.0, phase=5.0),
-            MenuNode("fighters", "FIGHTERS", 0.23, 0.55, config.GOLD, self.fighters,
-                     radius=38.0, label_size=21.0, phase=2.6),
-            MenuNode("rules", "RULES", 0.41, 0.67, (105, 232, 255, 255), self.rules,
-                     radius=38.0, label_size=21.0, phase=3.8),
-            MenuNode("quit", "QUIT", 0.17, 0.78, (255, 102, 86, 255), self.ask_quit,
-                     radius=36.0, label_size=20.0, phase=6.1),
+            MenuNode(p.key, actions[p.key][0], SPOTS[p.key][4], actions[p.key][1], p, label_size=LABEL_SIZE[p.key])
+            for p in self.board.pieces
         ]
-        self.edges = ((0, 1), (3, 4), (4, 2))
         self.focus_idx = -1
 
         # Click animation state
         self._launching: MenuNode | None = None
         self._launch_t = 0.0
         self._launch_fired = False
-        self._shockwaves: list[list] = []  # [cx, cy, accent, age, life]
+        self.shatter_side = Side.RED
 
         self.confirm_quit = False
         self.quit_fade = 0.0
@@ -186,30 +136,41 @@ class MainMenuScene(BackdropScene):
         self._launch_t = 0.0
         self._launch_fired = False
 
+    def exit(self) -> None:
+        self.board.unload()
+
+    def _open(self, scene) -> None:
+        """Next screen: through the shattered piece, or a plain fade when nothing was slammed."""
+        if self._launching is None:
+            self.app.go(scene)
+            return
+        self.shatter_side = self._launching.piece.side
+        self.app.go(scene, transition="shatter")
+
     def start_lobby(self) -> None:
         from .host_lobby import HostLobbyScene
 
-        self.app.go(HostLobbyScene(self.app))
+        self._open(HostLobbyScene(self.app))
 
     def join_lobby(self) -> None:
         from .join_lobby import JoinLobbyScene
 
-        self.app.go(JoinLobbyScene(self.app))
+        self._open(JoinLobbyScene(self.app))
 
     def fighters(self) -> None:
         from .fighters import FightersScene
 
-        self.app.go(FightersScene(self.app))
+        self._open(FightersScene(self.app))
 
     def rules(self) -> None:
         from .rules import RulesScene
 
-        self.app.go(RulesScene(self.app))
+        self._open(RulesScene(self.app))
 
     def settings(self) -> None:
         from .settings import SettingsScene
 
-        self.app.go(SettingsScene(self.app))
+        self._open(SettingsScene(self.app))
 
     def licenses(self) -> None:
         from .licenses import LicensesScene
@@ -223,7 +184,7 @@ class MainMenuScene(BackdropScene):
         self._launch_fired = False
         self.confirm_quit = True
         if was_launching:
-            # Nodes already vanished during click animation: go straight into fading in QUIT dialog (no flash)
+            # The labels already vanished during the click animation: go straight into fading in QUIT dialog (no flash)
             self.quit_fade = max(self.quit_fade, 0.5)
         self.dim = 0.42
         self.quit_column.focus = 1
@@ -231,6 +192,9 @@ class MainMenuScene(BackdropScene):
     def _cancel_quit(self) -> None:
         self.confirm_quit = False
         self.dim = 0.0
+        for p in self.board.pieces:
+            if p.broken:
+                self.board.reform(p)
 
     def _confirm_quit(self) -> None:
         self.app.quit_requested = True
@@ -241,14 +205,14 @@ class MainMenuScene(BackdropScene):
     def _trigger_node(self, node: MenuNode) -> None:
         if self._launching is not None:
             return
-        _ui_sfx("menu_boom")
         self._launching = node
         self._launch_t = 0.0
         self._launch_fired = False
-        self._shockwaves.append([node.cx, node.cy, node.accent, 0.0, 0.55])
-        # Kick the floating 3D wooden discs outward from the clicked emblem!
-        hit = self.cam.ray_plane(rl.Vector2(node.cx, node.cy), 2.0)
-        self.app.menu_world.blast(hit, strength=6.8)
+        p = node.piece
+        self.board.slam(p)                 # the boom plays when it lands
+        self.cam.goal = (p.x, p.height, p.z)
+        if node.key != "quit":
+            self.app.get_shatter().prepare()
 
     def _confirm_first_boot(self) -> None:
         if not self.first_boot:
@@ -300,21 +264,55 @@ class MainMenuScene(BackdropScene):
         self.ask_quit()
         return True
 
-    def _layout_nodes(self, w: float, h: float, sc: float) -> None:
-        narrow = (w / max(1.0, h)) < 1.32
-        narrow_pos = {
-            "start": (0.29, 0.39),
-            "join": (0.72, 0.43),
-            "fighters": (0.21, 0.61),
-            "rules": (0.48, 0.65),
-            "settings": (0.77, 0.69),
-            "quit": (0.24, 0.81),
-        }
+    # -- the board replaces the floating pieces ----------------------------------------
+    def _update_world(self, dt: float) -> None:
+        w, h = max(1, rl.get_screen_width()), max(1, rl.get_screen_height())
+        m = rl.get_mouse_position()
+        cam = self.cam
+        cam.aspect = w / h
+        busy = self._launching is not None or self.confirm_quit or self.first_boot
+        cam.pull = damp(cam.pull, 0.0, 4.2, min(dt, 1 / 30))
+        cam.update(min(dt, 1 / 30), 0.0 if busy else max(-1.0, min(1.0, m.x / w * 2.0 - 1.0)),
+                   0.0 if busy else max(-1.0, min(1.0, m.y / h * 2.0 - 1.0)))
+        if self.board.debris.env is not self.app.env:
+            self.board.debris.env = self.app.env
         for node in self.nodes:
-            bob = math.sin(self.t * 1.45 + node.phase) * 5.0 * sc
-            nx, ny = narrow_pos[node.key] if narrow else (node.nx, node.ny)
-            node.cx = w * nx
-            node.cy = h * ny + bob
+            node.piece.want = node.hover if not busy else 0.0
+        if self.board.update(dt):
+            _ui_sfx("menu_boom")
+            cam.shake = 0.16
+            if self._launching is not None and self._launching.key == "quit":
+                self.board.shatter(self._launching.piece)
+
+    def layers(self) -> list:
+        return [self.board]
+
+    def calm_rects(self) -> list:
+        return self.app.assets.board_calm_rects()
+
+    def _layout_nodes(self, w: float, h: float, sc: float) -> None:
+        for node in self.nodes:
+            p = node.piece
+            s = rl.get_world_to_screen(rl.Vector3(p.x, 0.05, p.z + p.r + 0.16), self.cam.cam)
+            node.cx, node.cy = s.x, s.y
+
+    def _piece_under(self, mouse) -> MenuNode | None:
+        """The nearest piece whose body, resting or lifted, is under the cursor."""
+        best, best_d = None, 1.0
+        for node in self.nodes:
+            p = node.piece
+            if p.broken or p.wait > 0.0:
+                continue
+            for y in (p.height * 0.6, p.lift + p.height):
+                hit = self.cam.ray_plane(mouse, y)
+                if hit is None:
+                    continue
+                dx, dz = (hit[0] - p.x) / p.r, (hit[1] - p.z) / p.r
+                d = math.hypot(dx, dz) / 1.06
+                if d < best_d:
+                    best, best_d = node, d
+                    p.lean = (max(-1.0, min(1.0, dx)), max(-1.0, min(1.0, dz)))
+        return best
 
     def _licenses_rect(self, w: float, sc: float) -> rl.Rectangle:
         bw = max(124.0, 152.0 * sc)
@@ -335,10 +333,6 @@ class MainMenuScene(BackdropScene):
         self._layout_nodes(w, h, sc)
         qpanel = self._quit_panel_rect(w, h, sc)
         self.quit_column.layout(w * 0.5, qpanel.y + 166.0 * sc)
-
-        for sw in self._shockwaves:
-            sw[3] += dt
-        self._shockwaves = [sw for sw in self._shockwaves if sw[3] < sw[4]]
 
         if self.intro:
             mouse, clicked = self.mouse()
@@ -420,8 +414,12 @@ class MainMenuScene(BackdropScene):
             self.ui_fade = min(1.0, self.ui_fade + dt / 0.34)
 
         if self._launching is not None:
-            self._launch_t = min(self.CLICK_ANIM_DUR, self._launch_t + dt)
-            if self._launch_t >= self.CLICK_ANIM_DUR and not self._launch_fired:
+            self._launch_t += min(dt, 1 / 30)
+            quitting = self._launching.key == "quit"
+            if not quitting:
+                a, b = self.DIVE
+                self.cam.dive = max(0.0, min(1.0, (self._launch_t - a) / (b - a)))
+            if self._launch_t >= (self.QUIT_HOLD if quitting else self.DIVE[1]) and not self._launch_fired:
                 self._launch_fired = True
                 self._launching.action()
             return
@@ -446,33 +444,37 @@ class MainMenuScene(BackdropScene):
         if self.quit_fade > 0.15:
             return
 
-        # Keyboard navigation across scattered nodes
-        if rl.is_key_pressed(rl.KEY_TAB) or rl.is_key_pressed(rl.KEY_RIGHT) or rl.is_key_pressed(rl.KEY_DOWN):
-            self.focus_idx = (self.focus_idx + 1) % len(self.nodes)
-            _ui_sfx("ui_hover")
-        elif rl.is_key_pressed(rl.KEY_LEFT) or rl.is_key_pressed(rl.KEY_UP):
-            self.focus_idx = (self.focus_idx - 1) % len(self.nodes)
+        # Keyboard: left/right step through the pieces, up/down change row
+        step = 0
+        if rl.is_key_pressed(rl.KEY_TAB) or rl.is_key_pressed(rl.KEY_RIGHT):
+            step = 1
+        elif rl.is_key_pressed(rl.KEY_LEFT):
+            step = -1
+        elif rl.is_key_pressed(rl.KEY_UP) or rl.is_key_pressed(rl.KEY_DOWN):
+            if self.focus_idx < 0:
+                step = 1
+            else:
+                here = self.nodes[self.focus_idx].piece
+                others = [i for i, n in enumerate(self.nodes) if n.piece.z != here.z]
+                self.focus_idx = min(others, key=lambda i: abs(self.nodes[i].piece.x - here.x))
+                _ui_sfx("ui_hover")
+        if step:
+            self.focus_idx = (self.focus_idx + step) % len(self.nodes) if self.focus_idx >= 0 or step > 0 else len(self.nodes) - 1
             _ui_sfx("ui_hover")
 
+        under = self._piece_under(mouse)
         for i, node in enumerate(self.nodes):
-            r = node.radius * sc
-            hit_w = max(r * 2.5, 130 * sc)
-            hit_h = r * 2.4 + 34 * sc
-            rect = rl.Rectangle(node.cx - hit_w * 0.5, node.cy - r - 8 * sc, hit_w, hit_h)
+            lw = max(110.0, node.label_size * 7.0) * sc
+            label = rl.Rectangle(node.cx - lw * 0.5, node.cy, lw, (node.label_size + 12.0) * sc)
             was = node.hovered
-            node.hovered = rl.check_collision_point_rec(mouse, rect)
+            node.hovered = node is under or (under is None and rl.check_collision_point_rec(mouse, label))
+            if node is not under:
+                node.piece.lean = (0.0, 0.0)
             if node.hovered and not was:
                 _ui_sfx("ui_hover")
                 self.focus_idx = i
-            active = node.hovered or (self.focus_idx == i)
+            active = node.hovered or (self.focus_idx == i and under is None)
             node.hover = damp(node.hover, 1.0 if active else 0.0, 14.0, dt)
-            if node.hover < 0.003:
-                node.hover = 0.0
-            elif node.hover > 0.997:
-                node.hover = 1.0
-            node.scale = damp(node.scale, 1.12 if active else 1.0, 14.0, dt)
-            if abs(node.scale - (1.12 if active else 1.0)) < 0.001:
-                node.scale = 1.12 if active else 1.0
             if node.hovered and clicked:
                 self._trigger_node(node)
                 return
@@ -514,112 +516,51 @@ class MainMenuScene(BackdropScene):
             quit_alpha = min(1.0, (self.quit_fade - 0.5) * 2.0)
 
         # Subtle top-left soft vignette so the title always reads crisply over Sky/Sea/Lava
-        rl.draw_rectangle_gradient_v(0, 0, int(w), int(h * 0.34), rl.Color(3, 3, 5, 140), rl.Color(3, 3, 5, 0))
+        launch_t = self._launch_t if self._launching is not None else 0.0
+        diving = self._launching is not None and self._launching.key != "quit"
+        away = max(0.0, min(1.0, (launch_t - 0.16) / 0.34)) if diving else 0.0
+        away = away * away                                  # the title slides off as the camera dives
+        rl.draw_rectangle_gradient_v(0, 0, int(w), int(h * 0.34), rl.Color(3, 3, 5, int(140 * (1.0 - away))),
+                                     rl.Color(3, 3, 5, 0))
 
         # Top-Left Title Anchor (REALLY BIG chunky retro title — exact match with BootScene)
         tx = 42 * sc
-        ty = 42 * sc
+        ty = 42 * sc - away * 260.0 * sc
         title_h = draw_title(self.app.assets, self.app.fonts.title, tx, ty, self.app.time, size=92.0, align="left")
         line_w = min(560 * sc, max(180.0, w - tx * 2))
         glow_line(tx + line_w * 0.5, ty + title_h + 10 * sc, line_w, config.RED_ACCENT, config.CYAN_ACCENT, 0.82)
         text(f, "楚河 · 漢界", tx + 4 * sc, ty + title_h + 22 * sc, 13 * sc, C(INLAY_BRASS, 0.84), spacing=2.0)
 
         if menu_alpha > 0.001:
-            # Whisper-faint gold constellation threads between cluster pairs
-            launch_u = min(1.0, self._launch_t / self.CLICK_ANIM_DUR) if self._launching is not None else 0.0
-            edge_a = menu_alpha * (1.0 - launch_u)
-            for a_i, b_i in self.edges:
-                na, nb = self.nodes[a_i], self.nodes[b_i]
-                boost = max(na.hover, nb.hover)
-                _C.DrawLineEx(
-                    (na.cx, na.cy),
-                    (nb.cx, nb.cy),
-                    max(1.0, 1.2 * sc),
-                    (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int((32 + 62 * boost) * edge_a)),
-                )
-
-            # Scattered floating emblem-over-text nodes
+            launch_u = min(1.0, launch_t / 0.22)
+            if self._launching is None and self.quit_fade > 0.0:
+                launch_u = 0.0
+            btn_f = get_button_font()
+            seated = max(0.0, 1.0 - self.cam.pull * 4.0)           # labels wait for the camera to settle
             for node in self.nodes:
-                if self._launching is not None:
-                    if node is self._launching:
-                        e = ease_out_cubic(launch_u)
-                        n_alpha = menu_alpha * (1.0 - max(0.0, (launch_u - 0.55) / 0.45))
-                        n_scale = node.scale + 0.30 * e
-                        spin = e * 140.0
-                        flare = 1.0
-                    else:
-                        n_alpha = menu_alpha * max(0.0, 1.0 - launch_u * 2.4)
-                        n_scale = node.scale * (1.0 - 0.14 * launch_u)
-                        spin = 0.0
-                        flare = 0.0
-                else:
-                    n_alpha = menu_alpha
-                    n_scale = node.scale
-                    spin = node.hover * 28.0
-                    flare = node.hover
-
-                if n_alpha <= 0.01:
+                p = node.piece
+                if p.broken or p.wait > 0.0:
                     continue
-
-                r = node.radius * sc * n_scale
-                c = (node.cx, node.cy)
-                acc = node.accent
-
-                # Additive outer halo on hover / click flare
-                if flare > 0.02:
-                    _C.BeginBlendMode(_C.BLEND_ADDITIVE)
-                    _C.DrawCircleV(c, r + (14.0 + 10.0 * flare) * sc,
-                                   (int(acc[0]), int(acc[1]), int(acc[2]), int(42 * flare * n_alpha)))
-                    _C.EndBlendMode()
-
-                # Translucent lacquered-wood + Frutiger Aero glass medallion disc
-                _C.DrawCircleV((node.cx + 2 * sc, node.cy + 4 * sc), r, (3, 3, 5, int(130 * n_alpha)))
-                _C.DrawCircleV(c, r, (18, 16, 18, int((176 + 34 * flare) * n_alpha)))
-                # Frutiger Aero aqua-ivory top glass reflection crescent
-                _C.DrawCircleSector((node.cx, node.cy - r * 0.15), r * 0.78, 195.0, 345.0, 28,
-                                    (AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int((44 + 34 * flare) * n_alpha)))
-                # Outer brass inlay rim (glows to accent on hover)
-                rim_r = int(INLAY_BRASS[0] * (1.0 - flare) + acc[0] * flare)
-                rim_g = int(INLAY_BRASS[1] * (1.0 - flare) + acc[1] * flare)
-                rim_b = int(INLAY_BRASS[2] * (1.0 - flare) + acc[2] * flare)
-                _C.DrawRing(c, r - 2.2 * sc, r, 0.0, 360.0, 48, (rim_r, rim_g, rim_b, int((165 + 90 * flare) * n_alpha)))
-                # Inner translucent hairline ring
-                _C.DrawRing(c, r - 6.5 * sc, r - 5.3 * sc, spin, spin + 280.0, 36,
-                            (AERO_SHEEN[0], AERO_SHEEN[1], AERO_SHEEN[2], int((75 + 85 * flare) * n_alpha)))
-
-                _draw_node_emblem(node.key, node.cx, node.cy, r, acc, n_alpha * (0.85 + 0.15 * flare), spin=spin)
-
-                # Retro default-font label directly beneath the medallion (matching tier hierarchy).
-                # Snap position, size, and letter spacing to exact integer pixels so the POINT-filtered
-                # 10 px bitmap font never shimmers/flickers while bobbing vertically.
-                btn_f = rl.get_font_default()
+                landed = max(0.0, 1.0 - p.y * 0.8)
+                a = menu_alpha * seated * landed * (1.0 - launch_u)
+                if a <= 0.01:
+                    continue
+                flare = node.hover
                 lsz = float(max(10, round(node.label_size * sc * (0.96 + 0.08 * flare))))
                 lsp = float(max(2, round(2.5 * sc)))
-                lx = float(round(node.cx))
-                ly = float(round(node.cy + r + 10.0 * sc))
-                lcol = C(config.TEXT, n_alpha) if flare < 0.05 else C((255, 248, 232), n_alpha)
+                lx, ly = float(round(node.cx)), float(round(node.cy))
                 if flare > 0.05:
-                    glow_text(btn_f, node.label, lx, ly, lsz, lcol, C(acc, n_alpha),
-                              spacing=lsp, align="center", strength=0.7 * flare * n_alpha)
+                    glow_text(btn_f, node.label, lx, ly, lsz, C((255, 248, 232), a), C(node.accent, a),
+                              spacing=lsp, align="center", strength=0.7 * flare * a)
                 else:
-                    text(btn_f, node.label, lx, ly, lsz, lcol, spacing=lsp, align="center")
+                    text(btn_f, node.label, lx, ly, lsz, C(config.TEXT, a), spacing=lsp, align="center")
                 lw = measure(btn_f, node.label, lsz, lsp).x
                 glow_line(lx, float(round(ly + lsz + 5.0 * sc)), (lw + 20.0 * sc) * (0.30 + 0.70 * flare),
-                          acc, INLAY_BRASS, (0.28 + 0.72 * flare) * n_alpha)
+                          node.accent, INLAY_BRASS, (0.28 + 0.72 * flare) * a)
 
-            # Click radial shockwave rings
-            for sx, sy, scol, age, life in self._shockwaves:
-                u = age / max(1e-4, life)
-                e = ease_out_cubic(u)
-                sa = (1.0 - u) * (1.0 - u)
-                rr = (32.0 + 170.0 * e) * sc
-                _C.BeginBlendMode(_C.BLEND_ADDITIVE)
-                _C.DrawRing((sx, sy), rr - 3.5 * sc, rr + 1.5 * sc, 0, 360, 64,
-                            (int(scol[0]), int(scol[1]), int(scol[2]), int(230 * sa)))
-                rr2 = (22.0 + 115.0 * e) * sc
-                _C.DrawRing((sx, sy), rr2 - 2.0 * sc, rr2, 0, 360, 48,
-                            (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(180 * sa)))
-                _C.EndBlendMode()
+            crack = (launch_t - (self.DIVE[1] - self.CRACK)) / self.CRACK
+            if diving and crack > 0.0:
+                self.app.get_shatter().draw_cracks(min(1.0, crack))
 
             # Minimal bottom bar (version | world pill | player name) + top-right LICENSES pill
             bar_a = menu_alpha * (1.0 - launch_u)
@@ -672,7 +613,7 @@ class MainMenuScene(BackdropScene):
 
             draw_aero_panel(panel, alpha=0.93 * fa, accent=INLAY_BRASS, tint="wood",
                             radius_px=12.0 * sc, glow=0.30 * fa, corners=True)
-            glow_text(f, "GRAPHICS SETUP", ox, panel.y + 18.0 * sc, 19.0 * sc,
+            glow_text(get_display_font(), "GRAPHICS SETUP", ox, panel.y + 18.0 * sc, 19.0 * sc,
                       C(config.TEXT, fa), C(config.GOLD, fa), spacing=1.8, align="left", strength=0.55 * fa)
             hdr_st = getattr(getattr(self.app, "hdr_ctrl", None), "status", None)
             sub_txt = "FIRST BOOT · MAX QUALITY" + (" · HDR DETECTED" if (hdr_st and hdr_st.supported) else "")
@@ -709,7 +650,7 @@ class MainMenuScene(BackdropScene):
             self.quit_column.layout(w * 0.5, panel.y + 166.0 * sc)
             draw_aero_panel(panel, alpha=quit_alpha * 0.95, accent=config.RED_ACCENT, tint="wood",
                             radius_px=12.0 * sc, glow=0.35 * quit_alpha, corners=True)
-            glow_text(f, "QUIT GAME?", w * 0.5, panel.y + 38.0 * sc, 28 * sc,
+            glow_text(get_display_font(), "QUIT GAME?", w * 0.5, panel.y + 38.0 * sc, 28 * sc,
                       C(config.TEXT, quit_alpha), C(config.RED_ACCENT, quit_alpha), spacing=3)
             glow_line(w * 0.5, panel.y + 106.0 * sc, min(320 * sc, panel.width - 48 * sc),
                       config.RED_ACCENT, config.CYAN_ACCENT, 0.7 * quit_alpha)

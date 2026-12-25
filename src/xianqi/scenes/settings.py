@@ -24,6 +24,7 @@ from ..core.inputs import (
 from ..core.quality import PRESETS, QUALITY_ORDER, get_quality_preset
 from ..core.tween import damp
 from ..ui.widgets import (
+    get_display_font,
     INLAY_BRASS,
     C,
     HelpBadge,
@@ -1010,7 +1011,7 @@ class SettingsScene(BackdropScene):
 
         # Left sidebar rail (shared silhouette with Rules, Fighters & Licenses)
         draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        glow_text(f, "SETTINGS", side.x + 20 * sc, side.y + 24 * sc, 22 * sc,
+        glow_text(get_display_font(), "SETTINGS", side.x + 20 * sc, side.y + 24 * sc, 22 * sc,
                   C(config.TEXT), C(config.RED_ACCENT), spacing=1.5, align="left", strength=0.6)
         glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.7)

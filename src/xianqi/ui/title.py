@@ -1,5 +1,5 @@
-"""XIANQI: CHAOS title: massive bold serif, emissive golden-red gradient fill
-with multi-drop shadows and a slow shimmer sweep (CLAUDE.md Section 2.1)."""
+"""XIANQI: CHAOS title: large antique serif in an ivory-to-champagne gradient
+with one soft shadow and a slow shimmer sweep (CLAUDE.md Section 2.1)."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import pyray as rl
 from .widgets import measure, ui_scale
 
 TITLE = "XIANQI: CHAOS"
-GOLD_TOP = (1.0, 0.86, 0.45)
-RED_BOTTOM = (1.0, 0.46, 0.10)        # orange, like the Red pieces
+GOLD_TOP = (1.0, 0.975, 0.91)
+GOLD_BOTTOM = (0.87, 0.70, 0.43)
 
 
 def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0.0, size: float = 96.0,
@@ -58,18 +58,21 @@ def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0
             m = measure(font, text, s, spacing)
         x, y = cx - m.x / 2, cy - m.y / 2
 
-    # Multi-drop shadows (carved lacquer bronze -> obsidian), offset down-right.
-    for off, col in ((8, (0, 0, 0, 165)), (5, (64, 24, 6, 200)), (2, (138, 62, 16, 215))):
-        rl.draw_text_ex(font, text, rl.Vector2(x + off * 0.6, y + off), s, spacing, rl.Color(*col))
+    # One soft shadow: feathered rings that fall slightly below the letters.
+    for r, a in ((s * 0.075, 7), (s * 0.045, 11), (s * 0.018, 20)):
+        for ang in range(0, 360, 30):
+            rl.draw_text_ex(font, text, rl.Vector2(x + math.cos(math.radians(ang)) * r,
+                                                   y + s * 0.03 + math.sin(math.radians(ang)) * r),
+                            s, spacing, rl.Color(4, 6, 12, a))
 
     # Emissive bloom halo.
     rl.begin_blend_mode(rl.BLEND_ADDITIVE)
     pulse = 0.85 + 0.15 * math.sin(t * 1.3)
-    for r, a in ((5, 0.065), (12, 0.04), (22, 0.02)):
+    for r, a in ((10, 0.010), (22, 0.007)):
         for ang in range(0, 360, 30):
             ox, oy = math.cos(math.radians(ang)) * r, math.sin(math.radians(ang)) * r
             rl.draw_text_ex(font, text, rl.Vector2(x + ox, y + oy), s, spacing,
-                            rl.Color(255, 130 + int(50 * (ang % 90) / 90), 48, int(255 * a * pulse)))
+                            rl.Color(255, 224, 170, int(255 * a * pulse)))
     rl.end_blend_mode()
 
     # Gradient fill via shader (framebuffer-space rect so it works on HiDPI).
@@ -78,7 +81,7 @@ def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0
     g = getattr(assets, "gradient", None)
     if g is not None and getattr(g, "valid", False):
         g.set_vec("u_colTop", GOLD_TOP)
-        g.set_vec("u_colBottom", RED_BOTTOM)
+        g.set_vec("u_colBottom", GOLD_BOTTOM)
         g.set_vec("u_rect", (x * sx, (y + m.y * 0.12) * sy, (x + m.x) * sx, (y + m.y * 0.9) * sy))
         g.set_float("u_screenH", float(rl.get_render_height()))
         g.set_float("u_time", t)
@@ -86,5 +89,5 @@ def draw_title(assets, font=None, cx: float = 0.0, cy: float = 0.0, t: float = 0
         rl.draw_text_ex(font, text, rl.Vector2(x, y), s, spacing, rl.WHITE)
         rl.end_shader_mode()
     else:
-        rl.draw_text_ex(font, text, rl.Vector2(x, y), s, spacing, rl.Color(255, 200, 100, 255))
+        rl.draw_text_ex(font, text, rl.Vector2(x, y), s, spacing, rl.Color(247, 236, 208, 255))
     return m.y

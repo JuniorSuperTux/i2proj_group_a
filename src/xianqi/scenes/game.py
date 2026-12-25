@@ -37,6 +37,7 @@ from ..render.snow import draw_sky_board_snow
 from ..render.rain_audio import env_ambience
 from ..render.world import OrbitCamera, draw_void, draw_water, shadow_pass
 from ..ui.widgets import (
+    get_display_font,
     C,
     TextButton,
     Toasts,
@@ -1385,7 +1386,7 @@ class GameScene(Scene):
                      C(config.TEXT, hud_a) if active else C(config.TEXT_DIM, hud_a), spacing=1)
                 y += 38 * sc
 
-            # Turn banner crest (top-centre) in PressStart2P
+            # Turn banner crest (top-centre)
             if not m.over:
                 if self.link.online:
                     mine = m.turn in self.link.local_sides
@@ -1536,7 +1537,7 @@ class GameScene(Scene):
             if self.link.online:
                 rl.draw_circle_v(rl.Vector2(lx + 5 * sc, hy - 14 * sc), 4.5 * sc, C(config.CYAN_ACCENT, slate_u))
                 text(f, "LIVE MATCH", lx + 16 * sc, hy - 20 * sc, 11 * sc, C(config.CYAN_ACCENT, slate_u), spacing=1.5)
-            glow_text(f, "PAUSED", lx, hy, 40 * sc, C(config.TEXT, slate_u), C(config.RED_ACCENT, slate_u),
+            glow_text(get_display_font(), "PAUSED", lx, hy, 40 * sc, C(config.TEXT, slate_u), C(config.RED_ACCENT, slate_u),
                       spacing=4.0, align="left", strength=0.65 * slate_u)
             mode_tag = "CHAOS" if self._allows_overboard() else "STANDARD"
             sub = f"{self.env.title} · {mode_tag}"
@@ -1593,7 +1594,7 @@ class GameScene(Scene):
             draw_aero_panel(card, alpha=0.94, accent=col, tint="wood", roundness=0.08, glow=0.45, corners=True)
             t_sz = fit_size(f, title, 46 * sc, inner_w, 4.0)
             ty = card.y + 30 * sc
-            _, th = glow_text(f, title, w / 2, ty, t_sz, C(config.TEXT), C(col), spacing=4.0)
+            _, th = glow_text(get_display_font(), title, w / 2, ty, t_sz, C(config.TEXT), C(col), spacing=4.0)
             sub = m.end_reason.upper()
             if winner is not None:
                 sub = f"{self.link.names.get(winner, winner.label).upper()} WINS · {sub}"
@@ -1612,7 +1613,7 @@ class GameScene(Scene):
             draw_aero_panel(card, alpha=0.94, accent=config.RED_ACCENT, tint="wood", roundness=0.08, corners=True)
             t_sz = fit_size(f, "OPPONENT LEFT", 34 * sc, inner_w, 3.0)
             ty = card.y + 40 * sc
-            _, th = glow_text(f, "OPPONENT LEFT", w / 2, ty, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
+            _, th = glow_text(get_display_font(), "OPPONENT LEFT", w / 2, ty, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
             reason = (self.link.peer_left_reason if hasattr(self.link, "peer_left_reason") else "").upper()
             sy = ty + th + 20 * sc
             for ln in wrap_text(f, reason, 13 * sc, inner_w, 1.2)[:3]:
@@ -1621,7 +1622,7 @@ class GameScene(Scene):
         elif self.overlay == "resign":
             draw_aero_panel(card, alpha=0.94, accent=config.RED_ACCENT, tint="wood", roundness=0.08, corners=True)
             t_sz = fit_size(f, "RESIGN MATCH?", 34 * sc, inner_w, 3.0)
-            glow_text(f, "RESIGN MATCH?", w / 2, card.y + 62 * sc, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
+            glow_text(get_display_font(), "RESIGN MATCH?", w / 2, card.y + 62 * sc, t_sz, C(config.TEXT), C(config.RED_ACCENT), spacing=3.0)
         glow_line(w / 2, div_y, min(380 * sc, inner_w), config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
         for b in self.overlay_btns:
             b.draw(f)

@@ -125,7 +125,11 @@ class BootScene(Scene):
         from ..ui.skill_showcase import get_showcase_slab
         from ..ui.title import draw_title
 
+        from .main_menu import build_board
+
         self._render([self.app.menu_world])
+        self._render([build_board(self.app.env)])
+        self.app.get_shatter().prepare()
         self._offscreen(lambda: draw_title(self.app.assets, self.app.fonts.title, 320, 180, 0.0, size=40))
         get_showcase_slab(self.app.assets)
 

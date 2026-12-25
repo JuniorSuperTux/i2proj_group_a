@@ -27,9 +27,7 @@ class BackdropScene(Scene):
         self.cam = BackdropScene.camera
         self.dim = 0.0  # extra darkening behind dense UI
 
-    def update(self, dt: float) -> None:
-        from ..core.tween import damp
-
+    def _update_world(self, dt: float) -> None:
         world = self.app.menu_world
         t = self.app.time
         self.cam.set_goal(yaw=math.sin(t * 0.05) * 0.35, pitch=0.92 + math.sin(t * 0.07) * 0.06, dist=16.0)
@@ -37,6 +35,17 @@ class BackdropScene(Scene):
         hit = self.cam.ray_plane(rl.get_mouse_position(), 2.0)
         world.repel = hit
         world.update(dt)
+
+    def layers(self) -> list:
+        return [self.app.menu_world]
+
+    def calm_rects(self) -> list:
+        return []
+
+    def update(self, dt: float) -> None:
+        from ..core.tween import damp
+
+        self._update_world(dt)
         target_dim = self.dim
         if self.app.scenes.transitioning and isinstance(self.app.scenes._next, BackdropScene):
             target_dim = self.app.scenes._next.dim
@@ -45,9 +54,9 @@ class BackdropScene(Scene):
     def prepare_world(self) -> None:
         if self.app.assets.env is not self.app.env:
             self.app.assets.set_env(self.app.env)
-        self.app.assets.set_calm_rects([])
+        self.app.assets.set_calm_rects(self.calm_rects())
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
-        shadow_pass(self.app.assets, [self.app.menu_world])
+        shadow_pass(self.app.assets, self.layers())
 
     def draw_world(self) -> None:
         a = self.app.assets
@@ -74,7 +83,7 @@ class BackdropScene(Scene):
         else:
             a.water.set_float("u_rainStrength", 0.0)
             a.water.set_float("u_lightning", 0.0)
-        render_world(a, self.cam, self.app.time, [self.app.menu_world], extra_transparent=extra)
+        render_world(a, self.cam, self.app.time, self.layers(), extra_transparent=extra)
         a.water.set_float("u_rainStrength", 0.0)
         a.water.set_float("u_lightning", 0.0)
         d = max(self.dim, BackdropScene.shared_dim) if getattr(self, "intro", False) else BackdropScene.shared_dim

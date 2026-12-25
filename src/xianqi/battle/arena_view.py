@@ -50,6 +50,11 @@ WATER_STYLES = {
 }
 
 
+# Flat see-through shells that read as blocks of teal glass in Scarred Land's sea arena (the upright
+# panels over the diagonal trenches and the dome over the centre pool): the real water shows instead.
+HIDDEN_TRANS = {"Trans_Trench_BioVeil", "Trans_Sonar_Dome"}
+
+
 def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=None, glow_sh=None, lava_sh=None, barrier_sh=None) -> dict:
     """Separate opaque vs translucent meshes, attach Arena PBR / Glow-Trans / Lava-Pit / Barrier shaders, and swap custom water shader."""
     blend_mats: set[int] = set()
@@ -59,6 +64,7 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
     obelisk_beam_mats: set[int] = set()
     barrier_mats: dict[int, tuple[float, float, float]] = {}
     barrier_frame_mats: set[int] = set()
+    hidden_mats: set[int] = set()
     exact_map = False
     try:
         if isinstance(gltf_mats_or_path, str):
@@ -77,7 +83,9 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             if mat_def.get("alphaMode") == "BLEND" or alpha < 0.99:
                 blend_mats.add(rl_idx)
             m_name = mat_def.get("name", "")
-            if m_name in WATER_STYLES:
+            if m_name in HIDDEN_TRANS:
+                hidden_mats.add(rl_idx)
+            elif m_name in WATER_STYLES:
                 water_mats[rl_idx] = WATER_STYLES[m_name]
             elif m_name == "Trans_Sky_Obelisk_Beam":
                 obelisk_beam_mats.add(rl_idx)
@@ -102,6 +110,9 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
             elif m_name == "Trans_Aurora_Violet":
                 # Luminous dreamy pastel-violet aurora ribbon in Sky Riverside
                 glow_mats[rl_idx] = {"emissive": (0.96, 0.58, 1.42), "pulse": 1.35, "rim": 1.5}
+            elif m_name == "Trans_Maelstrom_Ring":
+                # Soft sonar rings turning over Scarred Land's centre pool
+                glow_mats[rl_idx] = {"emissive": (0.20, 0.95, 1.10), "pulse": 1.5, "rim": 1.8}
             elif m_name == "Molten_Lava":
                 lava_mats[rl_idx] = 0
             elif m_name == "Magma_Crack":
@@ -194,6 +205,8 @@ def _partition_arena_meshes(m, gltf_mats_or_path, aw, pbr_sh=None, mat_props=Non
     barrier_y_max = 3.10
     for i in range(m.meshCount):
         m_idx = m.meshMaterial[i]
+        if exact_map and m_idx in hidden_mats:
+            continue
         mat = m.materials[m_idx]
         if exact_map and m_idx in barrier_mats and barrier_mesh_idx < 0:
             barrier_mesh_idx = i

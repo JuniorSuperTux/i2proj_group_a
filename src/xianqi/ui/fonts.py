@@ -36,7 +36,19 @@ BODY_CANDIDATES = [
     "/usr/share/fonts/TTF/adobe/SourceSansPro-Regular.ttf",
 ]
 
+# Zen Kaku Gothic New: every English UI text. Press Start 2P stays as the fallback.
 UI_CANDIDATES = [
+    os.path.join(config.FONT_DIR, "ZenKakuGothicNew-Medium.ttf"),
+]
+BUTTON_CANDIDATES = [
+    os.path.join(config.FONT_DIR, "ZenKakuGothicNew-Bold.ttf"),
+]
+# Zen Antique: the title, page headings, the round timer and result banners.
+DISPLAY_CANDIDATES = [
+    os.path.join(config.FONT_DIR, "ZenAntique-Regular.ttf"),
+]
+
+PIXEL_CANDIDATES = [
     os.path.join(config.FONT_DIR, "PressStart2P-Regular.ttf"),
     os.path.join(config.FONT_DIR, "PressStart2P.ttf"),
 ]
@@ -147,18 +159,50 @@ def _load(paths, size: int, codepoints: list[int], keep: list, pixel: bool = Fal
     return None
 
 
+def _fit_caps(font, cap: float, top: float) -> None:
+    """Rescale a loaded font in place so that at draw size S its capitals are `cap * S` tall and start
+    `top * S` below the draw position, whatever line height the file declares. The layouts were built
+    around pixel fonts whose capitals fill the whole size, so matching them keeps every screen in place.
+    Digits also get one common width, so timers and counters do not wobble."""
+    n = font.glyphCount
+    by_char = {font.glyphs[i].value: i for i in range(n)}
+    h = by_char[ord("H")]
+    height, offset = float(font.glyphs[h].image.height), font.glyphs[h].offsetY
+    base = max(1, round(height / cap))
+    shift = round(top * base) - offset
+    for i in range(n):
+        font.glyphs[i].offsetY += shift
+    digits = [by_char[c] for c in range(ord("0"), ord("9") + 1) if c in by_char]
+    widest = max((font.glyphs[i].advanceX for i in digits), default=0)
+    for i in digits:
+        font.glyphs[i].offsetX += (widest - font.glyphs[i].advanceX) // 2
+        font.glyphs[i].advanceX = widest
+    font.baseSize = base
+
+
+def _load_fitted(paths, size: int, keep: list, cap: float, top: float) -> Optional[object]:
+    font = _load(paths, size, list(range(32, 127)), keep)
+    if font is not None:
+        rl.set_texture_filter(font.texture, rl.TEXTURE_FILTER_TRILINEAR)
+        _fit_caps(font, cap, top)
+    return font
+
+
 def load_fonts(extra_ui_text: str = "") -> FontSet:
     keep: list = []
     default = rl.get_font_default()
     latin_cps = _codepoints(UI_EXTRA, latin=True)
 
-    # Retro identity: title and big buttons use the raylib default font
-    title = default
-    button = default
-
-    # UI: PressStart2P-Regular for all English UI text outside big buttons
+    # UI: Zen Kaku Gothic New for all English text, a heavier cut for the big buttons
     ui_cps = list(range(32, 127))
-    ui = _load(UI_CANDIDATES, 64, ui_cps, keep, pixel=True) or default
+    ui = _load_fitted(UI_CANDIDATES, 128, keep, cap=0.88, top=0.0)
+    ui_pixel = ui is None
+    if ui is None:
+        ui = _load(PIXEL_CANDIDATES, 64, ui_cps, keep, pixel=True) or default
+    button = _load_fitted(BUTTON_CANDIDATES, 128, keep, cap=0.80, top=0.08) or default
+
+    # Display: Zen Antique for the title, headings, the round timer and result banners
+    title = _load_fitted(DISPLAY_CANDIDATES, 192, keep, cap=0.80, top=0.06) or default
     heading = ui
 
     # Body: Noto Sans Medium STRICTLY for popup (?) tooltips
@@ -178,9 +222,11 @@ def load_fonts(extra_ui_text: str = "") -> FontSet:
 
     font_set = FontSet(title=title, ui=ui, glyph=glyph, cjk=cjk, button=button, _buffers=keep,
                        mono_cjk=mono_cjk, body=body, heading=heading)
-    from .widgets import set_body_font, set_cjk_font, set_heading_font, set_ui_font
+    from .widgets import set_body_font, set_button_font, set_cjk_font, set_display_font, set_heading_font, set_ui_font
     set_cjk_font(cjk)
-    set_ui_font(ui if ui is not default else None)
+    set_ui_font(ui if ui is not default else None, pixel=ui_pixel)
+    set_button_font(button)
+    set_display_font(title if title is not default else ui)
     set_body_font(body)
     set_heading_font(ui)
     return font_set

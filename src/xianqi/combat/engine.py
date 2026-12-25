@@ -93,6 +93,10 @@ class CameraShake:
         return self._cur
 
 
+DRAGON_BREATH_LOOP = 2.4        # s between roar takes (tools/audio/make_breath_sfx.LOOP_PERIOD)
+BREATH_GAP = 0.15               # s without flames before the roar counts as over
+
+
 class CombatEngine:
     def __init__(self, state: BattleState, fighters: dict, vfx: VFXSystem, shake: CameraShake, sound=None,
                  authoritative: bool = True, terrain=None, env: str = "sea") -> None:
@@ -129,6 +133,7 @@ class CombatEngine:
         self._predicted_shell_at = -9.0                 # guest: last locally fired predicted shell
         self._swinging: dict[int, bool] = {}            # (32) was the weapon in a hit window last frame
         self._blade: dict[int, list] = {}               # Dragon blade: [extend last frame, rising, reeling]
+        self._breath_at: dict[int, float] = {}          # Dragon ult: when its flames were last seen burning
         self._net_bolt_fx_at: dict[int, float] = {}     # guest debounce for multi-arrow spread VFX/SFX
         self.water_steps: list[tuple[float, float, float, float]] = []
         self.water_impacts: list[tuple[float, float, float, float, float]] = []
@@ -731,6 +736,25 @@ class CombatEngine:
             rising = reeling = False
         self._blade[k] = [ext, rising, reeling]
 
+    def _breath_audio(self, f: Fighter, k: int) -> None:
+        """Dragon ultimate: ignition when the flames start, a looping roar while they last, a dying
+        whoosh when they stop. Runs off ult_left, so the guest hears the opponent's breath too; a
+        gap shorter than BREATH_GAP (a late snapshot) does not restart it."""
+        last = self._breath_at.get(k)
+        if f.ult_left > 0.0 and f.state != State.DEATH:
+            if last is None:
+                self._sfx("breath_start", f, 1.0)
+            self._breath_at[k] = self._clock
+            if self.sound and hasattr(self.sound, "hold"):
+                lis = self.listener
+                far = 0.0 if lis is None or f is lis else math.dist(f.position, lis.position)
+                self.sound.hold("breath_loop", 1.0 / (1.0 + far / 6.0), period=DRAGON_BREATH_LOOP)
+        elif last is not None and (f.state == State.DEATH or self._clock - last > BREATH_GAP):
+            del self._breath_at[k]
+            if self.sound and hasattr(self.sound, "stop"):
+                self.sound.stop("breath_loop")
+            self._sfx("breath_end", f, 0.9)
+
     def _audio(self, f: Fighter) -> None:
         """Footsteps, jumps, landings and dashes from what each fighter actually does, so the
         puppet on the guest sounds the same as a simulated fighter. A footstep plays the
@@ -772,6 +796,7 @@ class CombatEngine:
                               "scorch" if self.env == "lava" else "stain", int(self.side_of[id(f)]))
         if f.kit.kit == "queen":
             self._dragon_audio(f, k)
+            self._breath_audio(f, k)
         # (32) slices: a whoosh each time a weapon swing enters a hit window (puppets too);
         # the Dragon's segmented blade has its own lash (_dragon_audio)
         act = f.active_window() and f.kit.kit not in ("cannon", "crossbow", "queen")

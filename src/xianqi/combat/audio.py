@@ -300,6 +300,10 @@ class DuelSound:
              # Dragon whip-sword (tools/audio/make_kit_sfx.py)
              "dragon_lash": ("dragon_lash_0*.wav", 0.95),      # blade shoots out + heavy slash
              "dragon_retract": ("dragon_retract_0*.wav", 0.75),  # plates reel back in and lock
+             # Dragon ultimate (tools/audio/make_breath_sfx.py): ignition, sustained roar, dying flame
+             "breath_start": ("dragon_breath_start_0*.wav", 0.50),
+             "breath_loop": ("dragon_breath_loop_0*.wav", 0.55),
+             "breath_end": ("dragon_breath_end_0*.wav", 0.75),
              "swing": ("swing_mix_0*.wav", 0.80),             # (32) weapon slices through the air
              # (33) weapon sounds (assets/sounds/CREDITS.txt)
              "swing_sword": ("sword_whoosh_v2_*.wav", 0.95),  # sword blades cutting the air

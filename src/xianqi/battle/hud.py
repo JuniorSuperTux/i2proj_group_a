@@ -29,6 +29,7 @@ from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD
 from ..render.gl import ShaderProgram, draw_fullscreen_quad
 from ..ui.widgets import (
+    get_display_font,
     AERO_SHEEN,
     INLAY_BRASS,
     C,
@@ -636,22 +637,22 @@ class BattleHUD:
             drift = 0.55 + 0.45 * min(1.0, ft / 2.40)
         else:
             return
-        draw_boss_arena_banner(self.fonts.ui, state.arena.title, float(w), float(h), sc, alpha, drift=drift)
+        draw_boss_arena_banner(get_display_font(), state.arena.title, float(w), float(h), sc, alpha, drift=drift)
 
     def _draw_3d_countdown(self, label: str, cx: float, cy: float, size: float, sc: float, alpha: float) -> None:
         if alpha <= 0.01:
             return
-        font = self.fonts.ui
+        font = get_display_font()
         spacing = 8.0
         m = measure(font, label, size, spacing)
         x = cx - m.x * 0.5
         y = cy - m.y * 0.5
         b = label.encode("utf-8")
         # Unified radiant gold-amber 3D palette matching START!
-        face = (255, 246, 196)
-        rim = (255, 196, 64)
-        depth_back = (120, 26, 20)
-        depth_front = (240, 128, 28)
+        face = (250, 243, 226)
+        rim = (232, 204, 146)
+        depth_back = (30, 24, 20)
+        depth_front = (150, 116, 66)
 
         _C.BeginBlendMode(_C.BLEND_ADDITIVE)
         for ox, oy, ga in ((-4, 0, 0.20), (4, 0, 0.20), (0, -4, 0.20), (0, 4, 0.20),
@@ -659,7 +660,7 @@ class BattleHUD:
             _C.DrawTextEx(font, b, (x + ox * sc, y + oy * sc), size, spacing, _rgba(rim, 255 * ga * alpha))
         _C.EndBlendMode()
 
-        layers = 8
+        layers = 3
         for step in range(layers, 0, -1):
             u = 1.0 - (step - 1) / layers
             r = int(depth_back[0] + (depth_front[0] - depth_back[0]) * u)
@@ -1028,14 +1029,15 @@ class BattleHUD:
         elif state.time_remaining > 30.0:
             glow = config.CYAN_ACCENT
 
-        # Translucent aqua-wood chronometer crest (PressStart2P)
+        # Translucent aqua-wood chronometer crest
         box_w = 178 * sc
         box_h = 50 * sc
         draw_aero_panel(rl.Rectangle(cx - box_w * 0.5, y, box_w, box_h),
                         alpha=0.86 * alpha, accent=glow, tint="aqua", roundness=0.26, glow=0.35 * alpha)
+        clock_f = get_display_font()
         font = self.fonts.ui
-        m = measure(font, label, size, 2.0)
-        glow_text(font, label, cx, y + (box_h - m.y) * 0.50, size, C(config.TEXT, alpha), C(glow, alpha),
+        m = measure(clock_f, label, size, 2.0)
+        glow_text(clock_f, label, cx, y + (box_h - m.y) * 0.50, size, C(config.TEXT, alpha), C(glow, alpha),
                   spacing=2.0, strength=0.7 * alpha)
         ly = y + box_h + 6 * sc
         glow_line(cx, ly, 186 * sc * (0.3 + 0.7 * alpha), config.RED_ACCENT, config.CYAN_ACCENT, 0.65 * alpha)
@@ -1290,7 +1292,7 @@ class BattleHUD:
         if dim:
             _C.DrawRectangle(0, 0, w, h, (3, 3, 5, 120))
         a = 0.75 + 0.25 * math.sin(t * 4.0)
-        glow_text(self.fonts.ui, title, w / 2, h * 0.36, 44 * sc, C(config.TEXT), C(glow), spacing=6, strength=a)
+        glow_text(get_display_font(), title, w / 2, h * 0.36, 44 * sc, C(config.TEXT), C(glow), spacing=6, strength=a)
         text(self.fonts.ui, sub, w / 2, h * 0.36 + 62 * sc, 17 * sc, C(config.TEXT_DIM), spacing=3, align="center")
         glow_line(w / 2, h * 0.36 + 94 * sc, 360 * sc, config.RED_ACCENT, config.CYAN_ACCENT, 0.5)
 
@@ -1439,7 +1441,7 @@ class BattleHUD:
         player_won = winner is state.player
         title = "VICTORY" if player_won else "DEFEAT"
         col = side_color(winner.side) if winner is not None else config.GOLD
-        glow_text(self.fonts.ui, title, w / 2, h * 0.30, 96 * sc, C(config.TEXT, fade), C(col, fade),
+        glow_text(get_display_font(), title, w / 2, h * 0.30, 96 * sc, C(config.TEXT, fade), C(col, fade),
                   spacing=10, strength=1.0 * fade)
         reason = (ov.get("reason") or "").upper() or {
             BattleResult.ATTACKER_WINS: "THE ATTACKER ELIMINATED THE DEFENDER",

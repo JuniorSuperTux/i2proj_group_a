@@ -117,10 +117,10 @@ VOID_BG = (3, 3, 5, 255)               # #030305
 # The Black team keeps CYAN_ACCENT, the same blue as the pieces' neon.
 RED_ACCENT = (255, 158, 56, 255)       # #FF9E38
 CYAN_ACCENT = (0, 229, 255, 255)       # #00E5FF
-GOLD = (255, 196, 92, 255)
-TEXT = (246, 241, 230, 255)
-TEXT_DIM = (200, 194, 184, 255)       # brighter for contrast on the void (21.3)
-TEXT_FAINT = (146, 142, 154, 255)
+GOLD = (232, 204, 146, 255)          # champagne
+TEXT = (247, 242, 231, 255)          # ivory
+TEXT_DIM = (208, 201, 188, 255)       # brighter for contrast on the void (21.3)
+TEXT_FAINT = (160, 154, 146, 255)
 
 SUN_LIGHT = (255, 242, 220)            # warm spotlight
 AQUA_BOUNCE = (10, 40, 60)             # cool river reflection

@@ -44,6 +44,7 @@ from ..render.rain_audio import env_ambience
 from ..render.world import draw_void, draw_water, shadow_pass
 from ..ui.widgets import C as UIC
 from ..ui.widgets import (
+    get_display_font,
     INLAY_BRASS,
     TextButton,
     draw_aero_panel,
@@ -399,6 +400,7 @@ class DuelScene(Scene):
             self.back_emblems = None
         self.vfx.unload()
         self.skill.unload()
+        self.sound.stop("breath_loop")                  # the Dragon's roar never follows you out of the duel
         if self._own_sound:
             self.sound.unload()
         if getattr(self, "_own_combat", True):
@@ -513,12 +515,12 @@ class DuelScene(Scene):
         st = self.sim.state
         online = self.link is not None and getattr(self.link, "online", False)
 
-        # Retro chunky header (PressStart2P)
+        # Header
         hy = h * 0.14
         if online:
             rl.draw_circle_v(rl.Vector2(lx + 5 * sc, hy - 14 * sc), 4.5 * sc, UIC(config.CYAN_ACCENT, ease))
             text(f, "LIVE MATCH", lx + 16 * sc, hy - 20 * sc, 11 * sc, UIC(config.CYAN_ACCENT, ease), spacing=1.5)
-        glow_text(f, "PAUSED", lx, hy, 40 * sc, UIC(config.TEXT, ease), UIC(config.RED_ACCENT, ease),
+        glow_text(get_display_font(), "PAUSED", lx, hy, 40 * sc, UIC(config.TEXT, ease), UIC(config.RED_ACCENT, ease),
                   spacing=4.0, align="left", strength=0.65 * ease)
         sub = f"{st.player.stats.name} · {st.arena.title}"
         text(f, sub, lx + 2 * sc, hy + 54 * sc, 13 * sc, UIC(config.GOLD, ease), spacing=1.0)
