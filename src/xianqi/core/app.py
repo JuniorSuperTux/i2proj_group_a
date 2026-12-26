@@ -13,6 +13,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Optional
 
 import pyray as rl
+from raylib import ffi
 from raylib import rl as C
 
 from .. import config
@@ -787,8 +788,45 @@ class CombatPreloader:
         self._gpu_tasks.clear()
 
 
+def _disable_windows_ime_process() -> None:
+    """Disable Windows IME (e.g. Microsoft Bopomofo) for this process before window creation
+    so WASD / E / Q / Space / Shift never trigger IME composition or candidate popups."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        imm32 = ctypes.windll.imm32
+        imm32.ImmDisableIME.argtypes = [wintypes.DWORD]
+        imm32.ImmDisableIME.restype = wintypes.BOOL
+        imm32.ImmDisableIME(0xFFFFFFFF)
+    except Exception:
+        pass
+
+
+def _disable_windows_ime_window() -> None:
+    """Detach any IME context from the created game HWND on Windows (belt-and-suspenders)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        hwnd = int(ffi.cast("uintptr_t", C.GetWindowHandle()))
+        if not hwnd:
+            return
+        imm32 = ctypes.windll.imm32
+        imm32.ImmAssociateContextEx.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.DWORD]
+        imm32.ImmAssociateContextEx.restype = wintypes.BOOL
+        imm32.ImmAssociateContextEx(hwnd, None, 0)
+    except Exception:
+        pass
+
+
 class App:
     def __init__(self, width: int = config.WINDOW_W, height: int = config.WINDOW_H, hidden: bool = False) -> None:
+        _disable_windows_ime_process()
         flags = rl.FLAG_WINDOW_RESIZABLE                # vsync is decided after the window exists (below)
         if config.MSAA_4X:
             flags |= rl.FLAG_MSAA_4X_HINT
@@ -797,6 +835,7 @@ class App:
         rl.set_config_flags(flags)
         rl.set_trace_log_level(rl.LOG_WARNING)
         rl.init_window(width, height, config.TITLE)
+        _disable_windows_ime_window()
         rl.set_window_min_size(1024, 600)
         self.target_fps = self._frame_pacing()
         rl.set_exit_key(rl.KEY_NULL)
