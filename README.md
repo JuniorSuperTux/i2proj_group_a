@@ -1,67 +1,68 @@
 # XIANQI: CHAOS
 
-Chinese Chess on two floating wooden plateaus over a dark river, with LAN multiplayer.
-The full design spec is in [CLAUDE.md](CLAUDE.md).
+Two-player LAN Chinese chess on two floating wooden plateaus. Every capture becomes a third-person 3D duel, and the
+duel decides whether the capture succeeds.
+
+Developer notes (code map, rules for changes, fighter kits, netcode, asset pipeline) are in [CLAUDE.md](CLAUDE.md).
 
 ## Run
 
+Needs Python 3.12.
+
 ```bash
-py -3.12 -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # Python 3.12: pyenet ships wheels for it
-.venv/Scripts/python main.py            # main menu
-.venv/Scripts/python main.py --smoke shots/   # automated screen tour + screenshots
-.venv/Scripts/python main.py --battle-sandbox general:queen --battlefield lava   # dev: 3D arena duel sandbox
-.venv/Scripts/python -m unittest discover -s tests -t .
+py -3.12 -m venv .venv
+.venv/Scripts/pip install -r requirements.txt
+.venv/Scripts/python main.py
 ```
 
-Two-player LAN only (no single-player mode). Keys: LMB click-to-select or drag & drop
-(a reticle shows where a dragged piece will land; it only moves if released close to a legal move, otherwise
-it returns; dropping or clicking off the board casts the piece overboard — the General too, which loses the game) · RMB-drag orbit · wheel zoom · V flip view · R reset view · Esc menu ·
-F2 FXAA · F3 FPS · F11 borderless fullscreen.
+The first launch asks for a graphics preset. You can change it later in Settings.
 
-Battlefields: the host picks **SEA / SKY / LAVA** in HOST LOBBY (main menu backdrop: click the footer or press B);
-each has its own fall animation. Shatter residue stays on the plateaus for the whole round.
+## Play over LAN
 
-LAN: **HOST LOBBY** hosts as Red on UDP 47800 and broadcasts beacons on UDP 47777;
-**JOIN LOBBY** lists lobbies found on the network (or type `ip[:port]`). Allow both ports through the firewall.
+1. One player opens **HOST LOBBY** and picks the battlefield (SEA / SKY / LAVA), ruleset, side, piece style and match timer. SKY also has a CHRISTMAS switch, which only changes the look.
+2. The other opens **JOIN LOBBY** and picks the lobby from the list, or types `ip[:port]`.
 
-Every capture becomes a third-person 3D arena duel (CLAUDE.md 15): mouse aim · WASD move · Space jump · LMB basic ·
-E special · Q ultimate · RMB block / Shift dash (reserved) · Esc releases the mouse. The host simulates, the guest
-predicts; a dropped guest has 10 s to reconnect before forfeiting.
-Developer tools: `--battle-sandbox you:enemy` (vs AI; C clash test, B AI, G hitboxes) and
-`--net-test host|client DIR --port N` (scripted two-process LAN duel run).
+Allow UDP **47800** (game) and **47777** (lobby discovery) through the firewall. There is no single-player mode.
 
-## Layout
+## Controls
 
+Keys can be changed in Settings → Input.
+
+| Board | |
+| --- | --- |
+| Left mouse | click a piece then a target, or drag and drop |
+| Right mouse (hold) / wheel | orbit / zoom |
+| V / R | flip the view / reset the camera |
+| T | chat |
+
+| Duel | |
+| --- | --- |
+| Mouse / WASD / Space | aim / move / jump (twice for a double jump) |
+| Left mouse / E / Q | basic attack / special / ultimate |
+| Shift | dash |
+| Right mouse or Tab | lock on to the opponent |
+
+Esc pauses the board and releases the mouse in a duel. F1 combat help, F2 FXAA, F3 FPS, F4 global illumination, F5 HDR,
+F11 fullscreen.
+
+## Rules in short
+
+* **CHAOS** (default): the General, Advisor and Elephant can go anywhere on the board. A Soldier that reaches the far
+  edge becomes a **Dragon**, which slides in all 8 directions.
+* **STANDARD**: normal Xiangqi movement.
+* In CHAOS, dropping a piece off the board throws it away and uses your turn. Throwing away your General loses the game.
+* You win by capturing the enemy General. The two Generals may face each other; one can capture the other down an open column.
+* A duel lasts up to 3 minutes. If time runs out, the attacker wins. If the attacker loses, the attacking piece is
+  destroyed. Either way the turn passes.
+* A player who disconnects during a duel has 10 seconds to come back.
+
+## Development
+
+```bash
+.venv/Scripts/python -m unittest discover -s tests -t .                          # tests
+.venv/Scripts/python main.py --battle-sandbox general:queen --battlefield lava   # duel against the AI
+.venv/Scripts/python main.py --smoke shots/                                      # screenshots of every screen
+.venv/Scripts/python main.py --bench                                             # duel frame times
 ```
-main.py                     entry point / CLI flags
-assets/shaders/             GLSL 330 shaders (Section 9) + procedural texture bakers
-assets/models, assets/anims rigged characters, weapons, animation-only clips + manifest.json (generated)
-assets/blender/             generated Blender source scene
-tools/blender/              Blender MCP pipeline that generates the character assets (CLAUDE.md 14.1)
-src/xianqi/
-  config.py                 spec constants: palette, board layout, light, ports
-  game/                     pure rules engine (no raylib/network): pieces, board/FEN, rules, match, arena matrix, kits
-  battle/                   arena duel: round state, HUD, test arena, duel scene + net drivers, camera (CLAUDE.md 13, 15)
-  combat/                   fighters, clash engine (SAT OBBs, hit-stop), Verlet chains (CLAUDE.md 14)
-  net/                      protocol (JSON over ENet), Host/Client sessions, LAN discovery, match links
-  render/                   GL helpers, baked assets + spotlight shadow map, board view, debris, menu disc physics,
-                            skinned characters + combat VFX
-  ui/                       fonts (TTC-aware loader), frameless widgets, title, rules mini-board
-  scenes/                   boot (shader precompile), main menu, host/join lobby, rules & tutorial, game board
-  core/                     app loop (MSAA + optional FXAA), scene manager, profile
-tests/                      rules + protocol/session/discovery loopback tests
-```
 
-### Multiplayer model
-The host (Red) owns the authoritative `Match`. The client sends `MOVE_REQ`; the host validates with the
-shared rules engine and replies `MOVE` (with a state hash) or `MOVE_REJECT` (full move list for resync).
-The client applies its own moves optimistically and rolls back on reject or hash mismatch. Cursor/selection
-presence travels on an unreliable channel so it never delays board actions.
-
-### Variant rules implemented (Section 8)
-Unbounded General/Advisor, river-crossing Elephant, sea casts (Section 11.3, wire code `D<x><y>`), Soldier → Queen promotion (Queen slides in 8 directions),
-Flying General capture down an open file with the red target-ring hint, win by capturing the General.
-Captures announce the battle arena from the Section 4 matrix; `Match.apply(resolver=...)` is the hook for
-the 3D arena duel: online, the host answers a capture with DUEL_START, both machines fight it out, and the verdict
-comes back as the capture move (`fxfytxtyL` when the attacker lost). The offline `LocalLink` test harness still
-resolves captures instantly.
+See [CLAUDE.md](CLAUDE.md) for the other tools and options.

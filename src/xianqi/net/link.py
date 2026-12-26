@@ -3,8 +3,9 @@
   LocalLink  — both sides on this machine. Development/test harness only; the
                game itself is multiplayer-only (CLAUDE.md 11.1). Captures resolve
                instantly (no arena duel).
-  HostLink   — this machine is Red and the authority; validates the guest's moves.
-  ClientLink — this machine is Black; predicts its own non-capture moves
+  HostLink   — this machine is the authority, on the side the host chose;
+               validates the guest's moves.
+  ClientLink — this machine plays the other side; predicts its own non-capture moves
                optimistically and rolls back if the host rejects them or the
                state hash diverges.
 

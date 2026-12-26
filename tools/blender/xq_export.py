@@ -2,7 +2,7 @@
 glTF export + runtime manifest (Combat Physics Spec §1.2).
 
 Outputs (all +Y up, character faces +Z in raylib):
-    assets/models/characters/character_<piece>.glb   skinned mesh(es) + 54-bone skin, no animation
+    assets/models/characters/character_<piece>.glb   skinned mesh(es) + shared skeleton, no animation
     assets/anims/<family>/Anim_*.glb                 animation-only clips (armature, no mesh/material)
     assets/models/weapons/W_<piece>_<part>.glb       rigid weapon parts, grip at origin
     assets/models/manifest.json                      sockets, chains, OBBs, clip table, piece scales

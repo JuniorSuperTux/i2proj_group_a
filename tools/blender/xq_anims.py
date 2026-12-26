@@ -2,14 +2,10 @@
 Animation library (Combat Physics Spec §3.1).
 
 Clips are authored with an IK control rig (hand / foot targets + poles) and then
-baked to plain FK pose keys on the shared 54-bone armature, so the exported clips
+baked to plain FK pose keys on the shared armature (54 core + 19 Jig_* bones), so the exported clips
 contain bone transforms only.
 
-Three weapon families, every one two-handed (CLAUDE.md 18):
-    blade   — short weapon, left hand stacked under the right (Soldier, Advisor,
-              Elephant, Horse, Queen)
-    polearm — long shaft, left hand down the shaft (General, Chariot)
-    cannon  — mortar held still, left hand under the barrel (Cannon)
+The weapon families are listed at FAMILIES below.
 
 Key-pose vocabulary (all positions in ARMATURE space, chest-relative at rest,
 character faces -Y, LEFT = +X):
@@ -30,15 +26,14 @@ import xq_smooth
 from xq_common import FPS, collection, deselect_all, link, quat_from_axes
 from xq_rig import ARMATURE_NAME
 
-# Revision 8 (CLAUDE.md 19): five weapon families.
-#   blade    — two-handed blade / club, left hand stacked under the right
-#              (Pawn sword, Advisor kanabo, Queen broadsword); the Pawn's special
-#              swings two swords with independent hands
-#   polearm  — long shaft, left hand down the shaft (Chariot Guan Dao, Horse spear)
-#   chains   — two burning chains, one per hand, hands move independently (General)
-#   bow      — longbow in the left hand, right hand draws the string (Elephant, 20.3)
-#   cannon   — mortar held still, left hand braced under the barrel (Cannon)
-#   sword    — one-handed sabre, free left hand (Soldier, CLAUDE.md 22)
+# Weapon families and the pieces that use them:
+#   sword    - one-handed blade, free left hand (Soldier, Advisor)
+#   polearm  - long shaft, left hand down the shaft (Horse, Chariot, General)
+#   bow      - bow in the left hand, right hand draws the string (Elephant)
+#   cannon   - launcher held still, left hand braced under the barrel (Cannon)
+#   csword   - segmented whip-sword (Dragon, "queen")
+#   blade    - two-handed blade, left hand stacked under the right (no piece at present)
+#   chains   - one chain per hand, hands move independently (no piece at present)
 FAMILIES = ("blade", "polearm", "chains", "bow", "cannon", "sword", "csword")
 COMMON_CLIPS = ["Anim_Idle", "Anim_Walk", "Anim_Run", "Anim_Jump", "Anim_Fall", "Anim_Dash", "Anim_Climb",
                 "Anim_Climb_Top", "Anim_Climb_Enter", "Anim_Climb_Exit", "Anim_Block_Hold", "Anim_HitStop_Recoil",

@@ -1,7 +1,7 @@
 """
-Unified 54-bone humanoid armature (Combat Physics Spec §1.1).
+Unified humanoid armature: 54 core bones + 19 Jig_* secondary bones for cloth and plumes.
 
-Bone budget (54):
+Core bones (54):
     Core 25   Root, Hips, Spine_01, Spine_02, Chest, Neck, Head,
               Clavicle/UpperArm/LowerArm/Hand/WeaponSocket _L/_R (10),
               Thigh/Calf/Foot/Toes _L/_R (8)

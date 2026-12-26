@@ -1,1 +1,1 @@
-"""3D arena duel: round state, HUD, test arena and the combat sandbox scene (CLAUDE.md 13-14)."""
+"""3D arena duel: round state and balance data, simulation and network drivers, scene, HUD, camera and arenas."""

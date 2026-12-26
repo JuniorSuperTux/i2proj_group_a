@@ -1,12 +1,11 @@
-"""General test arena (CLAUDE.md 13.5).
+"""Draws the duel arenas.
 
-A 32 m x 32 m floating wooden plateau, split into a rosewood half and an ebony
-half like the board, inlaid with gold markings and floating over the selected
-battlefield (sea / sky / lava, Section 12.1). It is lit by the board spotlight,
-re-centred and raised over the arena so the fighters cast real shadows.
+Each arena (palace, riverside, scarred land) has its own model for each
+battlefield (sea, sky, lava): `assets/models/arena_<arena>_<battlefield>.glb`,
+32 m x 32 m. The collision shapes are separate, in `battle/terrain.py`.
 
 Implements the `render.world.Layer` protocol (draw_depth / draw_opaque /
-draw_transparent). Used for every Arena until the three Section 4 arenas exist.
+draw_transparent).
 """
 
 from __future__ import annotations
