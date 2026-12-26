@@ -4,7 +4,7 @@
 
 pyenet's published source holds only the wrapper (enet.pyx), not the ENet C library, so
 `pip install pyenet` fails wherever there is no ready-made wheel, such as macOS.
-Needs: git, a C compiler, and pip install setuptools "Cython<1".
+Needs: git, a C compiler, and pip install setuptools "Cython>=3.1".
 """
 
 import glob
@@ -63,7 +63,8 @@ def main() -> None:
         macros += ["HAS_GETHOSTBYNAME_R", "HAS_GETHOSTBYADDR_R"]
     ext = Extension("enet", ["enet.pyx"] + sorted(glob.glob("enet/*.c")), include_dirs=["enet/include"],
                     define_macros=[(m, None) for m in macros])
-    setup(name="enet", ext_modules=cythonize([ext], compiler_directives={"language_level": 2}),
+    setup(name="enet",
+          ext_modules=cythonize([ext], compiler_directives={"language_level": 2, "legacy_implicit_noexcept": True}),
           script_args=["build_ext", "--build-lib", sysconfig.get_path("platlib")])
     os.chdir(tempfile.gettempdir())          # so the test imports the installed module, not the source folder
     subprocess.run([sys.executable, "-c", TEST], check=True, timeout=60)
