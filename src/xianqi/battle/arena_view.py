@@ -456,7 +456,7 @@ def finalize_arena_model(assets, cpu_data: dict) -> dict:
     with tempfile.NamedTemporaryFile(suffix=".glb", delete_on_close=False) as tf:
         tf.write(cpu_data["glb_bytes"])
         tf.close()
-        m = C.LoadModel(tf.name.encode())
+        m = C.LoadModel(config.raylib_path(tf.name))
 
     orig_mats = cpu_data["orig_mats"]
     offset = (m.materialCount - len(orig_mats)) if orig_mats and m.materialCount in (len(orig_mats), len(orig_mats) + 1) else 0

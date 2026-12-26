@@ -13,10 +13,48 @@ from typing import Mapping
 # Paths (XDG Base Directory on Linux/POSIX, %APPDATA% on Windows,
 # Application Support on macOS)
 # ---------------------------------------------------------------------------
-ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if getattr(sys, "frozen", False):
+    ROOT_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ASSET_DIR = os.path.join(ROOT_DIR, "assets")
 SHADER_DIR = os.path.join(ASSET_DIR, "shaders")
 FONT_DIR = os.path.join(ASSET_DIR, "fonts")
+
+
+def raylib_path(path: str) -> bytes:
+    """Encode a filesystem path for raylib's C `fopen()` / `Load*()` APIs.
+
+    On Windows without a UTF-8 active codepage, C `fopen()` decodes `const char*`
+    using the system ANSI codepage (e.g. CP950/Big5 on Traditional Chinese Windows)
+    rather than UTF-8, so UTF-8 bytes for non-ASCII folders fail with ENOENT.
+    """
+    if sys.platform != "win32":
+        return os.fsencode(path)
+    if path.isascii():
+        return path.encode("ascii")
+    try:
+        rel = os.path.relpath(path)
+        if rel.isascii() and not rel.startswith(".."):
+            return rel.encode("ascii")
+    except ValueError:
+        pass
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+        if 0 < n < len(buf) and buf.value.isascii():
+            return buf.value.encode("ascii")
+    except Exception:
+        pass
+    try:
+        mb = path.encode("mbcs")
+        if mb.decode("mbcs") == path:
+            return mb
+    except (UnicodeError, LookupError):
+        pass
+    return path.encode("utf-8")
 
 APP_CONFIG_DIR_UNIX = "xianqi_chaos"
 APP_CONFIG_DIR_NATIVE = "XianqiChaos"

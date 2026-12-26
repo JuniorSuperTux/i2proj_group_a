@@ -33,7 +33,20 @@ class ShaderProgram:
         vs_path = os.path.join(config.SHADER_DIR, vs) if vs else None
         fs_path = os.path.join(config.SHADER_DIR, fs) if fs else None
         self.name = fs or vs or "default"
-        self.shader = rl.load_shader(vs_path or ffi.NULL, fs_path or ffi.NULL)
+        vs_src = ffi.NULL
+        fs_src = ffi.NULL
+        read_ok = True
+        try:
+            if vs_path:
+                with open(vs_path, "r", encoding="utf-8") as fh:
+                    vs_src = fh.read().encode("utf-8")
+            if fs_path:
+                with open(fs_path, "r", encoding="utf-8") as fh:
+                    fs_src = fh.read().encode("utf-8")
+        except OSError as exc:
+            log.error("shader %s could not be read (%s); falling back to default", self.name, exc)
+            read_ok = False
+        self.shader = C.LoadShaderFromMemory(vs_src, fs_src) if read_ok else C.LoadShaderFromMemory(ffi.NULL, ffi.NULL)
         self.valid = rl.is_shader_valid(self.shader) and self.shader.id != rl.rl_get_shader_id_default()
         if not self.valid:
             log.error("shader %s failed to compile; falling back to default", self.name)

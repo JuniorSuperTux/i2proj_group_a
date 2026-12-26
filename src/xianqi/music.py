@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Optional
 
 import pyray as pr
+from raylib import ffi
+from raylib import rl as C
 
-from . import volume
+from . import config, volume
 
-MUSIC_DIR = Path(__file__).resolve().parents[2] / "assets" / "music"
+MUSIC_DIR = Path(config.ASSET_DIR) / "music"
 BATTLEFIELDS: tuple[str, ...] = ("sea", "sky", "lava")
 
 # Per-track loudness-compensated base volumes (calibrated from EBU R128 LUFS measurements:
@@ -648,6 +650,7 @@ class Bgm:
         self._active_group: Optional[str] = None
         self._active_env: Optional[str] = None
         self._shufflers: dict[str, PerceptualShuffler] = {}
+        self._mem_bufs: list[tuple[bytes, object]] = []
 
     def _shuffler(self, pool_id: str) -> PerceptualShuffler:
         sh = self._shufflers.get(pool_id)
@@ -667,7 +670,18 @@ class Bgm:
         for name, p, grp, bf in discover_music_files(MUSIC_DIR):
             if grp not in self.groups:
                 continue
-            m = pr.load_music_stream(str(p))
+            m = C.LoadMusicStream(config.raylib_path(str(p)))
+            if not pr.is_music_valid(m):
+                try:
+                    raw = p.read_bytes()
+                    if raw:
+                        buf = ffi.from_buffer("unsigned char[]", raw)
+                        ext = (p.suffix.lower() or ".ogg").encode("ascii")
+                        m = C.LoadMusicStreamFromMemory(ext, buf, len(raw))
+                        if pr.is_music_valid(m):
+                            self._mem_bufs.append((raw, buf))
+                except OSError:
+                    pass
             if pr.is_music_valid(m):
                 try:
                     m.looping = (grp != "menu")
@@ -890,6 +904,7 @@ class Bgm:
                 pr.stop_music_stream(m)
             pr.unload_music_stream(m)
         self.streams.clear()
+        self._mem_bufs.clear()
         self.metadata.clear()
         self.groups = {"menu": [], "combat": [], "boss": []}
         self.combat_by_env = {bf: [] for bf in BATTLEFIELDS}

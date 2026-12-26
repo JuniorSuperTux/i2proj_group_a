@@ -51,6 +51,38 @@ def make_icon() -> str:
     return path
 
 
+def make_manifest() -> str:
+    """Windows manifest opting XianqiChaos.exe into UTF-8 activeCodePage (Windows 10 1903+/11)
+    so C libraries (raylib, cgltf, miniaudio) open files inside non-ASCII folders natively."""
+    xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="XianqiChaos" version="0.1.0.0"/>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+"""
+    os.makedirs(WORK, exist_ok=True)
+    path = os.path.join(WORK, f"{APP}.manifest")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(xml)
+    return path
+
+
 def build_program() -> str:
     """Run PyInstaller; returns the folder holding the program."""
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", APP,
@@ -61,7 +93,7 @@ def build_program() -> str:
     for name in ("tkinter", "pytest", "IPython", "matplotlib"):
         cmd += ["--exclude-module", name]
     if sys.platform == "win32":
-        cmd += ["--windowed", "--icon", make_icon()]
+        cmd += ["--windowed", "--icon", make_icon(), "--manifest", make_manifest()]
     env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src"))
     subprocess.run(cmd + [os.path.join(ROOT, "main.py")], check=True, cwd=ROOT, env=env)
     folder = os.path.join(WORK, "program", APP)

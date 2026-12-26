@@ -352,7 +352,20 @@ class EnvAmbience:
             # Prefer real recorded Public Domain thunderclaps (assets/sounds/thunder_*.ogg)
             paths = sorted(glob.glob(os.path.join(config.ASSET_DIR, "sounds", "thunder_*.ogg")))
             for path in paths:
-                snd = C.LoadSound(path.encode("utf-8"))
+                try:
+                    with open(path, "rb") as fh:
+                        raw = fh.read()
+                except OSError:
+                    continue
+                if not raw:
+                    continue
+                ext = (os.path.splitext(path)[1].lower() or ".ogg").encode("ascii")
+                wav = C.LoadWaveFromMemory(ext, ffi.from_buffer("unsigned char[]", raw), len(raw))
+                if wav.frameCount <= 0:
+                    C.UnloadWave(wav)
+                    continue
+                snd = C.LoadSoundFromWave(wav)
+                C.UnloadWave(wav)
                 if snd.frameCount > 0:
                     self._thunder_snds.append(snd)
             if not self._thunder_snds:

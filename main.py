@@ -62,6 +62,14 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
 
+    from xianqi import config as _cfg
+    if sys.platform == "win32" and getattr(sys, "frozen", False) and len(sys.argv) <= 1:
+        if os.path.isdir(_cfg.ASSET_DIR):
+            try:
+                os.chdir(_cfg.ROOT_DIR)
+            except OSError:
+                pass
+
     from xianqi.core.app import App
 
     if args.check:           # tools/package/build.py runs this on a finished build

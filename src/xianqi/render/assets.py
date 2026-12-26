@@ -725,7 +725,15 @@ class RenderAssets:
         for ext in (".jpg", ".png"):
             p = os.path.join(sky_dir, f"sky_{key}{ext}")
             if os.path.exists(p):
-                img = C.LoadImage(p.encode("utf-8"))
+                try:
+                    with open(p, "rb") as fh:
+                        raw = fh.read()
+                except OSError:
+                    break
+                if not raw:
+                    break
+                buf = ffi.from_buffer("unsigned char[]", raw)
+                img = C.LoadImageFromMemory(ext.encode("ascii"), buf, len(raw))
                 if img.width > 0 and img.height > 0:
                     return img
                 C.UnloadImage(img)

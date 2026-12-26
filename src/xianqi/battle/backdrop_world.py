@@ -51,7 +51,7 @@ def _parse_glb_materials(path: str) -> list[dict]:
 def _load_single_backdrop(path: str, sh) -> dict | None:
     if not os.path.exists(path):
         return None
-    m = C.LoadModel(path.encode())
+    m = C.LoadModel(config.raylib_path(path))
     if m.meshCount <= 0:
         return None
     gltf_mats = _parse_glb_materials(path)
@@ -224,7 +224,7 @@ def _finalize_glb_model(cpu_data: dict | None, sh) -> dict | None:
     with tempfile.NamedTemporaryFile(suffix=".glb", delete_on_close=False) as tf:
         tf.write(cpu_data["glb_bytes"])
         tf.close()
-        m = C.LoadModel(tf.name.encode())
+        m = C.LoadModel(config.raylib_path(tf.name))
     if m.meshCount <= 0:
         for _src, img in decoded:
             C.UnloadImage(img)

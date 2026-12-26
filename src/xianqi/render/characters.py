@@ -54,7 +54,7 @@ TEAM_RGB = {Side.RED: (1.0, 0.16, 0.29), Side.BLACK: (0.0, 0.9, 1.0)}
 
 
 def _p(path: str) -> bytes:
-    return os.path.join(config.ASSET_DIR, path).encode()
+    return config.raylib_path(os.path.join(config.ASSET_DIR, path))
 
 
 def load_clips_cpu(manifest: dict) -> list[tuple[str, str, object, int]]:
@@ -402,7 +402,7 @@ class CombatAssets:
         with tempfile.NamedTemporaryFile(suffix=".glb", delete_on_close=False) as tf:
             tf.write(glb_bytes)
             tf.close()
-            m = C.LoadModel(tf.name.encode())
+            m = C.LoadModel(config.raylib_path(tf.name))
         offset = 1 if (orig_mats and m.materialCount == len(orig_mats) + 1) else 0
         for idx, (alb, mr, nrm) in enumerate(mat_tex_names):
             mi = idx + offset

@@ -105,7 +105,7 @@ class LavaWoodTransition:
         sh = getattr(self.assets, "burning_wood", None)
         if not os.path.isfile(path) or sh is None or not sh.valid:
             return False
-        m = rl.load_model(path)
+        m = C.LoadModel(config.raylib_path(path))
         if m.meshCount <= 0:
             rl.unload_model(m)
             return False
