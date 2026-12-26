@@ -112,9 +112,8 @@ void main() {
     float waveH = 0.0;
     float crestEnergy = 0.0;
 
-    int count = min(u_waveCount, MAX_WAVES);
-    for (int i = 0; i < MAX_WAVES; ++i) {
-        if (i >= count) break;
+    int count = clamp(u_waveCount, 0, MAX_WAVES);
+    for (int i = 0; i < count; ++i) {
         vec4 wa = u_waveA[i];
         vec4 wb = u_waveB[i];
         float age = u_time - wa.z;
@@ -155,21 +154,27 @@ void main() {
         float camDist = length(u_viewPos - fragPosition);
         float ripFade = 1.0 - smoothstep(22.0, 46.0, camDist);
         if (ripFade > 0.01) {
-            const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
-            const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
-            const mat2 R3 = mat2( 0.6428,  0.7660, -0.7660,  0.6428);
-            vec3 l1 = _arenaRainRippleLayer(R1 * xz * 0.72, u_rainTime, 0.95, 7.1);
-            vec2 rg = transpose(R1) * l1.xy * 1.0;
-            float re = l1.z;
-            if (u_quality >= 1) {
-                vec3 l2 = _arenaRainRippleLayer(R2 * xz * 1.24, u_rainTime, 1.28, 31.4);
-                rg += transpose(R2) * l2.xy * 0.80;
-                re += l2.z * 0.80;
-            }
-            if (u_quality >= 2) {
-                vec3 l3 = _arenaRainRippleLayer(R3 * xz * 1.92, u_rainTime, 1.55, 67.8);
-                rg += transpose(R3) * l3.xy * 0.55;
-                re += l3.z * 0.55;
+            const vec4 ARIP_ROT[3] = vec4[3](
+                vec4( 0.8660,  0.5000, 0.72, 0.95),
+                vec4(-0.3420,  0.9397, 1.24, 1.28),
+                vec4( 0.6428, -0.7660, 1.92, 1.55)
+            );
+            const vec2 ARIP_META[3] = vec2[3](
+                vec2( 7.1, 1.00),
+                vec2(31.4, 0.80),
+                vec2(67.8, 0.55)
+            );
+            vec2 rg = vec2(0.0);
+            float re = 0.0;
+            int nLayers = clamp(u_quality + 1, 1, 3);
+            for (int l = 0; l < nLayers; ++l) {
+                vec4 rp = ARIP_ROT[l];
+                vec2 rm = ARIP_META[l];
+                vec2 rotXZ = vec2(rp.x * xz.x + rp.y * xz.y, -rp.y * xz.x + rp.x * xz.y);
+                vec3 layer = _arenaRainRippleLayer(rotXZ * rp.z, u_rainTime, rp.w, rm.x);
+                vec2 invG = vec2(rp.x * layer.x - rp.y * layer.y, rp.y * layer.x + rp.x * layer.y);
+                rg += invG * rm.y;
+                re += layer.z * rm.y;
             }
             grad += rg * (0.48 * u_rainStrength * ripFade);
             rainRingEnergy = re * u_rainStrength * ripFade;
@@ -197,8 +202,8 @@ void main() {
     vec3 waterCol = mix(body, sky, clamp(fresnel * 0.82, 0.0, 0.85));
 
     if (u_rayTracing != 0 && u_emitCount > 0) {
-        for (int i = 0; i < 32; ++i) {
-            if (i >= u_emitCount) break;
+        int emitN = clamp(u_emitCount, 0, 32);
+        for (int i = 0; i < emitN; ++i) {
             vec3 epos = u_emitPos[i].xyz;
             vec3 toE = epos - fragPosition;
             float dist2 = dot(toE, toE);

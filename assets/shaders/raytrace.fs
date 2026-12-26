@@ -262,8 +262,7 @@ void main() {
     bool ultraRT = (fullRT && u_quality >= 3);
     float radScale = clamp(viewDist * 0.14, 0.6, 1.8);
     int aoN = ultraRT ? 8 : (fullRT ? 6 : 4);
-    for (int i = 0; i < 8; ++i) {
-        if (i >= aoN) break;
+    for (int i = 0; i < aoN; ++i) {
         vec3 h = HEMI_DIRS[i];
         float rad = ultraRT
                   ? ((0.10 + 0.055 * float(i < 6 ? i : i - 5) + (i < 6 ? 0.0 : 0.027)) * radScale)
@@ -309,8 +308,7 @@ void main() {
         vec4 cSd = u_vp * vec4(L, 0.0);
         int csN = ultraRT ? 6 : (fullRT ? 5 : 4);
         float csStep = ultraRT ? 0.090 : (fullRT ? 0.105 : 0.135);
-        for (int i = 1; i <= 6; ++i) {
-            if (i > csN) break;
+        for (int i = 1; i <= csN; ++i) {
             float tS = (float(i) + jitter * 0.5 - 0.25) * csStep;
             vec4 clip = cS0 + cSd * tS;
             if (clip.w <= 0.05) break;
@@ -362,8 +360,7 @@ void main() {
         int maxBin = ultraRT ? 6 : (fullRT ? 5 : 3);
         float stepGrow = ultraRT ? 1.082 : (fullRT ? 1.095 : 1.145);
 
-        for (int i = 0; i < 32; ++i) {
-            if (i >= maxSteps) break;
+        for (int i = 0; i < maxSteps; ++i) {
             vec4 clip = cR0 + cRd * t;
             if (clip.w <= 0.05) break;
             vec3 ndc = clip.xyz / clip.w;
@@ -381,8 +378,7 @@ void main() {
                 if (abovePlane > 0.04 && distToHit < maxThick) {
                     float tA = tPrev, tB = t;
                     vec2 bestUV = uv;
-                    for (int b = 0; b < 6; ++b) {
-                        if (b >= maxBin) break;
+                    for (int b = 0; b < maxBin; ++b) {
                         float tMid = 0.5 * (tA + tB);
                         vec4 cMid = cR0 + cRd * tMid;
                         vec3 nMid = cMid.xyz / max(cMid.w, 1e-5);

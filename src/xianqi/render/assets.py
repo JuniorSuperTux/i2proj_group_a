@@ -689,6 +689,11 @@ class RenderAssets:
                 prog.set_float("u_rainStrength", 0.0)
             for prog in (self.arena_pbr, self.wood):
                 prog.set_float("u_snowStrength", 0.0)
+            # Bind a valid 2D texture to SNOW_SLOT so macOS AppleMetalOpenGLRenderer never sees
+            # an unbound sampler on wood_pbr.fs when SKY snow is inactive.
+            C.rlActiveTextureSlot(SNOW_SLOT)
+            C.rlEnableTexture(self.blank.id)
+            C.rlActiveTextureSlot(0)
             for prog in (self.arena_pbr, self.clock_metal, self.clock_display):
                 prog.set_float("u_lightning", 0.0)
             qp = getattr(self, "quality_preset", None)

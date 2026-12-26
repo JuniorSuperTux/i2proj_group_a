@@ -113,8 +113,8 @@ vec4 marchWaterReflection(vec3 origin, vec3 R) {
     int hitKind = 0;
     float hitT = 10.0;
 
-    for (int i = 0; i < 3; ++i) {
-        if (i >= u_calmCount) break;
+    int calmN = clamp(u_calmCount, 0, 3);
+    for (int i = 0; i < calmN; ++i) {
         vec4 r = u_calmRect[i];
         float ts = 0.12;
         for (int s = 0; s < 4; ++s) {
@@ -131,8 +131,8 @@ vec4 marchWaterReflection(vec3 origin, vec3 R) {
         }
     }
 
-    for (int i = 0; i < 32; ++i) {
-        if (i >= u_discCount) break;
+    int discN = clamp(u_discCount, 0, 32);
+    for (int i = 0; i < discN; ++i) {
         vec4 dc = u_discs[i];
         float r = abs(dc.w);
         vec3 center = vec3(dc.x, dc.y + r * 0.28, dc.z);
@@ -286,8 +286,8 @@ void main() {
     vec3 reflColor = mix(sky, sceneRefl.rgb, sceneRefl.a);
     vec3 waterColor = mix(body, reflColor, clamp(fresnel * 0.88 + sceneRefl.a * 0.22, 0.0, 0.80));
     if (u_rayTracing != 0 && u_emitCount > 0) {
-        for (int i = 0; i < 32; ++i) {
-            if (i >= u_emitCount) break;
+        int emitN = clamp(u_emitCount, 0, 32);
+        for (int i = 0; i < emitN; ++i) {
             vec3 epos = u_emitPos[i].xyz;
             vec3 toE = epos - fragPosition;
             float dist2 = dot(toE, toE);

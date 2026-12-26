@@ -203,10 +203,11 @@ void evaluateRayMarchedEffects(
 
     vec3 pAO = origin + Ng * 0.08;
 
-    // 1. Evaluate 3D Xianqi piece discs
+    // 1. Evaluate 3D Xianqi piece discs (runtime-bounded so Apple Silicon's LLVM GLSL->Metal
+    //    backend does not full-unroll 32x3 iterations and hang during pipeline compilation).
     float discMaxD2 = (u_quality >= 3) ? 6.0 : 4.2;
-    for (int i = 0; i < 32; ++i) {
-        if (i >= u_discCount) break;
+    int discN = clamp(u_discCount, 0, 32);
+    for (int i = 0; i < discN; ++i) {
         vec4 dc = u_discs[i];
         float r = abs(dc.w);
         vec2 toXZ = dc.xz - origin.xz;
@@ -254,8 +255,8 @@ void evaluateRayMarchedEffects(
     }
 
     // 2. Evaluate Arena Walls & Pillars (exact ray-box slab intersection + AO)
-    for (int i = 0; i < 12; ++i) {
-        if (i >= u_boxCount) break;
+    int boxN = clamp(u_boxCount, 0, 12);
+    for (int i = 0; i < boxN; ++i) {
         vec3 bmin = u_boxMin[i].xyz;
         vec3 bmax = u_boxMax[i].xyz;
         if (sdBox3(origin, bmin, bmax) < 0.03) continue;
@@ -297,8 +298,8 @@ void evaluateRayMarchedEffects(
         } else {
             reflectedCol = mix(vec3(0.16, 0.12, 0.10), vec3(0.45, 0.88, 1.0), rimBand * 0.50) * hitDiff * u_lightColor;
         }
-        for (int e = 0; e < 32; ++e) {
-            if (e >= u_emitCount) break;
+        int emitN = clamp(u_emitCount, 0, 32);
+        for (int e = 0; e < emitN; ++e) {
             if (u_emitPos[e].w > 0.38 && length(bestHitP.xz - u_emitPos[e].xz) < 0.48) {
                 reflectedCol += u_emitCol[e].rgb * u_emitCol[e].a * 1.45;
             }
@@ -384,23 +385,30 @@ vec3 _shallowRippleLayer(vec2 p, float t, float rate, float seedOff) {
 }
 
 vec3 evaluateBoardPuddleRipples(vec2 worldXZ, float t) {
-    // 1..3 irrationally rotated fine layers scaled by u_quality
-    const mat2 R1 = mat2( 0.8660, -0.5000,  0.5000,  0.8660);
-    const mat2 R2 = mat2(-0.3420, -0.9397,  0.9397, -0.3420);
-    const mat2 R3 = mat2( 0.6428,  0.7660, -0.7660,  0.6428);
+    // 1..3 irrationally rotated fine layers scaled by u_quality; looped via runtime count
+    // so the ripple body is emitted once instead of inlined 3x into main().
+    const vec4 RIP_ROT[3] = vec4[3](
+        vec4( 0.8660,  0.5000, 1.48, 1.05),
+        vec4(-0.3420,  0.9397, 2.28, 1.32),
+        vec4( 0.6428, -0.7660, 3.35, 1.62)
+    );
+    const vec3 RIP_META[3] = vec3[3](
+        vec3(11.7, 1.00, 0.95),
+        vec3(37.3, 0.82, 0.75),
+        vec3(73.9, 0.58, 0.50)
+    );
 
-    vec3 l1 = _shallowRippleLayer(R1 * worldXZ * 1.48, t, 1.05, 11.7);
-    vec2 grad = transpose(R1) * l1.xy * 1.00;
-    float en = l1.z * 0.95;
-    if (u_quality >= 1) {
-        vec3 l2 = _shallowRippleLayer(R2 * worldXZ * 2.28, t, 1.32, 37.3);
-        grad += transpose(R2) * l2.xy * 0.82;
-        en += l2.z * 0.75;
-    }
-    if (u_quality >= 2) {
-        vec3 l3 = _shallowRippleLayer(R3 * worldXZ * 3.35, t, 1.62, 73.9);
-        grad += transpose(R3) * l3.xy * 0.58;
-        en += l3.z * 0.50;
+    vec2 grad = vec2(0.0);
+    float en = 0.0;
+    int nLayers = clamp(u_quality + 1, 1, 3);
+    for (int l = 0; l < nLayers; ++l) {
+        vec4 rp = RIP_ROT[l];
+        vec3 rm = RIP_META[l];
+        vec2 rotXZ = vec2(rp.x * worldXZ.x + rp.y * worldXZ.y, -rp.y * worldXZ.x + rp.x * worldXZ.y);
+        vec3 layer = _shallowRippleLayer(rotXZ * rp.z, t, rp.w, rm.x);
+        vec2 invG = vec2(rp.x * layer.x - rp.y * layer.y, rp.y * layer.x + rp.x * layer.y);
+        grad += invG * rm.y;
+        en += layer.z * rm.z;
     }
     return vec3(grad, clamp(en, 0.0, 1.6));
 }
@@ -434,8 +442,8 @@ void main() {
         puddleFilm = mix(0.68, 1.0, smoothstep(0.18, 0.82, n1 * 0.68 + n2 * 0.32));
 
         // Rain cannot strike the wood directly underneath standing chess pieces; add crisp wet base meniscus
-        for (int i = 0; i < 32; ++i) {
-            if (i >= u_discCount) break;
+        int shelterN = clamp(u_discCount, 0, 32);
+        for (int i = 0; i < shelterN; ++i) {
             vec4 dc = u_discs[i];
             if (dc.y > 0.18) continue;   // lifted/dragged piece does not shelter the board
             float dr = abs(dc.w);
@@ -676,8 +684,9 @@ void main() {
     // Decorative corner shrine lanterns casting real pools of light, glossy wood streaks & soft shadows onto the board
     if (u_boardLightCount > 0 && u_boardLightBoost > 0.005) {
         bool onBoardTop = (fragPosition.y <= 0.03) && (Ng.y > 0.72);
-        for (int i = 0; i < 8; ++i) {
-            if (i >= u_boardLightCount) break;
+        int lightN = clamp(u_boardLightCount, 0, 8);
+        int shadowDiscN = clamp(u_discCount, 0, 32);
+        for (int i = 0; i < lightN; ++i) {
             vec3 lpos = u_boardLightPos[i].xyz;
             float lrad = max(u_boardLightPos[i].w, 0.5);
             // Slightly elevated effective bloom point above lantern cap so light washes cleanly across the flat plateau top
@@ -691,29 +700,28 @@ void main() {
 
             // Fast analytic soft piece shadow cast inward across the board away from the corner lantern
             // Only enabled at HIGH/ULTRA (u_quality >= 2) to avoid an 8x32 cliff on MEDIUM iGPU;
-            // uses tight bounding-box rejection and early exit once deep in shadow.
+            // runtime-bounded and branch-structured so Apple Silicon's LLVM backend does not unroll 8x32.
             float lOcc = 1.0;
-            if (u_quality >= 2 && onBoardTop && u_discCount > 0 && att > 0.08) {
+            if (u_quality >= 2 && onBoardTop && shadowDiscN > 0 && att > 0.08) {
                 vec2 seg = lpos.xz - fragPosition.xz;
                 float segLen = length(seg);
                 if (segLen > 0.35) {
                     vec2 segDir = seg / segLen;
                     float segMax = segLen - 0.15;
-                    for (int d = 0; d < 32; ++d) {
-                        if (d >= u_discCount) break;
+                    for (int d = 0; d < shadowDiscN && lOcc >= 0.22; ++d) {
                         vec4 dc = u_discs[d];
                         vec2 toD = dc.xz - fragPosition.xz;
                         float proj = dot(toD, segDir);
-                        if (proj <= 0.18 || proj >= segMax) continue;
-                        vec2 perpV = toD - segDir * proj;
-                        float dr = abs(dc.w);
-                        float penMax = dr * (0.95 + proj * 0.12) + 0.16;
-                        float perp2 = dot(perpV, perpV);
-                        if (perp2 >= penMax * penMax) continue;
-                        float perp = sqrt(perp2);
-                        float block = 1.0 - smoothstep(dr * 0.52, penMax, perp);
-                        lOcc *= (1.0 - block * 0.62);
-                        if (lOcc < 0.22) break;
+                        if (proj > 0.18 && proj < segMax) {
+                            vec2 perpV = toD - segDir * proj;
+                            float dr = abs(dc.w);
+                            float penMax = dr * (0.95 + proj * 0.12) + 0.16;
+                            float perp2 = dot(perpV, perpV);
+                            if (perp2 < penMax * penMax) {
+                                float block = 1.0 - smoothstep(dr * 0.52, penMax, sqrt(perp2));
+                                lOcc *= (1.0 - block * 0.62);
+                            }
+                        }
                     }
                 }
             }
@@ -738,8 +746,8 @@ void main() {
 
     // Ray-traced reflections & area glow of combat gel bodies on wood floor & arena walls/pillars
     if (u_rayTracing != 0 && u_gelCount > 0) {
-        for (int i = 0; i < 2; ++i) {
-            if (i >= u_gelCount) break;
+        int gelN = clamp(u_gelCount, 0, 2);
+        for (int i = 0; i < gelN; ++i) {
             vec3 a = u_gelBase[i], b = u_gelTop[i], gCol = u_gelColor[i];
             vec3 ba = b - a;
             float baba = max(dot(ba, ba), 1e-4);
@@ -778,8 +786,8 @@ void main() {
         float capRim = smoothstep(0.26, 0.41, length(fragTexCoord - vec2(0.5)) * 0.84) * 0.65;
         float rimWeight = max(sideMask, capRim);
 
-        for (int i = 0; i < 32; ++i) {
-            if (i >= u_emitCount) break;
+        int emitN = clamp(u_emitCount, 0, 32);
+        for (int i = 0; i < emitN; ++i) {
             vec3 epos = u_emitPos[i].xyz;
             float erad = u_emitPos[i].w;
             vec3 toE = epos - fragPosition;

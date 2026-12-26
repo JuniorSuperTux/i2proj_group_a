@@ -221,8 +221,8 @@ void main() {
         }
     }
     if (u_rayTracing != 0 && u_emitCount > 0) {
-        for (int e = 0; e < 16; ++e) {
-            if (e >= u_emitCount) break;
+        int emitN = clamp(u_emitCount, 0, 16);
+        for (int e = 0; e < emitN; ++e) {
             vec3 ep = u_emitPos[e].xyz;
             vec3 toE = ep - fragPosition;
             float d2 = dot(toE, toE);
@@ -237,8 +237,8 @@ void main() {
     }
     if (u_arenaLightCount > 0) {
         float rimBase = pow(1.0 - NdotV, 2.2);
-        for (int i = 0; i < 14; ++i) {
-            if (i >= u_arenaLightCount) break;
+        int lightN = clamp(u_arenaLightCount, 0, 14);
+        for (int i = 0; i < lightN; ++i) {
             vec3 lp = u_arenaLightPos[i].xyz;
             float rad = max(u_arenaLightPos[i].w, 1.0);
             vec3 toL = lp - fragPosition;

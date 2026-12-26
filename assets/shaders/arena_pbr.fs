@@ -533,8 +533,8 @@ void main() {
 
     // Fighter glowing gel bodies reflect & cast color onto arena floor and pillars
     if (u_rayTracing != 0 && u_gelCount > 0) {
-        for (int i = 0; i < 2; ++i) {
-            if (i >= u_gelCount) break;
+        int gelN = clamp(u_gelCount, 0, 2);
+        for (int i = 0; i < gelN; ++i) {
             vec3 a = u_gelBase[i], b = u_gelTop[i], gCol = u_gelColor[i];
             vec3 ba = b - a;
             vec3 nearPt = a + ba * clamp(dot(fragPosition - a, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
@@ -552,8 +552,8 @@ void main() {
 
     // Active combat emitters (weapon trails, slashes, projectiles)
     if (u_rayTracing != 0 && u_emitCount > 0) {
-        for (int e = 0; e < 16; ++e) {
-            if (e >= u_emitCount) break;
+        int emitN = clamp(u_emitCount, 0, 16);
+        for (int e = 0; e < emitN; ++e) {
             vec3 ep = u_emitPos[e].xyz;
             vec3 toE = ep - fragPosition;
             float d2 = dot(toE, toE);
@@ -574,8 +574,8 @@ void main() {
         float specPowPt = mix(14.0, 56.0, 1.0 - rough);
         vec3 specBasePt = mix(vec3(0.06), albedoLin, metal) * (0.45 + 0.75 * (1.0 - rough));
         bool ultraQ = (u_quality >= 3);
-        for (int i = 0; i < 14; ++i) {
-            if (i >= u_arenaLightCount) break;
+        int lightN = clamp(u_arenaLightCount, 0, 14);
+        for (int i = 0; i < lightN; ++i) {
             vec3 lp = u_arenaLightPos[i].xyz;
             float rad = max(u_arenaLightPos[i].w, 1.0);
             vec3 toL = lp - fragPosition;

@@ -122,6 +122,7 @@ class BootScene(Scene):
         ca.get_vignette_shader()
 
     def _warm_menu(self) -> None:
+        from ..render.menu_board import emblem_material
         from ..ui.skill_showcase import get_showcase_slab
         from ..ui.title import draw_title
 
@@ -132,7 +133,12 @@ class BootScene(Scene):
         self._render([self.app.menu_world])
         if self.app.env is Env.SKY:
             BackdropScene.palace.load(self.app.assets)
-        self._render([build_board(self.app.env)])
+        board = build_board(self.app.env)
+        # Bake menu piece emblem textures on FBO 0 before rendering into the offscreen target
+        # (emblem_material calls render_to_texture, which must not nest inside begin_texture_mode).
+        for p in board.pieces:
+            emblem_material(self.app.assets, p.key, p.side, p.accent)
+        self._render([board])
         self.app.get_shatter().prepare()
         self._offscreen(lambda: draw_title(self.app.assets, self.app.fonts.title, 320, 180, 0.0, size=40))
         get_showcase_slab(self.app.assets)
@@ -146,6 +152,7 @@ class BootScene(Scene):
             while self.index < len(self.steps):
                 label, fn = self.steps[self.index]
                 self.label = label
+                log.debug("boot step %d/%d: %s", self.index + 1, len(self.steps), label)
                 try:
                     fn()
                 except Exception as exc:  # pragma: no cover - surfaced on screen

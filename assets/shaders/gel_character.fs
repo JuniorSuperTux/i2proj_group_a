@@ -243,8 +243,8 @@ void main() {
     }
 
     if (u_arenaLightCount > 0) {
-        for (int i = 0; i < 14; ++i) {
-            if (i >= u_arenaLightCount) break;
+        int lightN = clamp(u_arenaLightCount, 0, 14);
+        for (int i = 0; i < lightN; ++i) {
             vec3 lp = u_arenaLightPos[i].xyz;
             float rad = max(u_arenaLightPos[i].w, 1.0);
             vec3 toL = lp - fragPosition;
