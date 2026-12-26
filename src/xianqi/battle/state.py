@@ -101,10 +101,15 @@ class UltGauge:
     points: float = 0.0
     keybind: str = "Q"
     active: float = 0.0         # seconds of the ult buff still running (HUD only)
+    lock: float = 0.0           # seconds before the next ult may fire, even when full
 
     @property
     def full(self) -> bool:
         return self.points >= self.cost
+
+    @property
+    def ready(self) -> bool:
+        return self.full and self.lock <= 0.0
 
     @property
     def fraction(self) -> float:
@@ -114,9 +119,10 @@ class UltGauge:
         self.points = min(float(self.cost), self.points + pts)
 
     def try_fire(self) -> bool:
-        if not self.full:
+        if not self.ready:
             return False
         self.points = 0.0
+        self.lock = data.ULT_LOCK_SEC
         return True
 
 
@@ -225,6 +231,7 @@ class BattleState:
             for slot in slots:
                 slot.update(dt)
         for side, gauge in self.ults.items():          # passive background recharge (16.4)
+            gauge.lock = max(0.0, gauge.lock - dt)
             if self.fighters[side].alive:
                 gauge.add(data.ULT_PASSIVE_PER_SEC * dt)
         spawned: list[Pickup] = []

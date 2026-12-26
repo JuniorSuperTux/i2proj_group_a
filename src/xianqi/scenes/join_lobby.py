@@ -14,6 +14,7 @@ from ..game import Side
 from ..game.board import START_FEN
 from ..net import ClientLink, ClientSession, LobbyBrowser
 from ..net import protocol as P
+from ..render import festive
 from ..render.environment import Env
 from ..ui.widgets import (
     INLAY_BRASS,
@@ -132,6 +133,7 @@ class JoinLobbyScene(BackdropScene):
                 self.app.set_env(self._prev_env)
         if not self.handed_off:
             self.app.assets.set_piece_style(getattr(self, "_prev_piece_style", self.app.default_piece_style))
+            self.app.reset_christmas()
 
     def _set_status(self, s: str, color) -> None:
         self.status = s
@@ -160,6 +162,7 @@ class JoinLobbyScene(BackdropScene):
         if getattr(self, "_prev_env", None) is not None and self.app.env is not self._prev_env:
             self.app.set_env(self._prev_env)
         self.app.assets.set_piece_style(getattr(self, "_prev_piece_style", self.app.default_piece_style))
+        self.app.reset_christmas()
         msg = f"Left {name}'s lobby." if name else "Left lobby."
         self._set_status(msg, config.TEXT_DIM)
 
@@ -221,7 +224,8 @@ class JoinLobbyScene(BackdropScene):
                           unrestricted=bool(start_msg.get("unrestricted", True)),
                           local_side=guest_side,
                           piece_style=P.clean_piece_style(start_msg.get("piece_style")),
-                          timer_minutes=P.clean_timer_minutes(start_msg.get("timer_minutes", 0)))
+                          timer_minutes=P.clean_timer_minutes(start_msg.get("timer_minutes", 0)),
+                          christmas=start_msg.get("christmas") is True)
         link.feed(rest)
         self.app.note_battle_env(link.env)
         self.handed_off = True
@@ -264,6 +268,8 @@ class JoinLobbyScene(BackdropScene):
 
             tags = [
                 (env_key.upper(), env_col),
+                *([("CHRISTMAS", (255, 120, 120, 255))]
+                  if env_key == "sky" and getattr(lobby, "christmas", False) else []),
                 (mode_lbl, mode_col),
                 (ps_lbl, ps_col),
                 (tm_lbl, tm_col),
@@ -315,6 +321,7 @@ class JoinLobbyScene(BackdropScene):
                         target_env = Env.parse(host_env, self.app.env)
                         if self.app.env is not target_env:
                             self.app.set_env(target_env)
+                    festive.set_enabled(ev.msg.get("christmas") is True)
                     host_ps = ev.msg.get("piece_style") or getattr(self.session, "piece_style", "")
                     if host_ps:
                         self.app.assets.set_piece_style(host_ps)
@@ -327,6 +334,7 @@ class JoinLobbyScene(BackdropScene):
                     if getattr(self, "_prev_env", None) is not None and self.app.env is not self._prev_env:
                         self.app.set_env(self._prev_env)
                     self.app.assets.set_piece_style(getattr(self, "_prev_piece_style", self.app.default_piece_style))
+                    self.app.reset_christmas()
                     break
                 elif ev.kind == "message" and ev.msg.get("t") == P.T.START:
                     self._start_game(ev.msg, events[i + 1:])
@@ -338,6 +346,7 @@ class JoinLobbyScene(BackdropScene):
                             target_env = Env.parse(lob.env, self.app.env)
                             if self.app.env is not target_env:
                                 self.app.set_env(target_env)
+                        festive.set_enabled(bool(getattr(lob, "christmas", False)))
                         if getattr(lob, "piece_style", ""):
                             self.app.assets.set_piece_style(lob.piece_style)
                         self.session.timer_minutes = P.clean_timer_minutes(getattr(lob, "timer_minutes", 0))

@@ -27,6 +27,7 @@ from ..net.link import PENDING_DUEL, MatchLink
 from ..render import layout
 from ..render.assets import SNOW_SLOT
 from ..combat.audio import sfx
+from ..render import christmas, festive
 from ..render.atmosphere import apply_lightning_mood, get_atmosphere, get_board_atmosphere, get_board_lights, lerp_atmosphere
 from ..render.board_clock import BoardClockView, board_target_x, clock_anchor_xz
 from ..render.board_snow import SNOW_BOUNDS
@@ -99,6 +100,9 @@ class GameScene(Scene):
         super().__init__(app)
         self.link = link
         self.env = getattr(link, "env", Env.SEA)
+        festive.set_enabled(getattr(link, "christmas", False))
+        if festive.active(self.env):
+            christmas.prewarm()
         self.view = BoardView(self.env)
         self._clock_view = BoardClockView(self.env)
         self.toasts = Toasts()
@@ -281,6 +285,7 @@ class GameScene(Scene):
 
     # -- lifecycle ------------------------------------------------------------
     def enter(self) -> None:
+        festive.set_enabled(getattr(self.link, "christmas", False))
         self._ensure_cinematic_assets()
         self.app.assets.set_piece_style(getattr(self.link, "piece_style", "text"))
         self.mood = self._base_mood
@@ -334,6 +339,7 @@ class GameScene(Scene):
             self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         self.app.assets.set_calm_rects([])
         self.app.reset_piece_style_to_default()
+        self.app.reset_christmas()
         self.link.close()
 
     def _begin_duel_intro(self, duel) -> None:
@@ -1169,11 +1175,15 @@ class GameScene(Scene):
         layers = [self.view]
         if fade_alpha > 0.02 and self._board_sanctuary is not None:
             sanct = self._board_sanctuary
+            xmas = self._christmas_decor()
             sanct_y = -(1.0 - fade_alpha) * 6.0
 
             class _SanctDepth:
                 def draw_depth(self_, assets):
-                    draw_board_sanctuary_model(assets, sanct, depth_only=True, y_offset=sanct_y)
+                    draw_board_sanctuary_model(assets, sanct, depth_only=True, y_offset=sanct_y,
+                                               skip_lanterns=xmas is not None)
+                    if xmas is not None:
+                        christmas.draw_depth(assets, xmas["board"], y_offset=sanct_y)
 
             layers.append(_SanctDepth())
         if self._clock_view.enabled and fade_alpha > 0.02:
@@ -1185,6 +1195,10 @@ class GameScene(Scene):
 
             layers.append(_ClockDepth())
         shadow_pass(a, layers)
+
+    def _christmas_decor(self):
+        """The board's Christmas decorations, or None when the toggle is off."""
+        return christmas.board_decor(self.app.assets) if festive.active(self.env) else None
 
     def draw_world(self) -> None:
         a = self.app.assets
@@ -1280,6 +1294,13 @@ class GameScene(Scene):
                 a.arena_pbr.set_vec4_array("u_arenaLightPos", bl_pos, 14)
                 a.arena_pbr.set_vec4_array("u_arenaLightCol", bl_col, 14)
 
+        xmas = self._christmas_decor()
+        xmas_sets = []
+        if xmas is not None:
+            # The end string nearest the viewer would hang across the pieces, so only the far one is drawn
+            far = "end_black" if view_pos[2] > layout.CENTER_Z else "end_red"
+            xmas_sets = [xmas["board"], xmas[far]]
+
         # Wide horizon water/cloud/lava range so surface wraps cleanly past mid-ring sea-stacks & ruins
         base_fade = (34.0, 56.0) if self.env is Env.SKY else (30.0, 54.0)
         if self._duel_intro is not None:
@@ -1311,7 +1332,10 @@ class GameScene(Scene):
             draw_board_sanctuary_model(
                 a, self._board_sanctuary, depth_only=False, y_offset=sanct_y,
                 core_emissive=((1.05, 0.84, 0.40) if self.env is Env.SEA else None),
+                skip_lanterns=xmas is not None,
             )
+            for dec in xmas_sets:
+                christmas.draw_opaque(a, dec, t, y_offset=sanct_y, glow=fade_alpha)
         self.view.draw_opaque(a)
         if self._clock_view.enabled and fade_alpha > 0.02:
             self._clock_view.draw_opaque(a, fade=fade_alpha)
@@ -1330,7 +1354,10 @@ class GameScene(Scene):
         if bl_pos and fade_alpha > 0.05 and self.env is Env.SEA:
             # Soft yellowish volumetric light shafts beaming inward across the Sea chessboard corners
             draw_sea_board_light_rays(a, bl_pos, bl_col, t, fade=fade_alpha)
-        if bl_pos and fade_alpha > 0.05 and getattr(a, "puff_tex", None) is not None:
+        for dec in xmas_sets:
+            christmas.draw_halos(a, self.camera.cam, dec, t, fade=fade_alpha, y_offset=-(1.0 - fade_alpha) * 6.0)
+            rl.rl_disable_depth_mask()
+        if bl_pos and fade_alpha > 0.05 and xmas is None and getattr(a, "puff_tex", None) is not None:
             # Soft glowing halos on the 8 corner shrine lanterns
             is_sea = self.env is Env.SEA
             rl.rl_draw_render_batch_active()

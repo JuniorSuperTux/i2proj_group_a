@@ -15,7 +15,7 @@ from typing import Sequence
 
 import pyray as rl
 
-from . import layout
+from . import festive, layout
 from .gl import GpuMesh
 from .rain import _cam_forward, _draw_mesh_partial, _upload_raw_quad_mesh
 
@@ -23,6 +23,11 @@ from .rain import _cam_forward, _draw_mesh_partial, _upload_raw_quad_mesh
 def snow_quality_density(tier: int) -> float:
     """Monotonic GPU snowflake batch ratio for LOW / MEDIUM / HIGH / ULTRA quality tiers."""
     return (0.35, 0.62, 0.88, 1.00)[max(0, min(3, int(tier)))]
+
+
+def _festive_scale() -> tuple[float, float]:
+    """(flake size, flake count) multipliers: bigger, denser snowflakes at Christmas."""
+    return (1.55, 1.25) if festive.enabled() else (1.0, 1.0)
 
 
 def build_snow_volume_mesh(count: int, seed: int = 601) -> GpuMesh:
@@ -145,10 +150,10 @@ def draw_sky_board_snow(
         sh.set_vec("u_boxSize", (36.0, 22.0, 36.0))
         sh.set_vec("u_windVel", (1.65, -2.05, 0.78))
         sh.set_float("u_flutterAmp", 0.72)
-        sh.set_float("u_baseSize", 0.105 if is_backdrop else 0.092)
+        sh.set_float("u_baseSize", (0.105 if is_backdrop else 0.092) * _festive_scale()[0])
         sh.set_float("u_opacity", (0.76 if is_backdrop else 0.70) * fade)
         sh.set_vec("u_boardFade", board_fade_mid)
-        _draw_mesh_partial(mid_mesh, mat, dens * 0.80)
+        _draw_mesh_partial(mid_mesh, mat, min(1.0, dens * 0.80 * _festive_scale()[1]))
 
     # 2. Near-camera delicate tumbling snow crystals catching golden sky & lantern light
     near_mesh = getattr(assets, "snow_near_mesh", None)
@@ -157,10 +162,10 @@ def draw_sky_board_snow(
         sh.set_vec("u_boxSize", (20.0, 16.0, 20.0))
         sh.set_vec("u_windVel", (1.42, -1.78, 0.66))
         sh.set_float("u_flutterAmp", 0.56)
-        sh.set_float("u_baseSize", 0.072 if is_backdrop else 0.064)
+        sh.set_float("u_baseSize", (0.072 if is_backdrop else 0.064) * _festive_scale()[0])
         sh.set_float("u_opacity", (0.86 if is_backdrop else 0.78) * fade)
         sh.set_vec("u_boardFade", board_fade_near)
-        _draw_mesh_partial(near_mesh, mat, dens * 0.76)
+        _draw_mesh_partial(near_mesh, mat, min(1.0, dens * 0.76 * _festive_scale()[1]))
 
     rl.rl_draw_render_batch_active()
     rl.end_blend_mode()
@@ -220,9 +225,9 @@ def draw_sky_combat_snow(
         sh.set_vec("u_boxSize", (36.0, 26.0, 36.0))
         sh.set_vec("u_windVel", (1.95, -2.35, 0.92))
         sh.set_float("u_flutterAmp", 0.85)
-        sh.set_float("u_baseSize", 0.088)
+        sh.set_float("u_baseSize", (0.088) * _festive_scale()[0])
         sh.set_float("u_opacity", 0.74 * fade)
-        _draw_mesh_partial(mid_mesh, mat, dens * 0.88)
+        _draw_mesh_partial(mid_mesh, mat, min(1.0, dens * 0.88 * _festive_scale()[1]))
 
     # 2. Near-camera crisp tumbling snowflakes catching sunlit rim & active firelight
     near_mesh = getattr(assets, "snow_near_mesh", None)
@@ -234,9 +239,9 @@ def draw_sky_combat_snow(
         sh.set_vec("u_boxSize", (18.5, 17.0, 18.5))
         sh.set_vec("u_windVel", (1.70, -2.05, 0.80))
         sh.set_float("u_flutterAmp", 0.62)
-        sh.set_float("u_baseSize", 0.056)
+        sh.set_float("u_baseSize", (0.056) * _festive_scale()[0])
         sh.set_float("u_opacity", 0.84 * fade)
-        _draw_mesh_partial(near_mesh, mat, dens * 0.82)
+        _draw_mesh_partial(near_mesh, mat, min(1.0, dens * 0.82 * _festive_scale()[1]))
 
     rl.rl_draw_render_batch_active()
     rl.end_blend_mode()

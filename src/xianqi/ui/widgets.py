@@ -1410,6 +1410,49 @@ def fit_size(font, strings, size: float, width: float, spacing: float = 1.0, min
     return size
 
 
+class TogglePill:
+    """Small on/off pill anchored to a right edge (e.g. the SKY battlefield's CHRISTMAS switch)."""
+
+    def __init__(self, label: str, on_toggle: Callable[[], None]) -> None:
+        self.label = label
+        self.on_toggle = on_toggle
+        self.on = False
+        self.visible = True
+        self.hover = 0.0
+        self.rect = rl.Rectangle(0, 0, 0, 0)
+        self._sc = 1.0
+        self._size = 11.5
+
+    def layout(self, font, right_x: float, y: float, sc: float, size: float = 11.5) -> None:
+        self._sc = sc
+        self._size = max(10.0, size * sc)
+        w = measure(font, f"{self.label}  OFF", self._size, 1.0).x + 40.0 * sc
+        self.rect = rl.Rectangle(right_x - w, y, w, max(20.0, 25.0 * sc))
+
+    def update(self, dt: float, mouse, clicked: bool) -> bool:
+        hot = self.visible and rl.check_collision_point_rec(mouse, self.rect)
+        self.hover = damp(self.hover, 1.0 if hot else 0.0, 14.0, dt)
+        if hot and clicked:
+            _ui_sfx("ui_click")
+            self.on_toggle()
+            return True
+        return False
+
+    def draw(self, font, alpha: float = 1.0) -> None:
+        if not self.visible or alpha <= 0.005 or self.rect.width <= 0.0:
+            return
+        r, sc = self.rect, self._sc
+        red, green = (255, 96, 96, 255), (96, 226, 138, 255)
+        draw_aero_panel(r, alpha=alpha * 0.95, accent=red if self.on else config.TEXT_DIM, tint="wood",
+                        roundness=0.5, glow=max(self.hover * 0.8, 0.35 if self.on else 0.0))
+        cy = r.y + r.height * 0.5
+        rl.draw_circle_v(rl.Vector2(r.x + 14.0 * sc, cy), 4.2 * sc, C(green if self.on else config.TEXT_FAINT, alpha))
+        txt = f"{self.label}  {'ON' if self.on else 'OFF'}"
+        m = measure(font, txt, self._size, 1.0)
+        text(font, txt, r.x + 26.0 * sc, cy - m.y * 0.5, self._size,
+             C(config.TEXT if (self.on or self.hover > 0.3) else config.TEXT_DIM, alpha), spacing=1.0, shadow=False)
+
+
 class Selector:
     """Standardized fixed-width '<  option  >' wood-glass picker.
 

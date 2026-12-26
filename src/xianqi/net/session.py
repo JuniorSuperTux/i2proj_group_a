@@ -138,6 +138,7 @@ class HostSession(_Endpoint):
         self.env = "sea"    # current battlefield selected by host
         self.piece_style = "text"  # "text" | "icon"
         self.timer_minutes = 0     # 0 = disabled; else 3/5/10/15/20
+        self.christmas = False     # SKY dressed for Christmas
         self.resume_token = ""  # set by HostLink once a match starts: allows token-authenticated reconnect
         self._peer_index = -1
         self._pending: dict[int, tuple[enet.Peer, float]] = {}  # incomingPeerID -> (peer, connected_at)
@@ -227,7 +228,8 @@ class HostSession(_Endpoint):
                         self.guest_name = P.clean_name(msg.get("name"))
                         guest_side = 1 - int(self.host_side)
                         self.send(P.welcome(guest_side, self.name, resumed=True, env=self.env,
-                                            piece_style=self.piece_style, timer_minutes=self.timer_minutes))
+                                            piece_style=self.piece_style, timer_minutes=self.timer_minutes,
+                                            christmas=self.christmas))
                         self.flush()
                         out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume,
                                                         "side": guest_side, "replaced": True}, _peer_addr(ev.peer)))
@@ -254,7 +256,8 @@ class HostSession(_Endpoint):
                     self.guest_name = P.clean_name(msg.get("name"))
                     guest_side = 1 - int(self.host_side)
                     self.send(P.welcome(guest_side, self.name, resumed=bool(resume), env=self.env,
-                                        piece_style=self.piece_style, timer_minutes=self.timer_minutes))
+                                        piece_style=self.piece_style, timer_minutes=self.timer_minutes,
+                                            christmas=self.christmas))
                     self.flush()
                     out.append(NetEvent("connect", {"name": self.guest_name, "resume": resume, "side": guest_side}, _peer_addr(ev.peer)))
                     continue
@@ -293,6 +296,7 @@ class ClientSession(_Endpoint):
         self.env = ""
         self.piece_style = ""
         self.timer_minutes = 0
+        self.christmas = False
         self._t0 = time.monotonic()
         self.host = enet.Host(None, 1, P.CHANNELS, 0, 0)
         self.peer = self.host.connect(enet.Address(address.encode(), port), P.CHANNELS, 0)
@@ -346,6 +350,7 @@ class ClientSession(_Endpoint):
                         self.piece_style = P.clean_piece_style(msg.get("piece_style"))
                     if "timer_minutes" in msg:
                         self.timer_minutes = P.clean_timer_minutes(msg.get("timer_minutes"))
+                    self.christmas = msg.get("christmas") is True
                     ev_data = {"name": self.host_name, "resumed": bool(msg.get("resumed")), "side": self.side}
                     if self.env:
                         ev_data["env"] = self.env
@@ -353,6 +358,7 @@ class ClientSession(_Endpoint):
                         ev_data["piece_style"] = self.piece_style
                     if "timer_minutes" in msg:
                         ev_data["timer_minutes"] = self.timer_minutes
+                    ev_data["christmas"] = self.christmas
                     out.append(NetEvent("connect", ev_data))
                 elif t == P.T.REJECT:
                     self.error = str(msg.get("reason", "rejected"))[:80]

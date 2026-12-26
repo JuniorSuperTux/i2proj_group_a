@@ -17,6 +17,7 @@ from raylib import rl as _C
 from .. import __version__, config
 from ..core.tween import damp
 from ..game.pieces import Side
+from ..render.environment import Env
 from ..render.gl import color_f
 from ..render.menu_board import MenuBoard, MenuCamera, MenuPiece
 from ..ui.music_hud import draw_main_menu_bgm_indicator, get_music_art_cache
@@ -28,6 +29,7 @@ from ..ui.widgets import (
     ButtonColumn,
     C,
     TextButton,
+    TogglePill,
     _ui_sfx,
     bold_glow_text,
     draw_aero_panel,
@@ -149,6 +151,7 @@ class MainMenuScene(BackdropScene):
             TextButton("STAY", self._cancel_quit, size=30, accent=config.CYAN_ACCENT, accent2=config.RED_ACCENT, width=220),
         ], spacing=62)
         self.env_hover = 0.0
+        self.xmas_btn = TogglePill("CHRISTMAS", lambda: self.app.set_christmas(not self.app.christmas))
         self.lic_hover = 0.0
         self.lic_hot = False
         self._music_art = get_music_art_cache(app)
@@ -653,6 +656,14 @@ class MainMenuScene(BackdropScene):
         if rl.is_key_pressed(rl.KEY_B) or (clicked and env_hot):
             _ui_sfx("ui_click")
             self.app.set_env(self.app.env.next())
+        self._layout_xmas(w, h, sc)
+        self.xmas_btn.update(dt, mouse, clicked)
+
+    def _layout_xmas(self, w: float, h: float, sc: float) -> None:
+        """CHRISTMAS switch beside the world pill; it only applies to SKY."""
+        self.xmas_btn.visible = self.app.env is Env.SKY
+        self.xmas_btn.on = self.app.christmas
+        self.xmas_btn.layout(self.app.font, w * 0.5 + 291 * sc, h - 48.5 * sc, sc)
 
     def draw_ui(self) -> None:
         f = self.app.font
@@ -770,6 +781,8 @@ class MainMenuScene(BackdropScene):
                 em = measure(f, env_txt, 14 * sc, 1.0)
                 text(f, env_txt, w * 0.5, pill.y + (pill.height - em.y) * 0.5, 14 * sc,
                      C(config.TEXT, bar_a), spacing=1.0, shadow=False, align="center")
+                self._layout_xmas(w, h, sc)
+                self.xmas_btn.draw(f, bar_a)
                 text(f, self.app.profile.name.upper(), w - 32 * sc, h - 36 * sc, 13 * sc,
                      C(INLAY_BRASS, bar_a * 0.92), spacing=1.0, align="right")
 

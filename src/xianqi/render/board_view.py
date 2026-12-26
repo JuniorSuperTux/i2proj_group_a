@@ -253,6 +253,8 @@ class BoardView:
         self.debris.update(dt)
         self.splash.update(dt)
         if self.snow is not None:
+            if self.debris.contacts:
+                self.snow.debris_contacts(self.debris.contacts, quality_tier=self.quality_tier)
             self.snow.step(dt, self.visuals, quality_tier=self.quality_tier)
         ev, self.events = self.events, []
         return ev

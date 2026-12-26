@@ -129,7 +129,8 @@ def hello(name: str, resume: str = "") -> dict:
 
 
 def welcome(side: int, host_name: str, resumed: bool = False, env: str | None = None,
-            piece_style: str | None = None, timer_minutes: int | None = None) -> dict:
+            piece_style: str | None = None, timer_minutes: int | None = None,
+            christmas: bool | None = None) -> dict:
     msg = {"t": T.WELCOME, "side": side, "host_name": clean_name(host_name)}
     if resumed:
         msg["resumed"] = True
@@ -139,6 +140,8 @@ def welcome(side: int, host_name: str, resumed: bool = False, env: str | None = 
         msg["piece_style"] = clean_piece_style(piece_style)
     if timer_minutes is not None:
         msg["timer_minutes"] = clean_timer_minutes(timer_minutes)
+    if christmas is not None:
+        msg["christmas"] = bool(christmas)
     return msg
 
 
@@ -177,7 +180,8 @@ def format_timer_label(minutes: int) -> str:
 
 
 def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "", unrestricted: bool = True,
-          guest_side: int = 1, piece_style: str = "text", timer_minutes: int = 0) -> dict:
+          guest_side: int = 1, piece_style: str = "text", timer_minutes: int = 0,
+          christmas: bool = False) -> dict:
     return {
         "t": T.START,
         "start_fen": start_fen,
@@ -188,6 +192,7 @@ def start(start_fen: str, moves: list[str], env: str = "sea", token: str = "", u
         "side": int(guest_side),
         "piece_style": clean_piece_style(piece_style),
         "timer_minutes": clean_timer_minutes(timer_minutes),
+        "christmas": bool(christmas),
     }
 
 

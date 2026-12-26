@@ -33,6 +33,7 @@ from ..core.scene import Scene
 from ..game.arena import Arena
 from ..game.pieces import Kind, Side
 from ..render import layout
+from ..render import christmas, festive
 from ..render.atmosphere import apply_lightning_mood, get_arena_lights, get_atmosphere
 from ..render.characters import CombatAssets, FlashLight
 from ..render.combat_vfx import Particle, VFXSystem
@@ -777,7 +778,7 @@ class DuelScene(Scene):
             self._clashes_seen = self.sim.engine.clash_count
         self._update_low_hp_tension(dt)
         ult = self.sim.state.ult
-        ult_ready = bool(ult.full and ult.active <= 0.0)
+        ult_ready = bool(ult.ready and ult.active <= 0.0)
         if d.phase == "fight":
             if ult_ready and not self._ult_was_full:
                 self._ult_ready_t = 0.0
@@ -1356,6 +1357,12 @@ class DuelScene(Scene):
                     arena = self.arena
                     pt_rig.shadow_pass(lambda: arena.draw_depth(a), scene_key=pt_scene_key)
 
+    def _christmas_decor(self):
+        """This arena's Christmas decorations, or None when the toggle is off (looks only, no colliders)."""
+        if not festive.active(self.env):
+            return None
+        return christmas.arena_decor(self.app.assets, self.sim.state.arena, self.sim.terrain.surface_y)
+
     def draw_world(self) -> None:
         self._render()
 
@@ -1500,6 +1507,9 @@ class DuelScene(Scene):
             self._lava_bubbles.draw(view_pos, t=t, hdr_mode=bool(getattr(a, "hdr_mode", False)), cam_fwd=cam_fwd)
         if getattr(self, "lights_model", None) is not None:
             draw_arena_lights_model(a, self.lights_model, depth_only=False)
+        xmas = self._christmas_decor()
+        if xmas is not None:
+            christmas.draw_opaque(a, xmas, t, snow=0.42, snow_after=1.0)
         self.skill.draw_opaque(self.sim.engine, self.sim.terrain)
         self.skill.draw_pickups(self.sim.state, t, terrain=self.sim.terrain)
         for f in fighter_list:
@@ -1523,6 +1533,9 @@ class DuelScene(Scene):
         rl.rl_disable_depth_mask()
         if ar_pos:
             draw_arena_light_halos(self.camera.cam, a.puff_tex, ar_pos, ar_col, fade=backdrop_fade)
+        if xmas is not None:
+            christmas.draw_halos(a, self.camera.cam, xmas, t, fade=backdrop_fade)
+            rl.rl_disable_depth_mask()
         if getattr(self, "motes", None) is not None and mood is not None:
             self.motes.draw(self.camera.cam, a.puff_tex, mood, ratio=(q.mote_ratio if q is not None else 1.0))
         self.vfx.draw_ghosts()
@@ -1617,7 +1630,7 @@ class DuelScene(Scene):
         on_tgt = (d.phase == "fight" and foe.state != State.DEATH
                   and crosshair_hits_target(self.camera, foe.rig.hurt_spheres()))
         ult = self.sim.state.ult
-        ult_ready = bool(ult.full and ult.active <= 0.0)
+        ult_ready = bool(ult.ready and ult.active <= 0.0)
         lock_pos = None
         if self.camera.locked and d.phase == "fight" and foe.state != State.DEATH:
             vp = foe.visual_position

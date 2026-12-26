@@ -55,6 +55,7 @@ def run(app, seconds: float = 8.0, profile: str | None = None) -> None:
                 it.special = True
             if n % 480 == 200:
                 st.ult.add(100)
+                st.ult.lock = 0.0
                 it.heavy = True
             if n % 480 == 260:
                 it.light = True                        # cannon: drop the nuke

@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 
 from ..game.arena import Arena
 from ..render.environment import Env
+from . import festive
 
 
 def _norm3(x: float, y: float, z: float) -> tuple[float, float, float]:
@@ -77,6 +78,8 @@ class AtmospherePreset:
     # Unified screen-space thin height fog max opacity & dreamy Frutiger Aero sheen
     post_fog_max: float = 0.34
     aero_sheen: float = 0.42
+    # Christmas night: strength of the aurora curtains and the guiding star (0 = off)
+    aurora: float = 0.0
 
 
 _BASE_BY_ENV: dict[Env, dict] = {
@@ -341,6 +344,12 @@ def _rotate_y(v: tuple[float, float, float], ang: float) -> tuple[float, float, 
 
 
 def get_atmosphere(env: Env, arena: Arena | None = None) -> AtmospherePreset:
+    """Combat atmosphere, in its Christmas dress when the SKY toggle is on."""
+    mood = _arena_atmosphere(env, arena)
+    return _christmas_night(mood, False) if festive.active(env) else mood
+
+
+def _arena_atmosphere(env: Env, arena: Arena | None = None) -> AtmospherePreset:
     """Return the tailored cinematic AtmospherePreset for a combat arena + battlefield."""
     if arena is not None and (env, arena) in _ENV_ARENA_OVERRIDES:
         return AtmospherePreset(**_ENV_ARENA_OVERRIDES[(env, arena)])
@@ -475,9 +484,40 @@ _BOARD_BY_ENV: dict[Env, dict] = {
 }
 
 
+def _christmas_night(base: AtmospherePreset, board: bool) -> AtmospherePreset:
+    """Clear Christmas Eve over the clouds: moonlit indigo sky, aurora, warm glow on the horizon."""
+    return replace(
+        base,
+        name="Christmas Eve",
+        sun_color=(0.82, 0.94, 1.26) if board else (0.80, 0.94, 1.30),
+        sun_intensity=1.16 if board else 1.22,
+        sky_ambient=(0.24, 0.32, 0.56) if board else (0.18, 0.27, 0.48),
+        ground_bounce=(0.34, 0.34, 0.52) if board else (0.30, 0.30, 0.44),
+        rim_color=(0.78, 1.00, 1.36),
+        rim_strength=1.10,
+        sky_zenith=(0.012, 0.030, 0.105),
+        sky_mid=(0.040, 0.085, 0.215),
+        sky_horizon=(0.42, 0.33, 0.44),
+        sky_cloud_lit=(0.34, 0.42, 0.66),
+        sky_cloud_dark=(0.030, 0.045, 0.110),
+        sky_exposure=0.96,
+        sky_star_strength=1.35,
+        fog_color=(0.16, 0.20, 0.36),
+        fog_sun_color=(0.46, 0.56, 0.84),
+        monument_glow=(1.50, 0.92, 0.42),
+        anamorphic_tint=(0.92, 0.94, 1.18),
+        mote_color=(255, 232, 190),
+        lens_flare=0.30,
+        godray_strength=0.12,
+        dream_blur=min(base.dream_blur, 0.20),
+        aurora=1.0,
+    )
+
+
 def get_board_atmosphere(env: Env) -> AtmospherePreset:
     """Return the tailored cinematic AtmospherePreset for the 3D chessboard phase."""
-    return AtmospherePreset(**_BOARD_BY_ENV.get(env, _BOARD_BY_ENV[Env.SEA]))
+    mood = AtmospherePreset(**_BOARD_BY_ENV.get(env, _BOARD_BY_ENV[Env.SEA]))
+    return _christmas_night(mood, True) if festive.active(env) else mood
 
 
 def lerp_atmosphere(a: AtmospherePreset, b: AtmospherePreset, t: float) -> AtmospherePreset:
@@ -540,6 +580,7 @@ def lerp_atmosphere(a: AtmospherePreset, b: AtmospherePreset, t: float) -> Atmos
         rain_lens=lf(a.rain_lens, b.rain_lens),
         post_fog_max=lf(a.post_fog_max, b.post_fog_max),
         aero_sheen=lf(a.aero_sheen, b.aero_sheen),
+        aurora=lf(a.aurora, b.aurora),
     )
 
 
@@ -580,10 +621,42 @@ def apply_lightning_mood(
     )
 
 
+# The 8 corner spots of the plateaus (lamps normally, fir trees at Christmas): x, z
+BOARD_CORNERS = ((-1.02, 0.96), (9.02, 0.96), (-1.02, -4.44), (9.02, -4.44),
+                 (-1.02, -5.56), (9.02, -5.56), (-1.02, -10.96), (9.02, -10.96))
+
+
+def christmas_board_lights(t: float, scale: float):
+    """Warm fairy-light glow from the 8 corner trees that replace the lamps."""
+    pos, col = [], []
+    for i, (x, z) in enumerate(BOARD_CORNERS):
+        mod = 0.92 + 0.08 * math.sin(t * (1.9 + (i % 3) * 0.4) + i * 1.45)
+        pos.append((x, 0.85, z, 6.6))
+        col.append((1.00, 0.74, 0.42, 1.55 * mod * scale))
+    return pos, col
+
+
+# Christmas light fixtures in the SKY arenas: the four candy-cane masts, then the big hanging star.
+XMAS_MAST = 16.9            # |x| = |z| of the masts, outside the fighting barrier
+XMAS_MAST_TOP = 7.6         # height of the string lights above the arena floor
+XMAS_STAR_Y = 7.4
+
+
+def _christmas_arena_lights(t: float) -> tuple[list, list]:
+    pos, col = [(0.0, XMAS_STAR_Y, 0.0, 17.0)], [(1.0, 0.80, 0.46, 1.9)]
+    for i, (sx, sz) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
+        mod = 0.93 + 0.07 * math.sin(t * 1.7 + i * 1.6)
+        pos.append((sx * (XMAS_MAST - 2.6), XMAS_MAST_TOP - 1.6, sz * (XMAS_MAST - 2.6), 15.0))
+        col.append((1.00, 0.66, 0.38, 1.9 * mod))
+    return pos, col
+
+
 def get_board_lights(env: Env, t: float = 0.0, scale: float = 1.0):
     """Return `(pos_rad_vec4s, col_int_vec4s)` for the 8 corner shrine lanterns around the dual plateaus."""
     if scale <= 0.005:
         return [], []
+    if festive.active(env):
+        return christmas_board_lights(t, scale)
     # World positions match the Blender corner lantern cores (rx = bx, ry = bz, rz = -by)
     red_corners = ((-1.02, 0.28, 0.96), (9.02, 0.28, 0.96), (-1.02, 0.28, -4.44), (9.02, 0.28, -4.44))
     blk_corners = ((-1.02, 0.28, -5.56), (9.02, 0.28, -5.56), (-1.02, 0.28, -10.96), (9.02, 0.28, -10.96))
@@ -709,6 +782,16 @@ _ARENA_LIGHTS: dict[tuple[Env, Arena], list[tuple[float, float, float, float, fl
 
 
 def get_arena_lights(env: Env, arena: Arena | None, t: float = 0.0):
+    """Light fixtures of the arena, plus the string lights and big star at Christmas."""
+    pos, col = _arena_fixture_lights(env, arena, t)
+    if festive.active(env):
+        xp, xc = _christmas_arena_lights(t)
+        keep = 14 - len(xp)
+        pos, col = pos[:keep] + xp, col[:keep] + xc
+    return pos, col
+
+
+def _arena_fixture_lights(env: Env, arena: Arena | None, t: float = 0.0):
     """Return `(pos_rad_vec4s, col_int_vec4s)` for physical light fixtures in the arena."""
     if arena is None or (env, arena) not in _ARENA_LIGHTS:
         return [], []

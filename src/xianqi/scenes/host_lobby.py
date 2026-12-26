@@ -23,6 +23,7 @@ from ..ui.widgets import (
     Selector,
     TextButton,
     TextInput,
+    TogglePill,
     _ui_sfx,
     draw_aero_panel,
     draw_lobby_title_bar,
@@ -74,6 +75,7 @@ class HostLobbyScene(BackdropScene):
         self.timer_minutes = 0
 
         self.env_sel = Selector(self._cycle_env, [e.title for e in Env])
+        self.xmas_btn = TogglePill("CHRISTMAS", self._toggle_christmas)
         self.rules_sel = Selector(lambda d: self._toggle_rules(), ["CHAOS (UNRESTRICTED)", "STANDARD (XIANGQI)"])
         self.side_sel = Selector(lambda d: self._toggle_side(), ["RED", "BLACK"])
         self.piece_sel = Selector(lambda d: self._toggle_piece_style(), ["CHINESE TEXT", "ICONS"])
@@ -93,8 +95,18 @@ class HostLobbyScene(BackdropScene):
     def _push_welcome_if_connected(self) -> None:
         if self.session is not None and self.session.peer is not None and self.session.guest_name:
             self.session.send(P.welcome(self.side.opponent.value, self.session.name, env=self.app.env.value,
-                                        piece_style=self.piece_style, timer_minutes=self.timer_minutes))
+                                        piece_style=self.piece_style, timer_minutes=self.timer_minutes,
+                                        christmas=self.app.christmas))
             self.session.flush()
+
+    def _toggle_christmas(self) -> None:
+        self.app.set_christmas(not self.app.christmas)
+        if self.session is not None:
+            self.session.christmas = self.app.christmas
+            self._push_welcome_if_connected()
+        if self.beacon is not None:
+            self.beacon.christmas = self.app.christmas
+            self.beacon.update(force=True)
 
     def _toggle_side(self) -> None:
         self.side = self.side.opponent
@@ -140,10 +152,12 @@ class HostLobbyScene(BackdropScene):
             self.session.env = self.app.env.value
             self.session.piece_style = self.piece_style
             self.session.timer_minutes = self.timer_minutes
+            self.session.christmas = self.app.christmas
             self.beacon = LobbyBeacon(self.app.profile.name, self.session.port,
                                       unrestricted=self.unrestricted, host_side=self.side.value,
                                       piece_style=self.piece_style, timer_minutes=self.timer_minutes)
             self.beacon.env = self.app.env.value
+            self.beacon.christmas = self.app.christmas
             self.beacon.update(force=True)
         except OSError as exc:
             self.error = f"Could not open lobby: {exc}"
@@ -190,7 +204,8 @@ class HostLobbyScene(BackdropScene):
         self.app.note_battle_env(self.app.env)
         link = HostLink(self.session, self.beacon, names, self.app.env.value,
                         unrestricted=self.unrestricted, host_side=self.side,
-                        piece_style=self.piece_style, timer_minutes=self.timer_minutes)
+                        piece_style=self.piece_style, timer_minutes=self.timer_minutes,
+                        christmas=self.app.christmas)
         self.handed_off = True
         from .game import GameScene
 
@@ -233,6 +248,9 @@ class HostLobbyScene(BackdropScene):
         self.piece_sel.color = config.CYAN_ACCENT if is_icon else config.GOLD
         self.timer_sel.value = P.format_timer_label(self.timer_minutes)
         self.timer_sel.color = config.GOLD if self.timer_minutes > 0 else config.TEXT_DIM
+        self.xmas_btn.visible = self.app.env is Env.SKY
+        self.xmas_btn.on = self.app.christmas
+        self.xmas_btn.layout(f, right + rw, top - 5.0 * sc, sc)
         step = 82 * sc
         for i, sel in enumerate((self.env_sel, self.rules_sel, self.side_sel, self.piece_sel, self.timer_sel)):
             sel.layout(f, right, top + i * step + 24 * sc, rw, 21 * sc, "left")
@@ -278,6 +296,7 @@ class HostLobbyScene(BackdropScene):
         self.back_btn.update(self.app.font, dt, mouse, clicked)
         for sel in (self.env_sel, self.rules_sel, self.side_sel, self.piece_sel, self.timer_sel):
             sel.update(dt, mouse, clicked)
+        self.xmas_btn.update(dt, mouse, clicked)
         if rl.is_key_pressed(rl.KEY_M) and not self.name_input.active:
             _ui_sfx("ui_click")
             self._toggle_rules()
@@ -378,6 +397,7 @@ class HostLobbyScene(BackdropScene):
             hb.layout(right + lw_t + 18 * sc, by + lh_t * 0.48, sc)
             hb.draw()
             sel.draw(f)
+        self.xmas_btn.draw(f)
 
         self.begin_btn.draw(f)
         self.back_btn.draw(f)

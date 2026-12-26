@@ -22,6 +22,7 @@ uniform vec3 u_cloudLit;
 uniform vec3 u_cloudDark;
 uniform float u_skyExposure;
 uniform float u_starStrength;
+uniform float u_aurora;            // Christmas night: aurora curtains and the guiding star (0 = off)
 uniform float u_lightningFlash;      // 0..1 dramatic storm forked lightning & sheet flash
 uniform float u_lightningSeed;       // per-strike seed selecting random bolt shape & forks
 uniform float u_lightningAz;         // world azimuth (radians) where the active bolt strikes
@@ -304,6 +305,30 @@ void main() {
     if (u_starStrength > 0.01 && elev > 0.08) {
         float st = starField(rd);
         sky += vec3(0.90, 0.95, 1.0) * st * u_starStrength * (1.0 - clamp(mieWide * 2.0, 0.0, 0.9));
+    }
+
+    // 6. Christmas Eve: slow aurora curtains and one bright guiding star
+    if (u_aurora > 0.01 && elev > 0.02) {
+        vec2 ap = rd.xz / (elev + 0.30);
+        float warpA = fbm2(ap * 0.55 + vec2(u_time * 0.012, -u_time * 0.008));
+        float n = fbm2(ap * 0.80 + vec2(warpA * 1.6, u_time * 0.016));
+        float band = exp(-pow((n - 0.50) * 9.5, 2.0)) + 0.45 * exp(-pow((n - 0.66) * 13.0, 2.0));
+        float rays = 0.55 + 0.45 * vnoise2(ap * 7.0 + vec2(warpA * 5.0, u_time * 0.10));
+        float hMask = smoothstep(0.04, 0.20, elev) * (1.0 - smoothstep(0.60, 0.95, elev));
+        vec3 aCol = mix(vec3(0.10, 0.95, 0.52), vec3(0.42, 0.30, 1.00), smoothstep(0.16, 0.58, elev + 0.18 * (warpA - 0.5)));
+        sky += aCol * band * rays * hMask * 0.40 * u_aurora;
+
+        vec3 starD = normalize(vec3(0.10, 0.44, -0.90));
+        vec3 sx = normalize(cross(starD, vec3(0.0, 1.0, 0.0)));
+        vec3 sy = cross(sx, starD);
+        float md = dot(rd, starD);
+        if (md > 0.90) {
+            vec2 q = vec2(dot(rd, sx), dot(rd, sy));
+            float r2 = length(q);
+            float cross4 = exp(-abs(q.x) * 420.0) * exp(-abs(q.y) * 15.0) + exp(-abs(q.y) * 420.0) * exp(-abs(q.x) * 24.0);
+            float tw = 0.90 + 0.10 * sin(u_time * 2.1);
+            sky += vec3(1.0, 0.95, 0.80) * (exp(-r2 * 170.0) * 5.0 + cross4 * 1.7 + exp(-r2 * 26.0) * 0.20) * tw * u_aurora;
+        }
     }
 
     // Focused luminous horizon mist bank at the base (leaves upper sky rich & dramatic!)

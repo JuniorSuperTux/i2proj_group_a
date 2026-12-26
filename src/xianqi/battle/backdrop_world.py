@@ -443,16 +443,24 @@ def load_board_sanctuary_model(assets, env) -> dict | None:
     return part
 
 
+# Mesh order of board_sanctuary_sky.glb: the four lantern frame / core meshes (trees stand there at Christmas)
+SKY_LANTERN_MESHES = (4, 5, 6, 7)
+
+
 def draw_board_sanctuary_model(assets, part: dict | None, depth_only: bool = False,
                                y_offset: float = 0.0, emissive_boost: float = 1.0,
-                               core_emissive: tuple[float, float, float] | None = None) -> None:
+                               core_emissive: tuple[float, float, float] | None = None,
+                               skip_lanterns: bool = False) -> None:
     """Draw the sculpted floating sanctuary pedestal & corner lanterns using arena_pbr."""
     if part is None:
         return
     m = part["model"]
+    skip = SKY_LANTERN_MESHES if (skip_lanterns and m.meshCount == 12) else ()
     xform = rl.matrix_translate(0.0, y_offset, 0.0) if abs(y_offset) > 1e-4 else rl.matrix_identity()
     if depth_only:
         for i in range(m.meshCount):
+            if i in skip:
+                continue
             C.DrawMesh(m.meshes[i], assets.depth_mat, xform)
         return
     sh = getattr(assets, "arena_pbr", None)
@@ -461,6 +469,8 @@ def draw_board_sanctuary_model(assets, part: dict | None, depth_only: bool = Fal
     order = part.get("mesh_order", range(m.meshCount))
     last_m = -1
     for i in order:
+        if i in skip:
+            continue
         m_idx = m.meshMaterial[i]
         if use_pbr and m_idx != last_m:
             last_m = m_idx
@@ -742,6 +752,7 @@ def draw_cinematic_sky(assets, mood: AtmospherePreset, t: float, in_3d: bool = F
     sh.set_vec("u_cloudDark", mood.sky_cloud_dark)
     sh.set_float("u_skyExposure", mood.sky_exposure)
     sh.set_float("u_starStrength", mood.sky_star_strength)
+    sh.set_float("u_aurora", float(getattr(mood, "aurora", 0.0)))
     sh.set_float("u_lightningFlash", float(getattr(mood, "lightning_flash", 0.0)))
     sh.set_float("u_lightningSeed", float(getattr(mood, "lightning_seed", 0.25)))
     sh.set_float("u_lightningAz", float(getattr(mood, "lightning_az", -1.5708)))

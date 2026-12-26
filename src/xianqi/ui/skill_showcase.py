@@ -69,7 +69,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Warlord Meteor Rain",
-                "metrics": "15 DMG/METEOR  |  5.0s BUFF  |  100 PTS",
+                "metrics": "35 DMG/METEOR  |  5.0s BUFF  |  100 PTS",
                 "desc": "Calls down aimed fiery meteors every 0.22s that scorch the ground.",
             },
         ],
@@ -82,7 +82,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Swift Razor Combo",
-                "metrics": "10 / 12 / 12 DMG  |  1.25x ATTACK SPEED",
+                "metrics": "17 / 20 / 20 DMG  |  1.25x ATTACK SPEED",
                 "desc": "High-speed 3-step jian slash chain with cyan razor arcs.",
             },
             {
@@ -96,7 +96,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Six Phantom Blades",
-                "metrics": "6x 40 DMG  |  24 m/s BLADES  |  100 PTS",
+                "metrics": "6x 40 DMG  |  24 m/s BLADES  |  75 PTS",
                 "desc": "Six blades float in front; each LMB flicks one, trailing team smoke.",
             },
         ],
@@ -150,7 +150,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Phantom Stride",
-                "metrics": "50 DMG/DASH  |  DASH CD x0.25 + 35% SPD  |  3.5s",
+                "metrics": "35 DMG/DASH  |  DASH CD x0.25 + 35% SPD  |  3.5s",
                 "desc": "Vanishes into smoke on every dash and slashes everything along the dash path.",
             },
         ],
@@ -170,15 +170,15 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Phantom War Chariot",
-                "metrics": "50 DMG + LAUNCH  |  QUICK CHARGE  |  6s CD",
+                "metrics": "50 DMG + LAUNCH  |  QUICK CHARGE  |  3s CD",
                 "desc": "Mist gathers briefly, then a war chariot charges at the crosshair; it shatters on walls.",
             },
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Siege Missile",
-                "metrics": "75 DMG + BURN  |  4.5m BLAST  |  ANY KEY AFTER 2s",
-                "desc": "Turns into a steerable rocket in team smoke; explodes on impact, on any key, or at the end.",
+                "metrics": "75 DMG + BURN  |  4.5m BLAST  |  75 PTS",
+                "desc": "Turns into a steerable rocket in team smoke; explodes on impact, on any key after 2s, or at the end.",
             },
         ],
     },
@@ -217,21 +217,21 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "basic",
                 "badge": "[LMB] NORMAL ATTACK",
                 "title": "Infantry Sabre Combo",
-                "metrics": "9 / 11 / 11 DMG  |  0.35s CD",
+                "metrics": "14 / 15 / 15 DMG  |  0.35s CD",
                 "desc": "Balanced 3-step curved dao sabre combo with steady forward footwork.",
             },
             {
                 "key": "special",
                 "badge": "[E] SPECIAL SKILL",
                 "title": "Spiral Cloud Slashes",
-                "metrics": "3x 13 DMG  |  2.5m ARC  |  6s CD",
+                "metrics": "3x 20 DMG  |  2.5m ARC  |  6s CD",
                 "desc": "Three wide 160-deg sweeping slashes that knock the target back on hit 3.",
             },
             {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Vortex Gale Cleave",
-                "metrics": "35 DMG  |  6m PULL -> PUSH",
+                "metrics": "50 DMG  |  6m PULL -> PUSH",
                 "desc": "Gravity vortex pulls foes into a 5m gale cleave, then blasts them outward.",
             },
         ],
@@ -498,7 +498,7 @@ class ShowcaseLane:
         self.state.fighters[Side.RED].hp = float(self.state.fighters[Side.RED].max_hp)
         self.state.fighters[Side.BLACK].hp = self.dummy_max_hp
         self.state.ults[Side.RED].points = float(self.state.ults[Side.RED].cost)
-        self.state.ults[Side.RED].active = 0.0
+        self.state.ults[Side.RED].active = self.state.ults[Side.RED].lock = 0.0
         self.prev_dummy_hp = self.dummy_max_hp
         self.trail_hp_ratio = 1.0
         self.dmg_pops.clear()

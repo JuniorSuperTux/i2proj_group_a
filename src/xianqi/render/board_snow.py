@@ -20,7 +20,7 @@ import pyray as rl
 from raylib import ffi
 from raylib import rl as C
 
-from . import layout
+from . import festive, layout
 
 GRID_W = 160
 GRID_H = 192
@@ -68,7 +68,8 @@ def _plateau_edge_mask(wx: np.ndarray, wz: np.ndarray) -> tuple[np.ndarray, np.n
 class BoardSnowField:
     """Real-time accumulating & piece-carvable snow layer for the SKY chessboard."""
 
-    def __init__(self, seed: int = 1225) -> None:
+    def __init__(self, seed: int = 1225, deep: bool | None = None) -> None:
+        self.deep = festive.enabled() if deep is None else bool(deep)    # Christmas: a thick white blanket
         self.w = GRID_W
         self.h = GRID_H
         self._rng = random.Random(seed)
@@ -92,16 +93,20 @@ class BoardSnowField:
         # squares hold organic drifted patches (0.18..0.54) so wood grain & gold grid lines breathe!
         patchy = np.clip((drift - 0.18) / 0.82, 0.0, 1.0) ** 1.25
         self.max_cap = np.clip(0.16 + 0.40 * patchy + 0.36 * edge_bank, 0.0, 0.88).astype(np.float32)
+        if self.deep:
+            self.max_cap = np.clip(0.44 + 0.32 * patchy + 0.34 * edge_bank, 0.0, 1.0).astype(np.float32)
         self.max_cap *= self._on_wood
 
         # Gentle accumulation rate so falling snow visibly builds up over a multi-minute match
         self._accum_rate = (0.0055 + 0.0075 * drift + 0.007 * edge_bank).astype(np.float32) * self._on_wood
+        if self.deep:
+            self._accum_rate *= 2.2
 
         # Live snow state buffers:
         #   depth: 0..1 snow thickness on wood
         #   ridge: 0.5 neutral, >0.5 pushed-up snowbank ridge, <0.5 carved trench wall
         #   fresh: 0..1 recent disturbance highlight (fades as fresh snow settles)
-        self.depth = (self.max_cap * 0.48).astype(np.float32)
+        self.depth = (self.max_cap * (0.86 if self.deep else 0.48)).astype(np.float32)
         self.ridge = np.full((self.h, self.w), 0.5, dtype=np.float32)
         self.fresh = np.zeros((self.h, self.w), dtype=np.float32)
 
@@ -257,6 +262,18 @@ class BoardSnowField:
         puff_cap = (4, 8, 14, 18)[max(0, min(3, int(quality_tier)))]
         n_puffs = int(round(puff_cap * min(1.0, 0.45 + disp * 2.2) * min(1.2, radius / 0.46)))
         self._spawn_puffs(wx, wz, count=n_puffs, speed=1.35 * (radius / 0.46), spread=radius * 0.65)
+
+    def debris_contacts(self, contacts, quality_tier: int = 2) -> None:
+        """Broken wood hitting the board: every splinter digs its own dent and kicks up powder.
+
+        `contacts` are `(x, z, size, speed, vx, vz)` from DebrisSystem.update()."""
+        cap = (6, 10, 16, 20)[max(0, min(3, int(quality_tier)))]
+        for x, z, size, speed, vx, vz in sorted(contacts, key=lambda c: -c[2] * c[3])[:cap]:
+            hit = min(1.0, speed / 4.5)
+            r = min(0.34, 0.09 + size * 0.62)
+            disp = self.carve_point(x, z, radius=r, strength=0.35 + 0.55 * hit, dir_xz=(vx, vz))
+            if disp > 0.04 and hit > 0.15:
+                self._spawn_puffs(x, z, count=1 + int(hit * (1 + quality_tier) * 0.9), speed=0.45 + 0.75 * hit, spread=r)
 
     def _spawn_puffs(
         self,

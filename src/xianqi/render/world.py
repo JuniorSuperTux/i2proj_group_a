@@ -11,7 +11,7 @@ import pyray as rl
 from raylib import rl as C
 
 from ..core.tween import damp
-from . import layout
+from . import festive, layout
 from .assets import GL_FUNC_ADD, GL_ONE, RenderAssets
 from .environment import spec as env_spec
 from .gl import draw_fullscreen_quad
@@ -168,6 +168,7 @@ def draw_void(assets: RenderAssets, t: float, size: tuple[int, int] | None = Non
         res_w, res_h = float(rl.get_render_width()), float(rl.get_render_height())
     if env_spec(assets.env).sky_backdrop:
         prog = assets.sky_bg
+        prog.set_float("u_christmas", 1.0 if festive.active(assets.env) else 0.0)
         prog.set_float("u_time", t)
         prog.set_vec("u_resolution", (res_w, res_h))
         rl.rl_disable_depth_mask()

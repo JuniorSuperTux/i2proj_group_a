@@ -16,10 +16,10 @@ class Kit:
 
 KITS: dict[Kind, Kit] = {
     Kind.SOLDIER: Kit("Infantry Dao Sabre", 100, 100),
-    Kind.ADVISOR: Kit("Imperial Jian & Phantom Blades", 125, 100),
+    Kind.ADVISOR: Kit("Imperial Jian & Phantom Blades", 125, 75),
     Kind.ELEPHANT: Kit("Ivory Recurve Bow & Snare Net", 150, 100),
     Kind.HORSE: Kit("Gale Long Spear", 150, 100),
-    Kind.CHARIOT: Kit("Dragon-Head Guan Dao", 175, 100),
+    Kind.CHARIOT: Kit("Dragon-Head Guan Dao", 175, 75),
     Kind.CANNON: Kit("Dragon-Head Siege Launcher", 150, 100),
     Kind.GENERAL: Kit("Dragon War Spear", 250, 100),
     Kind.QUEEN: Kit("Golden Whip-Sword", 250, 100),

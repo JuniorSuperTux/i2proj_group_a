@@ -814,6 +814,7 @@ class App:
         self.assets.ray_tracing = self.profile.ray_tracing
         self.assets.hdr_mode = self.profile.hdr
         self.assets.piece_style = self.profile.default_piece_style
+        self.reset_christmas()
         self.combat_assets = None
         self.preloader: Optional[CombatPreloader] = None
         self.booted = False
@@ -896,6 +897,21 @@ class App:
         self.profile.env = env.value
         self.profile.save()
         self.queue_env_preload(env)
+
+    @property
+    def christmas(self) -> bool:
+        """The player's own choice; a match follows the host's choice instead."""
+        return bool(self.profile.christmas)
+
+    def set_christmas(self, on: bool) -> None:
+        self.profile.christmas = bool(on)
+        self.profile.save()
+        self.reset_christmas()
+
+    def reset_christmas(self) -> None:
+        from ..render import festive
+
+        festive.set_enabled(self.profile.christmas)
 
     def default_env_value(self) -> str:
         return self.profile.default_env

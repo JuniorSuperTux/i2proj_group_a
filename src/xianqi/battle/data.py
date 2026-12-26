@@ -50,6 +50,8 @@ SHELL_SPECIAL_RADIUS = 2.0  # special shells: radii x2
 # Ultimate gauge (CLAUDE.md 16.4): passive recharge on top of the per-attack /
 # per-hit gains, so a full gauge takes ~40 s without landing anything.
 ULT_PASSIVE_PER_SEC = 2.5
+# After an ultimate ends it stays locked this long, even with a full gauge.
+ULT_LOCK_SEC = 5.0
 
 # Status effects (19.3).
 DASH_DAMAGE_TAKEN = 0.5     # a dashing fighter takes half damage and ignores forced movement
@@ -110,13 +112,13 @@ COMBO_RESET_SEC = 0.8
 # The balance table (34): every damage number lives here; HP is in game/kits.py.
 KIT: dict[Kind, DuelKit] = {
     # (26) every piece moves and dashes at 1.25x (Soldier boosted to 1.5x move speed)
-    Kind.SOLDIER: DuelKit("pawn", 1.5, 1.25, (9.0, 11.0, 11.0), 13.0, 35.0, 0.8),
-    Kind.ADVISOR: DuelKit("pawn", 1.25, 1.25, (10.0, 12.0, 12.0), 15.0, 40.0, 12.0, atk_speed=1.25),    # Soldier's kit; ult = 6 blades (23)
+    Kind.SOLDIER: DuelKit("pawn", 1.5, 1.25, (14.0, 15.0, 15.0), 20.0, 50.0, 0.8),
+    Kind.ADVISOR: DuelKit("pawn", 1.25, 1.25, (17.0, 20.0, 20.0), 15.0, 40.0, 12.0, atk_speed=1.25),    # Soldier's kit; ult = 6 blades (23)
     Kind.ELEPHANT: DuelKit("crossbow", 1.25, 1.25, (25.0,), 0.0, 25.0, 6.0),   # ult: basic arrows, instant draw
-    Kind.HORSE: DuelKit("spear", 1.25, 1.25, (15.0, 13.0, 7.0), 45.0, 50.0, 3.5),        # ult: 3.5 s movement buff
+    Kind.HORSE: DuelKit("spear", 1.25, 1.25, (15.0, 13.0, 7.0), 45.0, 35.0, 3.5),        # ult: 3.5 s movement buff
     Kind.CHARIOT: DuelKit("guandao", 1.25, 1.25, (15.0, 13.0, 7.0), 50.0, 75.0, 3.6),
     Kind.CANNON: DuelKit("cannon", 1.25, 1.25, (20.0,), 45.0, 100.0, 7.0),
-    Kind.GENERAL: DuelKit("gspear", 1.25, 1.25, (20.0, 13.0, 10.0), 50.0, 15.0, 5.0),     # spear (23); ult: aimed meteor rain
+    Kind.GENERAL: DuelKit("gspear", 1.25, 1.25, (20.0, 13.0, 10.0), 50.0, 35.0, 5.0),     # spear (23); ult: aimed meteor rain
     Kind.QUEEN: DuelKit("queen", 1.25, 1.25, (15.0, 17.0, 25.0), 40.0, 25.0, ULT_QUEEN_SEC),
 }
 
@@ -133,7 +135,7 @@ PAWN_ULT_REACH = 2.0 * PAWN_SLICE_REACH
 PAWN_ULT_HALF = 100.0         # a 200 degree slice
 RESIDUE_BASIC, RESIDUE_SPECIAL, RESIDUE_ULT = 0.45, 1.8, 3.6      # s the cut lingers
 PAWN_SKILL_SPEED = {Kind.SOLDIER: 1.0, Kind.ADVISOR: 1.25}
-SPECIAL_CD_OVERRIDE = {Kind.HORSE: 2.0}       # s: Horse Riptide Corkscrew 2s cooldown
+SPECIAL_CD_OVERRIDE = {Kind.HORSE: 2.0, Kind.CHARIOT: 3.0}     # s: Riptide Corkscrew, Phantom War Chariot
 # Dragon / Queen (22): the gold blade extends - basics hit a long zone in front.
 DRAGON_REACH = 5.75           # m: basic swing zone (the extended blade, x1.25)
 DRAGON_SWINGS = ((-120.0, 105.0, 1.40, 1.25, 80.0), (105.0, -115.0, 0.70, 1.85, 80.0),

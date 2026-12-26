@@ -35,6 +35,7 @@ class Profile:
     env: str = "sea"          # current battlefield / menu backdrop (CLAUDE.md 12.1)
     default_env: str = "sea"  # "sea" | "sky" | "lava" | "last" (follow the last battle's battlefield)
     last_env: str = "sea"     # battlefield of the most recent match
+    christmas: bool = False    # SKY battlefield dressed for Christmas
     unrestricted_movement: bool = True
     default_side: str = "red"  # "red" | "black"
     default_piece_style: str = "text"  # "text" (Chinese characters) | "icon" (minimalist icons)
@@ -80,6 +81,8 @@ class Profile:
                 p.hdr = data["hdr"]
             if isinstance(data.get("quality"), str) and data["quality"].lower() in ("low", "medium", "high", "ultra"):
                 p.quality = data["quality"].lower()
+            if isinstance(data.get("christmas"), bool):
+                p.christmas = data["christmas"]
             if isinstance(data.get("unrestricted_movement"), bool):
                 p.unrestricted_movement = data["unrestricted_movement"]
             side_val = data.get("default_side") or data.get("preferred_side")

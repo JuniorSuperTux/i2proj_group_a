@@ -88,10 +88,12 @@ class MatchLink:
     online = False
 
     def __init__(self, local_sides: set[Side], names: dict[Side, str], start_fen: str = START_FEN,
-                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0) -> None:
+                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0,
+                 christmas: bool = False) -> None:
         self.unrestricted = bool(unrestricted)
         self.piece_style = P.clean_piece_style(piece_style)
         self.timer_minutes = P.clean_timer_minutes(timer_minutes)
+        self.christmas = bool(christmas)        # SKY dressed for Christmas (host choice, looks only)
         self.clock_remaining: dict[Side, float] = self._fresh_clock()
         self._clock_sync_t: float = 0.0
         self.match = Match(start_fen=start_fen, unrestricted=self.unrestricted)
@@ -263,9 +265,10 @@ class MatchLink:
 
 class LocalLink(MatchLink):
     def __init__(self, names: Optional[dict[Side, str]] = None, env: str = "sea",
-                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0) -> None:
+                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0,
+                 christmas: bool = False) -> None:
         super().__init__({Side.RED, Side.BLACK}, names or {Side.RED: "Red", Side.BLACK: "Black"},
-                         unrestricted=unrestricted, piece_style=piece_style, timer_minutes=timer_minutes)
+                         unrestricted=unrestricted, piece_style=piece_style, timer_minutes=timer_minutes, christmas=christmas)
         self.env = Env.parse(env)
 
     def submit_action(self, code: str, drop=None) -> Optional[MoveRecord]:
@@ -293,9 +296,10 @@ class _NetLink(MatchLink):
     online = True
 
     def __init__(self, session, local_side: Side, names: dict[Side, str], start_fen: str, moves: list[str],
-                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0) -> None:
+                 unrestricted: bool = True, piece_style: str = "text", timer_minutes: int = 0,
+                 christmas: bool = False) -> None:
         super().__init__({local_side}, names, start_fen=start_fen, unrestricted=unrestricted,
-                         piece_style=piece_style, timer_minutes=timer_minutes)
+                         piece_style=piece_style, timer_minutes=timer_minutes, christmas=christmas)
         self.session = session
         self.local_side = local_side
         self.peer_left_reason = ""
@@ -406,9 +410,10 @@ class HostLink(_NetLink):
 
     def __init__(self, session: HostSession, beacon: Optional[LobbyBeacon], names: dict[Side, str],
                  env: str = "sea", unrestricted: bool = True, host_side: Side = Side.RED,
-                 piece_style: str = "text", timer_minutes: int = 0) -> None:
+                 piece_style: str = "text", timer_minutes: int = 0,
+                 christmas: bool = False) -> None:
         super().__init__(session, host_side, names, START_FEN, [], unrestricted=unrestricted,
-                         piece_style=piece_style, timer_minutes=timer_minutes)
+                         piece_style=piece_style, timer_minutes=timer_minutes, christmas=christmas)
         self.env = Env.parse(env)
         self.beacon = beacon
         self.token = secrets.token_hex(8)
@@ -422,7 +427,8 @@ class HostLink(_NetLink):
         guest_side = host_side.opponent
         session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
                              unrestricted=self.unrestricted, guest_side=guest_side.value,
-                             piece_style=self.piece_style, timer_minutes=self.timer_minutes))
+                             piece_style=self.piece_style, timer_minutes=self.timer_minutes,
+                             christmas=self.christmas))
         session.flush()
 
     def _on_authoritative_timeout(self, loser: Side) -> None:
@@ -513,7 +519,8 @@ class HostLink(_NetLink):
         guest_side = self.local_side.opponent
         self.session.send(P.start(self.match.start_fen, [], self.env.value, self.token,
                                   unrestricted=self.unrestricted, guest_side=guest_side.value,
-                                  piece_style=self.piece_style, timer_minutes=self.timer_minutes))
+                                  piece_style=self.piece_style, timer_minutes=self.timer_minutes,
+                             christmas=self.christmas))
         self.session.flush()
         self._emit("new_game")
 
@@ -609,9 +616,10 @@ class ClientLink(_NetLink):
 
     def __init__(self, session: ClientSession, names: dict[Side, str], start_fen: str, moves: list[str],
                  env: str = "sea", token: str = "", unrestricted: bool = True,
-                 local_side: Side = Side.BLACK, piece_style: str = "text", timer_minutes: int = 0) -> None:
+                 local_side: Side = Side.BLACK, piece_style: str = "text", timer_minutes: int = 0,
+                 christmas: bool = False) -> None:
         super().__init__(session, local_side, names, start_fen, moves, unrestricted=unrestricted,
-                         piece_style=piece_style, timer_minutes=timer_minutes)
+                         piece_style=piece_style, timer_minutes=timer_minutes, christmas=christmas)
         self.env = Env.parse(env)
         self.token = token
         self._pending: dict[int, str] = {}  # ply -> move string awaiting host ack
@@ -776,6 +784,7 @@ class ClientLink(_NetLink):
                 self.piece_style = P.clean_piece_style(msg["piece_style"])
             if "timer_minutes" in msg:
                 self.timer_minutes = P.clean_timer_minutes(msg["timer_minutes"])
+            self.christmas = msg.get("christmas") is True
             self.clock_remaining = self._fresh_clock()
             self._reset(str(msg.get("start_fen", START_FEN)), list(msg.get("moves", [])))
             self._emit("new_game")

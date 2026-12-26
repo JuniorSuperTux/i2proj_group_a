@@ -176,6 +176,9 @@ class DuelSim:
         else:
             self.shoved = False
             self.shove_impulse = False
+        for side, f in self.fighters.items():       # the 5 s ult lock counts from the end of the ult
+            if f.ult_left > 0.0:
+                self.state.ults[side].lock = data.ULT_LOCK_SEC
         spawned = self.state.update(dt)
         self._collect_pickups()
         return spawned
@@ -211,6 +214,7 @@ class DuelSim:
                 "f": [pack_fighter(self.fighters[s]) for s in (Side.RED, Side.BLACK)],
                 "hp": [round(st.fighters[s].hp, 2) for s in (Side.RED, Side.BLACK)],
                 "u": [round(st.ults[s].points, 1) for s in (Side.RED, Side.BLACK)],
+                "ul": [round(st.ults[s].lock, 2) for s in (Side.RED, Side.BLACK)],
                 "o": [[round(o.x, 2), round(o.z, 2), round(o.spawned_at, 2), PICKUP_KINDS.index(o.kind)]
                       for o in st.pickups]}
 
@@ -225,6 +229,9 @@ class DuelSim:
             u = snap.get("u")
             if isinstance(u, list) and len(u) == 2:
                 st.ults[s].points = P.finite(u[i], st.ults[s].points, 0, 1e4)
+            ul = snap.get("ul")
+            if isinstance(ul, list) and len(ul) == 2:
+                st.ults[s].lock = P.finite(ul[i], st.ults[s].lock, 0, 60)
         orbs = snap.get("o")
         if isinstance(orbs, list):
             st.pickups = [Pickup(P.finite(o[0]), P.finite(o[1]), PICKUP_KINDS[int(P.finite(o[3], 0, 0, 1))],

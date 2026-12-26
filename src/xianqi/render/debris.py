@@ -158,6 +158,7 @@ class DebrisSystem:
         self._shard_meshes: list[GpuMesh] | None = None
         self._dirty: set[Side] = set()
         self._since_rebuild = 0.0
+        self.contacts: list[tuple] = []     # this frame's board hits: (x, z, size, speed, vx, vz)
 
     def _ensure_shard_meshes(self) -> list[GpuMesh]:
         if self._shard_meshes is None:
@@ -242,6 +243,7 @@ class DebrisSystem:
     def update(self, dt: float) -> None:
         level = env_spec(self.env).surface_y
         alive = []
+        self.contacts = []
         for s in self.splinters:
             if s.lost >= 0:
                 s.lost += dt
@@ -263,6 +265,8 @@ class DebrisSystem:
             floor = layout.BOARD_TOP + s.size[1] * 0.45
             if on_board and s.pos[1] < floor and s.vel[1] < 0 and s.pos[1] > floor - 0.32:
                 s.pos[1] = floor
+                self.contacts.append((s.pos[0], s.pos[2], max(s.size[0], s.size[2]),
+                                      math.hypot(s.vel[0], s.vel[1], s.vel[2]), s.vel[0], s.vel[2]))
                 s.vel[1] *= -0.28
                 s.vel[0] *= 0.58
                 s.vel[2] *= 0.58

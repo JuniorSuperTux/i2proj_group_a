@@ -1059,7 +1059,10 @@ class BattleHUD:
             if state.ult.active > 0.0:
                 glow_text(font, f"ACTIVE {state.ult.active:0.1f}", tx, ucy + ty_off - 4 * sc, 18 * sc,
                           C(config.TEXT, ue), C(config.GOLD, ue), align="left", spacing=1.0, strength=0.8 * ue)
-            elif state.ult.full:
+            elif state.ult.full and state.ult.lock > 0.0:
+                text(font, f"LOCKED {state.ult.lock:0.1f}", tx, ucy + ty_off - 4 * sc, 18 * sc,
+                     C(config.TEXT_DIM, ue), spacing=1.0)
+            elif state.ult.ready:
                 glow_text(font, "READY", tx, ucy + ty_off - 4 * sc, 18 * sc, C(config.GOLD, ue),
                           C(config.GOLD, ue), align="left", spacing=1.5, strength=0.75 * ue)
             else:
@@ -1127,23 +1130,23 @@ class BattleHUD:
         cy_eff = cy + dy
         c = (cx, cy_eff)
         pulse = 0.5 + 0.5 * math.sin(t * 4.0)
-        if ult.full:
+        if ult.ready:
             _C.BeginBlendMode(_C.BLEND_ADDITIVE)
             for k, a in ((14, 0.10), (8, 0.18)):
                 _C.DrawCircleV(c, r_eff + k * sc * (0.7 + 0.3 * pulse), _rgba(config.GOLD, 255 * a * e))
             _C.EndBlendMode()
-        self._rings_reveal(cx, cy_eff, r_eff, sc, 1.0 if ult.full else 0.7, reveal, config.GOLD)
+        self._rings_reveal(cx, cy_eff, r_eff, sc, 1.0 if ult.ready else 0.7, reveal, config.GOLD)
         if ult.fraction > 0.0:
-            col = config.GOLD if ult.full else accent
+            col = config.GOLD if ult.ready else accent
             _C.DrawRing(c, r_eff + 3 * sc, r_eff + 7 * sc, -90, -90 + 360 * ult.fraction * e, 96,
                         _rgba(col, 255 * e))
         # Sun-burst glyph (Blazing / ultimate).
         flare = 0.0 if reveal >= 0.999 else math.sin(reveal * math.pi)
-        base_col = config.GOLD if (ult.full or flare > 0.35) else config.TEXT_FAINT
-        base_a = (255 if ult.full else (160 + 95 * flare)) * e
+        base_col = config.GOLD if (ult.ready or flare > 0.35) else config.TEXT_FAINT
+        base_a = (255 if ult.ready else (160 + 95 * flare)) * e
         gcol = _rgba(base_col, base_a)
         spin_burst = 0.0 if reveal >= 0.999 else ((1.0 - e) ** 2) * math.pi * 2.2
-        rot = t * (0.8 if ult.full else 0.15) + spin_burst
+        rot = t * (0.8 if ult.ready else 0.15) + spin_burst
         r0, r1 = r_eff * 0.36 * e, r_eff * 0.66 * e
         th = 3 * sc
         for k in range(8):
@@ -1155,7 +1158,7 @@ class BattleHUD:
         if self._deny.get("ULT"):
             _C.DrawRing(c, r_eff, r_eff + 3 * sc, 0, 360, 64, _rgba(config.RED_ACCENT, 255 * self._deny["ULT"]))
         kb_a = 1.0 if reveal >= 0.999 else max(0.0, min(1.0, (reveal - 0.30) / 0.55))
-        self._keybind(ult.keybind, cx, cy_eff, sc, dim=not ult.full, alpha=kb_a)
+        self._keybind(ult.keybind, cx, cy_eff, sc, dim=not ult.ready, alpha=kb_a)
 
     def _ability(self, slot: AbilitySlot, cx: float, cy: float, r: float, sc: float, accent,
                  reveal: float = 1.0) -> None:
