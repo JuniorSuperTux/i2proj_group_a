@@ -62,6 +62,8 @@ def main() -> None:
         macros = ["WIN32"]
         libraries = ["ws2_32", "winmm"]
     else:
+        if sys.platform == "darwin":
+            os.environ.setdefault("MACOSX_DEPLOYMENT_TARGET", "12.0")
         macros = ["HAS_POLL", "HAS_FCNTL", "HAS_MSGHDR_FLAGS", "HAS_SOCKLEN_T"]
         if sys.platform != "darwin":
             macros += ["HAS_GETHOSTBYNAME_R", "HAS_GETHOSTBYADDR_R"]
