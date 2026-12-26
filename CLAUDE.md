@@ -23,6 +23,7 @@ Run from the repository root (Windows paths; use `.venv/bin/python` elsewhere).
 .venv/Scripts/python main.py --net-test client DIR --port 47850  # process as the client
 ```
 
+* **Packaging:** `python tools/package/build.py` (needs `pyinstaller`) writes a ready-to-run download to `dist/`, without `assets/blender`. PyInstaller only builds for the system it runs on: the Mac and Linux programs come from `.github/workflows/package.yml` and get their assets with `build.py --assemble FILE`. `main.py --check` loads every library and exits.
 * Other flags: `--rules`, `--fighters`, `--host`, `--join`, `--name`, `--size 1920x1080`, `-v`.
 * Piece keys: `general advisor elephant horse chariot cannon soldier queen`. Arenas: `imperial_palace riverside scarred_land`.
 * **Sandbox debug keys:** `1/2` damage you / enemy, `3/4` heal, `U` +25 ult, `O` heal pill, `T` skip 30 s, `B` sparring AI on/off, `C` parry test, `G` hit boxes, `F1` help line, `ENTER` rematch.

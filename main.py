@@ -51,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bench", nargs="?", type=float, const=8.0, metavar="SECONDS",
                         help="developer tool: duel frame-time benchmark for every piece")
     parser.add_argument("--profile", metavar="FILE", help="with --bench: write cProfile stats to FILE")
+    parser.add_argument("--check", action="store_true", help="load every library the game needs, then exit")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -62,6 +63,15 @@ def main(argv: list[str] | None = None) -> int:
         pass
 
     from xianqi.core.app import App
+
+    if args.check:           # tools/package/build.py runs this on a finished build
+        import enet  # noqa: F401
+        import numpy  # noqa: F401
+        from PIL import Image  # noqa: F401
+        from xianqi.battle import scene  # noqa: F401
+        from xianqi.net import session  # noqa: F401
+
+        return 0
 
     w, _, h = args.size.lower().partition("x")
     app = App(int(w), int(h))

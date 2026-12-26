@@ -1,0 +1,33 @@
+# Builds the macOS and Linux programs, without assets, on GitHub's machines.
+# Download the results and run: python tools/package/build.py --assemble FILE
+name: package
+on:
+  workflow_dispatch:
+  push:
+    branches: [packaging]
+permissions:
+  contents: read
+jobs:
+  program:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            src
+            tools/package
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python tools/package/build.py --runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program-${{ matrix.os }}
+          path: dist/*-program.tar.gz
+          retention-days: 7

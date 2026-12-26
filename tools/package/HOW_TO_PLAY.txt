@@ -1,0 +1,29 @@
+XIANQI: CHAOS
+=============
+
+Unzip the whole folder first. Keep every file together: the game needs the
+"assets" folder next to the program.
+
+WINDOWS
+  Double-click XianqiChaos.exe.
+  If "Windows protected your PC" appears: More info > Run anyway.
+  If the firewall asks, allow access on private networks.
+
+MAC
+  Use the "apple-silicon" download for M1 and newer, "intel" for older Macs.
+  The game is not signed by Apple, so macOS blocks it at first. Open Terminal,
+  type the line below with a space at the end, drag the XianqiChaos folder into
+  the window, and press Enter:
+      xattr -dr com.apple.quarantine 
+  Then double-click the XianqiChaos program inside the folder.
+  If macOS asks about finding devices on your local network, allow it.
+
+LINUX (64-bit PC)
+  Open a terminal in the folder and run:  ./XianqiChaos
+
+PLAYING TOGETHER
+  This is a two-player game. Both computers must be on the same network and use
+  the same version of the game. Mac, Windows and Linux can play each other.
+  One player picks HOST LOBBY, the other picks JOIN LOBBY. If the lobby does
+  not show up, type the address shown on the host's screen. Some school Wi-Fi
+  blocks this; a phone hotspot usually works.
