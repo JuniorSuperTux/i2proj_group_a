@@ -38,6 +38,7 @@ from ..ui.widgets import (
     glow_line,
     glow_text,
     measure,
+    submenu_frame_layout,
     text,
     ui_scale,
 )
@@ -297,16 +298,29 @@ class MainMenuScene(BackdropScene):
             row.help_badge.hover = 0.0
 
     def _fb_panel_rect(self, w: float, h: float, sc: float) -> rl.Rectangle:
-        pw = min(w - 48.0, 640.0 * sc)
+        # Match SettingsScene's right stage width while remaining a single centered pane.
+        _side, stage, _pad, _gap = submenu_frame_layout(w, h, sc, floating=True)
+        pw = min(w - 48.0, stage.width)
         # Keep the dialog strictly below the top-left XIANQI: CHAOS title + 楚河 · 漢界 anchor
         min_top = 182.0 * sc
         bot_pad = 22.0 * sc
         avail_h = max(320.0, h - min_top - bot_pad)
-        desired_h = 166.0 * sc + len(self.fb_rows) * 76.0 * sc
+        desired_h = 84.0 * sc + len(self.fb_rows) * 104.0 * sc + 76.0 * sc
         ph = min(avail_h, desired_h)
         px = (w - pw) * 0.5
         py = min_top + max(0.0, (avail_h - ph) * 0.42)
         return rl.Rectangle(px, py, pw, ph)
+
+    def _fb_metrics(self, w: float, h: float, sc: float):
+        panel = self._fb_panel_rect(w, h, sc)
+        pad_x = max(20.0, 32.0 * sc)
+        ox = panel.x + pad_x
+        ow = max(140.0, panel.width - pad_x * 2.0)
+        top = panel.y + 84.0 * sc
+        avail_h = max(160.0, panel.height - 160.0 * sc)
+        row_step = min(104.0 * sc, avail_h / max(1, len(self.fb_rows)))
+        sel_y_off = min(28.0 * sc, max(18.0 * sc, row_step - 48.0 * sc))
+        return panel, ox, ow, top, row_step, sel_y_off
 
     def handle_escape(self) -> bool:
         if self.intro:
@@ -547,13 +561,7 @@ class MainMenuScene(BackdropScene):
                 self.dim = 0.34 * self.fb_fade
 
             if self.fb_rows:
-                panel = self._fb_panel_rect(w, h, sc)
-                pad_x = max(20.0, 28.0 * sc)
-                ox = panel.x + pad_x
-                ow = max(140.0, panel.width - pad_x * 2.0)
-                top = panel.y + 84.0 * sc
-                avail_h = max(160.0, panel.height - 156.0 * sc)
-                row_step = min(76.0 * sc, avail_h / max(1, len(self.fb_rows)))
+                panel, ox, ow, top, row_step, sel_y_off = self._fb_metrics(w, h, sc)
                 f = self.app.font
                 for i, row in enumerate(self.fb_rows):
                     ry = top + i * row_step
@@ -561,8 +569,8 @@ class MainMenuScene(BackdropScene):
                     row.selector.value = val_txt
                     row.selector.color = col
                     row.selector.disabled = row.enabled is not None and not row.enabled()
-                    row.selector.layout(f, ox, ry + 19.0 * sc, ow, 16.0 * sc, "left")
-                    row.rect = rl.Rectangle(ox - 6.0, ry - 4.0, ow + 12.0, row_step - 4.0 * sc)
+                    row.selector.layout(f, ox, ry + sel_y_off, ow, 22.0 * sc, "left")
+                    row.rect = rl.Rectangle(ox - 8.0, ry - 6.0, ow + 16.0, min(86.0 * sc, row_step - 6.0 * sc))
                 self.fb_confirm_btn.layout(panel.x + panel.width * 0.5, panel.y + panel.height - 38.0 * sc)
 
                 if self.first_boot and self.fb_fade >= 0.75 and not self.app.scenes.transitioning:
@@ -793,25 +801,24 @@ class MainMenuScene(BackdropScene):
         # First-Boot Graphics Setup dialog (shown instead of menu buttons when config doesn't exist yet)
         if self.fb_fade > 0.005 and self.fb_rows:
             fa = self.fb_fade
-            panel = self._fb_panel_rect(w, h, sc)
-            pad_x = max(20.0, 28.0 * sc)
-            ox = panel.x + pad_x
-            ow = max(140.0, panel.width - pad_x * 2.0)
-            top = panel.y + 84.0 * sc
-            avail_h = max(160.0, panel.height - 156.0 * sc)
-            row_step = min(76.0 * sc, avail_h / max(1, len(self.fb_rows)))
+            panel, ox, ow, top, row_step, sel_y_off = self._fb_metrics(w, h, sc)
 
             df = get_display_font()
-            draw_aero_panel(panel, alpha=0.93 * fa, accent=INLAY_BRASS, tint="wood",
-                            radius_px=12.0 * sc, glow=0.30 * fa, corners=True)
-            gs_sz = fit_size(df, "GRAPHICS SETUP", 24.0 * sc, ow, 1.8)
-            bold_glow_text(df, "GRAPHICS SETUP", ox, panel.y + 15.0 * sc, gs_sz,
-                           C(config.TEXT, fa), C(config.GOLD, fa), spacing=1.8, align="left", strength=0.58 * fa)
+            draw_aero_panel(panel, alpha=0.88 * fa, accent=INLAY_BRASS, tint="wood",
+                            radius_px=12.0 * sc, corners=True)
+            gs_sz = fit_size(df, "GRAPHICS SETUP", 30.0 * sc, ow, 2.0)
+            title_w, _ = bold_glow_text(
+                df, "GRAPHICS SETUP", ox, panel.y + 16.0 * sc, gs_sz,
+                C(config.TEXT, fa), C(config.GOLD, fa), spacing=2.0, align="left", strength=0.45 * fa,
+            )
             hdr_st = getattr(getattr(self.app, "hdr_ctrl", None), "status", None)
             sub_txt = "FIRST BOOT · MAX QUALITY" + (" · HDR DETECTED" if (hdr_st and hdr_st.supported) else "")
-            sub_sz = fit_size(f, sub_txt, 10.0 * sc, ow, 0.9)
-            text(f, sub_txt, ox, panel.y + 46.0 * sc, sub_sz, C(INLAY_BRASS, 0.90 * fa), spacing=0.9)
-            glow_line(ox + ow * 0.5, panel.y + 66.0 * sc, ow, config.RED_ACCENT, config.CYAN_ACCENT, 0.65 * fa)
+            hint_max_w = ow - title_w - 28.0 * sc
+            if hint_max_w > 120.0 * sc:
+                sub_sz = fit_size(f, sub_txt, 13.5 * sc, hint_max_w, 0.9)
+                text(f, sub_txt, ox + ow, panel.y + 28.0 * sc, sub_sz, C(INLAY_BRASS, 0.90 * fa),
+                     spacing=0.9, align="right")
+            glow_line(ox + ow * 0.5, panel.y + 64.0 * sc, ow, config.RED_ACCENT, config.CYAN_ACCENT, 0.55 * fa)
 
             for i, row in enumerate(self.fb_rows):
                 ry = top + i * row_step
@@ -819,13 +826,13 @@ class MainMenuScene(BackdropScene):
                 row.selector.value = val_txt
                 row.selector.color = col
                 row.selector.disabled = row.enabled is not None and not row.enabled()
-                row.selector.layout(f, ox, ry + 19.0 * sc, ow, 16.0 * sc, "left")
+                row.selector.layout(f, ox, ry + sel_y_off, ow, 22.0 * sc, "left")
                 lab_col = C((
                     config.TEXT_DIM[0] + (255 - config.TEXT_DIM[0]) * row.hover * 0.5,
                     config.TEXT_DIM[1] + (240 - config.TEXT_DIM[1]) * row.hover * 0.5,
                     config.TEXT_DIM[2] + (230 - config.TEXT_DIM[2]) * row.hover * 0.5,
                 ), fa)
-                lw_t, lh_t = text(f, row.label, ox, ry, 12.0 * sc, lab_col, spacing=1.3)
+                lw_t, lh_t = text(f, row.label, ox, ry, 16.0 * sc, lab_col, spacing=1.4)
                 row.help_badge.layout(ox + lw_t + 18.0 * sc, ry + lh_t * 0.48, sc)
                 row.help_badge.draw(alpha=fa)
                 row.selector.draw(f, alpha=fa)
