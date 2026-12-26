@@ -150,7 +150,7 @@ SHOWCASE_META: dict[Kind, dict] = {
                 "key": "ult",
                 "badge": "[Q] ULTIMATE SKILL",
                 "title": "Phantom Stride",
-                "metrics": "50 DMG/DASH  |  DASH CD x0.25 + 35% SPD  |  7.5s",
+                "metrics": "50 DMG/DASH  |  DASH CD x0.25 + 35% SPD  |  3.5s",
                 "desc": "Vanishes into smoke on every dash and slashes everything along the dash path.",
             },
         ],

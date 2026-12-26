@@ -154,10 +154,12 @@ class MainMenuScene(BackdropScene):
         self._music_art = get_music_art_cache(app)
         self._bgm_last_key: str | None = None
         self._bgm_content_fade: float = 1.0
+        self._bgm_scroll_t: float = 0.0
         self.t = 0.0
 
     def enter(self) -> None:
         super().enter()
+        self._bgm_scroll_t = 0.0
         self._launching = None
         self._launch_t = 0.0
         self._launch_fired = False
@@ -469,8 +471,12 @@ class MainMenuScene(BackdropScene):
             if self._bgm_last_key is not None and cur_bgm_key is not None:
                 self._bgm_content_fade = 0.0
             self._bgm_last_key = cur_bgm_key
-        elif self._bgm_content_fade < 1.0:
-            self._bgm_content_fade = min(1.0, self._bgm_content_fade + min(dt, 0.05) / 0.32)
+            self._bgm_scroll_t = 0.0
+        else:
+            if self._bgm_content_fade < 1.0:
+                self._bgm_content_fade = min(1.0, self._bgm_content_fade + min(dt, 0.05) / 0.32)
+            if self.ui_fade >= 0.99 and self._bgm_content_fade >= 0.99:
+                self._bgm_scroll_t += min(dt, 0.05)
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
         self._layout_nodes(w, h, sc)
@@ -753,6 +759,7 @@ class MainMenuScene(BackdropScene):
                     lic_r,
                     alpha=bar_a,
                     content_alpha=self._bgm_content_fade,
+                    scroll_t=self._bgm_scroll_t,
                 )
 
                 text(f, f"v{__version__}", 32 * sc, h - 34 * sc, 12 * sc, C(config.TEXT_FAINT, bar_a), spacing=1)

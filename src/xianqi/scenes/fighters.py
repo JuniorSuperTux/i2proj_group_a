@@ -37,6 +37,7 @@ from ..ui.skill_showcase import SHOWCASE_META, CharacterProfileShowcase, Showcas
 from ..ui.widgets import (
     get_display_font,
     INLAY_BRASS,
+    SUBMENU_TAB_FONT_SIZE,
     C,
     TextButton,
     _ui_sfx,
@@ -44,12 +45,16 @@ from ..ui.widgets import (
     bold_glow_text,
     draw_aero_panel,
     draw_piece_disc_badge,
+    draw_submenu_sidebar_frame,
     ellipsize,
     fit_size,
     glow_line,
     glow_text,
+    layout_submenu_back_button,
     measure,
     panel_roundness,
+    submenu_frame_layout,
+    submenu_sidebar_tab_rects,
     text,
     ui_scale,
     wrap_text,
@@ -120,6 +125,66 @@ def _demo_board(kind: Kind, unrestricted: bool):
     if kind is Kind.SOLDIER:
         return _board((2, 3, "P"), (6, 6, "P"), (7, 6, "p")), (6, 6)
     return _board((4, 5, "Q"), (6, 7, "p"), (4, 8, "P")), (4, 5)
+
+
+def compute_fighter_board_slot(
+    right: rl.Rectangle,
+    slot_top: float,
+    slot_h: float,
+    sc: float,
+) -> tuple[rl.Rectangle, rl.Rectangle]:
+    """Compute (vertical_label_rail_rect, mini_board_rect) placed side-by-side inside a Fighters board slot."""
+    pad = 12.0 * sc
+    rail_w = max(28.0, 34.0 * sc)
+    rail_gap = max(8.0, 10.0 * sc)
+    inner_w = max(80.0, right.width - pad * 2.0)
+    max_bw = max(60.0, inner_w - rail_w - rail_gap)
+    bw = min(max_bw, max(60.0, slot_h) / board_height(1.0))
+    bh = board_height(bw)
+    group_w = rail_w + rail_gap + bw
+    gx = right.x + (right.width - group_w) * 0.5
+    by = slot_top + max(0.0, (slot_h - bh) * 0.5)
+    rail_rect = rl.Rectangle(gx, by, rail_w, bh)
+    board_rect = rl.Rectangle(gx + rail_w + rail_gap, by, bw, bh)
+    return rail_rect, board_rect
+
+
+def _draw_vertical_board_rail(
+    font: rl.Font,
+    rail_rect: rl.Rectangle,
+    label: str,
+    col,
+    sc: float,
+) -> None:
+    """Draw a sleek vertical CHAOS / STANDARD plaque alongside a mini-board."""
+    rnd = panel_roundness(rail_rect, 8.0 * sc)
+    rl.draw_rectangle_rounded(rail_rect, rnd, 8, C(col, 0.14))
+    rl.draw_rectangle_rounded_lines_ex(rail_rect, rnd, 8, 1.3, C(col, 0.85))
+    # Subtle glowing accent bar on left edge (matches Rules & Fighters active rail strips)
+    bar_w = max(2.5, 3.0 * sc)
+    bar_h = min(rail_rect.height - 16.0 * sc, max(24.0, rail_rect.height * 0.52))
+    rl.draw_rectangle_rounded(
+        rl.Rectangle(rail_rect.x + 2.5 * sc, rail_rect.y + (rail_rect.height - bar_h) * 0.5, bar_w, bar_h),
+        1.0, 3, C(col, 0.90),
+    )
+
+    chars = list(label)
+    if not chars:
+        return
+    inner_h = max(24.0, rail_rect.height - 20.0 * sc)
+    max_step = inner_h / len(chars)
+    fs = min(max(11.0, 16.5 * sc), max_step * 0.82, rail_rect.width * 0.62)
+    step = min(fs * 1.24, max_step)
+    total_h = (len(chars) - 1) * step + fs
+    y0 = rail_rect.y + (rail_rect.height - total_h) * 0.5
+    cx = rail_rect.x + rail_rect.width * 0.5 + 1.0 * sc
+    for idx, ch in enumerate(chars):
+        cy = y0 + idx * step
+        if ch == " ":
+            rl.draw_circle_v(rl.Vector2(cx, cy + fs * 0.5), max(2.0, 2.4 * sc), C(col, 0.78))
+        else:
+            cm = measure(font, ch, fs, 0.0)
+            text(font, ch, cx, cy + (fs - cm.y) * 0.5, fs, C(col), spacing=0.0, shadow=True, align="center")
 
 
 def _draw_overhead_light_halo(vp: rl.Rectangle, side: Side, t: float) -> None:
@@ -338,24 +403,19 @@ class FightersScene(BackdropScene):
     def _layout_page1(self, ox: float = 0.0):
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
-        pad = max(12.0, 16.0 * sc)
-        gap = max(10.0, 14.0 * sc)
-        frame_h = max(320.0, h - pad * 2.0)
+        side_rect, full_stage, pad, gap = submenu_frame_layout(w, h, sc, ox=ox)
+        frame_h = side_rect.height
 
         # Far-right animated arrow strip -> Page 2
         arrow_w = max(38.0, min(56.0 * sc, w * 0.055))
         arrow_h = min(frame_h * 0.42, max(150.0, 230.0 * sc))
         arrow_rect = rl.Rectangle(w - pad - arrow_w + ox, pad + (frame_h - arrow_h) * 0.5, arrow_w, arrow_h)
 
-        usable_w = max(300.0, (w - pad - arrow_w) - gap - pad)
-        side_w = max(168.0, min(268.0 * sc, usable_w * 0.21))
-        side_rect = rl.Rectangle(pad + ox, pad, side_w, frame_h)
-
-        rem_w = max(220.0, usable_w - side_w - gap)
+        rem_w = max(220.0, full_stage.width - arrow_w - gap)
         # Right column 100% dedicated to Movement Boards
         right_w = max(220.0, min(465.0 * sc, rem_w * 0.41))
         center_w = max(180.0, rem_w - right_w - gap)
-        center_x = side_rect.x + side_w + gap
+        center_x = full_stage.x
         right_rect = rl.Rectangle(center_x + center_w + gap, pad, right_w, frame_h)
 
         # Center column: floating title header -> open seamless 3D character stage -> bottom stats card
@@ -450,15 +510,8 @@ class FightersScene(BackdropScene):
         # Layout & tick Page 1 whenever visible (settled on Page 1 or sliding)
         if self.slide_pos < 0.999:
             _, _, sc1, side, _, vp, _, _, arrow_p1, replay_rect, side_btn_rect = self._layout_page1(ox1)
-            self.back_btn_p1.fixed_width = min(165.0, max(96.0, (side.width - 24.0) / max(0.5, sc1)))
-            self.back_btn_p1.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc1)
-
-            list_top = side.y + 84 * sc1
-            list_bot = side.y + side.height - 76 * sc1
-            step = (list_bot - list_top) / len(ROSTER)
-            rh = min(50.0 * sc1, step - 6.0 * sc1)
-            for i in range(len(ROSTER)):
-                self.roster_rects[i] = rl.Rectangle(side.x + 12 * sc1, list_top + i * step, side.width - 24 * sc1, rh)
+            layout_submenu_back_button(self.back_btn_p1, side, sc1)
+            self.roster_rects = submenu_sidebar_tab_rects(side, len(ROSTER), sc1, distribute=True)
 
             self.profile.ensure_kind(self.current_kind, self.app.assets, ca, side=self.preview_side)
             self.profile.update(dt)
@@ -652,14 +705,8 @@ class FightersScene(BackdropScene):
         dkit = data.KIT[kind]
         ui_icons = getattr(self.app.assets, "ui_icon_tex", None) or {}
 
-        # 1. Left Vertical 8-Fighter Roster Rail
-        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        df = get_display_font()
-        ft_sz = fit_size(df, "FIGHTERS", 29 * sc, side.width - 36 * sc, 2.0)
-        bold_glow_text(df, "FIGHTERS", side.x + 20 * sc, side.y + 18 * sc, ft_sz,
-                       C(config.TEXT), C(config.GOLD), spacing=2.0, align="left", strength=0.65)
-        glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
-                  config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
+        # 1. Left Vertical 8-Fighter Roster Rail (shared widget frame across all 4 submenus)
+        draw_submenu_sidebar_frame(side, "FIGHTERS", sc, glow_accent=config.GOLD)
 
         for i, k in enumerate(ROSTER):
             r = self.roster_rects[i]
@@ -668,20 +715,20 @@ class FightersScene(BackdropScene):
             if active or g > 0.03:
                 draw_aero_panel(
                     r,
-                    alpha=0.95 if active else 0.50 * g,
+                    alpha=0.95 if active else 0.55 * g,
                     accent=config.RED_ACCENT if active else config.GOLD,
                     tint="aqua" if active else "wood",
                     radius_px=8.0 * sc,
-                    glow=0.75 if active else 0.30 * g,
+                    glow=0.75 if active else 0.35 * g,
                 )
             if active:
                 rl.draw_rectangle_rounded(
-                    rl.Rectangle(r.x + 3 * sc, r.y + 7 * sc, 3.5 * sc, r.height - 14 * sc),
+                    rl.Rectangle(r.x + 3 * sc, r.y + 8 * sc, 3.5 * sc, r.height - 16 * sc),
                     1.0, 3, C(config.GOLD),
                 )
             rg, _ = GLYPHS[k]
             ico = ui_icons.get(k)
-            dr = min(r.height * 0.38, 17.5 * sc)
+            dr = min(r.height * 0.36, 19.5 * sc)
             cy_r = r.y + r.height * 0.5
             x_ch = r.x + 12 * sc + dr
             x_ic = x_ch + dr * 2.22
@@ -691,7 +738,7 @@ class FightersScene(BackdropScene):
             nm = NAMES[k].upper()
             tx_nm = x_ic + dr + 11 * sc
             nm_max = max(44.0, (r.x + r.width - 8 * sc) - tx_nm)
-            nsz = fit_size(hf, nm, 14.5 * sc, nm_max, 0.9)
+            nsz = fit_size(hf, nm, SUBMENU_TAB_FONT_SIZE * sc, nm_max, 0.9)
             if measure(hf, nm, nsz, 0.9).x > nm_max:
                 nm = ellipsize(hf, nm, nsz, nm_max, 0.9)
             nm_m = measure(hf, nm, nsz, 0.9)
@@ -792,47 +839,27 @@ class FightersScene(BackdropScene):
             row_i = bi // 2
             cx0 = stats_rect.x + s_pad + col_i * (cell_w + cell_gap)
             cy0 = stats_rect.y + 14.0 * sc + row_i * row_h
-            lsz = fit_size(hf, lbl, 11.5 * sc, cell_w * 0.48, 0.8)
-            vsz = fit_size(hf, val, 12.0 * sc, cell_w * 0.44, 0.8)
+            lsz = fit_size(hf, lbl, 13.0 * sc, cell_w * 0.50, 0.8)
+            vsz = fit_size(hf, val, 14.0 * sc, cell_w * 0.44, 0.8)
             text(hf, lbl, cx0, cy0, lsz, C(config.TEXT_DIM), spacing=0.8, shadow=False)
             text(hf, val, cx0 + cell_w, cy0, vsz, C(col), spacing=0.8, shadow=False, align="right")
-            by = cy0 + 19.0 * sc
+            by = cy0 + 21.0 * sc
             rl.draw_rectangle_rounded(rl.Rectangle(cx0, by, cell_w, 8.5 * sc), 1.0, 4, C((12, 16, 22), 0.9))
             rl.draw_rectangle_rounded(
                 rl.Rectangle(cx0, by, cell_w * max(0.08, min(1.0, frac)), 8.5 * sc),
                 1.0, 4, C(col, 0.94),
             )
 
-        # 4. Right Full-Height Panel Dedicated 100% to Board Movements
+        # 4. Right Full-Height Panel Dedicated 100% to Board Movements (vertical CHAOS / STANDARD side rails)
         draw_aero_panel(right, alpha=0.90, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
-        pad = 16.0 * sc
-        rb_w = right.width - pad * 2.0
-        sy = right.y + 16.0 * sc
-        legend_h = 32.0 * sc
-        avail_total_h = max(160.0, (right.y + right.height - legend_h - 10.0 * sc) - sy)
+        pad = 12.0 * sc
+        sy = right.y + 12.0 * sc
+        legend_h = 28.0 * sc
+        avail_total_h = max(160.0, (right.y + right.height - legend_h - 8.0 * sc) - sy)
 
-        def _draw_board_slot(slot_top: float, slot_h: float, label: str, tag: str, col, unrestricted: bool) -> None:
-            hdr_h = 26.0 * sc
-            pill_fs = max(10.0, 12.0 * sc)
-            pm = measure(hf, label, pill_fs, 0.8)
-            pw = pm.x + 18.0 * sc
-            pr = rl.Rectangle(right.x + pad, slot_top, pw, hdr_h)
-            rl.draw_rectangle_rounded(pr, 0.35, 6, C(col, 0.22))
-            rl.draw_rectangle_rounded_lines_ex(pr, 0.35, 6, 1.0, C(col, 0.88))
-            text(hf, label, pr.x + pr.width * 0.5, pr.y + (pr.height - pm.y) * 0.5,
-                 pill_fs, C(col), spacing=0.8, shadow=False, align="center")
-            if tag:
-                rem_w = max(40.0, rb_w - pw - 10.0 * sc)
-                tsz = fit_size(hf, tag, 10.5 * sc, rem_w, 0.8)
-                tm = measure(hf, tag, tsz, 0.8)
-                text(hf, tag, right.x + right.width - pad, slot_top + (hdr_h - tm.y) * 0.5,
-                     tsz, C(config.TEXT_DIM), spacing=0.8, shadow=False, align="right")
-
-            b_avail_h = max(90.0, slot_h - hdr_h - 8.0 * sc)
-            bw = min(rb_w, b_avail_h / board_height(1.0))
-            bh = board_height(bw)
-            by_b = slot_top + hdr_h + 6.0 * sc + max(0.0, (b_avail_h - bh) * 0.45)
-            brect = rl.Rectangle(right.x + (right.width - bw) * 0.5, by_b, bw, bh)
+        def _draw_board_slot(slot_top: float, slot_h: float, label: str, col, unrestricted: bool) -> None:
+            rail_rect, brect = compute_fighter_board_slot(right, slot_top, slot_h, sc)
+            _draw_vertical_board_rail(hf, rail_rect, label, col, sc)
             b, focus = _demo_board(kind, unrestricted)
             targets = game_rules.piece_targets(b, *focus, unrestricted=unrestricted)
             moves = [t for t in targets if b.get(*t) is None]
@@ -840,21 +867,35 @@ class FightersScene(BackdropScene):
             draw_mini_board(self.app.font, brect, b, moves, caps, focus=focus)
 
         if kind is Kind.QUEEN:
-            _draw_board_slot(sy, avail_total_h, "CHAOS ONLY", "PROMOTION", config.CYAN_ACCENT, True)
+            _draw_board_slot(sy, avail_total_h, "CHAOS ONLY", config.CYAN_ACCENT, True)
+            extra_note = "PROMOTION PIECE"
         else:
-            slot_gap = 14.0 * sc
+            slot_gap = 12.0 * sc
             slot_h = max(120.0, (avail_total_h - slot_gap) * 0.5)
-            chaos_tag = "PROMOTES AT TOP" if kind is Kind.SOLDIER else ""
-            _draw_board_slot(sy, slot_h, "CHAOS", chaos_tag, config.CYAN_ACCENT, True)
-            _draw_board_slot(sy + slot_h + slot_gap, slot_h, "STANDARD", "", config.GOLD, False)
+            _draw_board_slot(sy, slot_h, "CHAOS", config.CYAN_ACCENT, True)
+            div_y = sy + slot_h + slot_gap * 0.5
+            glow_line(right.x + right.width * 0.5, div_y, right.width - pad * 2.0,
+                      config.CYAN_ACCENT, config.GOLD, 0.35)
+            _draw_board_slot(sy + slot_h + slot_gap, slot_h, "STANDARD", config.GOLD, False)
+            extra_note = "CHAOS: PROMOTES AT TOP" if kind is Kind.SOLDIER else ""
 
-        ly = right.y + right.height - 28.0 * sc
-        lx0 = right.x + pad + 12.0 * sc
-        rl.draw_circle_v(rl.Vector2(lx0, ly + 6 * sc), 4.5 * sc, C(config.GOLD))
-        text(bf, "MOVE", lx0 + 12 * sc, ly, 12 * sc, C(config.TEXT_DIM), spacing=1.0, shadow=False)
-        lx1 = right.x + right.width * 0.52
-        rl.draw_ring(rl.Vector2(lx1, ly + 6 * sc), 3.8 * sc, 5.6 * sc, 0, 360, 20, C(config.RED_ACCENT))
-        text(bf, "CAPTURE", lx1 + 12 * sc, ly, 12 * sc, C(config.TEXT_DIM), spacing=1.0, shadow=False)
+        leg_fs = 12.5 * sc
+        ly = right.y + right.height - 24.0 * sc
+        lx0 = right.x + pad + 10.0 * sc
+        rl.draw_circle_v(rl.Vector2(lx0, ly + leg_fs * 0.5), 4.5 * sc, C(config.GOLD))
+        text(bf, "MOVE", lx0 + 11 * sc, ly, leg_fs, C(config.TEXT_DIM), spacing=0.9, shadow=False)
+        move_w = measure(bf, "MOVE", leg_fs, 0.9).x
+        lx1 = lx0 + 11 * sc + move_w + 22 * sc
+        rl.draw_ring(rl.Vector2(lx1, ly + leg_fs * 0.5), 3.8 * sc, 5.6 * sc, 0, 360, 20, C(config.RED_ACCENT))
+        text(bf, "CAPTURE", lx1 + 11 * sc, ly, leg_fs, C(config.TEXT_DIM), spacing=0.9, shadow=False)
+        if extra_note:
+            cap_w = measure(bf, "CAPTURE", leg_fs, 0.9).x
+            note_max = max(40.0, (right.x + right.width - pad) - (lx1 + 11 * sc + cap_w + 12 * sc))
+            if note_max >= 64.0:
+                nsz = fit_size(hf, extra_note, 11.0 * sc, note_max, 0.7)
+                nm = measure(hf, extra_note, nsz, 0.7)
+                text(hf, extra_note, right.x + right.width - pad, ly + (leg_fs - nm.y) * 0.5,
+                     nsz, C(config.CYAN_ACCENT, 0.92), spacing=0.7, shadow=False, align="right")
 
         # 5. Far-Right Animated Edge Arrow -> Page 2 (Combat Skills)
         _draw_edge_arrow(arrow_rect, +1, self.arrow_hover if self.page == 0 else 0.0,

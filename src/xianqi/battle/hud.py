@@ -28,6 +28,7 @@ from ..core.tween import damp, ease_out_cubic
 from ..game.pieces import Side
 from ..render.assets import INLAY_GOLD
 from ..render.gl import ShaderProgram, draw_fullscreen_quad
+from ..ui.music_hud import draw_marquee_text
 from ..ui.widgets import (
     get_display_font,
     AERO_SHEEN,
@@ -485,9 +486,7 @@ class BattleHUD:
         max_text_w = min(225.0 * sc, w * 0.21)
         if measure(ui_f, eyebrow, eyebrow_sz, 1.5).x > max_text_w:
             eyebrow = ellipsize(ui_f, eyebrow, eyebrow_sz, max_text_w, 1.5)
-        t_sz = fit_size(ui_f, title, t_sz, max_text_w, 1.0, min_size=13.0 * sc)
-        if measure(ui_f, title, t_sz, 1.0).x > max_text_w:
-            title = ellipsize(ui_f, title, t_sz, max_text_w, 1.0)
+        title_full_w = measure(ui_f, title, t_sz, 1.0).x
         a_sz = fit_size(body_f, artist, a_sz, max_text_w, 0.4, min_size=13.5 * sc)
         if measure(body_f, artist, a_sz, 0.4).x > max_text_w:
             artist = ellipsize(body_f, artist, a_sz, max_text_w, 0.4)
@@ -496,7 +495,7 @@ class BattleHUD:
             max_text_w,
             max(
                 measure(ui_f, eyebrow, eyebrow_sz, 1.5).x,
-                measure(ui_f, title, t_sz, 1.0).x,
+                title_full_w,
                 measure(body_f, artist, a_sz, 0.4).x,
             ),
         )
@@ -555,7 +554,21 @@ class BattleHUD:
         eyebrow_col = config.GOLD if is_boss else INLAY_BRASS
         text(ui_f, eyebrow, tx, art_y + 1.5 * sc, eyebrow_sz, C(eyebrow_col, 0.94 * alpha), spacing=1.5, shadow=False)
         title_y = art_y + eyebrow_sz + 7.0 * sc
-        text(ui_f, title, tx, title_y, t_sz, C(config.TEXT, alpha), spacing=1.0)
+        scroll_t = max(0.0, float(ov.get("fight_t", 0.0)) - (self.NOW_PLAYING_START + self.NOW_PLAYING_IN))
+        draw_marquee_text(
+            ui_f,
+            title,
+            tx,
+            title_y,
+            tw,
+            t_sz,
+            C(config.TEXT, alpha),
+            scroll_t,
+            spacing=1.0,
+            shadow=True,
+            align_when_fit="left",
+            sc=sc,
+        )
         hl_y = title_y + t_sz + 6.0 * sc
         hl_w = max(28, int(tw + 14.0 * sc))
         _C.DrawRectangleGradientH(

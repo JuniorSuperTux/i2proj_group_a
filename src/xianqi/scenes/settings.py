@@ -34,11 +34,16 @@ from ..ui.widgets import (
     bold_glow_text,
     draw_aero_panel,
     draw_aero_scrollbar,
+    draw_submenu_sidebar_frame,
+    draw_submenu_tab,
     draw_tooltip_for,
     fit_size,
     glow_line,
     glow_text,
+    layout_submenu_back_button,
     measure,
+    submenu_frame_layout,
+    submenu_sidebar_tab_rects,
     text,
     ui_scale,
     wrap_text,
@@ -492,9 +497,9 @@ class SettingsScene(BackdropScene):
 
     # -- layout -------------------------------------------------------------
     def _input_content_height(self, sc: float) -> float:
-        mouse_block = 98.0 * sc
-        hdr_h = 46.0 * sc
-        kb_step = 62.0 * sc
+        mouse_block = 106.0 * sc
+        hdr_h = 50.0 * sc
+        kb_step = 66.0 * sc
         sec_gap = 18.0 * sc
         sections = self._keybind_sections()
         total = mouse_block
@@ -507,23 +512,14 @@ class SettingsScene(BackdropScene):
     def _metrics(self):
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
-        # Full width on narrow/half-screen windows, cleanly capped on wide monitors
-        pad = max(14.0, 20.0 * sc)
-        frame_w = min(w - pad * 2.0, max(1220.0, 1220.0 * sc))
-        frame_h = min(h - pad * 2.0, max(760.0, 760.0 * sc))
-        fx = (w - frame_w) * 0.5
-        fy = (h - frame_h) * 0.5
-        side_w = max(168.0, min(265.0 * sc, frame_w * 0.25))
-        side_rect = rl.Rectangle(fx, fy, side_w, frame_h)
-        gap = max(12.0, 16.0 * sc)
-        stage_x = side_rect.x + side_rect.width + gap
-        stage_rect = rl.Rectangle(stage_x, fy, max(180.0, frame_w - side_w - gap), frame_h)
+        # Centered floating window geometry matching LicensesScene, with shared sidebar widget metrics
+        side_rect, stage_rect, _pad, _gap = submenu_frame_layout(w, h, sc, floating=True)
 
-        ox = stage_rect.x + max(18.0, 32.0 * sc)
-        ow = max(120.0, stage_rect.width - max(44.0, 72.0 * sc))
+        ox = stage_rect.x + max(20.0, 32.0 * sc)
+        ow = max(140.0, stage_rect.width - max(48.0, 76.0 * sc))
         top = stage_rect.y + 84.0 * sc
-        row_step = 94.0 * sc
-        view_h = max(160.0 * sc, stage_rect.height - 112.0 * sc)
+        row_step = 104.0 * sc
+        view_h = max(160.0 * sc, stage_rect.height - 108.0 * sc)
         if self.tab == self.INPUT_TAB:
             content_h = self._input_content_height(sc)
         else:
@@ -532,12 +528,12 @@ class SettingsScene(BackdropScene):
         return w, h, sc, side_rect, stage_rect, ox, ow, top, row_step, view_h, content_h, max_scroll
 
     def _scrollbar_rects(self, ox, ow, top, view_h, content_h, max_scroll, sc):
-        track_w = max(8.0, 10.0 * sc)
+        track_w = max(10.0, 12.0 * sc)
         track_x = ox + ow + 18 * sc
         track = rl.Rectangle(track_x, top, track_w, view_h)
         if max_scroll <= 1.0:
             return track, None
-        thumb_h = max(40.0 * sc, view_h * (view_h / max(content_h, 1.0)))
+        thumb_h = max(44.0 * sc, view_h * (view_h / max(content_h, 1.0)))
         u = max(0.0, min(1.0, self.scroll[self.tab] / max_scroll))
         thumb_y = top + (view_h - thumb_h) * u
         thumb = rl.Rectangle(track_x - 1.0, thumb_y, track_w + 2.0, thumb_h)
@@ -549,30 +545,30 @@ class SettingsScene(BackdropScene):
         y = top - sy
 
         # 1. Mouse Speed Slider + Reset button
-        rst_w = max(82.0, min(104.0 * sc, ow * 0.20))
-        sl_gap = 10.0 * sc
+        rst_w = max(88.0, min(116.0 * sc, ow * 0.20))
+        sl_gap = 12.0 * sc
         sl_w = max(120.0, ow - rst_w - sl_gap)
         self._mouse_slider.value = f"{binds.mouse_speed}"
         self._mouse_slider.color = config.CYAN_ACCENT
         self._mouse_slider.disabled = False
-        self._mouse_slider.layout(f, ox, y + 24.0 * sc, sl_w, 20.0 * sc, "left")
+        self._mouse_slider.layout(f, ox, y + 28.0 * sc, sl_w, 22.0 * sc, "left")
         self._mouse_reset_rect = rl.Rectangle(ox + sl_w + sl_gap, self._mouse_slider.y, rst_w, self._mouse_slider.h)
-        self._mouse_row_rect = rl.Rectangle(ox - 8.0, y - 6.0, ow + 16.0, 78.0 * sc)
+        self._mouse_row_rect = rl.Rectangle(ox - 8.0, y - 6.0, ow + 16.0, 86.0 * sc)
         if f is not None:
-            ms_m = measure(f, "MOUSE SPEED", 13.0 * sc, 1.5)
+            ms_m = measure(f, "MOUSE SPEED", 16.0 * sc, 1.4)
             self._mouse_help.layout(ox + ms_m.x + 18.0 * sc, y + ms_m.y * 0.48, sc)
         mouse_y = y
-        y += 98.0 * sc
+        y += 106.0 * sc
 
         # 2. Board, Combat, and Function Keybind Categories
-        hdr_h = 46.0 * sc
-        kb_h = 54.0 * sc
-        kb_step = 62.0 * sc
-        bind_w = max(116.0, min(158.0 * sc, ow * 0.28))
-        bind_h = 38.0 * sc
-        act_w = max(58.0, min(72.0 * sc, ow * 0.13))
-        act_h = 30.0 * sc
-        act_gap = 7.0 * sc
+        hdr_h = 50.0 * sc
+        kb_h = 58.0 * sc
+        kb_step = 66.0 * sc
+        bind_w = max(132.0, min(184.0 * sc, ow * 0.28))
+        bind_h = 42.0 * sc
+        act_w = max(66.0, min(84.0 * sc, ow * 0.13))
+        act_h = 34.0 * sc
+        act_gap = 8.0 * sc
 
         headers = []
         for title, accent, krows in self._keybind_sections():
@@ -590,8 +586,8 @@ class SettingsScene(BackdropScene):
                 kr.unset_rect = rl.Rectangle(ux, ay, act_w, act_h)
                 if f is not None:
                     max_lbl_w = max(80.0, kr.unset_rect.x - ox - 36.0 * sc)
-                    lsz = fit_size(f, kr.spec.label, 12.5 * sc, max_lbl_w, 1.1)
-                    lm = measure(f, kr.spec.label, lsz, 1.1)
+                    lsz = fit_size(f, kr.spec.label, 15.5 * sc, max_lbl_w, 1.0)
+                    lm = measure(f, kr.spec.label, lsz, 1.0)
                     ly = y + (kb_h - lm.y) * 0.5
                     kr.help_badge.layout(ox + 4.0 * sc + lm.x + 18.0 * sc, ly + lm.y * 0.48, sc)
                 y += kb_step
@@ -614,10 +610,9 @@ class SettingsScene(BackdropScene):
                 row.selector.value = text_val
                 row.selector.color = col
                 row.selector.disabled = row.enabled is not None and not row.enabled()
-                row.selector.layout(f, ox, y + 24 * sc, ow, 20 * sc, "left")
-                row.rect = rl.Rectangle(ox - 8, y - 6, ow + 16, 76 * sc)
-        self.back_btn.fixed_width = min(165.0, max(100.0, (side.width - 24.0) / max(0.5, sc)))
-        self.back_btn.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc)
+                row.selector.layout(f, ox, y + 28 * sc, ow, 22 * sc, "left")
+                row.rect = rl.Rectangle(ox - 8, y - 6, ow + 16, 86 * sc)
+        layout_submenu_back_button(self.back_btn, side, sc)
 
     def _conflict_card_rect(self, w: float, h: float, sc: float) -> rl.Rectangle:
         cw = min(w - 40.0, 560.0 * sc)
@@ -643,12 +638,7 @@ class SettingsScene(BackdropScene):
         self.scroll[self.tab] = damp(self.scroll[self.tab], self.scroll_goal[self.tab], 16.0, dt)
         self._layout_rows()
 
-        tab_y0 = side.y + 94 * sc
-        tab_h = 46 * sc
-        tab_gap = 10 * sc
-        for i in range(len(self.TABS)):
-            self.tab_rects[i] = rl.Rectangle(side.x + 14 * sc, tab_y0 + i * (tab_h + tab_gap),
-                                             side.width - 28 * sc, tab_h)
+        self.tab_rects = submenu_sidebar_tab_rects(side, len(self.TABS), sc)
         if not self._embedded and self.app.scenes.transitioning:
             return
         mouse, clicked = self.mouse()
@@ -822,7 +812,7 @@ class SettingsScene(BackdropScene):
                 config.TEXT_DIM[1] + (240 - config.TEXT_DIM[1]) * self._mouse_row_hover * 0.5,
                 config.TEXT_DIM[2] + (230 - config.TEXT_DIM[2]) * self._mouse_row_hover * 0.5,
             ))
-            lw_t, lh_t = text(f, "MOUSE SPEED", ox, mouse_y, 13 * sc, lab_col, spacing=1.5)
+            lw_t, lh_t = text(f, "MOUSE SPEED", ox, mouse_y, 16.0 * sc, lab_col, spacing=1.4)
             self._mouse_help.layout(ox + lw_t + 18 * sc, mouse_y + lh_t * 0.48, sc)
             self._mouse_help.draw()
             self._mouse_slider.draw(f)
@@ -839,7 +829,7 @@ class SettingsScene(BackdropScene):
                 radius_px=8.0 * sc,
                 glow=0.65 * rh + (0.20 if modified else 0.0),
             )
-            rsz = fit_size(f, "RESET", 12.5 * sc, rr.width - 12.0 * sc, 1.0)
+            rsz = fit_size(f, "RESET", 14.5 * sc, rr.width - 12.0 * sc, 1.0)
             rm = measure(f, "RESET", rsz, 1.0)
             rcol = C(config.GOLD if (rh > 0.15 or modified) else config.TEXT_DIM)
             text(f, "RESET", rr.x + rr.width * 0.5, rr.y + (rr.height - rm.y) * 0.5,
@@ -849,13 +839,13 @@ class SettingsScene(BackdropScene):
         headers = cache.get("headers", ())
         sections = self._keybind_sections()
         for (title, accent, hy), (_st, _sa, krows) in zip(headers, sections):
-            if hy + 46.0 * sc >= top - 16.0 and hy <= top + view_h + 16.0:
+            if hy + 50.0 * sc >= top - 16.0 and hy <= top + view_h + 16.0:
                 rl.draw_rectangle_rounded(
-                    rl.Rectangle(ox, hy + 8.0 * sc, 4.0 * sc, 20.0 * sc),
+                    rl.Rectangle(ox, hy + 8.0 * sc, 4.0 * sc, 24.0 * sc),
                     1.0, 3, C(accent),
                 )
-                text(f, title, ox + 14.0 * sc, hy + 10.0 * sc, 15.0 * sc, C(accent), spacing=1.6)
-                glow_line(ox + ow * 0.5, hy + 36.0 * sc, ow, accent, INLAY_BRASS, 0.55)
+                text(f, title, ox + 14.0 * sc, hy + 10.0 * sc, 18.5 * sc, C(accent), spacing=1.5)
+                glow_line(ox + ow * 0.5, hy + 40.0 * sc, ow, accent, INLAY_BRASS, 0.55)
 
             for kr in krows:
                 if kr.rect is None:
@@ -888,10 +878,10 @@ class SettingsScene(BackdropScene):
                     config.TEXT_DIM[2] + (235 - config.TEXT_DIM[2]) * row_g * 0.75,
                 ))
                 max_lbl_w = max(80.0, kr.unset_rect.x - ox - 36.0 * sc)
-                lsz = fit_size(f, kr.spec.label, 12.5 * sc, max_lbl_w, 1.1)
-                lm = measure(f, kr.spec.label, lsz, 1.1)
+                lsz = fit_size(f, kr.spec.label, 15.5 * sc, max_lbl_w, 1.0)
+                lm = measure(f, kr.spec.label, lsz, 1.0)
                 ly = ry + (kr.rect.height - lm.y) * 0.5
-                lw_t, lh_t = text(f, kr.spec.label, ox + 4.0 * sc, ly, lsz, lab_col, spacing=1.1)
+                lw_t, lh_t = text(f, kr.spec.label, ox + 4.0 * sc, ly, lsz, lab_col, spacing=1.0)
                 kr.help_badge.layout(ox + 4.0 * sc + lw_t + 18.0 * sc, ly + lh_t * 0.48, sc)
                 kr.help_badge.draw()
 
@@ -909,7 +899,7 @@ class SettingsScene(BackdropScene):
                             radius_px=7.0 * sc,
                             glow=0.70 * ug,
                         )
-                        usz = fit_size(f, "UNSET", 10.0 * sc, ur.width - 8.0 * sc, 0.8)
+                        usz = fit_size(f, "UNSET", 12.5 * sc, ur.width - 8.0 * sc, 0.8)
                         um = measure(f, "UNSET", usz, 0.8)
                         text(f, "UNSET", ur.x + ur.width * 0.5, ur.y + (ur.height - um.y) * 0.5,
                              usz, C(config.RED_ACCENT if ug > 0.15 else config.TEXT, ha),
@@ -925,7 +915,7 @@ class SettingsScene(BackdropScene):
                         radius_px=7.0 * sc,
                         glow=0.70 * rg + (0.18 if not is_def else 0.0),
                     )
-                    rsz = fit_size(f, "RESET", 10.0 * sc, rr.width - 8.0 * sc, 0.8)
+                    rsz = fit_size(f, "RESET", 12.5 * sc, rr.width - 8.0 * sc, 0.8)
                     rm = measure(f, "RESET", rsz, 0.8)
                     text(f, "RESET", rr.x + rr.width * 0.5, rr.y + (rr.height - rm.y) * 0.5,
                          rsz, C(config.GOLD if (rg > 0.15 or not is_def) else config.TEXT_DIM, ha),
@@ -960,7 +950,7 @@ class SettingsScene(BackdropScene):
                     radius_px=8.0 * sc,
                     glow=b_glow,
                 )
-                bsz = fit_size(f, b_lbl, 13.0 * sc, br.width - 16.0 * sc, 1.0)
+                bsz = fit_size(f, b_lbl, 15.0 * sc, br.width - 16.0 * sc, 1.0)
                 bm = measure(f, b_lbl, bsz, 1.0)
                 text(f, b_lbl, br.x + br.width * 0.5, br.y + (br.height - bm.y) * 0.5,
                      bsz, C(b_col), spacing=1.0, shadow=False, align="center")
@@ -994,15 +984,15 @@ class SettingsScene(BackdropScene):
             f"'{m['key_label']}' WAS ALREADY BOUND TO {m['old_names']}. "
             f"{m['old_names']} HAS BEEN UNSET AND '{m['key_label']}' IS NOW ASSIGNED TO {m['new_name']}."
         )
-        mfs = 12.5 * sc
+        mfs = 15.0 * sc
         lines = wrap_text(f, msg, mfs, inner_w, 1.0)
         if len(lines) > 4:
-            mfs = 11.0 * sc
+            mfs = 13.0 * sc
             lines = wrap_text(f, msg, mfs, inner_w, 0.9)
         my = line_y + 20.0 * sc
         for ln in lines[:4]:
             text(f, ln, w * 0.5, my, mfs, C(config.TEXT), spacing=1.0, align="center")
-            my += mfs * 1.65
+            my += mfs * 1.50
 
         self._conflict_ok_btn.layout(w * 0.5, card.y + card.height - 44.0 * sc)
         self._conflict_ok_btn.draw(f)
@@ -1011,49 +1001,24 @@ class SettingsScene(BackdropScene):
         f = self.app.font
         w, h, sc, side, stage, ox, ow, top, row_step, view_h, content_h, max_scroll = self._metrics()
 
-        # Left sidebar rail (shared silhouette with Rules, Fighters & Licenses)
+        # Left sidebar rail (shared widget across Licenses, Settings, Rules & Fighters)
         df = get_display_font()
-        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        st_sz = fit_size(df, "SETTINGS", 29 * sc, side.width - 36 * sc, 2.0)
-        bold_glow_text(df, "SETTINGS", side.x + 20 * sc, side.y + 18 * sc, st_sz,
-                       C(config.TEXT), C(config.RED_ACCENT), spacing=2.0, align="left", strength=0.65)
-        glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
-                  config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
+        draw_submenu_sidebar_frame(side, "SETTINGS", sc, glow_accent=config.RED_ACCENT)
 
         for i, name in enumerate(self.TABS):
-            r = self.tab_rects[i]
-            active = i == self.tab
-            g = 1.0 if active else self.tab_hover[i]
-            if active or g > 0.03:
-                draw_aero_panel(
-                    r,
-                    alpha=0.95 if active else 0.55 * g,
-                    accent=config.GOLD if active else config.CYAN_ACCENT,
-                    tint="aqua" if active else "wood",
-                    radius_px=8.0 * sc,
-                    glow=0.75 if active else 0.35 * g,
-                )
-            if active:
-                rl.draw_rectangle_rounded(
-                    rl.Rectangle(r.x + 3 * sc, r.y + 8 * sc, 3.5 * sc, r.height - 16 * sc),
-                    1.0, 3, C(config.GOLD),
-                )
-            lsz = fit_size(f, name, 15 * sc, r.width - 26 * sc, 1.0)
-            lm = measure(f, name, lsz, 1.0)
-            col = C(config.GOLD) if active else C(config.TEXT if g > 0.2 else config.TEXT_DIM)
-            text(f, name, r.x + 15 * sc, r.y + (r.height - lm.y) * 0.5, lsz, col, spacing=1.0)
+            draw_submenu_tab(f, self.tab_rects[i], name, i == self.tab, self.tab_hover[i], sc)
 
         self.back_btn.draw(f)
 
         # Right options panel
-        draw_aero_panel(stage, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc)
-        bold_glow_text(df, self.TABS[self.tab], ox, stage.y + 18 * sc, 26 * sc,
+        draw_aero_panel(stage, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
+        bold_glow_text(df, self.TABS[self.tab], ox, stage.y + 16 * sc, 30 * sc,
                        C(config.TEXT), C(config.GOLD), spacing=2.0, align="left", strength=0.45)
         if self.tab == self.INPUT_TAB and self._listening_action is not None:
-            hint_txt = "PRESS ANY KEY OR MOUSE BUTTON  ·  ESC TO CANCEL"
-            hsz = fit_size(f, hint_txt, 11.0 * sc, max(120.0, ow - 140.0 * sc), 0.9)
-            text(f, hint_txt, ox + ow, stage.y + 29 * sc, hsz, C(config.GOLD), spacing=0.9, align="right")
-        glow_line(ox + ow * 0.5, stage.y + 60 * sc, ow, config.RED_ACCENT, config.CYAN_ACCENT, 0.55)
+            hint_txt = "PRESS ANY KEY OR MOUSE BUTTON  |  ESC TO CANCEL"
+            hsz = fit_size(f, hint_txt, 13.5 * sc, max(120.0, ow - 160.0 * sc), 0.9)
+            text(f, hint_txt, ox + ow, stage.y + 28 * sc, hsz, C(config.GOLD), spacing=0.9, align="right")
+        glow_line(ox + ow * 0.5, stage.y + 64 * sc, ow, config.RED_ACCENT, config.CYAN_ACCENT, 0.55)
 
         self._layout_rows()
         sy = self.scroll[self.tab]
@@ -1072,7 +1037,7 @@ class SettingsScene(BackdropScene):
                 lab_col = C((config.TEXT_DIM[0] + (255 - config.TEXT_DIM[0]) * row.hover * 0.5,
                              config.TEXT_DIM[1] + (240 - config.TEXT_DIM[1]) * row.hover * 0.5,
                              config.TEXT_DIM[2] + (230 - config.TEXT_DIM[2]) * row.hover * 0.5))
-                lw_t, lh_t = text(f, row.label, ox, y, 13 * sc, lab_col, spacing=1.5)
+                lw_t, lh_t = text(f, row.label, ox, y, 16.0 * sc, lab_col, spacing=1.4)
                 row.help_badge.layout(ox + lw_t + 18 * sc, y + lh_t * 0.48, sc)
                 row.help_badge.draw()
                 row.selector.draw(f)

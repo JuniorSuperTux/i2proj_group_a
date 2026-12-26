@@ -1535,3 +1535,147 @@ class Selector:
         if any_hot > 0.02:
             glow_line(x + w * 0.5, y + h - 1.0, w * (0.3 + 0.62 * any_hot), self.color, INLAY_BRASS,
                       0.85 * any_hot * alpha)
+
+
+# ---------------------------------------------------------------------------
+# Unified Submenu Widget (shared by LICENSES / SETTINGS / RULES / FIGHTERS)
+# ---------------------------------------------------------------------------
+SUBMENU_TAB_FONT_SIZE = 17.5
+SUBMENU_TAB_HEIGHT = 58.0
+SUBMENU_TAB_GAP = 10.0
+
+
+def submenu_frame_layout(
+    w: float,
+    h: float,
+    sc: float,
+    *,
+    ox: float = 0.0,
+    floating: bool = False,
+) -> tuple[rl.Rectangle, rl.Rectangle, float, float]:
+    """Return `(side_rect, stage_rect, pad, gap)` shared across all rail submenus.
+
+    `floating=False` (RULES, FIGHTERS) expands to the screen edges;
+    `floating=True` (SETTINGS, LICENSES) uses the centered floating window geometry
+    while preserving the identical left-sidebar width, header, and tab metrics.
+    """
+    if floating:
+        pad = max(14.0, 20.0 * sc)
+        gap = max(12.0, 16.0 * sc)
+        frame_w = min(w - pad * 2.0, max(1220.0, 1220.0 * sc))
+        frame_h = min(h - pad * 2.0, max(760.0, 760.0 * sc))
+        fx = (w - frame_w) * 0.5 + ox
+        fy = (h - frame_h) * 0.5
+        side_w = max(196.0, min(264.0 * sc, frame_w * 0.25))
+    else:
+        pad = max(12.0, 16.0 * sc)
+        gap = max(10.0, 12.0 * sc)
+        frame_w = max(320.0, w - pad * 2.0)
+        frame_h = max(320.0, h - pad * 2.0)
+        fx = pad + ox
+        fy = pad
+        side_w = max(196.0, min(264.0 * sc, frame_w * 0.20))
+    side_rect = rl.Rectangle(fx, fy, side_w, frame_h)
+    stage_x = side_rect.x + side_w + gap
+    stage_rect = rl.Rectangle(stage_x, fy, max(160.0, frame_w - side_w - gap), frame_h)
+    return side_rect, stage_rect, pad, gap
+
+
+def submenu_sidebar_tab_rects(
+    side: rl.Rectangle,
+    count: int,
+    sc: float,
+    *,
+    distribute: bool = False,
+) -> list[rl.Rectangle]:
+    """Return uniformly sized, vertically aligned left-rail item rects inside `side`.
+
+    When `distribute=True` (used by FIGHTERS), items are evenly spaced across the full
+    vertical span between the header divider and the BACK button while preserving the
+    exact shared tab width and height.
+    """
+    if count <= 0:
+        return []
+    tab_y0 = side.y + 84.0 * sc
+    tab_bot = side.y + side.height - 76.0 * sc
+    avail_h = max(120.0, tab_bot - tab_y0)
+    pad_x = 12.0 * sc
+    tab_w = max(60.0, side.width - pad_x * 2.0)
+    if distribute:
+        step = avail_h / count
+        tab_h = min(SUBMENU_TAB_HEIGHT * sc, max(20.0, step - 6.0 * sc))
+        return [
+            rl.Rectangle(side.x + pad_x, tab_y0 + i * step, tab_w, tab_h)
+            for i in range(count)
+        ]
+    tab_h = SUBMENU_TAB_HEIGHT * sc
+    tab_gap = SUBMENU_TAB_GAP * sc
+    need_h = count * tab_h + max(0, count - 1) * tab_gap
+    if need_h > avail_h and need_h > 1.0:
+        shrink = avail_h / need_h
+        tab_h *= shrink
+        tab_gap *= shrink
+    return [
+        rl.Rectangle(side.x + pad_x, tab_y0 + i * (tab_h + tab_gap), tab_w, tab_h)
+        for i in range(count)
+    ]
+
+
+def layout_submenu_back_button(btn: TextButton, side: rl.Rectangle, sc: float) -> None:
+    """Position the sidebar BACK button identically across all rail submenus."""
+    btn.fixed_width = min(176.0, max(108.0, (side.width - 24.0) / max(0.5, sc)))
+    btn.layout(side.x + side.width * 0.5, side.y + side.height - 38.0 * sc)
+
+
+def draw_submenu_sidebar_frame(
+    side: rl.Rectangle,
+    title: str,
+    sc: float,
+    *,
+    glow_accent=config.RED_ACCENT,
+) -> None:
+    """Render the shared wood-glass left sidebar panel, carved title, and divider."""
+    df = get_display_font()
+    draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
+    t_sz = fit_size(df, title, 31.0 * sc, side.width - 36.0 * sc, 2.0)
+    bold_glow_text(
+        df, title, side.x + 18.0 * sc, side.y + 16.0 * sc, t_sz,
+        C(config.TEXT), C(glow_accent), spacing=2.0, align="left", strength=0.65,
+    )
+    glow_line(
+        side.x + side.width * 0.5, side.y + 66.0 * sc, side.width - 32.0 * sc,
+        config.RED_ACCENT, config.CYAN_ACCENT, 0.72,
+    )
+
+
+def draw_submenu_tab(
+    font,
+    rect: rl.Rectangle,
+    label: str,
+    active: bool,
+    hover: float,
+    sc: float,
+    *,
+    active_accent=config.GOLD,
+    hover_accent=config.CYAN_ACCENT,
+) -> None:
+    """Render a shared left-rail text tab button with matching scale & active bar."""
+    g = 1.0 if active else hover
+    if active or g > 0.03:
+        draw_aero_panel(
+            rect,
+            alpha=0.95 if active else 0.55 * g,
+            accent=active_accent if active else hover_accent,
+            tint="aqua" if active else "wood",
+            radius_px=8.0 * sc,
+            glow=0.75 if active else 0.35 * g,
+        )
+    if active:
+        rl.draw_rectangle_rounded(
+            rl.Rectangle(rect.x + 3.0 * sc, rect.y + 8.0 * sc, 3.5 * sc, rect.height - 16.0 * sc),
+            1.0, 3, C(config.GOLD),
+        )
+    lsz = fit_size(font, label, SUBMENU_TAB_FONT_SIZE * sc, rect.width - 28.0 * sc, 1.0)
+    lm = measure(font, label, lsz, 1.0)
+    col = C(config.GOLD) if active else C(config.TEXT if g > 0.2 else config.TEXT_DIM)
+    text(font, label, rect.x + 15.0 * sc, rect.y + (rect.height - lm.y) * 0.5, lsz, col, spacing=1.0, shadow=True)

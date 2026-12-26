@@ -204,10 +204,87 @@ class MusicArtCache:
             self._cd = None
 
 
+def marquee_scroll_offset(
+    text_w: float,
+    max_w: float,
+    elapsed: float,
+    *,
+    speed: float = 32.0,
+    pause_sec: float = 2.5,
+) -> float:
+    """Return horizontal scroll offset in [0, overflow] for a ping-pong title marquee.
+
+    When `text_w > max_w`, the viewport starts at the left edge (offset 0), waits
+    `pause_sec` seconds, scrolls left-to-right across the title to the right end
+    (offset = overflow), waits `pause_sec` seconds, then scrolls back to the left edge.
+    """
+    overflow = text_w - max_w
+    if overflow <= 1.0 or speed <= 0.0:
+        return 0.0
+    travel = overflow / speed
+    pause = max(0.0, pause_sec)
+    cycle = 2.0 * (pause + travel)
+    if cycle <= 0.0:
+        return 0.0
+    u = max(0.0, elapsed) % cycle
+    if u < pause:
+        return 0.0
+    u -= pause
+    if u < travel:
+        return (u / travel) * overflow
+    u -= travel
+    if u < pause:
+        return overflow
+    u -= pause
+    return max(0.0, (1.0 - u / travel) * overflow)
+
+
+def draw_marquee_text(
+    font,
+    s: str,
+    clip_x: float,
+    y: float,
+    max_w: float,
+    size: float,
+    color,
+    elapsed: float,
+    *,
+    spacing: float = 1.0,
+    shadow: bool = True,
+    align_when_fit: str = "left",
+    speed: float = 32.0,
+    pause_sec: float = 2.5,
+    sc: float = 1.0,
+) -> float:
+    """Draw single-line text clipped to [clip_x, clip_x + max_w] with ping-pong marquee scrolling."""
+    if not s or max_w <= 1.0:
+        return 0.0
+    m = measure(font, s, size, spacing)
+    if m.x <= max_w:
+        if align_when_fit == "center":
+            text(font, s, clip_x + max_w * 0.5, y, size, color, spacing=spacing, shadow=shadow, align="center")
+        else:
+            text(font, s, clip_x, y, size, color, spacing=spacing, shadow=shadow, align="left")
+        return m.x
+
+    offset = marquee_scroll_offset(m.x, max_w, elapsed, speed=speed * max(0.5, sc), pause_sec=pause_sec)
+    pad_x = max(2.0, 2.0 * sc)
+    top_pad = max(6.0, size * 0.65)
+    bot_pad = max(8.0, size * 0.55)
+    sx = max(0, int(math.floor(clip_x - pad_x)))
+    sw = max(1, int(math.ceil(max_w + pad_x * 2.0)))
+    sy = max(0, int(math.floor(y - top_pad)))
+    sh = max(1, int(math.ceil(max(m.y, size) + top_pad + bot_pad)))
+    rl.begin_scissor_mode(sx, sy, sw, sh)
+    text(font, s, clip_x - offset, y, size, color, spacing=spacing, shadow=shadow, align="left")
+    rl.end_scissor_mode()
+    return max_w
+
+
 def main_menu_bgm_rect(w: float, sc: float, lic_rect: rl.Rectangle) -> rl.Rectangle:
     """Compute the top-right Main Menu BGM media-player card rect, right-aligned below LICENSES."""
-    card_w = max(196.0, 222.0 * sc)
-    card_h = max(210.0, 236.0 * sc)
+    card_w = max(226.0, 260.0 * sc)
+    card_h = max(232.0, 264.0 * sc)
     gap_y = max(10.0, 12.0 * sc)
     rx = lic_rect.x + lic_rect.width - card_w
     ry = lic_rect.y + lic_rect.height + gap_y
@@ -224,10 +301,11 @@ def draw_main_menu_bgm_indicator(
     lic_rect: rl.Rectangle,
     alpha: float,
     content_alpha: float = 1.0,
+    scroll_t: Optional[float] = None,
 ) -> Optional[rl.Rectangle]:
     """Render the top-right Main Menu BGM media-player indicator:
       - Big square cover art overlapping a spinning obsidian-brass CD disc protruding from its right edge
-      - Track title below cover art, artist name below the title
+      - Track title below cover art (ping-pong marquee when overflowing), artist name below the title
       - Lacquered-wood & antique brass Xianqi styling matching LICENSES
       - Fade-in / fade-out strictly controlled by `alpha` (same `bar_a` as LICENSES)
     """
@@ -248,15 +326,15 @@ def draw_main_menu_bgm_indicator(
         corners=True,
     )
 
-    pad_x = 15.0 * sc
-    pad_top = 14.0 * sc
+    pad_x = 16.0 * sc
+    pad_top = 15.0 * sc
     inner_w = card.width - pad_x * 2.0
 
     # Big square album cover + spinning CD disc tucked behind it with right edge protruding like a sleeve
-    art_sz = min(146.0 * sc, card.height * 0.62)
+    art_sz = min(162.0 * sc, card.height * 0.60)
     cd_sz = art_sz * 0.90
     cd_r = cd_sz * 0.5
-    protrude = min(cd_sz * 0.34, max(24.0 * sc, inner_w - art_sz))
+    protrude = min(cd_sz * 0.34, max(28.0 * sc, inner_w - art_sz))
     art_sz = min(art_sz, inner_w - protrude)
     cd_sz = art_sz * 0.90
     cd_r = cd_sz * 0.5
@@ -321,7 +399,7 @@ def draw_main_menu_bgm_indicator(
     )
 
     # 4. Ceremonial antique-brass hairline below cover art & disc
-    div_y = art_y + art_sz + 11.0 * sc
+    div_y = art_y + art_sz + 12.0 * sc
     _C.DrawRectangleGradientH(
         int(card.x + pad_x),
         int(div_y),
@@ -339,25 +417,36 @@ def draw_main_menu_bgm_indicator(
         (INLAY_BRASS[0], INLAY_BRASS[1], INLAY_BRASS[2], int(40 * alpha)),
     )
 
-    # 5. Song name below cover art + artist name below the title
+    # 5. Song name below cover art (ping-pong marquee when wider than card) + artist name below
     title = meta.display_title.upper()
     artist = meta.display_artist
     body_f = get_body_font()
-    max_tw = inner_w - 2.0 * sc
+    max_tw = inner_w - 4.0 * sc
+    clip_x = card.x + pad_x + 2.0 * sc
 
-    t_sz = fit_size(ui_font, title, 14.0 * sc, max_tw, 0.8, min_size=10.0 * sc)
-    if measure(ui_font, title, t_sz, 0.8).x > max_tw:
-        title = ellipsize(ui_font, title, t_sz, max_tw, 0.8)
-
-    a_sz = fit_size(body_f, artist, 14.5 * sc, max_tw, 0.4, min_size=11.0 * sc)
+    t_sz = max(15.0, 17.5 * sc)
+    a_sz = fit_size(body_f, artist, max(14.0, 16.5 * sc), max_tw, 0.4, min_size=max(12.0, 13.5 * sc))
     if measure(body_f, artist, a_sz, 0.4).x > max_tw:
         artist = ellipsize(body_f, artist, a_sz, max_tw, 0.4)
 
     cx = card.x + card.width * 0.5
-    title_y = div_y + 9.0 * sc
-    text(ui_font, title, cx, title_y, t_sz, C(config.TEXT, ca), spacing=0.8, align="center")
+    title_y = div_y + 11.0 * sc
+    draw_marquee_text(
+        ui_font,
+        title,
+        clip_x,
+        title_y,
+        max_tw,
+        t_sz,
+        C(config.TEXT, ca),
+        t if scroll_t is None else scroll_t,
+        spacing=0.8,
+        shadow=True,
+        align_when_fit="center",
+        sc=sc,
+    )
 
-    artist_y = title_y + t_sz + 6.0 * sc
+    artist_y = title_y + t_sz + 8.0 * sc
     text(body_f, artist, cx, artist_y, a_sz, C(INLAY_BRASS, 0.92 * ca), spacing=0.4, align="center", shadow=False)
 
     return card

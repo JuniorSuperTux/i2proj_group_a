@@ -346,18 +346,36 @@ class MusicInfrastructureTests(unittest.TestCase):
 
     def test_main_menu_bgm_indicator_layout_below_licenses(self):
         import pyray as rl
-        from xianqi.ui.music_hud import _build_cd_image, main_menu_bgm_rect
+        from xianqi.ui.music_hud import _build_cd_image, main_menu_bgm_rect, marquee_scroll_offset
 
         lic = rl.Rectangle(1700.0, 34.0, 152.0, 38.0)
         card = main_menu_bgm_rect(1920.0, 1.0, lic)
         # Right-aligned with LICENSES and positioned cleanly below it with no overlap
         self.assertAlmostEqual(card.x + card.width, lic.x + lic.width, places=3)
         self.assertGreater(card.y, lic.y + lic.height)
+        # Enlarged card footprint for improved title/artist legibility
+        self.assertGreaterEqual(card.width, 250.0)
+        self.assertGreaterEqual(card.height, 260.0)
         # Supersampled spinning CD image generates cleanly with hollow spindle center
         cd_img = _build_cd_image()
         self.assertEqual(cd_img.size, (256, 256))
         self.assertEqual(cd_img.getpixel((128, 128))[3], 0)
         self.assertGreater(cd_img.getpixel((128, 30))[3], 200)
+
+        # Ping-pong marquee: no scroll when text fits
+        self.assertEqual(marquee_scroll_offset(120.0, 200.0, 5.0), 0.0)
+        # Overflow = 100 px, speed = 50 px/s -> travel = 2.0 s, pause = 2.5 s, cycle = 9.0 s
+        self.assertEqual(marquee_scroll_offset(300.0, 200.0, 0.0, speed=50.0, pause_sec=2.5), 0.0)
+        self.assertEqual(marquee_scroll_offset(300.0, 200.0, 2.4, speed=50.0, pause_sec=2.5), 0.0)
+        # Mid forward scroll (left -> right across title)
+        self.assertAlmostEqual(marquee_scroll_offset(300.0, 200.0, 3.5, speed=50.0, pause_sec=2.5), 50.0, places=4)
+        # Reached right end and holding during pause
+        self.assertAlmostEqual(marquee_scroll_offset(300.0, 200.0, 4.5, speed=50.0, pause_sec=2.5), 100.0, places=4)
+        self.assertAlmostEqual(marquee_scroll_offset(300.0, 200.0, 6.9, speed=50.0, pause_sec=2.5), 100.0, places=4)
+        # Mid return scroll (right -> left back to start)
+        self.assertAlmostEqual(marquee_scroll_offset(300.0, 200.0, 8.0, speed=50.0, pause_sec=2.5), 50.0, places=4)
+        # Returned cleanly to left edge on cycle wrap
+        self.assertAlmostEqual(marquee_scroll_offset(300.0, 200.0, 9.0, speed=50.0, pause_sec=2.5), 0.0, places=4)
 
     def test_project_music_assets_discovered_tagged_and_calibrated(self):
         from xianqi.music import MUSIC_DIR, TRACK_VOL, collect_metadata_chars
@@ -476,6 +494,79 @@ class RainAndCombatBalanceTests(unittest.TestCase):
         soldier_special = st.side_abilities[Side.BLACK][1]
         self.assertAlmostEqual(horse_special.cooldown, 2.0, places=4)
         self.assertAlmostEqual(soldier_special.cooldown, data.COOLDOWN_SPECIAL, places=4)
+
+    def test_horse_ultimate_duration_is_3_5_seconds(self):
+        from xianqi.combat.fighter import Fighter
+        from xianqi.ui.skill_showcase import SHOWCASE_META
+
+        self.assertAlmostEqual(data.KIT[Kind.HORSE].ult_time, 3.5, places=4)
+        ult_spec = next(s for s in SHOWCASE_META[Kind.HORSE]["skills"] if s["key"] == "ult")
+        self.assertIn("3.5s", ult_spec["metrics"])
+
+        horse = Fighter(rig=None, piece=Kind.HORSE)
+        horse.activate_ult()
+        self.assertAlmostEqual(horse.ult_left, 3.5, places=4)
+        self.assertTrue(horse.horse_buff)
+
+    def test_fighters_vertical_board_rail_sits_beside_board_and_maximizes_height(self):
+        import pyray as rl
+        from xianqi.scenes.fighters import compute_fighter_board_slot
+        from xianqi.ui.miniboard import board_height
+
+        # Typical 1080p right panel (sc=1.2)
+        right = rl.Rectangle(1250.0, 19.2, 558.0, 1041.6)
+        slot_h = 487.0
+        rail, brect = compute_fighter_board_slot(right, 33.6, slot_h, 1.2)
+        # Vertical label rail is strictly to the left of the mini-board, never on top of it
+        self.assertLess(rail.x + rail.width, brect.x)
+        self.assertAlmostEqual(rail.y, brect.y, places=3)
+        self.assertAlmostEqual(rail.height, brect.height, places=3)
+        # Full slot height goes to the board (no top header stealing vertical space)
+        self.assertAlmostEqual(brect.height, slot_h, places=2)
+        self.assertAlmostEqual(brect.height, board_height(brect.width), places=2)
+        # Both rail and board stay strictly inside the right panel
+        self.assertGreaterEqual(rail.x, right.x)
+        self.assertLessEqual(brect.x + brect.width, right.x + right.width)
+
+    def test_submenu_rail_widget_coherence_across_licenses_settings_rules_fighters(self):
+        from xianqi.ui.widgets import submenu_frame_layout, submenu_sidebar_tab_rects
+
+        for w, h, sc in ((1280.0, 720.0, 0.8), (1920.0, 1080.0, 1.2)):
+            side, stage, pad, gap = submenu_frame_layout(w, h, sc, floating=False)
+            self.assertAlmostEqual(side.x, pad, places=3)
+            self.assertAlmostEqual(side.y, pad, places=3)
+            self.assertAlmostEqual(stage.x, side.x + side.width + gap, places=3)
+            self.assertAlmostEqual(side.height, stage.height, places=3)
+
+            # Floating mode (Settings & Licenses) is centered and smaller on wide screens,
+            # yet keeps the exact same sidebar width and tab geometry as Rules & Fighters.
+            f_side, f_stage, _fpad, fgap = submenu_frame_layout(w, h, sc, floating=True)
+            self.assertAlmostEqual(f_stage.x, f_side.x + f_side.width + fgap, places=3)
+            self.assertAlmostEqual(f_side.height, f_stage.height, places=3)
+            f_total_w = (f_stage.x + f_stage.width) - f_side.x
+            self.assertAlmostEqual(f_side.x, (w - f_total_w) * 0.5, places=3)
+            self.assertAlmostEqual(f_side.y, (h - f_side.height) * 0.5, places=3)
+            self.assertAlmostEqual(f_side.width, side.width, places=3)
+            if w >= 1920.0:
+                self.assertLess(f_total_w, (stage.x + stage.width) - side.x)
+                self.assertLess(f_side.height, side.height)
+
+            # 4 (Settings), 5 (Rules), 7 (Licenses), 8 (Fighters, evenly distributed) all share identical tab width & height
+            rects_4 = submenu_sidebar_tab_rects(f_side, 4, sc)
+            rects_5 = submenu_sidebar_tab_rects(side, 5, sc)
+            rects_7 = submenu_sidebar_tab_rects(f_side, 7, sc)
+            rects_8 = submenu_sidebar_tab_rects(side, 8, sc, distribute=True)
+            for group, parent in ((rects_4, f_side), (rects_5, side), (rects_7, f_side), (rects_8, side)):
+                self.assertAlmostEqual(group[0].width, rects_4[0].width, places=3)
+                self.assertAlmostEqual(group[0].height, rects_4[0].height, places=3)
+                # Last tab stays cleanly above the BACK button region
+                self.assertLessEqual(group[-1].y + group[-1].height, parent.y + parent.height - 76.0 * sc + 0.5)
+            # Fighters' distributed rail spreads evenly down the full sidebar span
+            self.assertGreater(rects_8[1].y - rects_8[0].y, rects_5[1].y - rects_5[0].y)
+
+        # Rules active-keybinds banner must be pure ASCII so CJK_SCALE does not skew vertical centering
+        src = (Path(__file__).resolve().parent.parent / "src" / "xianqi" / "scenes" / "rules.py").read_text(encoding="utf-8")
+        self.assertIn("SHOWING YOUR ACTIVE KEYBINDS  |  CUSTOMIZE ANY BINDING IN SETTINGS > INPUT", src)
 
 
 class ConfigPathsAndMigrationTests(unittest.TestCase):

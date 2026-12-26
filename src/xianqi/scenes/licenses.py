@@ -19,10 +19,15 @@ from ..ui.widgets import (
     bold_text,
     draw_aero_panel,
     draw_aero_scrollbar,
+    draw_submenu_sidebar_frame,
+    draw_submenu_tab,
     fit_size,
     glow_line,
     glow_text,
+    layout_submenu_back_button,
     measure,
+    submenu_frame_layout,
+    submenu_sidebar_tab_rects,
     text,
     ui_scale,
     wrap_text,
@@ -258,40 +263,31 @@ class LicensesScene(BackdropScene):
     def _metrics(self):
         w, h = float(rl.get_screen_width()), float(rl.get_screen_height())
         sc = ui_scale()
-        # Exact same two-column outer frame geometry as SettingsScene
-        pad = max(14.0, 20.0 * sc)
-        frame_w = min(w - pad * 2.0, max(1220.0, 1220.0 * sc))
-        frame_h = min(h - pad * 2.0, max(760.0, 760.0 * sc))
-        fx = (w - frame_w) * 0.5
-        fy = (h - frame_h) * 0.5
-        side_w = max(168.0, min(265.0 * sc, frame_w * 0.25))
-        side_rect = rl.Rectangle(fx, fy, side_w, frame_h)
-        gap = max(12.0, 16.0 * sc)
-        stage_x = side_rect.x + side_rect.width + gap
-        stage_rect = rl.Rectangle(stage_x, fy, max(180.0, frame_w - side_w - gap), frame_h)
+        # Centered floating window geometry matching SettingsScene, with shared sidebar widget metrics
+        side_rect, stage_rect, _pad, _gap = submenu_frame_layout(w, h, sc, floating=True)
 
-        ox = stage_rect.x + max(18.0, 30.0 * sc)
-        sb_reserve = max(24.0, 32.0 * sc)
-        ow = max(120.0, stage_rect.width - max(40.0, 62.0 * sc) - sb_reserve)
-        top = stage_rect.y + 94.0 * sc
-        view_h = max(160.0 * sc, stage_rect.height - 116.0 * sc)
+        ox = stage_rect.x + max(20.0, 32.0 * sc)
+        sb_reserve = max(26.0, 34.0 * sc)
+        ow = max(140.0, stage_rect.width - max(44.0, 66.0 * sc) - sb_reserve)
+        top = stage_rect.y + 102.0 * sc
+        view_h = max(160.0 * sc, stage_rect.height - 122.0 * sc)
 
-        body_fs = max(10.0, 11.5 * sc)
-        line_h = body_fs * 1.72
+        body_fs = max(13.5, 16.0 * sc)
+        line_h = body_fs * 1.50
         lines = self._wrapped_lines(self.app.font, self.tab, ow, body_fs)
-        content_h = len(lines) * line_h + 24.0 * sc
+        content_h = len(lines) * line_h + 26.0 * sc
         max_scroll = max(0.0, content_h - view_h)
         return (w, h, sc, side_rect, stage_rect, ox, ow, top, view_h,
                 body_fs, line_h, lines, content_h, max_scroll)
 
     def _scrollbar_rects(self, stage: rl.Rectangle, top: float, view_h: float,
                          content_h: float, max_scroll: float, sc: float):
-        track_w = max(9.0, 11.0 * sc)
+        track_w = max(10.0, 12.0 * sc)
         track_x = stage.x + stage.width - track_w - max(14.0, 18.0 * sc)
         track = rl.Rectangle(track_x, top, track_w, view_h)
         if max_scroll <= 1.0:
             return track, None
-        thumb_h = max(42.0 * sc, view_h * (view_h / max(content_h, 1.0)))
+        thumb_h = max(44.0 * sc, view_h * (view_h / max(content_h, 1.0)))
         u = max(0.0, min(1.0, self.scroll[self.tab] / max_scroll))
         thumb_y = top + (view_h - thumb_h) * u
         thumb = rl.Rectangle(track_x - 1.0, thumb_y, track_w + 2.0, thumb_h)
@@ -305,26 +301,8 @@ class LicensesScene(BackdropScene):
         self.scroll[self.tab] = damp(self.scroll[self.tab], self.scroll_goal[self.tab], 16.0, dt)
         self.scroll[self.tab] = max(0.0, min(max_scroll, self.scroll[self.tab]))
 
-        self.back_btn.fixed_width = min(165.0, max(100.0, (side.width - 24.0) / max(0.5, sc)))
-        self.back_btn.layout(side.x + side.width * 0.5, side.y + side.height - 38 * sc)
-
-        tab_y0 = side.y + 94 * sc
-        tab_h = 46.0 * sc
-        tab_gap = 10.0 * sc
-        n_tabs = len(self.entries)
-        avail_h = max(120.0, (side.y + side.height - 76.0 * sc) - tab_y0)
-        need_h = n_tabs * tab_h + max(0, n_tabs - 1) * tab_gap
-        if need_h > avail_h and need_h > 1.0:
-            shrink = avail_h / need_h
-            tab_h *= shrink
-            tab_gap *= shrink
-        for i in range(n_tabs):
-            self.tab_rects[i] = rl.Rectangle(
-                side.x + 14 * sc,
-                tab_y0 + i * (tab_h + tab_gap),
-                side.width - 28 * sc,
-                tab_h,
-            )
+        layout_submenu_back_button(self.back_btn, side, sc)
+        self.tab_rects = submenu_sidebar_tab_rects(side, len(self.entries), sc)
 
         if self.app.scenes.transitioning:
             return
@@ -397,37 +375,12 @@ class LicensesScene(BackdropScene):
          body_fs, line_h, lines, content_h, max_scroll) = self._metrics()
         entry = self.entries[self.tab]
 
-        # Left sidebar rail (identical visual frame to SettingsScene)
+        # Left sidebar rail (shared widget across Licenses, Settings, Rules & Fighters)
         df = get_display_font()
-        draw_aero_panel(side, alpha=0.92, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
-        lt_sz = fit_size(df, "LICENSES", 29 * sc, side.width - 36 * sc, 2.0)
-        bold_glow_text(df, "LICENSES", side.x + 20 * sc, side.y + 18 * sc, lt_sz,
-                       C(config.TEXT), C(config.GOLD), spacing=2.0, align="left", strength=0.65)
-        glow_line(side.x + side.width * 0.5, side.y + 66 * sc, side.width - 34 * sc,
-                  config.RED_ACCENT, config.CYAN_ACCENT, 0.7)
+        draw_submenu_sidebar_frame(side, "LICENSES", sc, glow_accent=config.GOLD)
 
         for i, ent in enumerate(self.entries):
-            r = self.tab_rects[i]
-            active = i == self.tab
-            g = 1.0 if active else self.tab_hover[i]
-            if active or g > 0.03:
-                draw_aero_panel(
-                    r,
-                    alpha=0.95 if active else 0.55 * g,
-                    accent=config.GOLD if active else config.CYAN_ACCENT,
-                    tint="aqua" if active else "wood",
-                    radius_px=8.0 * sc,
-                    glow=0.75 if active else 0.35 * g,
-                )
-            if active:
-                rl.draw_rectangle_rounded(
-                    rl.Rectangle(r.x + 3 * sc, r.y + 8 * sc, 3.5 * sc, r.height - 16 * sc),
-                    1.0, 3, C(config.GOLD),
-                )
-            lsz = fit_size(f, ent.tab_label, 14.0 * sc, r.width - 26 * sc, 1.0)
-            lm = measure(f, ent.tab_label, lsz, 1.0)
-            col = C(config.GOLD) if active else C(config.TEXT if g > 0.2 else config.TEXT_DIM)
-            text(f, ent.tab_label, r.x + 15 * sc, r.y + (r.height - lm.y) * 0.5, lsz, col, spacing=1.0)
+            draw_submenu_tab(f, self.tab_rects[i], ent.tab_label, i == self.tab, self.tab_hover[i], sc)
 
         self.back_btn.draw(f)
 
@@ -435,26 +388,26 @@ class LicensesScene(BackdropScene):
         draw_aero_panel(stage, alpha=0.88, accent=INLAY_BRASS, tint="wood", radius_px=12.0 * sc, corners=True)
 
         # Header row: license title + SPDX badge + subtitle
-        badge_fs = max(9.5, 10.5 * sc)
+        badge_fs = max(11.5, 13.5 * sc)
         bm = measure(f, entry.spdx, badge_fs, 0.8)
-        badge_w = bm.x + 18.0 * sc
-        badge_h = max(22.0, 24.0 * sc)
+        badge_w = bm.x + 22.0 * sc
+        badge_h = max(26.0, 30.0 * sc)
         badge_r = rl.Rectangle(stage.x + stage.width - badge_w - max(18.0, 26.0 * sc),
-                               stage.y + 22.0 * sc, badge_w, badge_h)
+                               stage.y + 18.0 * sc, badge_w, badge_h)
         rl.draw_rectangle_rounded(badge_r, 0.45, 6, C(config.CYAN_ACCENT, 0.18))
-        rl.draw_rectangle_rounded_lines_ex(badge_r, 0.45, 6, 1.1, C(config.CYAN_ACCENT, 0.80))
+        rl.draw_rectangle_rounded_lines_ex(badge_r, 0.45, 6, 1.2, C(config.CYAN_ACCENT, 0.85))
         text(f, entry.spdx, badge_r.x + badge_r.width * 0.5, badge_r.y + (badge_r.height - bm.y) * 0.5,
              badge_fs, C(config.CYAN_ACCENT), spacing=0.8, shadow=False, align="center")
 
-        title_max_w = max(80.0, badge_r.x - ox - 14.0 * sc)
-        t_sz = fit_size(df, entry.title, 24.0 * sc, title_max_w, 1.5)
-        bold_text(df, entry.title, ox, stage.y + 18.0 * sc, t_sz, C(config.TEXT), spacing=1.5)
+        title_max_w = max(80.0, badge_r.x - ox - 16.0 * sc)
+        t_sz = fit_size(df, entry.title, 30.0 * sc, title_max_w, 1.5)
+        bold_text(df, entry.title, ox, stage.y + 15.0 * sc, t_sz, C(config.TEXT), spacing=1.5)
 
-        sub_sz = fit_size(f, entry.subtitle, 10.5 * sc, max(80.0, stage.width - 56.0 * sc), 0.9)
-        text(f, entry.subtitle, ox, stage.y + 52.0 * sc, sub_sz, C(config.GOLD, 0.88), spacing=0.9, shadow=False)
+        sub_sz = fit_size(f, entry.subtitle, 14.5 * sc, max(80.0, stage.width - 60.0 * sc), 0.9)
+        text(f, entry.subtitle, ox, stage.y + 56.0 * sc, sub_sz, C(config.GOLD, 0.90), spacing=0.9, shadow=False)
 
-        div_w = max(80.0, stage.width - max(36.0, 60.0 * sc))
-        glow_line(stage.x + stage.width * 0.5, stage.y + 76.0 * sc, div_w,
+        div_w = max(80.0, stage.width - max(36.0, 62.0 * sc))
+        glow_line(stage.x + stage.width * 0.5, stage.y + 84.0 * sc, div_w,
                   config.RED_ACCENT, config.CYAN_ACCENT, 0.58)
 
         # Clipped scrollable license prose
