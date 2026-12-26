@@ -10,6 +10,7 @@ from ..core.scene import Scene
 from ..render import layout
 from ..render.atmosphere import get_board_atmosphere
 from ..render.environment import Env
+from ..render.palace_backdrop import PalaceBackdrop
 from ..render.rain import draw_sea_board_rain, sea_lightning_state
 from ..render.snow import draw_sky_board_snow
 from ..render.world import OrbitCamera, render_world, shadow_pass
@@ -18,6 +19,7 @@ from ..render.world import OrbitCamera, render_world, shadow_pass
 class BackdropScene(Scene):
     camera: OrbitCamera | None = None  # shared across backdrop scenes for continuity
     shared_dim: float = 0.0            # smoothly transitions dim across scenes
+    palace = PalaceBackdrop()          # SKY: the Imperial Palace scenery behind every menu page
     retained_pose: tuple | None = None # (yaw, pitch, dist, target, fovy) inherited from MainMenu dive
 
     @classmethod
@@ -93,10 +95,15 @@ class BackdropScene(Scene):
         """When True, dim only the void/water backdrop and keep foreground board & pieces bright."""
         return False
 
+    def backdrop_zoom(self) -> float:
+        """How far the scenery camera leans in: 0 on the main menu, 1 on its pages."""
+        return 1.0
+
     def update(self, dt: float) -> None:
         from ..core.tween import damp
 
         self._update_world(dt)
+        BackdropScene.palace.update(self.app, dt, self.backdrop_zoom())
         target_dim = self.dim
         if self.app.scenes.transitioning and isinstance(self.app.scenes._next, BackdropScene):
             target_dim = self.app.scenes._next.dim
@@ -107,6 +114,8 @@ class BackdropScene(Scene):
     def prepare_world(self) -> None:
         if self.app.assets.env is not self.app.env:
             self.app.assets.set_env(self.app.env)
+        if self.app.env is Env.SKY:
+            BackdropScene.palace.render(self.app.assets, self.app.time)
         self.app.assets.set_calm_rects(self.calm_rects())
         self.app.assets.light.set_center(layout.CENTER_X, layout.CENTER_Z)
         shadow_pass(self.app.assets, self.layers())
@@ -138,8 +147,12 @@ class BackdropScene(Scene):
             a.water.set_float("u_lightning", 0.0)
         d = max(self.dim, BackdropScene.shared_dim) if getattr(self, "intro", False) else BackdropScene.shared_dim
         bg_only = self.bg_only_dim()
+        palace = BackdropScene.palace if self.app.env is Env.SKY and BackdropScene.palace.visible else None
         render_world(a, self.cam, self.app.time, self.layers(), extra_transparent=extra,
-                     bg_dim=d if bg_only else 0.0)
+                     bg_dim=d if bg_only else 0.0,
+                     # the palace picture has its own clouds, seen from its own camera
+                     water_fade=(0.0, 0.0) if palace is not None else None,
+                     backdrop=(lambda: palace.draw(a, self.app.time)) if palace is not None else None)
         a.water.set_float("u_rainStrength", 0.0)
         a.water.set_float("u_lightning", 0.0)
         if not bg_only and d > 0.005:

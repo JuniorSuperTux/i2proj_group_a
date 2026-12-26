@@ -31,6 +31,11 @@ MATERIALS: dict[str, tuple] = {
     "green": ((24, 128, 62), 0.10, 0.36, None),
     "coal": ((18, 18, 22), 0.0, 0.70, None),
     "carrot": ((240, 116, 30), 0.0, 0.60, None),
+    "skin": ((236, 178, 142), 0.0, 0.60, None),
+    "fur": ((136, 88, 54), 0.0, 0.85, None),
+    "fur_dark": ((74, 46, 30), 0.0, 0.85, None),
+    "fur_light": ((222, 202, 176), 0.0, 0.85, None),
+    "antler": ((206, 172, 122), 0.0, 0.60, None),
     "wire": ((22, 40, 28), 0.0, 0.70, None),
     "glow_warm": ((255, 214, 150), 0.0, 0.40, (1.30, 0.86, 0.40)),
     "glow_star": ((255, 226, 150), 0.0, 0.40, (1.75, 1.20, 0.48)),
@@ -391,8 +396,8 @@ class Decor:
             for u, dy in ((0.10, 0.12), (0.14, -0.01)):
                 self.tube("bark", [b, (b[0] + rx * sd * s * u, b[1] + s * dy, b[2] + rz * sd * s * u)], s * 0.013, 4)
 
-    def sleigh(self, x, y, z, s, yaw) -> None:
-        """Santa's sleigh: red curved body, gold runners, loaded with presents."""
+    def sleigh(self, x, y, z, s, yaw, rider: bool = False) -> None:
+        """Santa's sleigh: red curved body, gold runners, loaded with presents (`rider` leaves the seat free)."""
         cy, sy = math.cos(yaw), math.sin(yaw)
 
         def tr(p):
@@ -428,8 +433,75 @@ class Decor:
         for i, (gx, gl, gs, w, r) in enumerate(((-0.26, -0.62, 0.52, "green", "gold"), (0.24, -0.50, 0.46, "blue", "silver"),
                                                 (-0.10, -0.02, 0.50, "white", "red"), (0.22, 0.36, 0.40, "gold", "red"),
                                                 (0.02, -0.56, 0.40, "silver", "red"))):
+            if rider and i in (2, 3):
+                continue
             p = tr((gx, 0.50 if i < 4 else 0.96, gl))
             self.gift(p[0], p[1], p[2], gs * s, w, r, yaw + i * 0.4)
+
+    def santa(self) -> None:
+        """Santa on the seat of an unscaled sleigh at the origin, facing +z and holding the reins."""
+        self.ball("red", (0.0, 1.02, 0.18), 0.40, 10, 16, 1.10)
+        self.tube("coal", [(math.cos(a) * 0.405, 0.94, 0.18 + math.sin(a) * 0.405)
+                           for a in (math.tau * i / 16 for i in range(17))], 0.045, 6)
+        self.box("gold", (0.0, 0.94, 0.60), (0.16, 0.13, 0.04))
+        self.tube("white", [(0.0, 0.82, 0.605), (0.0, 1.10, 0.59), (0.0, 1.36, 0.45)], 0.045, 6)
+        for s in (-1.0, 1.0):                                       # thighs, arms and mittens
+            self.tube("red", [(s * 0.17, 0.78, 0.30), (s * 0.20, 0.80, 0.66)], [0.17, 0.13], 8)
+            self.ball("coal", (s * 0.20, 0.78, 0.74), 0.14, 6, 8)
+            self.tube("red", [(s * 0.34, 1.30, 0.16), (s * 0.47, 1.10, 0.40), (s * 0.27, 1.12, 0.76)], [0.15, 0.13, 0.10], 8)
+            self.tube("white", [(s * 0.29, 1.12, 0.71), (s * 0.25, 1.12, 0.79)], 0.12, 8)
+            self.ball("coal", (s * 0.23, 1.13, 0.85), 0.085, 6, 8)
+            self.ball("coal", (s * 0.085, 1.69, 0.415), 0.026, 4, 6)
+        self.ball("skin", (0.0, 1.64, 0.20), 0.235, 8, 12)
+        self.ball("skin", (0.0, 1.62, 0.45), 0.048, 5, 8)
+        self.ball("white", (0.0, 1.47, 0.30), 0.225, 8, 12, 1.05)   # beard
+        self.ball("white", (0.0, 1.32, 0.38), 0.140, 6, 10, 1.20)
+        self.ball("white", (0.0, 1.565, 0.43), 0.070, 5, 8, 0.65)
+        self.tube("white", [(math.cos(a) * 0.225, 1.78, 0.18 + math.sin(a) * 0.225)
+                            for a in (math.tau * i / 14 for i in range(15))], 0.062, 7)
+        self.tube("red", [(0.0, 1.76, 0.18), (0.0, 1.96, 0.13), (0.0, 2.08, 0.00), (0.0, 2.05, -0.17)],
+                  [0.225, 0.155, 0.095, 0.045], 12)
+        self.ball("white", (0.0, 2.02, -0.21), 0.085, 6, 8)
+        self.ball("fur", (0.0, 1.14, -0.62), 0.42, 8, 12, 1.05)     # the sack
+        self.tube("gold", [(0.0, 1.56, -0.62), (0.0, 1.62, -0.62)], 0.10, 8)
+        self.cone("fur", (0.0, 1.60, -0.62), (0.0, 1.80, -0.64), 0.09, 0.17, 8)
+
+    def reindeer(self, rudolph: bool = False) -> None:
+        """Body, head, antlers and harness of a reindeer at the origin, facing +z (legs are separate)."""
+        self.tube("fur", [(0.0, 1.10, -0.74), (0.0, 1.13, -0.68), (0.0, 1.12, -0.42), (0.0, 1.07, 0.0), (0.0, 1.10, 0.36),
+                          (0.0, 1.17, 0.58), (0.0, 1.18, 0.66)], [0.01, 0.17, 0.255, 0.245, 0.265, 0.18, 0.01], 12)
+        self.tube("fur", [(0.0, 1.16, 0.44), (0.0, 1.42, 0.66), (0.0, 1.68, 0.78)], [0.19, 0.135, 0.11], 10)
+        self.ball("fur_light", (0.0, 1.12, 0.52), 0.19, 7, 10, 1.15)
+        self.tube("fur", [(0.0, 1.71, 0.66), (0.0, 1.73, 0.76), (0.0, 1.67, 0.94), (0.0, 1.60, 1.12), (0.0, 1.59, 1.19)],
+                  [0.02, 0.135, 0.125, 0.085, 0.02], 10)
+        self.ball("fur_light", (0.0, 1.16, -0.76), 0.085, 5, 8, 1.3)
+        if rudolph:
+            self.bulb((0.0, 1.62, 1.21), 0.062, "bulb_red", halo=1.0)
+        else:
+            self.ball("coal", (0.0, 1.62, 1.19), 0.046, 5, 8)
+        for s in (-1.0, 1.0):
+            self.ball("coal", (s * 0.108, 1.72, 0.92), 0.024, 4, 6)
+            self.cone("fur", (s * 0.10, 1.78, 0.74), (s * 0.27, 1.86, 0.70), 0.05, 0.005, 6)
+            main = [(s * 0.06, 1.82, 0.76), (s * 0.20, 2.02, 0.66), (s * 0.34, 2.22, 0.62), (s * 0.34, 2.46, 0.70)]
+            self.tube("antler", main, [0.032, 0.028, 0.022, 0.010], 6)
+            for i, tip in ((1, (s * 0.20, 2.18, 0.86)), (2, (s * 0.50, 2.36, 0.56)), (2, (s * 0.24, 2.42, 0.50))):
+                self.cone("antler", main[i], tip, 0.021, 0.006, 5)
+        for z, r in ((0.30, 0.275), (-0.10, 0.262)):                # harness
+            self.tube("red", [(math.cos(a) * r, 1.09 + math.sin(a) * r, z)
+                              for a in (math.tau * i / 16 for i in range(17))], 0.032, 5)
+        for a in (-2.2, -1.57, -0.94):
+            self.ball("gold", (math.cos(a) * 0.31, 1.09 + math.sin(a) * 0.31, 0.30), 0.045, 5, 6)
+
+    def reindeer_legs(self, hind: bool) -> None:
+        """One pair of legs hanging from the hip at the origin, so it can swing as the deer gallops."""
+        k = -1.0 if hind else 1.0
+        for s in (-1.0, 1.0):
+            dz = s * 0.05
+            knee = (s * 0.135, -0.46, 0.10 * k + dz)
+            foot = (s * 0.135, -0.90, (0.02 if hind else -0.12) + dz)
+            self.tube("fur", [(s * 0.125, 0.06, dz), knee], [0.105, 0.052], 7)
+            self.tube("fur_dark", [knee, foot], [0.052, 0.036], 6)
+            self.cone("coal", foot, (foot[0], foot[1] - 0.10, foot[2] + 0.02), 0.045, 0.058, 7)
 
 
 # -- arrangements ---------------------------------------------------------------------------
@@ -521,25 +593,38 @@ def _materials(assets) -> dict:
 
 
 _pool: ThreadPoolExecutor | None = None
-_built: dict[object, Future] = {}       # geometry being built off the main thread: "board" or an Arena
+_built: dict[object, Future] = {}       # geometry being built off the main thread: "board", "santa" or an Arena
+
+
+def _submit(key, build) -> None:
+    global _pool
+    if _pool is None:
+        _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="christmas")
+    if key not in _built:
+        _built[key] = _pool.submit(build)
+
+
+def prewarm_santa() -> None:
+    from . import santa
+
+    _submit("santa", santa.build)
+
+
+def built(key) -> bool:
+    return key in _built and _built[key].done()
 
 
 def prewarm() -> None:
     """Build the geometry in the background so neither the board nor a duel stalls on it."""
-    global _pool
     from ..battle.terrain import Terrain
     from .environment import Env
 
-    if _pool is None:
-        _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="christmas")
-    if "board" not in _built:
-        _built["board"] = _pool.submit(build_board)
+    _submit("board", build_board)
     for arena in Arena:
-        if arena not in _built:
-            _built[arena] = _pool.submit(lambda a=arena: build_arena(a, Terrain.for_arena(a, Env.SKY).surface_y))
+        _submit(arena, lambda a=arena: build_arena(a, Terrain.for_arena(a, Env.SKY).surface_y))
 
 
-def _take(key, build):
+def take(key, build):
     """The prewarmed geometry for `key`, or build it now."""
     fut = _built.pop(key, None)
     return fut.result() if fut is not None else build()
@@ -550,7 +635,7 @@ def board_decor(assets) -> dict[str, Decor] | None:
         return None
     c = _cache(assets)
     if "board" not in c:
-        c["board"] = {k: d.upload(assets) for k, d in _take("board", build_board).items()}
+        c["board"] = {k: d.upload(assets) for k, d in take("board", build_board).items()}
     return c["board"]
 
 
@@ -559,7 +644,7 @@ def arena_decor(assets, arena: Arena, height) -> Decor | None:
         return None
     c = _cache(assets)
     if arena not in c:
-        c[arena] = _take(arena, lambda: build_arena(arena, height)).upload(assets)
+        c[arena] = take(arena, lambda: build_arena(arena, height)).upload(assets)
     return c[arena]
 
 
@@ -579,8 +664,10 @@ def draw_depth(assets, decor: Decor, y_offset: float = 0.0) -> None:
 
 
 def draw_opaque(assets, decor: Decor, t: float, y_offset: float = 0.0, glow: float = 1.0,
-                snow: float | None = None, snow_after: float = 0.0) -> None:
+                snow: float | None = None, snow_after: float = 0.0, xforms=None) -> None:
     """Needs arena_pbr's frame uniforms (lights, fog, camera) to be set already.
+
+    `xforms` draws one copy per matrix, setting each material up only once.
 
     `snow` thins the shader's snow cover so the firs stay green; `snow_after` puts the scene's value back."""
     sh = assets.arena_pbr
@@ -589,14 +676,16 @@ def draw_opaque(assets, decor: Decor, t: float, y_offset: float = 0.0, glow: flo
         sh.set_int(name, 0)
     if snow is not None:
         sh.set_float("u_snowStrength", snow)
-    xform = rl.matrix_translate(0.0, y_offset, 0.0)
+    if xforms is None:
+        xforms = (rl.matrix_translate(0.0, y_offset, 0.0),)
     for mat, mesh in decor.meshes:
         _rgb, metal, rough, em = MATERIALS[mat]
         sh.set_float("u_metallic", metal)
         sh.set_float("u_roughness", rough)
         k = _twinkle(mat, t) * glow
         sh.set_vec("u_emissiveFactor", (em[0] * k, em[1] * k, em[2] * k) if em else (0.0, 0.0, 0.0))
-        mesh.draw(mats[mat], xform)
+        for m in xforms:
+            mesh.draw(mats[mat], m)
     sh.set_vec("u_emissiveFactor", (0.0, 0.0, 0.0))
     if snow is not None:
         sh.set_float("u_snowStrength", snow_after)

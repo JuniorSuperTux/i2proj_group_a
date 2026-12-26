@@ -354,6 +354,10 @@ class MainMenuScene(BackdropScene):
             if quitting:
                 self.board.shatter(self._launching.piece)
 
+    def backdrop_zoom(self) -> float:
+        diving = self._launching is not None and self._launching.key != "quit"
+        return 1.0 if diving or self._lic_launching else 0.0
+
     def layers(self) -> list:
         return [self.board]
 

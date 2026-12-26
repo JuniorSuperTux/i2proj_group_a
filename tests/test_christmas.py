@@ -22,7 +22,7 @@ from xianqi.game.pieces import Kind
 from xianqi.net import ClientSession, HostLink, HostSession, LobbyBeacon, LobbyBrowser
 from xianqi.net import protocol as P
 from xianqi.net.link import ClientLink
-from xianqi.render import atmosphere, christmas, festive
+from xianqi.render import atmosphere, christmas, festive, santa
 from xianqi.render.board_snow import BoardSnowField
 from xianqi.render.debris import DebrisSystem
 from xianqi.render.environment import Env
@@ -60,8 +60,8 @@ class ChristmasSwitchTests(FestiveCase):
             p.save(path)
             self.assertTrue(Profile.load(path).christmas)
             with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"christmas": "yes"}, fh)
-            self.assertFalse(Profile.load(path).christmas)
+                json.dump({"christmas": "yes", "default_env": "sky", "defaults_rev": 1}, fh)
+            self.assertIs(Profile.load(path).christmas, True)       # not a bool: the default stands
 
     def test_beacon_and_messages(self) -> None:
         self.assertIs(P.start("x", [], env="sky", christmas=True)["christmas"], True)
@@ -99,6 +99,52 @@ class ChristmasSwitchTests(FestiveCase):
         finally:
             client.close()
             host.close()
+
+
+class DefaultLookTests(unittest.TestCase):
+    def _load(self, saved: dict | None) -> Profile:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "p.json")
+            if saved is not None:
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(saved, fh)
+            p = Profile.load(path)
+            p.save(path)
+            again = Profile.load(path)
+            self.assertEqual((p.env, p.default_env, p.christmas), (again.env, again.default_env, again.christmas))
+            return p
+
+    def test_new_player_starts_in_the_christmas_sky(self) -> None:
+        p = self._load(None)
+        self.assertEqual((p.env, p.default_env, p.christmas), ("sky", "sky", True))
+
+    def test_old_sea_default_moves_to_sky_once(self) -> None:
+        p = self._load({"default_env": "sea", "last_env": "sea", "christmas": False})
+        self.assertEqual((p.env, p.christmas), ("sky", True))
+        p = self._load({"default_env": "sea", "christmas": False, "defaults_rev": 1})
+        self.assertEqual((p.env, p.christmas), ("sea", False))
+
+    def test_a_chosen_battlefield_is_kept(self) -> None:
+        self.assertEqual(self._load({"default_env": "lava"}).env, "lava")
+        self.assertEqual(self._load({"default_env": "last", "last_env": "sea"}).env, "sea")
+
+
+class SantaTests(unittest.TestCase):
+    def test_flight_is_smooth_and_in_open_sky(self) -> None:
+        pts = [santa.path(i * 0.5) for i in range(int(santa.LENGTH * 2) + 4)]
+        for p, q in zip(pts, pts[1:]):
+            self.assertLess(math.dist(p, q), 0.56)
+        self.assertLess(max(math.hypot(p[0], p[2]) for p in pts), 70.0)      # the palace starts 80 m out
+        self.assertGreater(min(p[1] for p in pts), 5.0)
+        self.assertLess(max(p[2] for p in pts), 0.0)                         # never behind the camera
+
+    def test_geometry(self) -> None:
+        for name, d in santa.build().items():
+            self.assertTrue(d.parts, name)
+            for mat, lst in d.parts.items():
+                self.assertIn(mat, christmas.MATERIALS)
+                for m in lst:
+                    self.assertTrue(np.isfinite(np.array(m.pos + m.nrm)).all())
 
 
 class DecorationTests(FestiveCase):

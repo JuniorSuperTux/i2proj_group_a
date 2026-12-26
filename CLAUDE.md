@@ -242,6 +242,7 @@ Damage per hit. `4×7` means four stabs of 7.
 * **"Global illumination" / RT** is a screen-space ray march (`raytrace.fs`) at half or full resolution. HDR uses 16-bit targets and can switch on the OS HDR mode.
 * **Battlefields:** SEA has a storm with rain and lightning, SKY a golden cloud deck with snowfall that settles on the board and is carved by moving pieces, LAVA a molten sea with embers. Each has its own surface, backdrop, 3D chess clock, ambience and overboard animation.
 * **Christmas mode** (SKY only, looks only): the flag lives in `render/festive.py` and is set from the profile in menus and from the host's choice (`christmas` in `WELCOME` / `START` / the lobby beacon) in a match. It gives a night sky with aurora, thicker board snow, bigger snowflakes, and the procedural props of `render/christmas.py` (trees instead of the corner lamps, string lights, arena decorations). Props never collide.
+* **SKY menu background** (`render/palace_backdrop.py`): the Imperial Palace scenery without the arena, on every menu page. It is rendered to its own texture in `prepare_world()` from its own lower camera, because the board's camera never sees the horizon. At Christmas `render/santa.py` flies Santa and nine reindeer through it.
 * The sea stays flat around wooden structures (`set_calm_rects`), so waves never cut through the board.
 * **Board pieces and plateaus** use `wood_pbr.fs`; **arenas** use `arena_pbr.fs`; **fighters** use `gel_character.fs` for the body (with cracks as HP drops) and `metal_aniso.fs` for armour and weapons.
 * Shattered pieces leave splinters on the plateaus for the rest of the match, batched into one mesh per wood type.
@@ -255,7 +256,7 @@ Damage per hit. `4×7` means four stabs of 7.
 * **Fonts:** Zen Antique (titles), Zen Kaku Gothic (text), Noto Serif CJK (glyphs and CJK artist names).
 * Sizes scale with `ui_scale()` (1600 × 900 reference). Submenus share the sidebar helpers in `ui/widgets.py` (`submenu_*`).
 * **Main menu:** the board is the menu. Each option is a large piece that lifts on hover and slams down on click.
-* **Player settings** are stored outside the repository: `%APPDATA%\XianqiChaos`, `~/.config/xianqi_chaos` or macOS Application Support (`profile.json`, `audio.json`).
+* **Player settings** are stored outside the repository: `%APPDATA%\XianqiChaos`, `~/.config/xianqi_chaos` or macOS Application Support (`profile.json`, `audio.json`). SKY with Christmas on is the default look; when a default changes, raise `DEFAULTS_REV` in `core/profile.py` to move saved profiles over once.
 * **Music** (`assets/music/menu`, `assets/music/combat/{sea,sky,lava}`): files are discovered by folder. Any duel with a General plays that battlefield's `boss_*` track. Set a loudness value in `TRACK_VOL` for new tracks. Title, artist and cover come from the file's tags.
 * **Sound effects** are recordings in `assets/sounds`, with synthesized fallbacks in `combat/audio.py`.
 * Credit any third-party asset on the Licenses page (`scenes/licenses.py`).

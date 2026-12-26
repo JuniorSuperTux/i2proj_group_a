@@ -23,6 +23,9 @@ def _default_name() -> str:
     return (n or "Player")[:20]
 
 
+DEFAULTS_REV = 1    # 1: SKY with Christmas became the default look
+
+
 @dataclass
 class Profile:
     name: str = ""
@@ -32,10 +35,11 @@ class Profile:
     rt_half_res: bool = True   # True = half-res RT (fast), False = full-res RT (only used while ray_tracing is on)
     hdr: bool = False          # 16-bit float HDR rendering + OS HDR toggle (False = SDR-calibrated mode)
     quality: str = "high"      # "low" | "medium" | "high" | "ultra" (graphics quality preset)
-    env: str = "sea"          # current battlefield / menu backdrop (CLAUDE.md 12.1)
-    default_env: str = "sea"  # "sea" | "sky" | "lava" | "last" (follow the last battle's battlefield)
-    last_env: str = "sea"     # battlefield of the most recent match
-    christmas: bool = False    # SKY battlefield dressed for Christmas
+    env: str = "sky"          # current battlefield / menu backdrop (CLAUDE.md 12.1)
+    default_env: str = "sky"  # "sea" | "sky" | "lava" | "last" (follow the last battle's battlefield)
+    last_env: str = "sky"     # battlefield of the most recent match
+    christmas: bool = True     # SKY battlefield dressed for Christmas
+    defaults_rev: int = DEFAULTS_REV   # which set of defaults this profile has already received
     unrestricted_movement: bool = True
     default_side: str = "red"  # "red" | "black"
     default_piece_style: str = "text"  # "text" (Chinese characters) | "icon" (minimalist icons)
@@ -65,6 +69,7 @@ class Profile:
         if target == config.PROFILE_PATH:
             config.migrate_legacy_file(config.LEGACY_PROFILE_PATH, target)
         p = Profile(name=_default_name())
+        data = None
         try:
             with open(target, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -103,10 +108,16 @@ class Profile:
                 p.keybinds = cleaned
         except (OSError, ValueError):
             pass
+        rev = data.get("defaults_rev") if isinstance(data, dict) else None
+        if isinstance(data, dict) and data and not (isinstance(rev, int) and rev >= 1):
+            # Saved while SEA was the default: move it to the new look once. Later choices stick.
+            if p.default_env == "sea":
+                p.default_env = "sky"
+            p.christmas = True
         if p.default_env not in ("sea", "sky", "lava", "last"):
-            p.default_env = "sea"
+            p.default_env = "sky"
         if p.last_env not in ("sea", "sky", "lava"):
-            p.last_env = "sea"
+            p.last_env = "sky"
         # Startup battlefield (and menu backdrop) comes from the default setting.
         p.env = p.last_env if p.default_env == "last" else p.default_env
         p.name = p.name.strip()[:20] or _default_name()

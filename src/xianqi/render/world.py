@@ -229,14 +229,18 @@ def shadow_pass(assets: RenderAssets, layers: Iterable[Layer]) -> None:
 
 def render_world(assets: RenderAssets, camera: OrbitCamera, t: float, layers: Iterable[Layer],
                  water_fade=None, extra_transparent: Callable[[], None] | None = None,
-                 bg_dim: float = 0.0) -> None:
+                 bg_dim: float = 0.0, backdrop: Callable[[], None] | None = None) -> None:
     """Void -> opaque -> water -> transparent overlays (call shadow_pass first).
     When `bg_dim > 0`, dims only the void/water background before drawing `layers` so
-    foreground board & pieces remain crisp and bright."""
+    foreground board & pieces remain crisp and bright.
+    `backdrop` draws a finished 2D picture in place of the void."""
     layers = list(layers)
     light = assets.light
 
-    draw_void(assets, t)
+    if backdrop is not None:
+        backdrop()
+    else:
+        draw_void(assets, t)
 
     view_pos = camera.position
     assets.camera = camera.cam
