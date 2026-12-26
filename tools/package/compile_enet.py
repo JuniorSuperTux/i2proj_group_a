@@ -1,9 +1,9 @@
-"""Compile pyenet from source into the running Python (macOS and Linux), then test it.
+"""Compile pyenet from source into the running Python (Windows, macOS and Linux), then test it.
 
     python tools/package/compile_enet.py
 
 pyenet's published source holds only the wrapper (enet.pyx), not the ENet C library, so
-`pip install pyenet` fails wherever there is no ready-made wheel, such as macOS.
+`pip install pyenet` fails wherever there is no ready-made wheel (macOS, or Python 3.13+).
 Needs: git, a C compiler, and pip install setuptools "Cython>=3.1".
 """
 
@@ -58,11 +58,16 @@ def main() -> None:
     if head.stdout.strip() != ENET_COMMIT:
         raise SystemExit("ENet source does not match the expected commit")
 
-    macros = ["HAS_POLL", "HAS_FCNTL", "HAS_MSGHDR_FLAGS", "HAS_SOCKLEN_T"]
-    if sys.platform != "darwin":
-        macros += ["HAS_GETHOSTBYNAME_R", "HAS_GETHOSTBYADDR_R"]
+    if sys.platform == "win32":
+        macros = ["WIN32"]
+        libraries = ["ws2_32", "winmm"]
+    else:
+        macros = ["HAS_POLL", "HAS_FCNTL", "HAS_MSGHDR_FLAGS", "HAS_SOCKLEN_T"]
+        if sys.platform != "darwin":
+            macros += ["HAS_GETHOSTBYNAME_R", "HAS_GETHOSTBYADDR_R"]
+        libraries = []
     ext = Extension("enet", ["enet.pyx"] + sorted(glob.glob("enet/*.c")), include_dirs=["enet/include"],
-                    define_macros=[(m, None) for m in macros])
+                    define_macros=[(m, None) for m in macros], libraries=libraries)
     setup(name="enet",
           ext_modules=cythonize([ext], compiler_directives={"language_level": 2, "legacy_implicit_noexcept": True}),
           script_args=["build_ext", "--build-lib", sysconfig.get_path("platlib")])

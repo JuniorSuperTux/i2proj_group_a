@@ -112,6 +112,17 @@ def assemble(runtime: str, out: str) -> None:
                 dst.addfile(info, fh)
 
 
+def assemble_zip(runtime: str, out: str) -> None:
+    with tarfile.open(runtime, "r:gz") as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as dst:
+        for m in src:
+            if m.isreg():
+                fh = src.extractfile(m)
+                if fh is not None:
+                    dst.writestr(m.name.replace("\\", "/"), fh.read())
+        for full, name in asset_files():
+            dst.write(full, f"{APP}/{name}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runtime", action="store_true")
@@ -119,8 +130,13 @@ def main() -> None:
     args = ap.parse_args()
     os.makedirs(DIST, exist_ok=True)
     if args.assemble:
-        out = os.path.join(DIST, os.path.basename(args.assemble).replace("-program", ""))
-        assemble(args.assemble, out)
+        base = os.path.basename(args.assemble).replace("-program", "")
+        if "windows" in base and base.endswith(".tar.gz"):
+            out = os.path.join(DIST, base[:-len(".tar.gz")] + ".zip")
+            assemble_zip(args.assemble, out)
+        else:
+            out = os.path.join(DIST, base)
+            assemble(args.assemble, out)
     else:
         program = build_program()
         name = os.path.join(DIST, f"{APP}-{system_tag()}")
